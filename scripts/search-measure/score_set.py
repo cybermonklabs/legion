@@ -23,18 +23,18 @@ from quality_gate import (
     aimed_classes, build_record, check_step_name, gate_history, print_aims, print_comparison, save_record, start_check,
 )
 from quality_judge import (
-    JudgingResult, JudgingSetup, add_judge_arguments, check_judging, grade_runs, is_set_judge, kappa_text, load_prompt,
-    parse_models_under_test, pool_grades, prepare_judgments, read_known_grades, sample_grades,
+    JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
+    kappa_text, load_prompt, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades, sample_grades,
 )
 from quality_outcome import date_exclusions, later_label, report_outcome
 from quality_run import (
     MODES, RunRefused, baseline_label, check_search_query, check_search_url, read_baseline_answers,
-    read_baseline_data, read_saved_run, read_search_token, run_set,
+    read_baseline_data, read_saved_run, read_search_token, run_set, write_saved_run,
 )
 from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts, group_failure_counts,
                            keep_items, merge_candidate, paired_differences, prepare_rankings, query_half_summary,
                            score_runs, validate_run_queries)
-from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, read_set
+from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, read_set, select_half
 
 
 def _answers_name(label):
@@ -137,9 +137,9 @@ def _scoring_set(args, client):
     return local_set, artifacts
 
 
-def _read_run(path, label, *, mode=None):
+def _read_run(path, label, *, mode=None, query_set=None):
     try:
-        run = read_saved_run(path)
+        run = read_saved_run(path, query_set=query_set)
     except (OSError, RunRefused) as error:
         raise RunRefused(f"{label}: {error}") from error
     if mode is not None and run.mode != mode:
@@ -170,7 +170,7 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
 
 
-def _grade_runs(args, query_set, artifacts, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
+def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
     if args.no_judge:
         judged = read_known_grades(query_set, judging)
         if not (judged.refused or judged.unjudged):
@@ -180,7 +180,7 @@ def _grade_runs(args, query_set, artifacts, items, judging, *, groups, keep_item
                        refused={pair: reason for pair, reason in judged.refused.items() if pair[1:] in candidates},
                        unjudged={pair: reason for pair, reason in judged.unjudged.items() if pair[1:] in candidates})
     candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
-    return grade_runs(query_set, artifacts, items, candidates, judging, baseline_runs=baseline_runs)
+    return grade_runs(query_set, items, candidates, judging, baseline_runs=baseline_runs)
 
 
 @dataclass
@@ -212,11 +212,15 @@ class _ScoringInputs:
     judging: JudgingSetup
 
 
+def _cache_dir(args):
+    return args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+
+
 def _scoring_inputs(args, query_set, artifacts, client, judging):
     if not args.no_judge:
         _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
-    judging = prepare_judgments(artifacts, judging, args.judgments.read_bytes() if args.judgments else b"")
-    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+    judging = prepare_judgments(judging, args.judgments.read_bytes() if args.judgments else b"")
+    cache = _cache_dir(args)
     # Item reads create the directory lazily. Check the nearest existing path or symlink without writing.
     for directory in (cache, *cache.parents):
         if directory.is_symlink() or directory.exists():
@@ -227,14 +231,14 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
     return _ScoringInputs(items, reference_tree(client), judging)
 
 
-def _prepare_scoring(args, query_set, artifacts, inputs, runs, groups, *, baseline_runs=(), later=None):
+def _prepare_scoring(args, query_set, inputs, runs, groups, *, baseline_runs=(), later=None):
     items = inputs.items
     keep_item = keep_items(runs.values(), inputs.owners, items.owner)
     late, unknown_dates, run_removals = set(), set(), None
     if later is not None:
         late, unknown_dates = date_exclusions(later, items, keep_item)
         run_removals = {later_label(mode): late for mode in later}
-    judged = _grade_runs(args, query_set, artifacts, items, inputs.judging, groups=groups, keep_item=keep_item,
+    judged = _grade_runs(args, query_set, items, inputs.judging, groups=groups, keep_item=keep_item,
                          baseline_runs=baseline_runs, run_removals=run_removals)
     return _Scoring(judged, keep_item, items.owner_unknown, run_removals, len(late), unknown_dates)
 
@@ -262,8 +266,13 @@ def _score(args):
         paths[label] = Path(path)
     if not paths and not args.baseline:
         raise ScoreRefused("give at least one --run or --baseline")
-    runs = {label: _read_run(path, f"--run {label}") for label, path in paths.items()}
-    baseline = read_baseline_answers(args.baseline) if args.baseline else {}
+    client = query_set = artifacts = None
+    if args.half == "tuning":
+        client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+        canonical, artifacts = _scoring_set(args, client)
+        query_set = select_half(canonical, args.half)
+    runs = {label: _read_run(path, f"--run {label}", query_set=query_set) for label, path in paths.items()}
+    baseline = read_baseline_answers(args.baseline, query_set=query_set) if args.baseline else {}
     for mode, run in baseline.items():
         label = baseline_label(mode)
         if label in runs:
@@ -271,21 +280,29 @@ def _score(args):
         runs[label] = run
     if args.compare and (args.compare[0] == args.compare[1] or any(label not in runs for label in args.compare)):
         raise ScoreRefused("--compare requires two distinct run labels")
-    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-    query_set, artifacts = _scoring_set(args, client)
+    if query_set is None:
+        client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+        query_set, artifacts = _scoring_set(args, client)
     for label in paths:
         version = runs[label].header["set_version"]
         if version != query_set.version:
             raise ScoreRefused(f"{label}: set version {version} does not match {query_set.version}")
     selected = {label: runs[label] for label in args.compare or ()}
-    groups = [selected] if selected else []
-    groups.extend({label: run} for label, run in runs.items() if label not in selected)
+    if query_set.half == "tuning":
+        groups = [runs]
+    else:
+        groups = [selected] if selected else []
+        groups.extend({label: run} for label, run in runs.items() if label not in selected)
     validate_run_queries(query_set, runs)
     if paths and not args.no_save and args.set_file:
         require_issue(client, args.set_issue)
     judging = _judging_for(args, query_set, artifacts)
+    if args.no_save:
+        # A run that saves nothing uploads no grades either: its new grades stay in the cache, and
+        # the next --no-save run with the same cache reads them back.
+        judging = replace(judging, store=KeptJudgments(judging.store, _cache_dir(args) / "judgments" / args.set_issue))
     inputs = _scoring_inputs(args, query_set, artifacts, client, judging)
-    scoring = _prepare_scoring(args, query_set, artifacts, inputs, runs, groups,
+    scoring = _prepare_scoring(args, query_set, inputs, runs, groups,
                                baseline_runs=baseline.values())
     judge_id, grades = scoring.judged.judge_id, scoring.judged.grades
     scored = {}
@@ -304,7 +321,8 @@ def _score(args):
         print(f"{label}: degraded {side.degraded}, failed {side.failed}")
         failures = query_half_summary(query_set, side.failed_queries.keys())
         print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
-        print(f"  Failed queries, held-out: {failures['held_out']}")
+        if query_set.half == "all":
+            print(f"  Failed queries, held-out: {failures['held_out']}")
         for field, (relevant, total) in side.agreement.items():
             print(f"{field.capitalize()} items graded 2 or 3: {relevant} of {total} graded")
         _print_measures(side.summarize(query_set), [("", failure_counts[label])])
@@ -314,8 +332,16 @@ def _score(args):
         _print_measures(paired_differences(query_set, scored[a], scored[b]), [(a, failure_counts[a]), (b, failure_counts[b])])
     scoring.print_unknown_owners(list_items=True)
     if not args.no_save:
-        for label, path in paths.items():
-            write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+        if query_set.half == "tuning":
+            with tempfile.TemporaryDirectory() as directory:
+                for label in paths:
+                    path = Path(directory) / _answers_name(label)
+                    run = runs[label]
+                    write_saved_run(path, {**run.header, "half": "tuning"}, run.lines)
+                    write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+        else:
+            for label, path in paths.items():
+                write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
 
 
 def _run(args):
@@ -326,7 +352,7 @@ def _run(args):
     if args.settings is not None and not isinstance(settings, dict):
         raise RunRefused("--settings: expected a JSON object")
     run_set(args.set, args.url, args.bearer_file, args.mode, args.pace, args.label, args.out,
-            commit=args.commit, settings=settings)
+            commit=args.commit, settings=settings, half=args.half, limit=args.limit, set_issue=args.set_issue)
 
 
 def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
@@ -355,10 +381,10 @@ def _validate_later(query_set, later):
     validate_run_queries(query_set, {later_label(mode): run for mode, run in later.items()})
 
 
-def _report_outcome(args, query_set, later, artifacts, baseline, version_one, grading_set, inputs):
+def _report_outcome(args, query_set, later, baseline, version_one, grading_set, inputs):
     groups = [{baseline_label(mode): baseline[mode], later_label(mode): later[mode]} for mode in MODES]
     runs = {label: run for group in groups for label, run in group.items()}
-    scoring = _prepare_scoring(args, grading_set, artifacts, inputs, runs, groups,
+    scoring = _prepare_scoring(args, grading_set, inputs, runs, groups,
                                baseline_runs=baseline.values(), later=later)
     report_outcome(query_set, version_one, runs, scoring.judged.judge_id, scoring.judged.grades,
                    keep_item=scoring.keep_item, run_removals=scoring.run_removals, seed=args.seed)
@@ -378,7 +404,7 @@ def _outcome(args):
     _validate_later(query_set, later)
     judging = _judging_for(args, query_set, artifacts)
     inputs = _outcome_inputs(args, query_set, artifacts, client, judging, baseline)
-    _report_outcome(args, query_set, later, artifacts, *inputs)
+    _report_outcome(args, query_set, later, *inputs)
 
 
 def _print_production_times(runs):
@@ -424,10 +450,10 @@ def _production(args):
             label = f"production-{mode}"
             name = _answers_name(label)
             path = scratch / name
-            later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path)
+            later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path, set_issue=args.set_issue)
             write_artifact(args.set_issue, name, path, omit_env=args.gateway_key_env)
         _print_production_times(later)
-        _report_outcome(args, query_set, later, artifacts, *inputs)
+        _report_outcome(args, query_set, later, *inputs)
 
 
 def _gate_groups(args):
@@ -523,7 +549,7 @@ def _gate(args):
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs)
     inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)
-    scoring = _prepare_scoring(args, query_set, grading_artifacts, inputs, named_runs, groups)
+    scoring = _prepare_scoring(args, query_set, inputs, named_runs, groups)
     judged = scoring.judged
 
     missing = set()
@@ -592,6 +618,10 @@ def main(argv=None):
     run.add_argument("--set", required=True, type=Path)
     run.add_argument("--url", required=True)
     run.add_argument("--bearer-file", required=True, type=Path)
+    run.add_argument("--set-issue", default=REFERENCE_SET_ISSUE,
+                     help="issue owning a canonical set (used for its validation)")
+    run.add_argument("--half", choices=HALF_CHOICES, default="all")
+    run.add_argument("--limit", type=int, default=50, help="number of results to collect per query, from 1 to 50")
     run.add_argument("--mode", choices=MODES, required=True)
     run.add_argument("--pace", required=True, type=float)
     run.add_argument("--label", required=True)
@@ -613,7 +643,10 @@ def main(argv=None):
     score.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     add_judge_arguments(score)
     score.add_argument("--cache", type=Path)
-    score.add_argument("--no-save", action="store_true")
+    score.add_argument("--half", choices=HALF_CHOICES, default="all")
+    score.add_argument("--no-save", action="store_true",
+                       help="upload neither answers nor new grades; "
+                            "keep the grades in --cache for the next --no-save run")
     score.add_argument("--seed", type=int, default=7)
 
     outcome = commands.add_parser("outcome", help="compare saved answers with the baseline without searching")
