@@ -109,6 +109,13 @@ theorem refutes : ¬ RejoinClears keptRoundRejoin := by
   dsimp only at h1
   exact absurd h1.2.2.1 (by decide +kernel)
 
+/-- Control: where the step the rejoin enters holds no row and no linked pull request holds a decision, the plant's
+rejoin and the engine's write the same state: they differ in the round's clear alone. -/
+theorem control :
+    (keptRoundRejoin { preRejoin with s.rows := [] } 1).s =
+      (engineRejoinAttester { preRejoin with s.rows := [] } 1).s := by
+  decide +kernel
+
 end Workflow.Faults.EngineRejoinKeepsRound
 
 /-- info: 'Workflow.Faults.EngineRejoinKeepsRound.preRejoin_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -119,3 +126,5 @@ end Workflow.Faults.EngineRejoinKeepsRound
 #guard_msgs in #print axioms Workflow.Faults.EngineRejoinKeepsRound.fires
 /-- info: 'Workflow.Faults.EngineRejoinKeepsRound.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Faults.EngineRejoinKeepsRound.refutes
+/-- info: 'Workflow.Faults.EngineRejoinKeepsRound.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Faults.EngineRejoinKeepsRound.control

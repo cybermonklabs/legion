@@ -372,22 +372,6 @@ def roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round
   | some st => (st.s, st.effects)
   | none => (s, [])
 
-/-- The task `task`'s own evidence at its place is no newer than its join attempt and its reviewer's latest run: where
-the plan attests, the task implements and its place's step attests at or past its last implementation step, a stored
-own row's attempt is below the task's join attempt, or equal with its entry at most the entry of the reviewer's latest
-run there. Go keeps it: `entryRunOn` reads the latest entry of the role's place at the generation
-(`workflow/attestation.go:172`, `workflow/engine_workers.go:191-209`); every own row at that position is written by a
-run at that place at its entry and the task's join attempt then (`attestation.go:194-195`, `review.go:1066-1070`);
-`PutAttestation` keeps the newer of two by attempt, then entry (`record/attestations.go:282-296`); join attempts only
-rise (`record/plan_tasks.go:245-259`). -/
-def RoundFresh (s : State) (task : String) : Prop :=
-  let T := s.tasks.getD (taskIndex s.tasks task).1 default
-  s.attests = true → (stepAt T T.«at»).1.attests = true → ¬ T.«at» < lastImplementation T →
-    implements T = true → (evidenceOf s.evidence T.id T.id T.«at»).2 = true →
-    (evidenceOf s.evidence T.id T.id T.«at»).1.attempt < T.joinAttempt ∨
-      (evidenceOf s.evidence T.id T.id T.«at»).1.attempt = T.joinAttempt ∧
-        (evidenceOf s.evidence T.id T.id T.«at»).1.entry ≤ (entryRun s.runs T.id (rolePlace T Reviewer) Reviewer).1.entry
-
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
 
@@ -435,9 +419,12 @@ def childrenHeld (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (
     with childrenWait := cw, childrenWaitedAt := since }
 
 /-- A task state the loader gives outside a hold: running, passed, verifying or done. The loader maps each record
-state of a task to one of the core's states (`corerun/workflowcore/line.go:191-224`: waiting and running to running,
-passed, verifying, done and left to done, and the holds), and `NoHolds` excludes the holds; no record state loads as
-another (`""` is no state the loader writes). -/
+state of a task to one of the core's states (`line.state`, `corerun/workflowcore/line.go:191-224`: waiting and running
+to running, passed to passed, done to done or, its issue's close waiting, verifying, left to done, and held and stopped
+to the holds; `TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold`, `corerun/workflowcore/line_state_test.go`), and
+`NoHolds` excludes the holds: on #10082 a held or stopped task still loads as held, so this premise reads the loader
+only where no hold stands, which p-core-holds' Go makes every state (INFRA-6532 plan task t-g1-ho, merged before this
+write's). No record state loads as another (`""` is no state the loader writes). -/
 def LoadedState (t : Task) : Prop :=
   t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone
 
@@ -594,8 +581,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `Workflow.reviewHandler`, `ReviewHandler.lean`, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`,
   so a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
   off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
-  reviewed task's state is a state the loader gives outside a hold (`LoadedState`), and its own evidence is no newer
-  than its round (`RoundFresh`); the starts the write hands off are left owed to the fact (`handedOff`). A request for
+  reviewed task's state is a state the loader gives outside a hold (`LoadedState`); the starts the write hands off are
+  left owed to the fact (`handedOff`). A request for
   changes on a task the settle rejoined at its reviewer is applied as Go applies it (ClassifyJoinWait 2026-12-19,
   trigger (2a)): `returnAttested` writes the attestation wait over the join wait (`engineReturnAttested`, `engineWait`;
   Go `attestation.go:257`, `:331-345`), and the core's settle rejoins it on its rejected or unreported row
@@ -605,13 +592,13 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   with no step to return to, which `ReviewHandler.lean` drops as decided; a write of theirs leaves a hold or changes
   nothing, and the handler's write is #10082's elsewhere. -/
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
-      LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) → RoundFresh s v.task →
+      LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) →
       EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
   /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
-  one the loader gives outside a hold (`LoadedState`), its own evidence is no newer than its round (`RoundFresh`), and
-  the starts it hands off are left owed to the fact (`handedOff`). -/
+  one the loader gives outside a hold (`LoadedState`), and the starts it hands off are left owed to the fact
+  (`handedOff`). -/
   | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
-      LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) → RoundFresh s task →
+      LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) →
       EngineWrite s (roundSettle s «at» task before said answered).1
         (handedOff s (roundSettle s «at» task before said answered).1) []
   /-- A write of the engine that no constructor above models (the audit's rows G1-G31 and widenings W1-W5,

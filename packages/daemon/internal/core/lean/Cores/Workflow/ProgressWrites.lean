@@ -2008,8 +2008,8 @@ theorem writeKeeps : WriteKeeps := by
     exact absurd hN' (Writes.not_noHolds_of_mem (s := childrenHeld s i cw since mf) (Writes.mem_withTask hi)
       (Or.inr (Or.inr rfl)))
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
-  | reviewHandler «at» v hl _ => exact Writes.ledger_reviewHandler hC hl hL
-  | roundSettle «at» task before said answered hl _ => exact Writes.ledger_roundSettle hC hl hL
+  | reviewHandler «at» v hl => exact Writes.ledger_reviewHandler hC hl hL
+  | roundSettle «at» task before said answered hl => exact Writes.ledger_roundSettle hC hl hL
   | unlisted s' =>
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
     sorry

@@ -727,10 +727,15 @@ MODULES = {
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
     ],
+    "Cores.Workflow.EngineRejoinRound": [
+        "Cores.Workflow.RejoinRound",
+        "Cores.Workflow.ReviewHandler",
+    ],
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
@@ -820,6 +825,9 @@ MODULES = {
     "Cores.Workflow.Faults.EndHoldOnMain": [
         "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.MergedNeverBackStep",
+    ],
+    "Cores.Workflow.Faults.EngineRejoinKeepsRound": [
+        "Cores.Workflow.EngineRejoinRound",
     ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
@@ -1383,6 +1391,7 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressEntryMoves",
     ],
     "Cores.Workflow.Proofs": [
         "Cores.Workflow.AgentWaitRules",
@@ -1424,6 +1433,9 @@ MODULES = {
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
+    ],
+    "Cores.Workflow.ReviewHandler": [
+        "Cores.Workflow.GateRules",
     ],
     "Cores.Workflow.RevokeRules": [
         "Cores.Workflow.Rows.Inputs",
@@ -1751,12 +1763,14 @@ ENTRIES = {
             "Cores.Workflow",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
+            "Cores.Workflow.EngineRejoinRound",
             "Cores.Workflow.Fact",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
+            "Cores.Workflow.Faults.EngineRejoinKeepsRound",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",

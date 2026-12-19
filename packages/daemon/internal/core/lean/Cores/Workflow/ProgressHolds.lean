@@ -483,8 +483,8 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
   | clearHandoff id rows linked _ => exact Or.inl h
   | stopTask i hi hu => exact Or.inr ⟨i, hi, hu, Or.inl rfl⟩
   | childrenHold i cw since mf hi hu => exact Or.inr ⟨i, hi, hu, Or.inr ⟨cw, since, mf, rfl⟩⟩
-  | reviewHandler «at» v hl _ => exact Or.inl (reviewHandler_unheld hI hl)
-  | roundSettle «at» task before said answered hl _ => exact Or.inl (roundSettle_unheld hI hl)
+  | reviewHandler «at» v hl => exact Or.inl (reviewHandler_unheld hI hl)
+  | roundSettle «at» task before said answered hl => exact Or.inl (roundSettle_unheld hI hl)
   | unlisted s' =>
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
     sorry
@@ -517,8 +517,7 @@ theorem review_holds_none :
       (handedOff reviewBeneath (Workflow.reviewHandler reviewBeneath 300 approval).1) [] ∧
     ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).«at» = 2 ∧
     ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).state = TaskRunning := by
-  refine ⟨?_, by decide +kernel, EngineWrite.reviewHandler _ _ _ (by decide +kernel)
-    (by unfold RoundFresh; dsimp only; intro h; exact absurd h (by decide +kernel)), by decide +kernel,
+  refine ⟨?_, by decide +kernel, EngineWrite.reviewHandler _ _ _ (by decide +kernel), by decide +kernel,
     by decide +kernel⟩
   intro t ht
   simp only [reviewBeneath, List.mem_singleton] at ht

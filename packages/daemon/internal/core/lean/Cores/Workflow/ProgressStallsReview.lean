@@ -140,8 +140,7 @@ theorem rvBefore_progressing (reaches : Notice → Prop) : Progressing reaches r
 meets the loader's contract, holds no hold and keeps the running steps, and leaves `a`'s start to the fact; the
 hand-off is the start of `a`'s step. -/
 theorem rvFact1_ok : FactActs step 210 [] [] rvBefore [] rvFact1 := by
-  refine ⟨trivial, handedOff rvBefore rvHandled, [], .reviewHandler _ _ _ (by decide +kernel)
-    (by unfold RoundFresh; dsimp only; intro _ _ _ himpl; exact absurd himpl (by decide +kernel)),
+  refine ⟨trivial, handedOff rvBefore rvHandled, [], .reviewHandler _ _ _ (by decide +kernel),
     by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
@@ -171,8 +170,7 @@ theorem reviewHandler_stalls :
       Stalls rvAfter1 (rvFact2 rvAfter1) 300 [] [] (rvAfter2.tasks.getD 0 default) ∧ Inv rvAfter2 ∧ Kept rvAfter2 ∧
       Close.WorkNotStanding rvAfter2 := by
   refine ⟨by inv_dec rvRank, by decide +kernel, rvBefore_progressing,
-    .reviewHandler _ _ _ (by decide +kernel)
-      (by unfold RoundFresh; dsimp only; intro _ _ _ himpl; exact absurd himpl (by decide +kernel)), rvFact1_ok,
+    .reviewHandler _ _ _ (by decide +kernel), rvFact1_ok,
     by inv_dec rvRank, rvAfter1_progressing, ⟨by inv_dec rvRank, by decide +kernel, rvFact2_ok, by decide +kernel,
       by decide +kernel, by decide +kernel, fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)⟩,
     by inv_dec rvRank, by decide +kernel, by decide +kernel⟩

@@ -787,8 +787,7 @@ theorem r6_route :
     Inv r6Pre ∧ SelfCovered r6Pre ∧ EngineWrite r6Pre r6Out (handedOff r6Pre r6Out) [] ∧
       (r6Out.tasks.map (·.id)).Nodup ∧ (r6Out.tasks.getD 0 default).state = TaskPassed ∧ ¬ SelfCovered r6Out :=
   ⟨by inv_dec rank, by decide +kernel,
-    .reviewHandler _ _ _ (by decide +kernel)
-      (by unfold RoundFresh; dsimp only; intro _ h; exact absurd h (by decide +kernel)),
+    .reviewHandler _ _ _ (by decide +kernel),
     by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- Without its premise that the write is one the copy models, `write_selfCovered` is false: R6. -/
