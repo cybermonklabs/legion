@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
-import { writeFile } from "node:fs/promises"
+import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
@@ -131,6 +131,63 @@ test.each(yieldedCommands)(
     }
   },
 )
+
+/** A recorded Codex 0.171.0 session whose `spawn_agent` (`SPAWN`) starts one subagent with
+ *  multi-agent V2, which a later `SubAgentActivity` of kind `completed` ends (`SPAWNED_END`). */
+const V2_SESSION = readFileSync(join(FIXTURES, "rollout-0.171.0-v2.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+const SPAWN = "call_6dsVbCnsZAk9199AjqNiT0ho"
+const SPAWNED_END = V2_SESSION.findIndex((line) => line.includes('"kind":"completed"'))
+
+// A V2 spawn's result reads as its child does, and its child can outlive the result's place in the
+// ring: a viewer holds that result from a page, and the record of the child's end sends the result
+// again, read alone from the rollout as the page read it, with the child's end.
+test("sends again a V2 spawn's result that only a page holds once its child's end comes", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const spawned = V2_SESSION.findIndex(
+    (line) => line.includes('"function_call_output"') && line.includes(SPAWN),
+  )
+  await writeFile(
+    path,
+    rollout([
+      ...V2_SESSION.slice(0, spawned + 1),
+      ...padding(AGENT_STREAM_LIMITS.historyMessages + 1),
+    ]),
+  )
+  const ended = Date.parse(JSON.parse(V2_SESSION[SPAWNED_END] ?? "{}").timestamp)
+  const host = viewer(NOW)
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    expect(rows(replay.frames).map(keyOf)).not.toContain(`t:${SPAWN}`)
+    const paged = older(await host.pages(replay.earlier)).find(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === SPAWN,
+    )
+    if (paged?.kind !== "tool-result") throw new Error("Expected the spawn's result on a page")
+    expect(paged.result.status).toBe("in_progress")
+    await appendFile(path, rollout([V2_SESSION[SPAWNED_END] ?? ""]))
+    const sent = await until("the spawn's result sent again", () =>
+      host
+        .frames()
+        .findLast(
+          (frame) =>
+            frame.kind === "tool-result" &&
+            frame.result.toolCallId === SPAWN &&
+            frame.result.status === "completed",
+        ),
+    )
+    expect(sent.kind === "tool-result" ? sent.result : undefined).toEqual({
+      ...paged.result,
+      endedAt: ended,
+      status: "completed",
+    })
+  } finally {
+    await host.stop()
+  }
+})
 
 /** The line of a task's own rollout in which its `apply_patch` call asks to add a file, which no
  *  output follows: its process ended during the call. */
