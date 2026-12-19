@@ -12,7 +12,8 @@
 # The refusals are one compiled program, copied under each name, not scripts: a test that looks
 # for the real gh past the scripts on PATH (internal/daemon's RefuseScriptGH) finds the refusal.
 # A test leg of a host class (test-arm64, test-x86_64) runs this before its tests; an external
-# test that names no services inherits the job's PATH, which does not hold DIR.
+# test that names no services, and a service owner that sets outside_sandbox, inherit the job's
+# PATH, which does not hold DIR.
 #
 # Exits 2 for a usage error, a DIR it cannot write, or a program it cannot build.
 set -euo pipefail
