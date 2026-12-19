@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+    "description": "Follow an ask (a credential holding the person scope for any session a message of the person's would reach; every other for its own session alone). A person's follow of a session that holds a Legion role of a project the person may not reach is 400 FOLLOWER_INPUT with the text such a message fails with (no live session and the id), and writes nothing; 503 ENVOY_UNAVAILABLE when the listener cannot answer.",
     "operationId": "putApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -66,7 +66,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+    "description": "Unfollow an ask (a credential holding the person scope for any session a message of the person's would reach; every other for its own session alone). A person's unfollow of a session that holds a Legion role of a project the person may not reach answers 404 FOLLOWER_NOT_FOUND, as for a session that does not follow, and changes nothing; 503 ENVOY_UNAVAILABLE when the listener cannot answer.",
     "operationId": "deleteApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

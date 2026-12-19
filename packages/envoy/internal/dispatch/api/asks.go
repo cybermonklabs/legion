@@ -1232,11 +1232,13 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
+	// The followers who reads nothing of are left out (readAskFollowersSeenBy).
+	seen, err := s.readAskFollowersSeenBy(r.Context(), []string{ask.ID}, who)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	followers := seen[ask.ID]
 	reaches, err := s.loadAskReaches(r.Context(), who, []string{ask.ID})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

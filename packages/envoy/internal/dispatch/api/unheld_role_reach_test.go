@@ -127,7 +127,7 @@ func newRoleHolderFront(t *testing.T, listener *stoppedAgentListener, role, hold
 }
 
 // A restricted member reaches a Legion role only of a project it sees, or of the project its post
-// is in (writerSeesProject), and Dispatch judges that before it reads anything of the role, so the
+// is in (projectSeenBy), and Dispatch judges that before it reads anything of the role, so the
 // listener's word on who holds the role decides nothing for such a writer. Carol, a restricted
 // member listed on the public TEST alone, writes on TEST-1 to the reviewer of PRIV-1, an issue of
 // the private PRIV that bob owns and that lists nobody else. In every row - the listener's lookup

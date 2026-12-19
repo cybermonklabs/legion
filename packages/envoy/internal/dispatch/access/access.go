@@ -585,26 +585,53 @@ func ResolvesAlike(a, b model.Actor) bool {
 // A reader still sees a reference only through its own visibility. An author that records no
 // person sees what a credential naming nobody sees: the public projects.
 func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) (model.Viewer, error) {
-	login := ""
-	switch {
-	case recorded.Kind == "user":
-		login = model.CanonicalLogin(recorded.ID)
-	case recorded.Owner != nil:
-		login = model.CanonicalLogin(*recorded.Owner)
+	var sees []string
+	var restricted, private, held bool
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, RecordedViewerArgs(recorded)...).
+		Scan(&sees, &restricted, &private, &held); err != nil {
+		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
+	return RecordedViewerOf(recorded, sees, restricted, private), nil
+}
+
+// RecordedViewerSource is RecordedViewer's read as a derived table named as, one row of sees
+// (jsonb), restricted, private and held, which a statement of another read joins to rows of its
+// own, so that read takes the viewer beside its rows in the one statement it already sends. Its
+// parameters are $1 to $4, RecordedViewerArgs; the joining statement numbers its own from $5, and
+// RecordedViewerOf reads the viewer from the columns.
+func RecordedViewerSource(as string) string {
+	return "(" + VisibleProjectsSQL + ") as " + as + " (sees, restricted, private, held)"
+}
+
+// RecordedViewerArgs are VisibleProjectsSQL's parameters for the person recorded records, read as
+// that person at a browser (RecordedViewer): the person, no broker token, no agent credential and
+// no list.
+func RecordedViewerArgs(recorded model.Actor) []any {
 	var person *string
-	if login != "" {
+	if login := recordedLogin(recorded); login != "" {
 		person = &login
 	}
-	viewer := model.Viewer{Person: login}
+	return []any{person, false, false, []string(nil)}
+}
+
+// RecordedViewerOf is the viewer of recorded whose VisibleProjectsSQL row, read with
+// RecordedViewerArgs, answered sees, restricted and private.
+func RecordedViewerOf(recorded model.Actor, sees []string, restricted, private bool) model.Viewer {
+	viewer := model.Viewer{Person: recordedLogin(recorded), Sees: sees, Restricted: restricted, AnyPrivate: private, Open: !restricted}
 	if recorded.Kind == "session" {
 		viewer.Session = recorded.ID
 	}
-	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil)).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
-		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
+	return viewer
+}
+
+// recordedLogin is the person recorded records: a user author's login, or a session author's
+// owner, empty for an author that records no person.
+func recordedLogin(recorded model.Actor) string {
+	switch {
+	case recorded.Kind == "user":
+		return model.CanonicalLogin(recorded.ID)
+	case recorded.Owner != nil:
+		return model.CanonicalLogin(*recorded.Owner)
 	}
-	viewer.Open = !viewer.Restricted
-	return viewer, nil
+	return ""
 }

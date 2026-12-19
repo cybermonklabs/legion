@@ -1,0 +1,257 @@
+package outbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// The reviewer of PRIV-1, a private project's role, and the live session that holds it.
+const (
+	privateReviewer    = "legion-priv-priv-1-reviewer"
+	privateHeldSession = "priv-held-session"
+	restrictedWriter   = "carol@example.com"
+)
+
+// privateAgentListener is a stand-in Envoy listener whose registry holds priv-held-session, live
+// and holding the reviewer of PRIV-1, and no other session: the read a session route's judgment
+// makes of the session's roles (SessionIncludingStopped).
+func privateAgentListener(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+privateHeldSession {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no live session","state":"gone"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"session_id": privateHeldSession, "title": "reviewer of PRIV-1", "machine_id": "m1", "host": "m1",
+			"capabilities": []string{"aside", "btw", "steer"}, "topics": []string{}, "roles": []string{privateReviewer},
+			"last_seen": time.Now().UnixMilli(), "state": "live",
+		})
+	}))
+	testcleanup.Add(t, server.Close)
+	return server.URL
+}
+
+// reachJudgment is the judgment cmd/dispatch hands the outbox (api.Background.WriterReaches), of a
+// Dispatch API server of its own on database and broker whose listener is listenerURL.
+func reachJudgment(t *testing.T, database *store.Store, broker *events.Broker, listenerURL string) func(context.Context, model.Actor, *string, *string, model.Route) (bool, error) {
+	t.Helper()
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	t.Cleanup(func() {
+		if err := documents.Shutdown(context.Background()); err != nil {
+			t.Errorf("shut down the document service: %v", err)
+		}
+	})
+	tokens, err := auth.ParseSharedAgentTokens("agent-token")
+	if err != nil {
+		t.Fatalf("parse agent token: %v", err)
+	}
+	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
+	if err := os.WriteFile(accountToken, []byte("dispatch-account-token"), 0o600); err != nil {
+		t.Fatalf("write the listener account token: %v", err)
+	}
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	apiDeps, err := api.NewDeps(api.DepsInput{
+		Store: database, Identity: identity.HeaderIdentity{People: people},
+		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
+		EnvoyURL: listenerURL, EnvoyAccountTokenFile: accountToken,
+	})
+	if err != nil {
+		t.Fatalf("API dependencies: %v", err)
+	}
+	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
+	t.Cleanup(background.Wait)
+	return background.WriterReaches
+}
+
+// seedPrivateProject makes PRIV, a private project bob owns, beside the issue's project TT, and
+// lists carol, a restricted member, on TT alone: she sees TT and not PRIV.
+func seedPrivateProject(t *testing.T, database *store.Store, broker *events.Broker) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PRIV', 'Private', 'alice')`); err != nil {
+		t.Fatalf("create PRIV: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('bob', 'full'), ($1, 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`, restrictedWriter); err != nil {
+		t.Fatalf("seed bob and carol: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: "alice"}
+	if _, _, err := access.SetOwner(ctx, tx, broker, "PRIV", "bob", by); err != nil {
+		t.Fatalf("give PRIV to bob: %v", err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make PRIV private: %v", err)
+	}
+	if _, _, err := access.AddPrincipal(ctx, tx, broker, "TT", access.PrincipalPerson, restrictedWriter, by); err != nil {
+		t.Fatalf("list carol on TT: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+}
+
+// topicsOfEvent is the topics publisher published the event eventID to.
+func topicsOfEvent(publisher *recordingPublisher, eventID int64) []string {
+	var topics []string
+	for _, item := range publisher.all() {
+		var published struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &published); err == nil && published.ID == eventID {
+			topics = append(topics, item.Topic)
+		}
+	}
+	return topics
+}
+
+// toSession is whether topics holds a copy to sessionID's own subject (contracts.AgentSubject).
+func toSession(topics []string, sessionID string) bool {
+	return slices.ContainsFunc(topics, func(topic string) bool { return strings.HasSuffix(topic, "."+sessionID) })
+}
+
+// privateReviewerTopic is the topic a copy through the reviewer of PRIV-1's route goes to here.
+const privateReviewerTopic = "notifications.role." + privateReviewer
+
+// The outbox sends an event's copy through the issue's route and an ask's follower only where the
+// event's writer may reach that route, judged when it publishes by the API server's own rule
+// (Deps.WriterReaches, which cmd/dispatch passes as api.Background.WriterReaches). T-1 is routed
+// to the reviewer of PRIV-1, a role of a private project bob owns, and priv-held-session, the live
+// session that holds that role, follows an ask of T-1. Carol, a restricted member listed on T-1's
+// project alone, and bob each reply in the ask's thread, and each takes priv-held-session off the
+// ask's followers (an ask.follower_removed of theirs, as one written before the follower routes
+// judged an unfollow). The outbox publishes all four. Carol's reply goes neither to the role nor
+// to priv-held-session, and her unfollow does not reach priv-held-session; bob's reply goes to
+// both, and his unfollow reaches it, the controls. With the judgment taken out of the send
+// (eventDestinations' copyReach), carol's reply and unfollow reach them too.
+func TestThePublishedCopiesOfAWritersEventGoToNoRouteTheWriterMayNotReach(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	route := "role:" + privateReviewer
+	seedIssue(t, database, "T-1", &route)
+	seedPrivateProject(t, database, broker)
+	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Which region goes first?")
+	seedFollower(t, database, askID, privateHeldSession)
+	judgment := reachJudgment(t, database, broker, privateAgentListener(t))
+	reply := func(writer, commentID string) int64 {
+		t.Helper()
+		return appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: model.Actor{Kind: "user", ID: writer},
+			Payload: map[string]any{"id": commentID, "ask_id": askID, "body": writer + "'s words."},
+		}).ID
+	}
+	unfollow := func(writer string) int64 {
+		t.Helper()
+		by := model.Actor{Kind: "user", ID: writer}
+		return appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "ask.follower_removed", Notify: true, Actor: by,
+			Payload: map[string]any{"ask_id": askID, "session_id": privateHeldSession, "by": by},
+		}).ID
+	}
+	carols := reply(restrictedWriter, "00000000-0000-4000-8000-00000000000c")
+	bobs := reply("bob", "00000000-0000-4000-8000-00000000000b")
+	carolsUnfollow, bobsUnfollow := unfollow(restrictedWriter), unfollow("bob")
+	publisher := &recordingPublisher{}
+	stop := runDeps(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+	}))
+	defer stop()
+	waitFor(t, "the four events' publication", func() bool {
+		for _, id := range []int64{carols, bobs, carolsUnfollow, bobsUnfollow} {
+			if publishedAt(t, database, id) == nil {
+				return false
+			}
+		}
+		return true
+	})
+	if topics := topicsOfEvent(publisher, bobs); !slices.Contains(topics, privateReviewerTopic) || !toSession(topics, privateHeldSession) {
+		t.Errorf("bob's reply went to %v, want %s and %s's subject among them", topics, privateReviewerTopic, privateHeldSession)
+	}
+	if topics := topicsOfEvent(publisher, carols); slices.Contains(topics, privateReviewerTopic) || toSession(topics, privateHeldSession) {
+		t.Errorf("carol's reply went to %v, want neither %s nor %s's subject", topics, privateReviewerTopic, privateHeldSession)
+	}
+	if topics := topicsOfEvent(publisher, bobsUnfollow); !toSession(topics, privateHeldSession) {
+		t.Errorf("bob's unfollow went to %v, want %s's subject among them", topics, privateHeldSession)
+	}
+	if topics := topicsOfEvent(publisher, carolsUnfollow); toSession(topics, privateHeldSession) {
+		t.Errorf("carol's unfollow went to %v, want no copy to %s's subject", topics, privateHeldSession)
+	}
+}
+
+// A judgment of a writer's reach that fails holds the event back with its copy through the route
+// still owed, as a failed read does, and the copy goes once a later attempt's judgment answers: it
+// is never read as "not reached", which would drop the copy for good. T-1 is routed to the
+// reviewer of PRIV-1, and the judgment answers an error until the test lets it answer that bob
+// reaches the role. The outbox backs bob's comment off unpublished, with no copy to the role, and
+// once the judgment answers, publishes it to the role. With the judgment taken out of the send
+// (eventDestinations' copyReach), the comment is published to the role at its first attempt.
+func TestAJudgmentThatFailsHoldsTheEventWithItsCopyStillOwed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	route := "role:" + privateReviewer
+	seedIssue(t, database, "T-1", &route)
+	var answers atomic.Bool
+	judgment := func(context.Context, model.Actor, *string, *string, model.Route) (bool, error) {
+		if !answers.Load() {
+			return false, errors.New("the listener did not answer")
+		}
+		return true, nil
+	}
+	comment := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: model.Actor{Kind: "user", ID: "bob"},
+		Payload: map[string]any{"id": "00000000-0000-4000-8000-0000000000b0", "body": "bob's words."},
+	}).ID
+	publisher := &recordingPublisher{}
+	stop := runDeps(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+	}))
+	defer stop()
+	waitFor(t, "the comment's first attempt", func() bool {
+		var attempts int
+		var published bool
+		if err := database.Pool.QueryRow(context.Background(),
+			`select attempt_count, published_at is not null from events where id = $1`, comment).Scan(&attempts, &published); err != nil {
+			t.Fatalf("read the comment's attempts: %v", err)
+		}
+		return attempts > 0 || published
+	})
+	if published, topics := publishedAt(t, database, comment), topicsOfEvent(publisher, comment); published != nil || slices.Contains(topics, privateReviewerTopic) {
+		t.Fatalf("the comment whose judgment failed was published at %v to %v, want it backed off with no copy to %s", published, topics, privateReviewerTopic)
+	}
+	answers.Store(true)
+	waitFor(t, "the comment's publication once the judgment answers", func() bool { return publishedAt(t, database, comment) != nil })
+	if topics := topicsOfEvent(publisher, comment); !slices.Contains(topics, privateReviewerTopic) {
+		t.Fatalf("the comment went to %v once the judgment answered, want %s among them", topics, privateReviewerTopic)
+	}
+}

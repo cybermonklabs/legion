@@ -107,7 +107,8 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 // thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making every
 // Inbox load scan `events` for answers that cannot exist. It reads on the pool, never inside a
 // transaction, because the reach read ends with a listener call (loadAskReaches). The replies'
-// blocks are read for who.
+// blocks are read for who, and the followers who reads nothing of are left out
+// (readAskFollowersSeenBy).
 func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
@@ -131,7 +132,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	if err != nil {
 		return nil, err
 	}
-	followers, err := s.loadInboxAskFollowers(ctx, q, askIDs)
+	followers, err := s.readAskFollowersSeenBy(ctx, askIDs, who)
 	if err != nil {
 		return nil, err
 	}

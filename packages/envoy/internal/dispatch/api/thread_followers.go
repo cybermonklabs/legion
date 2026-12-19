@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,10 @@ import (
 // delivery of its own.
 //
 // Who may act is the ask followers' rule (followerActor): a credential acting as the addressed
-// session for that session alone, and a person, with the `person` scope, for any session. An ask's
+// session for that session alone, and a person, with the `person` scope, for any session, which a
+// follow holds to the sessions a message of the person's would reach (followReached). A leave of a
+// session the person may not reach answers 204 and changes nothing, as a leave of a session that
+// does not follow answers, so it tells the person nothing of whether the session follows. An ask's
 // thread is the ask's, so a comment in one is refused 409 ASK_THREAD, naming the ask its followers
 // route serves.
 
@@ -53,8 +57,22 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if !ok {
 		return
 	}
-
 	ctx := r.Context()
+	// No write moves a comment to another issue or document, so the owner read here, with nothing
+	// held, is the one the transaction below locks.
+	judged, err := s.loadComment(ctx, s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reached, ok := s.followReach(w, r, actor, ownerOf(judged.IssueKey, judged.ArtifactID), sessionID)
+	if !ok {
+		return
+	}
+	if follow && !reached {
+		writeError(w, r, apicode.FollowerInput, contracts.NoLiveSession+" "+sessionID)
+		return
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -90,6 +108,12 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	}
 	if root == "" {
 		writeThreadRootless(w, r, comment.ID)
+		return
+	}
+	// A leave of a session actor may not reach answers as a leave that changes nothing, here, after
+	// the refusals every leave meets, so its answer is a non-follower's in every case.
+	if !reached {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)
@@ -259,10 +283,10 @@ type commentThreadFollowers struct {
 // (threadreach.RecipientsQuery), then, while the comment's issue has no route and no session
 // claimant, every other session the issue's spec credits (threadreach.HowSpec), less the sessions
 // whose leave of the thread stands (threadreach.LeavesQuery), each with its stored title
-// (readCommentThreadFollowers). A comment of a project the caller does not read answers as one
-// that does not exist (readsProjectOf). A comment of an ask's thread is refused 409 ASK_THREAD, and
-// one whose thread reaches no root comment 409 THREAD_ROOTLESS, as the follow and the leave refuse
-// them.
+// (readCommentThreadFollowers), less each session the caller reads nothing of (hiddenSessionsOf).
+// A comment of a project the caller does not read answers as one that does not exist
+// (readsProjectOf). A comment of an ask's thread is refused 409 ASK_THREAD, and one whose thread
+// reaches no root comment 409 THREAD_ROOTLESS, as the follow and the leave refuse them.
 func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
 	ctx, pool, id := r.Context(), s.deps.Store.Pool, r.PathValue("id")
 	missing := errorf(apicode.CommentNotFound, "no comment has the id %s", id)
@@ -293,6 +317,16 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	sessions := make([]string, len(followers))
+	for index, follower := range followers {
+		sessions[index] = follower.SessionID
+	}
+	hidden, err := s.hiddenSessionsOf(ctx, sessions, func(context.Context) (model.Viewer, error) { return s.callerViewer(r) })
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return hidden[follower.SessionID] })
 	WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
