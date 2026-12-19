@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -154,31 +156,49 @@ func (s *server) reindexOwedText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	source, found, err := s.oldestOwedText(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !found {
+		writeError(w, r, apicode.NotFound, "no queue owes a comment, an ask or an issue message an index of its text")
+		return
+	}
+	indexed, err := refs.ReindexOwed(ctx, s.deps.Store.Pool, source, s.deps.Origins)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !indexed {
+		writeError(w, r, apicode.TestHookFailed, "a write moved the "+source.Kind+" "+source.ID+" the hook listed; call it again")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// oldestOwedText is the oldest comment, ask or issue message the first of the queues that owes one
+// lists. It lists in a read-only transaction of the shared pool rather than on the bare pool: the
+// hook is a POST, so a keyed route, and the keyed-write rule (internal/lint/keyedwrite) takes a
+// bare statement whose SQL it cannot read, as a queue's listing is, for a write.
+func (s *server) oldestOwedText(ctx context.Context) (refs.Owed, bool, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return refs.Owed{}, false, err
+	}
+	defer tx.Rollback(context.Background())
 	for _, queue := range []refs.OwedQueue{refs.BlockGrammarOwed, refs.RefsGrammarOwed, refs.RefsFormsOwed} {
 		var after refs.Owed
 		for {
-			owed, err := refs.ListOwedAfter(ctx, s.deps.Store.Pool, queue, after, reindexOwedTextListed)
+			owed, err := refs.ListOwedAfter(ctx, tx, queue, after, reindexOwedTextListed)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+				return refs.Owed{}, false, err
 			}
 			for _, source := range owed {
 				switch source.Kind {
 				case "comment", "ask", "message":
-				default:
-					continue
+					return source, true, nil
 				}
-				indexed, err := refs.ReindexOwed(ctx, s.deps.Store.Pool, source, s.deps.Origins)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !indexed {
-					writeError(w, r, apicode.TestHookFailed, "a write moved the "+source.Kind+" "+source.ID+" the hook listed; call it again")
-					return
-				}
-				w.WriteHeader(http.StatusNoContent)
-				return
 			}
 			if len(owed) < reindexOwedTextListed {
 				break
@@ -186,7 +206,7 @@ func (s *server) reindexOwedText(w http.ResponseWriter, r *http.Request) {
 			after = owed[len(owed)-1]
 		}
 	}
-	writeError(w, r, apicode.NotFound, "no queue owes a comment, an ask or an issue message an index of its text")
+	return refs.Owed{}, false, nil
 }
 
 // reindexOwedTextListed is the page size of each queue's walk past documents and scopes to a text.
