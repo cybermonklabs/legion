@@ -2469,8 +2469,10 @@ async function openDiagramTwice(
   await awaitListed([a.root, b.root]);
   await readyPage(page);
   await openInbox(page);
+  // The root's body, not the drawn diagram: a first open whose drawing lands after completion
+  // ends on the source `pre` the painter tags, and the byline stands outside the body.
   const target = threadTarget(a.root, {
-    kinds: { diagram: `${turnOf(a.root)} .dispatch-mermaid` },
+    kinds: { diagram: `${turnOf(a.root)} [data-inbox-open-body]` },
   });
   const first = await openRow(page, target);
   await expect(inboxPane(page).locator(`${turnOf(a.root)} .dispatch-mermaid svg`)).toHaveCount(1);
