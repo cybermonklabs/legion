@@ -341,7 +341,7 @@ func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, disp
 func (d *outboxDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -2280,6 +2280,10 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// A message to one claim's role, and an update round's ask to a role in the issue's pod.
 		record.OutboxKindRoleMessage: true,
 		record.OutboxKindUpdateAsk:   true,
+		// A message for an agent whose claim the daemon released: no executor in this change
+		// publishes it. The change that adds its executor answers true, with the kind's row in the
+		// refusal test and the follow-up of a decision the row carries.
+		record.OutboxKindAgentMessage: false,
 		// GitHub reads apply facts; any role message those facts queue is another row.
 		record.OutboxKindMergeQueueRead:        false,
 		record.OutboxKindConflictConfirm:       false,
