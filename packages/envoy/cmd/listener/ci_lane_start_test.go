@@ -19,20 +19,43 @@ import (
 // ciStreamInfoSubject is the read the listener's start makes of ENVOY_CI_EVENTS.
 const ciStreamInfoSubject = "$JS.API.STREAM.INFO." + ciLaneStreamName
 
+// ciStreamCreateSubject is the create the listener's start makes of ENVOY_CI_EVENTS.
+const ciStreamCreateSubject = "$JS.API.STREAM.CREATE." + ciLaneStreamName
+
 // failingReads answers the first `failures` reads of ENVOY_CI_EVENTS with answer, until lifted is
 // set, and passes every other request, and every later read, to the hub; reads counts every read of
-// the stream.
+// the stream. With dropCreates set, it sends that many of the stream's creates to the hub and then
+// holds each one's reply back until the request's context ends, as a reply the hub dropped is.
 type failingReads struct {
 	reconcile.Requester
-	failures int32
-	answer   func() (*natsgo.Msg, error)
-	reads    atomic.Int32
-	lifted   atomic.Bool
+	failures    int32
+	answer      func() (*natsgo.Msg, error)
+	reads       atomic.Int32
+	lifted      atomic.Bool
+	dropCreates int32
+	creates     atomic.Int32
 }
 
 func (f *failingReads) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	// The listener's requester (bus.APIRequester) bounds each request that carries no deadline of
+	// its own (bus.Client.request), so a reply the hub drops is a try that drew no answer, which the
+	// start rule tries again; the hub's raw connection bounds nothing, and such a reply would hold the
+	// step, and the row, until the package's timeout. The rows call the step as main does, with no
+	// deadline, so the stand-in bounds each request as the listener's requester does.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, bus.RequestTimeout)
+		defer cancel()
+	}
 	if subject == ciStreamInfoSubject && f.reads.Add(1) <= f.failures && !f.lifted.Load() {
 		return f.answer()
+	}
+	if subject == ciStreamCreateSubject && f.creates.Add(1) <= f.dropCreates {
+		if _, err := f.Requester.RequestWithContext(ctx, subject, data); err != nil {
+			return nil, err
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	return f.Requester.RequestWithContext(ctx, subject, data)
 }
@@ -221,5 +244,25 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
 	if err != nil || info.Config.MaxBytes != 1<<30 {
 		t.Fatalf("the stream after the start is %+v (%v), want the held byte limit %d", info, err, 1<<30)
+	}
+}
+
+// The hub makes the stream but its answer to the create never comes, as a reply lost under load is.
+// The create is a try that drew no answer within the request's bound: the start logs it at WARN,
+// reads again, finds the stream it made, and goes on, rather than waiting on the lost reply.
+func TestTheCILaneStartReadsAgainAfterACreateWhoseAnswerNeverCame(t *testing.T) {
+	t.Parallel()
+	hub := startCILaneHub(t)
+	reads := &failingReads{Requester: hub.conn, dropCreates: 1}
+	var logs logtest.Buffer
+	testwait.Receive(t, "the CI lane's start step to go on after a create whose answer never came", startCILane(t, reads, &logs))
+	if got := reads.creates.Load(); got != 1 {
+		t.Fatalf("the start sent %d creates of the stream, want the one whose answer never came, then a read that found it", got)
+	}
+	if lines := ciLaneLines(&logs, ciEventsStreamFailedLine, map[string]any{"level": "WARN", "retry_in": startRetry.String()}); len(lines) != 1 {
+		t.Fatalf("the start logged %d lines %q at WARN, want one, for the create whose answer never came:\n%s", len(lines), ciEventsStreamFailedLine, logs.String())
+	}
+	if streamAbsent(t, hub.js, ciLaneStreamName) {
+		t.Fatalf("the hub holds no %s after the start", ciLaneStreamName)
 	}
 }
