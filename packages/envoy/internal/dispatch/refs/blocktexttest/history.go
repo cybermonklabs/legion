@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // designSource is docs/plans/2026-03-12-workspace-management-design.md and workerSource
@@ -383,14 +384,21 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 		t.Fatalf("begin version %d of %s: %v", version.Number, d.Slug, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
-		insert into artifact_versions (id, artifact_id, number, markdown, authors, created_at)
-		values ($1, $2, $3, $4, $5, $6)
-	`, fixtureUUID(fmt.Sprintf("version/%s/%d", d.Slug, version.Number)), d.ID, version.Number, rendered, authors, version.At); err != nil {
+	statement, args, err := versions.Insert(versions.InsertParams{
+		Columns:       `id, artifact_id, number, authors, created_at`,
+		Values:        `$1, $2, $3, $4, $5`,
+		Args:          []any{fixtureUUID(fmt.Sprintf("version/%s/%d", d.Slug, version.Number)), d.ID, version.Number, authors, version.At},
+		Markdown:      rendered,
+		SchemaVersion: pmdoc.DocumentSince(tree),
+	})
+	if err != nil {
+		t.Fatalf("write the insert of version %d of %s: %v", version.Number, d.Slug, err)
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
 		t.Fatalf("write version %d of %s: %v", version.Number, d.Slug, err)
 	}
 	if indexed {
-		_, won, _, err := refs.IndexBlocks(ctx, tx, d.ID, version.Number, version.At, rendered, version.Blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		_, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, d.ID, version.Number, version.At, rendered, version.Blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 		if err != nil {
 			t.Fatalf("index version %d of %s: %v", version.Number, d.Slug, err)
 		}

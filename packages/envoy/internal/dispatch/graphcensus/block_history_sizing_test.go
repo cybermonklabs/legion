@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,7 +98,7 @@ func writeMoving(t *testing.T, database *store.Store) {
 		`, moving.ID, number, rendered, at); err != nil {
 			t.Fatalf("write version %d of the moving document: %v", number, err)
 		}
-		if _, won, _, err := refs.IndexBlocks(ctx, tx, moving.ID, number, at, rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{}); err != nil || !won {
+		if _, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, moving.ID, number, at, rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{}); err != nil || !won {
 			t.Fatalf("index version %d of the moving document: won %t, %v", number, won, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

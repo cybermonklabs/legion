@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // requireTheTablesAgree holds database's block texts to the rule where no batch is part way:
@@ -457,7 +458,7 @@ func indexBlocks(t *testing.T, database *store.Store, document string, number in
 		t.Fatalf("begin the index of version %d of %s: %v", number, document, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, document, number, at, markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, document, number, at, markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d of %s: %v", number, document, err)
 	}
