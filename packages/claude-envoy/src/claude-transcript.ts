@@ -934,10 +934,13 @@ function nearestTurn(rows: ReadonlyMap<string, NativeRow>, from: NativeRow): Nat
  * - from there, the nearest user or assistant row (`nearestTurn`), or none where that row has no
  *   time that parses: Claude Code then finds no conversation to resume, and exits.
  * So a stale checkpoint with the rows the Legion bridge's repair wrote back after it resumes the
- * last of them, and a later row whose parent is missing is resumed only from a `last-prompt` row
- * naming it, which the repair writes where Claude Code's own rows would resume elsewhere. Where no
- * user or assistant row is above, Claude Code resumes none, and the chain is drawn from the row
- * the climb began at, such as the rows of a session's start before its first prompt.
+ * last of them where they rest on it. Where Claude Code would resume the repaired file from another
+ * row than the file would have resumed from had no row been lost, the repair writes a `last-prompt`
+ * row naming that row, explicit where a plain one would be moved on to the file's last row, and
+ * where that file resumes no conversation, the row the file resumed from before the repair or the
+ * newest row whose chain holds the repaired rows (the daemon's `leafRow`). Where no user or
+ * assistant row is above, Claude Code resumes none, and the chain is drawn from the row the climb
+ * began at, such as the rows of a session's start before its first prompt.
  *
  * Both passes for the newest row rank `timestamp` strings as text, as Claude Code does, and not as
  * times, so "…05Z" ranks above "…05.100Z", a time that does not parse can rank newest, and ""

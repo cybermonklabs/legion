@@ -595,6 +595,13 @@ func (c *claudeResume) leaf() (string, resumeOutcome) {
 	return "", resumesRows
 }
 
+// leafWith is leaf with prompts as the file's last-prompt rows.
+func (c *claudeResume) leafWith(prompts []lastPrompt) (string, resumeOutcome) {
+	d := *c
+	d.prompts = prompts
+	return d.leaf()
+}
+
 // reaches is whether the parents of from, from itself first, reach to.
 func (c *claudeResume) reaches(from, to string) bool {
 	seen := make(map[string]bool)

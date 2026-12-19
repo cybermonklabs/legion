@@ -613,6 +613,64 @@ func TestTheStartWritesAnExplicitLastPromptRowWhereClaudeCodeWouldMovePastIt(t *
 	}
 }
 
+// An earlier repair, finished, wrote back a turn lost below a newer conversation of Claude Code's
+// own, whose answer, the turn's parent here, it named in Legion's last-prompt row. Claude Code then
+// resumed from that answer, wrote its own last-prompt row naming it with the session's metadata,
+// and took the turn a later failed write lost, a later Send resting on that turn's answer, and
+// another newer conversation. As in the file without the earlier repair, the file as it stands, and
+// as it would stand had no row been lost, resumes from the turn's parent, while the turn written
+// back after the newer conversation would move the resume onto the turn. The earlier repair's row
+// naming the parent is not this repair's: Claude Code moves past it as past its own. So the start
+// writes its own last-prompt row naming the parent, explicit, after the earlier one, and records the
+// repair done, and Claude Code resumes as it would have had no row been lost.
+func TestASecondRepairWritesItsOwnLastPromptRowWhereAnEarlierRepairNamedTheSameRow(t *testing.T) {
+	const (
+		earlierParent = "e1000000-0000-4000-8000-000000000001"
+		earlierSend   = "e1000000-0000-4000-8000-000000000002"
+		earlierAnswer = "e1000000-0000-4000-8000-000000000003"
+	)
+	line := func(kind, uuid, parent, at, label string) string {
+		p := "null"
+		if parent != "" {
+			p = `"` + parent + `"`
+		}
+		return `{"parentUuid":` + p + `,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+			`","gitBranch":"main","type":"` + kind + `","message":{"role":"` + kind + `","content":[{"type":"text","text":"an earlier turn"}]},"uuid":"` + uuid +
+			`","timestamp":"` + at + `"` + label + "}\n"
+	}
+	earlier := line("assistant", earlierParent, "", "2026-12-16T08:58:00.000Z", "") +
+		claudeRow(repairParent, "") +
+		line("user", earlierSend, earlierParent, "2026-12-16T08:59:00.000Z", `,"legion":{"repair":"lost_row","parent":"observed","row":"echo"}`) +
+		line("assistant", earlierAnswer, earlierSend, "2026-12-16T08:59:01.000Z", `,"legion":{"repair":"lost_row","parent":"observed","row":"assistant"}`) +
+		`{"type":"last-prompt","leafUuid":"` + repairParent + `","sessionId":"` + sessionID + `","legion":{"repair":"leaf"}}` + "\n"
+	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
+		`","timestamp":"` + laterWithinStep + `"}` + "\n"
+	restored := earlier + claudeLastPrompt(repairParent) + later + newerRows
+	if leaf, outcome := resumeOf(t, restored).leaf(); leaf != repairParent || outcome != resumesRows {
+		t.Fatalf("a resume of the restored file resumes from %q with outcome %d, want the turn's parent, %s", leaf, outcome, repairParent)
+	}
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	startedOn(r)
+	repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 7, r.log.String())
+	lines := linesAt(t, rigTranscript(r))
+	leaves, last := leafLines(lines), lines[len(lines)-1]
+	switch {
+	case len(leaves) != 2 || leaves[0].LeafUUID != repairParent || leaves[0].Explicit:
+		t.Fatalf("the transcript holds Legion's last-prompt rows %+v, want the earlier repair's naming %s and the start's own after it; the bridge logged:\n%s", leaves, repairParent, r.log)
+	case leaves[1].LeafUUID != repairParent || !leaves[1].Explicit || last.Type != "last-prompt" || last.Legion == nil:
+		t.Fatalf("the start's last-prompt row is %+v, and the file's last line %+v, want an explicit row naming %s as the file's last line; the bridge logged:\n%s", leaves[1], last, repairParent, r.log)
+	}
+	requireDone(t, r, dispatchUUID, observedAnswer)
+	data, err := os.ReadFile(rigTranscript(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf, outcome := resumeOf(t, string(data)).leaf(); leaf != repairParent || outcome != resumesRows {
+		t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want the turn's parent, %s; the bridge logged:\n%s", leaf, outcome, repairParent, r.log)
+	}
+}
+
 // A crash after the start wrote the turn back with its gap row or its last-prompt row, before the
 // repair's record was durable, or within the gap row, leaves the next start to finish the repair
 // from the file: it writes no row the file holds again, writes the gap row cut short whole on a

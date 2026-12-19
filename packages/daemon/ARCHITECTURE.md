@@ -225,7 +225,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Of the repaired files whose resume would exit, only one that exits without the repaired rows too gets no leaf row.
   Each start, and the read that checks its write, judges the file before the repair without the repair's rows, and the repaired file's exit without the repair's leaf row, so a write cut short is finished as a whole write would have ended, and a leaf row once written still stands.
   Where Claude Code's rule resumes the file before the repair from no earlier row, as after a person's own clear, the repair writes no gap row, and after its rows a leaf row that names no row, so the resume holds none of them and Claude Code takes the next Send in a fresh conversation.
-  Each is written once, with the repair.
+  Each is written once, with the repair; a leaf row an earlier repair wrote, which Claude Code may have moved past since, does not stand for this repair's own.
 
 - The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is matched to a restored row by its words.
   Its rows are only those such a run could have written: every restored row where the journal holds no record of a read of the transcript, as after an upgrade from a release whose bridge keeps no journal or a first start refused before Claude Code started, and none where it holds one.
