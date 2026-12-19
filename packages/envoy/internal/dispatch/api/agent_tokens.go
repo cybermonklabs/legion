@@ -608,6 +608,7 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 		return identity.KeptToken{}, false, fmt.Errorf("look up agent token: %w", err)
 	}
 	token.Expired = left <= 0
+	token.Projects = nil
 	if token.ReadOnly {
 		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })
 	}
