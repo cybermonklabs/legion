@@ -1206,8 +1206,9 @@ type SearchIssue struct {
 // Broadened is whether the answer came from the query's words read with no condition: a search of
 // the present whose query writes an operator (a phrase, an OR, an exclusion), and whose conditions
 // no item the search keeps meets, is answered by the items that hold any of the query's words,
-// ranked as a query of those plain words ranks them (api.readBM25). It is false for every other
-// answer, a search at a past time's included, which runs no such read.
+// ranked as a query of those plain words ranks them, where any item holds one (api.readBM25). It is
+// false for every other answer: one whose words no item holds either, one whose second read ran out
+// of its bound, and a search at a past time's, which runs no such read.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
