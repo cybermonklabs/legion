@@ -13,7 +13,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,8 +121,9 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 
 	// bob's keystroke types a paragraph at the start of the document, which the room integrates
 	// whatever of the room's document bob holds by then: the test waits for none of it, since the
-	// update ygo's persistence was still handed for alice's keystroke can reach the store and the
-	// room after any read of the room's text the test made.
+	// update ygo's persistence was still handed for alice's keystroke carries no class, so no mark
+	// gates it (roomCursor.refusalDropped), and it can reach the store and the room after any read
+	// of the room's text the test made.
 	bob := connectPeer(t, server.URL, artifactID, "bob")
 	if granted, err := bob.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil || granted != "read-write" {
 		t.Fatalf("bob's browser was granted %q (%v), want read-write", granted, err)
@@ -139,6 +142,133 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	})
 	awaitServiceIdle(t, service, "the service to go idle once the document settled")
 	requireNoClassQueued("once the service is idle")
+}
+
+// A room instance whose drain met a commit ygo logged unobserved holds that commit, which no store
+// will, and every later update of the instance can build on it. The drain marks the instance
+// before it fails the room (classifyDrained, roomCursor.dropRefused), and the gate refuses every
+// run of a marked instance. The failure's eviction hands the classes no persistence call has
+// taken yet to the record registered in its place (handOverFailedRoomLocked), and ygo's stranded
+// persistence can hand one of them on once that record carries no failure. Such a call finds its
+// class there and the instance marked, and stores nothing: the update's text is in no stored row,
+// the store's head stays where it was, the call reports the update not stored, and every record
+// of the room counts nothing left to append.
+//
+// The test hands classifyDrained an unobserved entry, as the room's drain does. While the
+// failure's eviction is held, it queues the class of a later browser update of the same instance,
+// as the rest of that drain does; the later update is made on a peer that holds the unobserved
+// commit, so it builds on that commit. Once the eviction has handed the record over, the test
+// hands the later update to the room's persistence, as ygo's late call does: a call that starts
+// while the room is failed drops the update before the mark is read.
+//
+// Control: classifyDrained without its dropRefused call stores the later update at the head, an
+// update whose predecessor the store never holds. The test then fails at the assertion that no
+// stored row carries the later update's text, and at the head's and the report's after it.
+func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *testing.T) {
+	t.Parallel()
+	const unobservedText, laterText = "A paragraph no observer saw.", "A paragraph typed after it."
+	ctx := t.Context()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service, _ := newTestServiceInstance(t, database)
+	seedServiceText(t, service, artifactID, "First.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	live := service.srv.GetDoc(artifactID)
+	instance := service.instanceOf(live)
+	if instance == nil {
+		t.Fatal("the resident room lists no instance")
+	}
+	before := storedHead(t, database, artifactID)
+
+	// The failed room's eviction waits until the later update's class is queued, so the eviction
+	// hands that class over as it hands a class the drain queued behind the unobserved commit.
+	evicting := make(chan struct{})
+	letEviction := make(chan struct{})
+	var evictOnce, letOnce sync.Once
+	release := func() { letOnce.Do(func() { close(letEviction) }) }
+	testcleanup.Add(t, release)
+	service.beforeFailedEviction = func(room string) {
+		if room != artifactID {
+			return
+		}
+		evictOnce.Do(func() { close(evicting) })
+		<-letEviction
+	}
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	service.addConnection(artifactID, 11, bob)
+	testcleanup.Add(t, func() { service.removeConnection(artifactID, 11) })
+
+	unobservedPeer, unobserved := peerEdit(t, live, appendBlocks(t, unobservedText+"\n"))
+	_, later := peerEdit(t, unobservedPeer, appendBlocks(t, laterText+"\n"))
+	failed := service.room(artifactID)
+	// A browser's update names the peer ygo applied it for (creditContentChange).
+	browser := &browserOrigin{}
+	logged := crdt.LoggedUpdate{Update: unobserved, Origin: browser, Unobserved: true}
+	if settles, changed, local := service.classifyDrained(artifactID, instance, logged, 1, true, nil); settles || changed || local {
+		t.Fatalf("the unobserved commit was classified settles=%t changed=%t local=%t, want no settlement, content change or edit of this process owed", settles, changed, local)
+	}
+	if failed.failure() == nil {
+		t.Fatal("the unobserved commit did not fail the room, so no eviction hands its record over")
+	}
+	testwait.Receive(t, "the failed room's eviction to start", evicting)
+	credit := service.creditContentChange(artifactID, browser, &instance.hold, nil)
+	queued := service.queueUpdateClass(artifactID, later,
+		documentUpdateClass{seq: 2, contentChanged: true, durable: true, credit: credit, cursor: &instance.cursor, instance: instance}, false)
+	instance.listUnstored(queued)
+	release()
+	awaitRecovered(t, service, artifactID)
+	successor := service.room(artifactID)
+	if successor == failed {
+		t.Fatal("the failed room's record was kept, so no call is made after a hand-over")
+	}
+	successor.mu.Lock()
+	carried := slices.Contains(successor.updateClasses, queued)
+	successor.mu.Unlock()
+	if !carried {
+		t.Fatal("the record that replaced the failed room's carries no class of the later update, so the late call tests nothing")
+	}
+
+	// ygo's late call, after the hand-over: the record it reads carries no failure.
+	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
+	stored, err := adapter.StoreUpdateStored(ctx, artifactID, later)
+	if err != nil {
+		t.Fatalf("the late call of the later update = %v, want it dropped with no error", err)
+	}
+
+	if historyCarries(storedHistory(t, database, artifactID), laterText) {
+		t.Errorf("a stored row carries %q, an update built on a commit no store holds", laterText)
+	}
+	if head := storedHead(t, database, artifactID); head != before {
+		t.Errorf("the store's head is %d after the late call, want %d: something of the marked instance was stored", head, before)
+	}
+	if stored {
+		t.Error("the late call reported the later update stored")
+	}
+	credit.state.mu.Lock()
+	landed := credit.done
+	credit.state.mu.Unlock()
+	if !landed {
+		t.Error("the later update's credit never landed")
+	}
+	for _, record := range []struct {
+		name  string
+		state *roomState
+	}{
+		{"the failed room's record", failed},
+		{"the record that replaced it", successor},
+		{"the document's record now", service.room(artifactID)},
+	} {
+		record.state.mu.Lock()
+		pending, appends, inflight := record.state.pendingUpdates, record.state.durableAppends.Load(), len(record.state.inflight)
+		record.state.mu.Unlock()
+		if pending != 0 || appends != 0 || inflight != 0 {
+			t.Errorf("%s counts %d pending updates, %d durable appends and %d in-flight credits, want none", record.name, pending, appends, inflight)
+		}
+	}
 }
 
 // awaitServiceIdle waits until service runs no document work (IdleForTest), asking again while a
