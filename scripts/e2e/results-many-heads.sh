@@ -108,9 +108,8 @@ fake_envoy_pid=''
 fake_github_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
-# The keeper of the server's port (keep_port), when the run holds it; cleanup stops it last. Its
-# name is short because its unix socket lives at $work/dispatch_k.sock (107 bytes at most).
-dispatch_k_pid=''
+# The keeper of the server's port (keep_port), when the run holds it; cleanup stops it last.
+dispatch_port_keeper_pid=''
 dispatch_kept=''
 
 # stop_stack stops one cell's processes, the proxy first and NATS last, and drops what a cold
@@ -140,7 +139,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   stop_stack
-  stop_pid "$dispatch_k_pid"
+  stop_pid "$dispatch_port_keeper_pid"
   if run_passed "$rc"; then
     [ -z "$cell_db" ] || admin_sql "drop database if exists $cell_db with (force)"
     [ -z "$seed_db" ] || admin_sql "drop database if exists $seed_db with (force)"
@@ -287,7 +286,7 @@ app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throw
 if [ -z "$dispatch_port" ]; then
   mkdir -p "$work/logs"
   evidence=$work
-  keep_port dispatch_k dispatch_port
+  keep_port dispatch_port_keeper dispatch_port
   dispatch_kept=yes
 fi
 dispatch_url=http://127.0.0.1:$dispatch_port
@@ -372,7 +371,7 @@ start_stack() {
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}"
-    start_kept dispatch dispatch_k DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
+    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
   else
     start_with_settings dispatch "${settings[@]}" -- "$server"
   fi

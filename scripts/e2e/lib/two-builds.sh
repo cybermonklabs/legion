@@ -309,12 +309,11 @@ two_builds_fake_envoy() {
 # for the whole run, and start_server hands each server NAME starts on that port a copy of it, so
 # no client socket can take the port and a restart serves the same one. Between two servers the
 # port still listens and nothing answers: every poll of it carries a timeout (curl --max-time), as
-# await_start's do. cleanup stops the keeper. The keeper is NAME_k, short because its unix socket
-# lives at $work/NAME_k.sock and a unix socket's path holds at most 107 bytes.
+# await_start's do. cleanup stops the keeper.
 two_builds_hold() {
-  keep_port "${1}_k" "$2"
-  local pid_var=${1}_k_pid
-  two_builds_kept[${!2}]=${1}_k
+  keep_port "${1}_port_keeper" "$2"
+  local pid_var=${1}_port_keeper_pid
+  two_builds_kept[${!2}]=${1}_port_keeper
   two_builds_keeper_pids+=("${!pid_var}")
 }
 
