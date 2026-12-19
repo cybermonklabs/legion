@@ -679,3 +679,30 @@ Warm, the arms took 729 ms against 381 ms for INFRA and 1,131 ms against 604 ms 
 On the loaded dev box the same first runs had reached 15.1 s; that excess was the host's CPU contention, not cold pages: it does not appear on guaranteed CPU.
 The embeddings cleanup and the 104 GiB tier remain preconditions of the release that turns the arms on in production.
 
+### The arms beside the keyword read
+
+A search runs its document and comment arms on a second connection beside its keyword (BM25) read, rather than after it in one statement (`api/search_meaning_vectors_parallel.go`).
+Each vector form of the meaning statement is cut in two from the same builders (`searchMeaningSplit`): the arms' statement, which answers the gate (`meaningVectorGraphsGate`) and each arm's projected rows as one jsonb array, and the page statement, which is the vector form with the arms' CTEs replaced by those rows and the gate, bound as three more parameters.
+
+1. The meaning transaction exports its snapshot (`pg_export_snapshot`) as its first statement, right after BEGIN and its settings.
+   The fill flag's read (`embeddingProjectKeysFilled`) ends with pgx's nested `Rollback`, which rolls back to its savepoint and keeps it, so every later statement of a project's search runs in a subtransaction, where the export is refused (SQLSTATE 25001).
+   Exported first, it is at the top level whether or not that savepoint is released.
+2. A goroutine takes the second connection on a pool mark of its own, minted before the meaning transaction holds the request's (`poolguard.ForConcurrentRead`), waiting at most 5 ms (`meaningArmsAcquireWait`).
+   In one round trip it opens a `REPEATABLE READ READ ONLY` transaction that imports the snapshot (`SET TRANSACTION SNAPSHOT`), under the meaning scan's settings and what is left of the search's bound, takes the partitions' locks and runs the arms' statement.
+3. Meanwhile the meaning transaction runs the keyword read and the capped count, waits for the arms, and runs the page statement over their rows; the gate is the arms', so both halves agree on whether a rebuild swapped a graph.
+
+On a production-shaped bed of 2026-12-19 (1/6 of INFRA at its kind mix, 60 queries by 3 rounds, PostgreSQL 18.6 on a host at a load average of 1,100 to 1,600 on 288 CPUs; INFRA-8556's ParallelArms measurement) the two forms answered the same rows in all 178 pairs, and a hide committed between the export and the arms' start left the page equal to a single statement on the same snapshot in 15 of 15 trials, where arms on a snapshot of their own differed in 15 of 15.
+The arms' side (acquire to the end of the arms' statement) took 709 ms at the median and ran beside a keyword read of 2,058 ms; it outlasted the keyword read in 16% of searches, where the search waited 140 ms for it at the p95.
+The part of the gain that carries is that overlap, about 0.7 s on the bed: on production the arms add 347 ms for INFRA and 527 ms over every project to the one statement at the median, beside a keyword read of 2.2 s, so they come off the search's wait wherever the read is longer.
+The bed's paired gain was 1.9 s at the median, but the split itself, with no overlap, gained up to 0.4 s more, which one long statement losing more to that host's CPU contention than two short ones explains; that part is not claimed.
+What stays on the path is the export (0.4 ms at the median and 3.5 ms at the p95 in isolation; its file goes under `pg_snapshots/`) and the page statement's read of the arms' rows (274 kB of jsonb for one query, inside its 432 ms).
+
+A search holds the second connection from its acquire to the end of the arms' statement (709 ms at the median on the bed), at most one for each meaning slot (`meaningSearchLimit`): 4 more of the pool's connections a process.
+Where it cannot be had within 5 ms, or the arms fail, the search runs the one meaning statement after its keyword read, as before: the same rows, not marked (`TestASearchWithNoSecondConnectionRunsTheOneStatement`); the wasted export is the only cost on the path.
+A failed export aborts the transaction, so the search begins again and runs the one statement (`TestASearchWhoseExportFailsRunsTheOneStatement`).
+A search that ends while its arms run cancels them and waits for them: pgx closes their connection, and Postgres ends their statement within `client_connection_check_interval` (`TestASearchThatEndsCancelsItsArms`).
+The boot refuses `DISPATCH_SEARCH_HEDGE_AFTER` beside `DISPATCH_MEANING_VECTOR_ARMS=on`: the hedge's keyword read would repeat the meaning transaction's on a third connection.
+With the arms off a search sends the statement it sent before, on one connection, and exports nothing (`TestTheArmsOffSearchHoldsOneConnection`).
+`TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows` holds the two forms' rows equal for a small project read exactly, a large one walked, a joined search, every project named and no project named; `TestAHideBetweenTheExportAndTheArmsChangesNeitherHalf` holds the hide race with its no-import control; and `TestTheProjectAccessTestsKeepEachStatementsPlan` holds both statements' plans to the access tests' bounds.
+`ExplainSearch` explains the one statement, which answers the same rows and which a search runs whenever its second connection cannot be had.
+
