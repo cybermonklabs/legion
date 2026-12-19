@@ -54,14 +54,13 @@ type splicer struct {
 	// keptSources says the new layout took the old one's source records whole, since the change
 	// moves no block's index (blocksKeepTheirIndexes): the splice writes none of them.
 	keptSources bool
-	// keptStored says the new layout's records share the old layout's immutable stored slice
-	// while no rendered block adds to it and no block index moved. A rendered block that adds an
-	// entry or a list-marker rerender copies the prefix before writing (unshareStored).
-	keptStored bool
+	// stored and carryUnits are the new layout's stored readings and carry units, which share the
+	// old layout's while the splice may (sharedBlockRecords).
+	stored     sharedBlockRecords[blockStored]
+	carryUnits sharedBlockRecords[blockCarryUnit]
 	// atLabels is how far the splice has read the old layout's labels while it carries its kept
 	// blocks (splicer.carry), which it carries in document order.
 	atLabels         int
-	atStored         int
 	atCharges        int
 	atMoved          int
 	atElements       int
@@ -134,6 +133,66 @@ func takeBlock[T any](records []T, at *int, block func(T) int32, old int) []T {
 		*at++
 	}
 	return records[from:*at]
+}
+
+// sharedBlockRecords is one of the measured records a splice files into the new layout's (next):
+// entries in block order for the blocks that hold one, block naming an entry's block. While no
+// block index moves and no run touches a block holding an entry (keep), next is the old layout's
+// slice (old) itself, which neither layout writes; a rendered block that files an entry, or a list
+// rendered again for its marker, first copies the entries before it (unshare). Otherwise the
+// splice files each kept block's entries again under its new index, read through the cursor at in
+// document order (take).
+type sharedBlockRecords[T any] struct {
+	old   []T
+	next  *[]T
+	block func(T) int32
+	kept  bool
+	at    int
+}
+
+// keep starts the splice's entries: old itself where keepIndexes says no block index moves and no
+// run touches a block holding an entry (runsTouchSorted), and an empty slice with old's room
+// otherwise.
+func (s *sharedBlockRecords[T]) keep(runs []BlockRun, keepIndexes bool) {
+	s.kept = keepIndexes && len(s.old) > 0 && !runsTouchSorted(runs, s.old, s.block)
+	switch {
+	case s.kept:
+		*s.next = s.old
+	case len(s.old) > 0:
+		*s.next = make([]T, 0, len(s.old))
+	}
+}
+
+// unshare copies the old entries of the blocks before block before into a slice of the splice's
+// own, which it files the rest in, where next still shares old.
+func (s *sharedBlockRecords[T]) unshare(before int) {
+	if !s.kept {
+		return
+	}
+	s.kept = false
+	at, _ := slices.BinarySearchFunc(s.old, int32(before), func(record T, target int32) int {
+		return int(s.block(record) - target)
+	})
+	dst := make([]T, at, len(s.old)+1)
+	copy(dst, s.old[:at])
+	*s.next = dst
+	s.at = at
+}
+
+// take is old block old's entries, for the splice to file under the block's new index (takeBlock):
+// none where next shares old, which holds them already.
+func (s *sharedBlockRecords[T]) take(old int) []T {
+	if s.kept {
+		return nil
+	}
+	return takeBlock(s.old, &s.at, s.block, old)
+}
+
+// finish drops next's room where the splice filed no entry in it.
+func (s *sharedBlockRecords[T]) finish() {
+	if len(*s.next) == 0 {
+		*s.next = nil
+	}
 }
 
 // touchedBlock keeps each written tree beside its block, so rendering needs no second projection
@@ -277,7 +336,8 @@ func (s *splicer) charge(index int) int {
 // flipped its other-list-marker flag, so its list writes the other marker (G5). The answer reports
 // it among the blocks rendered beyond the change's own.
 func (s *splicer) rerender(old int) bool {
-	s.unshareStored(old)
+	s.stored.unshare(old)
+	s.carryUnits.unshare(old)
 	index := len(s.next.ends)
 	node, err := s.read(index)
 	if err != nil || node == nil {
@@ -288,20 +348,6 @@ func (s *splicer) rerender(old int) bool {
 	s.rendered = append(s.rendered, index)
 	written := asWritten(node)
 	return s.render(touchedBlock{node: node, written: written, labels: labels}, old)
-}
-
-func (s *splicer) unshareStored(before int) {
-	if !s.keptStored {
-		return
-	}
-	s.keptStored = false
-	at, _ := slices.BinarySearchFunc(s.old.stored, int32(before), func(record blockStored, target int32) int {
-		return int(record.block - target)
-	})
-	dst := make([]blockStored, at, len(s.old.stored)+1)
-	copy(dst, s.old.stored[:at])
-	s.records.stored = dst
-	s.atStored = at
 }
 
 // render writes block, the new document's next block, which stands for old block old, or for no
@@ -343,6 +389,10 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	spans := r.spanBudget
 	start := r.b.Len()
 	r.breakLineHTML = htmlOnBreakLines(node, written)
+	if s.records != nil {
+		// The block's carry unit is read off this writing (splicer.measure).
+		r.beginCarryBlock()
+	}
 	r.block(written, "")
 	switch {
 	case r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32:
@@ -352,10 +402,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	case r.spansCutShort:
 		return s.decline(causeSpansPastTheBudget)
 	}
-	flags := class
-	if other {
-		flags |= blockOtherListMarker
-	}
+	flags := renderedFlags(written, other)
 	marked := VerbatimTextCause(written, index == 0) != ""
 	if marked && written.Type == "frontmatter" {
 		// A front-matter node after another block writes `---`, which reads there as a rule.
@@ -376,7 +423,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		s.next.spanCells += cells
 	}
 	s.next.appendRendered(flags, r.b.Len(), cells)
-	own := s.measure(written, start)
+	own := s.measure(written, node, start)
 	// The block's own parse defines the labels the block it stands for defined, and none where it
 	// stands for none (G4).
 	sources := sourceLabelsAt(own, index == 0)
@@ -393,11 +440,14 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	return true
 }
 
-// measure records what the splice measured of the block it has just written, whose bytes start at
-// start, where the old layout's records are measured: the record, the uncreatable elements, the
-// question blocks and the carried state MeasureBlocks records for it. It answers those bytes. The
-// labels a rendered block defines are recorded where it is rendered (splicer.render).
-func (s *splicer) measure(written *Node, start int) string {
+// measure records what the splice measured of the block it has just written, as written and as
+// the tree holds it (source), whose bytes start at start, where the old layout's records are
+// measured: the record, the uncreatable elements, the question blocks and the carried state
+// MeasureBlocks records for it (appendMeasured), and its carry unit, read off the writing the
+// splice has just made (carryUnitOf, recording begun in splicer.render), as MeasureBlocks reads
+// it off its own (readsItsBytes). It answers those bytes. The labels a rendered block defines are
+// recorded where it is rendered (splicer.render).
+func (s *splicer) measure(written, source *Node, start int) string {
 	own := string(s.r.b.Bytes()[start:])
 	if s.records == nil {
 		return own
@@ -405,13 +455,13 @@ func (s *splicer) measure(written *Node, start int) string {
 	index := len(s.next.ends) - 1
 	var stored blockStored
 	stored, s.scan = s.records.appendMeasured(index, written, own, s.footnotes.keys, s.scan)
-	if s.keptStored {
-		if stored.nonEmpty() {
-			s.unshareStored(index)
-			s.records.appendStored(index, stored)
-		}
-	} else {
+	if stored.nonEmpty() {
+		s.stored.unshare(index)
 		s.records.appendStored(index, stored)
+	}
+	if unit := carryUnitOf(index, written, source, s.r, own); unit != nil {
+		s.carryUnits.unshare(index)
+		s.records.carryUnits = append(s.records.carryUnits, blockCarryUnit{block: int32(index), unit: unit})
 	}
 	return own
 }
@@ -458,10 +508,8 @@ func (s *splicer) carry(old int, markdown string) {
 // is recognised there and nowhere else, so its bytes read otherwise.
 func (s *splicer) carryRecords(old int, index int32, markdown string) {
 	var stored blockStored
-	if !s.keptStored {
-		if taken := takeBlock(s.old.stored, &s.atStored, func(record blockStored) int32 { return record.block }, old); len(taken) > 0 {
-			stored = taken[0]
-		}
+	if taken := s.stored.take(old); len(taken) > 0 {
+		stored = taken[0]
 	}
 	if old < len(s.old.blocks) {
 		record := s.old.blocks[old]
@@ -472,7 +520,7 @@ func (s *splicer) carryRecords(old int, index int32, markdown string) {
 		}
 		s.records.blocks = append(s.records.blocks, record)
 		s.records.since = append(s.records.since, s.old.since[old])
-		if !s.keptStored {
+		if !s.stored.kept {
 			s.records.appendStored(int(index), stored)
 		}
 	}
@@ -481,4 +529,7 @@ func (s *splicer) carryRecords(old int, index int32, markdown string) {
 	}
 	s.carryScan(old, int(index), markdown)
 	s.carryApproval(old, int(index))
+	if taken := s.carryUnits.take(old); len(taken) > 0 {
+		s.records.carryUnits = append(s.records.carryUnits, blockCarryUnit{block: index, unit: taken[0].unit})
+	}
 }

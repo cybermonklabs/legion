@@ -510,6 +510,13 @@ func (editCostPrimitives) WholeWork(run func()) (int, int) {
 	return count.checks, count.renders
 }
 
+// RenderActivityForTest runs run and answers how many whole renders (renderDocument),
+// renderer.block calls, and whole parses (Parse/ParseRendering) ran on this goroutine.
+func RenderActivityForTest(run func()) (wholeRenders, blockRenders, parses int) {
+	count := measureWholeWork(run)
+	return count.renders, count.blocks, count.parses
+}
+
 func measureWholeWork(run func()) wholeWork {
 	count := &wholeWork{}
 	id := goroutineID()
@@ -529,15 +536,15 @@ func measureWholeWork(run func()) wholeWork {
 }
 
 // wholeWork is the work one measurement call counts on its own goroutine: RefuseMisreadWrite's
-// whole checks and the whole documents rendered.
-type wholeWork struct{ checks, renders int }
+// whole checks, whole documents rendered, renderer.block invocations, and whole parses.
+type wholeWork struct{ checks, renders, blocks, parses int }
 
-// wholeWorkScopes is how many WholeWork calls are running. While none
+// wholeWorkScopes is how many WholeWork or RenderActivityForTest calls are running. While none
 // is - every process but a test that counts, and every goroutine of a test process while it is
 // not counting - the observers below read one atomic counter and return.
 var wholeWorkScopes atomic.Int64
 
-// wholeWorkCounts is the counts of each running WholeWork call, under
+// wholeWorkCounts is the counts of each running WholeWork or RenderActivityForTest call, under
 // the id of the goroutine running it: a test counts the work of its own goroutine alone, so it
 // counts none of what the tests beside it do (every one of them runs in parallel).
 var wholeWorkCounts sync.Map
@@ -547,6 +554,20 @@ var wholeWorkCounts sync.Map
 func observeWholeRender() {
 	if count := countingWholeWork(); count != nil {
 		count.renders++
+	}
+}
+
+// observeBlockRender records one renderer.block call, a block written at any depth.
+func observeBlockRender() {
+	if count := countingWholeWork(); count != nil {
+		count.blocks++
+	}
+}
+
+// observeParse records a whole parse of markdown (Parse, ParseRendering).
+func observeParse() {
+	if count := countingWholeWork(); count != nil {
+		count.parses++
 	}
 }
 

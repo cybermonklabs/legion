@@ -124,7 +124,13 @@ type renderer struct {
 	blockOffsets  []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
-	layout *Layout
+	layout                      *Layout
+	carryStart                  int
+	carryFlips                  []uint32
+	carryRecording, carryOpaque bool
+	// carryEscapes is present only while recording a leaf's membership-dependent escapes.
+	carryEscapes      *[]carryEscape
+	carryBlockEscapes []carryEscape
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -439,6 +445,7 @@ func listItemMarker(ordered bool, number int, other bool) string {
 }
 
 func (r *renderer) block(n *Node, prefix string) {
+	observeBlockRender()
 	start := r.b.Len()
 	blockOffset := -1
 	if n.Type != "doc" && !isInlineNodeType(n.Type) {
@@ -519,7 +526,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		tightAround := r.inTightItemBelowQuotes()
 		r.enter(n, prefix+definitionIndent)
 		if tightAround {
-			r.itemBlocks(n.Children, false, prefix, prefix+definitionIndent, false)
+			r.itemBlocks(n, 0, false, prefix, prefix+definitionIndent, false)
 		} else {
 			r.blocksNoTrailing(n.Children, prefix+definitionIndent)
 		}
@@ -558,18 +565,18 @@ func (r *renderer) block(n *Node, prefix string) {
 		// (opensWithAParagraph, emptyParagraphFirst), so writing that paragraph's line would put a
 		// blank line in the block that neither parser reads back as it: written as nothing, both
 		// read the block holding it again.
-		children := n.Children
+		from := 0
 		if opensWithAParagraph(n.Type) && opensWithUnwrittenParagraph(n) {
-			children = children[1:]
+			from = 1
 		}
 		r.enterTyped(n, prefix, colons)
 		if tight {
 			// A typed block's lines are the list item's, so a tight item's typed block writes its
 			// blocks as the item writes its own (itemBlocks): a blank line between two of them
 			// would be a blank line of the item, which the browser editor reads as spacing it.
-			r.itemBlocks(children, false, prefix, prefix, false)
+			r.itemBlocks(n, from, false, prefix, prefix, false)
 		} else {
-			r.blocksNoTrailing(children, prefix)
+			r.blocksNoTrailing(n.Children[from:], prefix)
 		}
 		r.blanksEndingQuotedList(n.Children, prefix, true)
 		// A spread item whose only written block is this one has no blank line between two of its
@@ -583,33 +590,6 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.leave()
 		r.writeSyntax("\n" + prefix + fence)
 	}
-}
-
-// loosenessReadsSpread reports whether goldmark's looseness reads list's and its items' spread as
-// list holds them (parseList): an item is spread exactly where it writes more than one block, an
-// empty paragraph beside other blocks writing nothing, and the list only where no item is.
-func loosenessReadsSpread(list *Node) bool {
-	anySpread := false
-	for _, item := range list.Children {
-		written := 0
-		for _, child := range item.Children {
-			if child.Type != "paragraph" || len(child.Children) > 0 {
-				written++
-			}
-		}
-		spread := listSpread(item).Value()
-		if spread != (written > 1) {
-			return false
-		}
-		anySpread = anySpread || spread
-	}
-	return !anySpread || !listSpread(list).Value()
-}
-
-// holdsOnlyAnEmptyParagraph reports whether container n holds nothing but one empty paragraph,
-// which both parsers read an empty container as holding (emptyParagraphFirst).
-func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
 }
 
 // typedFence is the number of colons a typed block whose lines start at column is written with:
@@ -666,6 +646,7 @@ func (r *renderer) list(n *Node, prefix string) {
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}
 		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
+		r.recordCarryMarker(item, marker)
 		r.writeSyntax(marker)
 		// A task item whose first paragraph is empty is written as the plain item, checked or not:
 		// the same list with the emptied item's box removed. No form of the marker alone reads back
@@ -686,58 +667,21 @@ func (r *renderer) list(n *Node, prefix string) {
 		// that opens with another block as holding an empty paragraph first (`- # h`). A rule there
 		// is written with the other character from the marker's, since `- ---` and `* ***` are
 		// thematic breaks at the list's level: `***`, and `---` after `* `.
-		children := item.Children
 		skipped := opensWithUnwrittenParagraph(item)
+		from := 0
 		if skipped {
-			children = children[1:]
+			from = 1
 		}
 		r.enterItem(item, indent, readsLoose)
-		r.itemBlocks(children, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
+		r.itemBlocks(item, from, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
 		r.leave()
 	}
 }
 
-// spreadElsewhere reports whether a blank line a spread item writes between two of blocks, its
-// own, spreads it wherever it stands: one after a block that is neither a list nor a footnote
-// definition, whose blank lines after them can be theirs.
-func spreadElsewhere(blocks []*Node) bool {
-	for index := 1; index < len(blocks); index++ {
-		if previous := blocks[index-1]; previous.Type != "footnote_definition" && !isList(previous) {
-			return true
-		}
-	}
-	return false
-}
-
-// itemWritesOnly reports whether block is the one block item writes, an empty paragraph it opens
-// with writing nothing (opensWithUnwrittenParagraph): no blank line between two of item's blocks
-// is written there, so a spread item is spread by a line inside block alone.
-func itemWritesOnly(item, block *Node) bool {
-	if item == nil || !listSpread(item).Value() {
-		return false
-	}
-	children := item.Children
-	if opensWithUnwrittenParagraph(item) {
-		children = children[1:]
-	}
-	return len(children) == 1 && children[0] == block
-}
-
-func opensWithUnwrittenParagraph(item *Node) bool {
-	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
-}
-
-// opensWithEmptyParagraph reports whether list item item's first paragraph is empty, alone or
-// before other blocks: a task item that does is written as a plain item (list), so it counts as
-// no task (CountTasks).
-func opensWithEmptyParagraph(item *Node) bool {
-	children := item.Children
-	return len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
-}
-
-// itemBlocks writes blocks the browser editor's parser reads as a list item's lines - the item's
-// own, those of a footnote definition the item holds, or those of a typed block it holds - at
-// indent, their lines' prefix, where prefix is the list's. A tight item writes its blocks on consecutive lines, where a paragraph
+// itemBlocks writes container's blocks from from on, which the browser editor's parser reads as a
+// list item's lines - the item's own, those of a footnote definition the item holds, or those of a
+// typed block it holds - at indent, their lines' prefix, where prefix is the list's. A tight item
+// writes its blocks on consecutive lines, where a paragraph
 // would run on into a paragraph after it and underline itself with a rule's `---`, and a block
 // whose first line would be a row of a table before it (continuesTable) would be one. The browser
 // editor's writer puts a blank line between two paragraphs (the item then reads back spread) and
@@ -752,39 +696,14 @@ func opensWithEmptyParagraph(item *Node) bool {
 // back spread. Whole-document writes refuse a tree that still holds the item tight
 // (RefuseMisreadDocument); an edit takes that spread before its stored text is judged
 // (SettleDerived, RefuseMisreadStored), while settlement stores its rendering unjudged.
-func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
+func (r *renderer) itemBlocks(container *Node, from int, spread bool, prefix, indent string, firstRule bool) {
+	blocks := container.Children[from:]
 	otherMarkers := otherListMarkers(blocks)
 	for index, child := range blocks {
 		afterParagraph := index > 0 && blocks[index-1].Type == "paragraph"
 		if index > 0 {
-			blanks := 0
 			previous := blocks[index-1]
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
-				blanks = 1
-			}
-			if isList(previous) {
-				if after, exact := r.blanksAfterList(previous, child); exact {
-					blanks = after
-				}
-			} else if previous.Type == "footnote_definition" && r.scope().quotes > 0 && !quoteListOrDefinition(child) {
-				// In a quote the blank lines after a footnote definition are the definition's, an
-				// empty definition's own line being one of them (definitionSpreadBlanks). A spread
-				// item writes what spreads it where no blank line between two of its other blocks
-				// does, and a tight one writes one only to keep a block that cannot open on the
-				// line after a paragraph off the definition's, and none after a definition ending
-				// in a list no line continues (endsInClosedList) or an empty one.
-				own := 0
-				if holdsOnlyAnEmptyParagraph(previous) {
-					own = 1
-				}
-				switch {
-				case spread && !spreadElsewhere(blocks):
-					blanks = definitionSpreadBlanks(child) - own
-				case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
-					blanks = 1
-				}
-			}
+			blanks := r.itemSeparation(previous, child, spread, spreadElsewhere(container, from))
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
 			// A quote on the line after a paragraph opens there, and a list opening it whose first
 			// item cannot interrupt a paragraph would not: a quote line first leaves the list its

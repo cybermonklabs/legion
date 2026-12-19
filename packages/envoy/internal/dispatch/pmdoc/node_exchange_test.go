@@ -538,7 +538,9 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 			case "bullet_list", "ordered_list":
 				for _, item := range node.Children {
 					for _, inner := range item.Children {
-						if isList(inner) && slices.ContainsFunc(inner.Children, func(deeper *Node) bool { return slices.ContainsFunc(deeper.Children, isList) }) {
+						if isList(inner) && slices.ContainsFunc(inner.Children, func(deeper *Node) bool {
+							return slices.ContainsFunc(deeper.Children, func(n *Node) bool { return isList(n) })
+						}) {
 							nestedLists = true
 						}
 					}

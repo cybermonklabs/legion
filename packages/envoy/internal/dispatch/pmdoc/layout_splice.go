@@ -400,16 +400,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// keystrokes pay nothing for them.
 	oldRecords := l.measuredRecords()
 	var records *blockRecords
-	keptStored := false
 	if oldRecords != nil {
 		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
-		keptStored = keepIndexes && len(oldRecords.stored) > 0 && !runsTouchSorted(runs, oldRecords.stored, func(r blockStored) int32 { return r.block })
-		switch {
-		case keptStored:
-			records.stored = oldRecords.stored
-		case len(oldRecords.stored) > 0:
-			records.stored = make([]blockStored, 0, len(oldRecords.stored))
-		}
 	}
 	s := &splicer{
 		l:           l,
@@ -426,8 +418,13 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		footnotes:   footnotes,
 		keptLabels:  keptLabels,
 		keptSources: keepIndexes,
-		keptStored:  keptStored,
 		pending:     -1,
+	}
+	if records != nil {
+		s.stored = sharedBlockRecords[blockStored]{old: oldRecords.stored, next: &records.stored, block: func(r blockStored) int32 { return r.block }}
+		s.stored.keep(runs, keepIndexes)
+		s.carryUnits = sharedBlockRecords[blockCarryUnit]{old: oldRecords.carryUnits, next: &records.carryUnits, block: func(r blockCarryUnit) int32 { return r.block }}
+		s.carryUnits.keep(runs, keepIndexes)
 	}
 	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
 	s.r.b.Grow(len(markdown) + slack)
@@ -509,9 +506,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next.labels = exactLabelRecords(next.labels)
 	if records != nil {
-		if len(records.stored) == 0 {
-			records.stored = nil
-		}
+		s.stored.finish()
+		s.carryUnits.finish()
 		next.records = heldRecords(records)
 	} else {
 		next.records = &layoutRecords{}
@@ -529,7 +525,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// the renderer is this splice's own (made above, in the splicer, and pooled nowhere), this is
 	// the splice's last use of it, and no value the splice answers holds the renderer, the splicer
 	// or a slice of the buffer - every record the splice made of its bytes (measure, carry,
-	// recordCarryUnit, declinesAt) compared them or copied them out. A change that keeps the
+	// declinesAt) compared them or copied them out. A change that keeps the
 	// renderer past this line, writes its buffer after it or pools it must take the copy back.
 	written = s.r.b.Bytes()
 	return &splicedRendering{markdown: unsafe.String(unsafe.SliceData(written), len(written)), offsets: answered, layout: s.next, rendered: s.rendered}, nil

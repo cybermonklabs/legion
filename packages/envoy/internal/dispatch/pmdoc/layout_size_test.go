@@ -16,7 +16,8 @@ const layoutBlockBytes = int(unsafe.Sizeof(uint32(0))) + 1 + int(unsafe.Sizeof(b
 // the ends, the flags, the sinces and, where they are measured, the records - and the labels, as
 // the nodes name them and as the blocks' parses spell them, the marked blocks' records, the span
 // charges, the uncreatable elements, the carried scan states, the question blocks, the ask
-// attributes and the marked check ids it keeps for the blocks that hold them.
+// attributes and the marked check ids it keeps for the blocks that hold them, and the carry units
+// and their ask wordings (AddedBytesForTest).
 func layoutSize(l *Layout) int {
 	records := l.recorded()
 	size := int(unsafe.Sizeof(*l)) +
@@ -49,6 +50,8 @@ func layoutSize(l *Layout) int {
 			size += int(unsafe.Sizeof("")) + len(id)
 		}
 	}
+	_, carry := l.AddedBytesForTest()
+	size += carry["carry inputs"] + carry["ask wording digests"]
 	return size
 }
 
@@ -97,10 +100,13 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	// Measured, it also holds each block's measure and the schema version it needs
 	// (layoutBlockBytes) and the ask attributes of each of the two blocks holding an ask block,
 	// beside the few bytes it keeps for the blocks that hold an element this build cannot create
-	// yet, which this fixture's typed blocks do.
+	// yet, which this fixture's typed blocks do, and the carry units of the two asks and the
+	// decision (AddedBytesForTest).
 	measureLayout(t, markdown, layout, doc)
-	want := 5*layoutBlockBytes + 2*int(unsafe.Sizeof(askBlockAttributes{})) + int(unsafe.Sizeof(Layout{}))
+	// The units' facts, ask fact trees, variants and record (8,819 B) and the asks' wordings (428 B).
+	const carryUnits = 8819 + 428
+	want := 5*layoutBlockBytes + 2*int(unsafe.Sizeof(askBlockAttributes{})) + int(unsafe.Sizeof(Layout{})) + carryUnits
 	if size := layoutSize(layout); size < want || size > want+256 {
-		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes)
+		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, the %d bytes of the carry units and their ask wordings, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes, carryUnits)
 	}
 }
