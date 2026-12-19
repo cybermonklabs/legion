@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const pendingHalvesQuery = `select s.id,h.ordinality::int,h.members,s.members,s.ended_at
@@ -180,15 +179,10 @@ func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUI
 func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
 	const stageEra = `s.repo=$1 and s.ended_at is not null and s.verdict='splits' and s.started_mode is distinct from 'land'
  and cardinality(s.consumed_halves)<case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end`
-	const rows = `select 1 from merge_bot_stagings s where ` + stageEra + ` for update`
-	hold := store.HoldKeys(StagingKey(repo)).AwaitingRows(rows, rows+` nowait`, repo)
-	_, err := s.runStaging(ctx, hold, func(tx pgx.Tx) (bool, error) {
-		_, err := tx.Exec(ctx, `update merge_bot_stagings s set
+	_, err := s.pool.Exec(ctx, `update merge_bot_stagings s set
  consumed_halves=s.consumed_halves||array(select o from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves) order by o),
  consumed_half_reasons=s.consumed_half_reasons||(select jsonb_object_agg(o::text,'stage_era'::text) from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves))
  where `+stageEra, repo)
-		return err == nil, err
-	})
 	return err
 }
 
