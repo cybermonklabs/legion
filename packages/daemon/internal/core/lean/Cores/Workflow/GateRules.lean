@@ -199,7 +199,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t &&
+  if !implements t &&
       ((row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)) || rejected ||
         !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
     return .yield (rejoinAttester st ti)
@@ -283,20 +283,22 @@ work stands or not. -/
 def WaitsReady (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true
 
-/-- doc.go lines 657-658: such a task that implements nothing and whose own pull request did not merge to main (LEGION
-2026-12-17 22:52Z), its work not standing (LEGION 2026-12-18 08:34Z, item (9), #10082: a waiting task runs no step, so
-no report will stand it; the engine's review handler leaves a request for changes on a row no report completed,
+/-- doc.go lines 657-658: such a task that implements nothing, on main or not (LEGION 2026-12-19 02:28:59Z: the
+20:16Z form, as main's `workflow/attestation.go:718` reads no own pull request; the guard of 2026-12-17 22:52Z is
+gone), its work not standing (LEGION 2026-12-18 08:34Z, item (9), #10082: a waiting task runs no step, so no report
+will stand it; the engine's review handler leaves a request for changes on a row no report completed,
 `ReviewHandler.lean`), failed or requesting changes, its join no longer current, or its own evidence for an input it
-reads stale (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). -/
+reads stale (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). The rejoin sends none of its merged work back, since it
+implements nothing (`MergedNeverBack.lean`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
-  implements t = false ∧ onMain t = false ∧ WaitsReady s t ∧
+  implements t = false ∧ WaitsReady s t ∧
     (¬ WorkStandsDoc s t ∨ WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)
 
 /-- doc.go lines 658-660: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ onMain t = false ∧
+    ¬ (implements t = false ∧
       (WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)) ∧
     ReviewLets s t
 
@@ -306,7 +308,7 @@ pull request not merged to main, whose row holds no approval of its pull request
 (R13), so the task enters its review again (`reenterReview`): only a review of the new head can approve it. -/
 def ReentersReview (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ onMain t = false ∧
+    ¬ (implements t = false ∧
       (WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)) ∧
     ¬ ReviewLets s t
 

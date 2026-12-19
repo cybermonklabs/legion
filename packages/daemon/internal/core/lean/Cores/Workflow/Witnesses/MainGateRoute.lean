@@ -13,11 +13,12 @@ its acts and then its close (`Settle`, then `AgentAvailable` of the issue's gene
 * Fact 1: `m`'s reviewer approves at `hm`, a pass of `t` at `h0`; `m` waits for attestation (`t` is not done).
 * Fact 2: the carried re-admission (generation 4, no runs); the close returns `t`, unreadable, to its implementation.
 * Fact 3: a person merges `m`'s own pull request #12 to main: `m` is on main.
-* Fact 4: `t`'s run starts, its start is delivered, its implementer passes it at `h1`. **Here the rule acts**: the
-  report's own settle of the attestations reaches `m`, on main, waiting at its review with its work standing; no
-  rejoin takes it (`!onMain`), its review step passes and its gate opens on main (`mergeAttested`), so it moves on to its
-  merge, which takes the merge already made: `m` is verifying and `take_merge` names #12. Before the rule its gate
-  waited for `t`.
+* Fact 4: `t`'s run starts, its start is delivered, its implementer passes it at `h1`. At `ce14c883` the rule acted
+  here: the report's own settle of the attestations reached `m`, on main, waiting at its review with its work standing;
+  no rejoin took it (`!onMain`), its review step passed and its gate opened on main (`mergeAttested`), so it moved on to
+  its merge. On this copy the report is refused (`fact4_takes_merge`, the issue's pull request merged), and since
+  LEGION's decision of 2026-12-19 02:28:59Z the waiting rejoin takes `m` on main too: where the report is taken
+  (`fact4_control`), `m`, its join holding `t` at `h0`, is rejoined and its review runs again.
 * Fact 5: the read of `t`'s head answers `h1`.
 
 `route_ends_merged`: the route ends with `m` merged (verifying, the merge taken at fact 4), `t` passed at `h1` with its
@@ -26,6 +27,8 @@ close a fixpoint of the workflow core. `t`'s passed head `h1` is on no merged he
 `h0` (`unmergedHeads`, the copy's reading of the close's new fact by its loader contract). By the mapping in
 `main-gate-for-go.md`, these are the close facts `Close.Unmerged.mainGateFacts` (`infra-6532/close-unmerged-head`),
 whose judge refuses the close and starts the next change carrying `t@h1` (`Close.Unmerged.main_gate_change`).
+`go_table` is `TestMainGateTable` on this copy: in each of its three cases `m`, its join holding `t` at `h0`, is
+rejoined (02:28:59Z); `old_go_table_false` shows the table before it false.
 -/
 
 namespace Workflow.Witnesses.MainGateRoute
@@ -257,22 +260,41 @@ def tableAt (t : Task) (pull : String) : State :=
     runs := [{ (default : Run) with task := "t", place := 1, role := Implementer, claim := "i", entry := 2, given := true }],
     evidence := [passH0] }
 
-/-- `TestMainGateTable`'s three cases at a `Settle`: on main with `t` passed and not done, `m` moves on and takes #12
-(`main_gate_moves`); with `m`'s own pull request open it is rejoined (`open_rejoins`); with `t` done its gate opened
-before the rule too (`input_done_moves`). -/
+/-- `TestMainGateTable`'s three cases at a `Settle`, on the copy since LEGION's decision of 2026-12-19 02:28:59Z (the
+waiting rejoin takes a task on main too): `m`'s join holds `t` at `h0` while `t` passed at `h1`, so in each case the
+settle rejoins `m` (running at its review, waiting for its join, attempt 2) and takes no merge: on main with `t`
+passed (`main_gate_moves`), with `m`'s own pull request open (`open_rejoins`), and on main with `t` done
+(`input_done_moves`). -/
 theorem go_table :
     let moves := step (tableAt (tableT TaskPassed) PullRequestMerged) (NewSettle 600)
     let open_ := step (tableAt (tableT TaskPassed) PullRequestOpen) (NewSettle 600)
     let done := step (tableAt (tableT TaskDone) PullRequestMerged) (NewSettle 600)
-    (moves.1.tasks.getD 1 default).state = TaskVerifying ∧ (moves.1.tasks.getD 1 default).«at» = 2 ∧
-      moves.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12 && e.step.task == "m") = true ∧
+    (moves.1.tasks.getD 1 default).state = TaskRunning ∧ (moves.1.tasks.getD 1 default).wait = WaitJoin ∧
+      (moves.1.tasks.getD 1 default).joinAttempt = 2 ∧ moves.2.any (fun e => e.kind == EffectTakeMerge) = false ∧
       (moves.1.tasks.getD 0 default).state = TaskPassed ∧
       (open_.1.tasks.getD 1 default).state = TaskRunning ∧ (open_.1.tasks.getD 1 default).wait = WaitJoin ∧
       (open_.1.tasks.getD 1 default).joinAttempt = 2 ∧
       open_.2.any (fun e => e.kind == EffectTakeMerge) = false ∧
-      (done.1.tasks.getD 1 default).state = TaskVerifying ∧ (done.1.tasks.getD 1 default).«at» = 2 ∧
-      done.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12 && e.step.task == "m") = true := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      (done.1.tasks.getD 1 default).state = TaskRunning ∧ (done.1.tasks.getD 1 default).wait = WaitJoin ∧
+      (done.1.tasks.getD 1 default).joinAttempt = 2 ∧ done.2.any (fun e => e.kind == EffectTakeMerge) = false := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
+/-- **The table before LEGION's decision of 2026-12-19 02:28:59Z is false on the copy**: on main, `m` no longer moves on
+into its merge and takes #12, with `t` passed or done; the waiting rejoin takes it first. -/
+theorem old_go_table_false :
+    let moves := step (tableAt (tableT TaskPassed) PullRequestMerged) (NewSettle 600)
+    let done := step (tableAt (tableT TaskDone) PullRequestMerged) (NewSettle 600)
+    ¬ ((moves.1.tasks.getD 1 default).state = TaskVerifying ∧ (moves.1.tasks.getD 1 default).«at» = 2 ∧
+      moves.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12 && e.step.task == "m") = true) ∧
+    ¬ ((done.1.tasks.getD 1 default).state = TaskVerifying ∧ (done.1.tasks.getD 1 default).«at» = 2 ∧
+      done.2.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12 && e.step.task == "m") = true) := by
+  refine ⟨fun h => ?_, fun h => ?_⟩
+  · have hv : ((step (tableAt (tableT TaskPassed) PullRequestMerged) (NewSettle 600)).1.tasks.getD 1 default).state ≠
+        TaskVerifying := by decide +kernel
+    exact hv h.1
+  · have hv : ((step (tableAt (tableT TaskDone) PullRequestMerged) (NewSettle 600)).1.tasks.getD 1 default).state ≠
+        TaskVerifying := by decide +kernel
+    exact hv h.1
 
 /-- info: 'Workflow.Witnesses.MainGateRoute.route_to_fact4' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_to_fact4
@@ -286,5 +308,9 @@ theorem go_table :
 #guard_msgs in #print axioms fact4_control
 /-- info: 'Workflow.Witnesses.MainGateRoute.route_next_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_next_moves
+/--
+info: 'Workflow.Witnesses.MainGateRoute.old_go_table_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms old_go_table_false
 
 end Workflow.Witnesses.MainGateRoute

@@ -17,12 +17,16 @@ copy's but for the gate it reads). `stuck` is `mainGate`'s configuration planted
 
 - `refutes_gate`: the plant's gate refutes `MainGate.mergeAttested_on_main`'s statement (`StandsOnMainAtGate`) at
   `stuck`: `m` is on main and the plant keeps its gate shut.
-- `refutes_settle`: the plant's settle refutes `MainGate.settle_moves_on_main`'s statement (`MovesOnMain`) at `stuck`:
-  `m` is on main and waits where its work stands, and the plant's settle ends no step.
+- `refutes_settle`: the plant's settle refutes `MainGate.settle_moves_on_main`'s statement (`MovesOnMain`) at
+  `stuckJoined` (`stuck` with `m`'s join and evidence at `t`'s head `h1`, and a task `u` running): `m` is on main,
+  waits where its work stands and the waiting rejoin spares it, and the plant's settle ends no step of it.
 - `controls`: at `stuck` the plant's settle leaves the state as it was and is a fixpoint of the plant's pass (today's
-  stall), where the copy's settle moves `m` into its merge, takes it, and leaves `t` passed at `h1`. With `m`'s own pull
-  request open (not on main) the plant and the copy settle alike, rejoining `m` for its stale evidence, and the copy's
-  gate stays shut for `m` there: the rule acts on main alone.
+  stall); at `stuckJoined` the copy's settle moves `m` into its merge and takes it, where the plant's ends no step of
+  `m`. With `m`'s own pull request open (not on main) the plant and the copy settle alike, rejoining `m` for its stale
+  evidence, and the copy's gate stays shut for `m` there: the rule acts on main alone.
+- `old_moves_false`: since LEGION's decision of 2026-12-19 02:28:59Z (the waiting rejoin takes a task on main too) the
+  statements of `movesOn_of_onMain`, `pass_moves_on_main` and `settle_moves_on_main` without the rejoin's spare
+  (`RejoinSpares`) are false: at `stuck` the copy's settle rejoins `m`, its join holding `t` at `h0`.
 -/
 
 namespace Workflow.Faults.MainGateStalls
@@ -148,11 +152,13 @@ def oldSettleAttestations (st : Stepping) : Stepping := oldRounds (st.s.tasks.le
 /-! ## The statements -/
 
 /-- `MainGate.settle_moves_on_main`'s statement over a settle `p`: it ends the step of every task of its input on main
-that waits for attestation where its work stands and whose join is ready after the rerun of the done attesters. -/
+that waits for attestation where its work stands, that the waiting rejoin spares, and whose join is ready after the
+rerun of the done attesters. -/
 def MovesOnMain (p : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∃ m, (p st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       onMain (st.s.tasks.getD j default) = true → SettleAttest.WaitsSettled st.s (st.s.tasks.getD j default) →
+      MainGate.RejoinSpares st.s (st.s.tasks.getD j default) →
       SettleAttest.JoinReady (rerunDone st).s (st.s.tasks.getD j default) →
       SettleAttest.EndsStep st.s (st.s.tasks.getD j default) m
 
@@ -191,19 +197,43 @@ theorem stuck_is_main_gate :
       (stuck.tasks.map (·.id)).Nodup ∧ stuck.attests = true ∧ stuck.lingers = false := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
+/-- `stuck` with `m`'s join and its evidence of `t` at `t`'s passed head `h1`, so the waiting rejoin spares it, and a
+task `u` that runs at its implementation, so the plant's gate, which reads the other tasks first, stays shut. -/
+def uTask : Task :=
+  { (default : Task) with
+    id := "u", line := [implStep], «at» := 1, state := TaskRunning }
+def mJoined : Task :=
+  { (stuck.tasks.getD 1 default) with joinedInputs := [{ key := "head:m", head := "hm" }, { key := "t", head := "h1" }] }
+def stuckJoined : State :=
+  { stuck with tasks := [stuck.tasks.getD 0 default, mJoined, uTask], evidence := [{ passH0 with sourceHead := "h1" }] }
+
+def stuckJoinedStep : Stepping := { s := stuckJoined, effects := [], «at» := 600 }
+
+/-- `stuckJoined` meets `MovesOnMain`'s hypotheses at `m`: on main, waiting where its work stands, spared by the
+waiting rejoin, its join ready after the rerun. -/
+theorem stuckJoined_facts :
+    (stuckJoined.tasks.map (·.id)).Nodup ∧ stuckJoined.attests = true ∧ stuckJoined.lingers = false ∧
+      onMain (stuckJoined.tasks.getD 1 default) = true ∧
+      SettleAttest.WaitsSettled stuckJoined (stuckJoined.tasks.getD 1 default) ∧
+      MainGate.RejoinSpares stuckJoined (stuckJoined.tasks.getD 1 default) ∧
+      SettleAttest.JoinReady (rerunDone stuckJoinedStep).s (stuckJoined.tasks.getD 1 default) := by
+  unfold SettleAttest.JoinReady
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+
 theorem controls :
     (oldSettleAttestations stuckStep).s = stuck ∧ (oldSettleAttestations stuckStep).effects = [] ∧
       (oldSettlePass (oldSettleAttestations stuckStep)).s = stuck ∧
       (oldSettlePass (oldSettleAttestations stuckStep)).effects = [] ∧
-      ((settleAttestations stuckStep).s.tasks.getD 1 default).state = TaskVerifying ∧
-      (settleAttestations stuckStep).effects.any (fun e => e.kind == EffectTakeMerge && e.merge.number == 12) = true ∧
-      ((settleAttestations stuckStep).s.tasks.getD 0 default).state = TaskPassed ∧
-      ((settleAttestations stuckStep).s.tasks.getD 0 default).passedHead = "h1" ∧
+      ((settleAttestations stuckJoinedStep).s.tasks.getD 1 default).state = TaskVerifying ∧
+      (settleAttestations stuckJoinedStep).effects.any
+        (fun e => e.kind == EffectTakeMerge && e.merge.number == 12) = true ∧
+      (oldSettleAttestations stuckJoinedStep).effects.any
+        (fun e => e.kind == EffectEndStep && e.step.task == "m") = false ∧
       (oldSettleAttestations stuckOpenStep).s = (settleAttestations stuckOpenStep).s ∧
       (oldSettleAttestations stuckOpenStep).effects = (settleAttestations stuckOpenStep).effects ∧
       ((settleAttestations stuckOpenStep).s.tasks.getD 1 default).wait = WaitJoin ∧
       (mergeAttested stuckOpenStep 1).1 = false := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- The plant's gate keeps `m`'s gate shut though `m` is on main. -/
 theorem refutes_gate : ¬ MainGate.StandsOnMainAtGate todayGate := by
@@ -214,18 +244,60 @@ theorem refutes_gate : ¬ MainGate.StandsOnMainAtGate todayGate := by
   rw [hs] at hg
   exact absurd hg (by decide)
 
-/-- The plant's settle ends no step of `m`, on main and waiting where its work stands. -/
+/-- The plant's settle ends no step of `m`, on main, waiting where its work stands and spared by the waiting rejoin,
+while `u` runs (`stuckJoined`). -/
 theorem refutes_settle : ¬ MovesOnMain oldSettleAttestations := by
   intro h
+  obtain ⟨hN, ha, hl, hm, hws, hk, hr⟩ := stuckJoined_facts
+  obtain ⟨m, hm', hall⟩ := h stuckJoinedStep hN ha hl
+  obtain ⟨f, hf, hk', ht, -⟩ := hall 1 (by decide +kernel) hm hws hk hr
+  have he : (oldSettleAttestations stuckJoinedStep).effects = m := by
+    rw [hm']; rfl
+  have hno := controls.2.2.2.2.2.2.1
+  rw [he, List.any_eq_false] at hno
+  exact hno f hf (by rw [hk', ht]; decide +kernel)
+
+/-! ## The statements before the waiting rejoin took a task on main (LEGION 2026-12-19 02:28:59Z) -/
+
+/-- `MainGate.movesOn_of_onMain` without the rejoin's spare. -/
+def OldMovesOnOfOnMain : Prop :=
+  ∀ (s : State) (T : Task), onMain T = true → SettleAttest.WaitsSettled s T → SettleAttest.MovesOn s T
+
+/-- `MainGate.settle_moves_on_main` (and `pass_moves_on_main`, over one pass) without the rejoin's spare. -/
+def OldMovesOnMain (p : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ∃ m, (p st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
+      onMain (st.s.tasks.getD j default) = true → SettleAttest.WaitsSettled st.s (st.s.tasks.getD j default) →
+      SettleAttest.JoinReady (rerunDone st).s (st.s.tasks.getD j default) →
+      SettleAttest.EndsStep st.s (st.s.tasks.getD j default) m
+
+/-- **The old statements are false on the copy.** At `stuck`, `m` is on main and waits where its work stands, its join
+ready after the rerun, but its join holds `t` at `h0` while `t` passed at `h1`: the waiting rejoin takes it (LEGION
+2026-12-19 02:28:59Z), so `m` does not move on, and the copy's settle rejoins it (waiting for its join, its review run
+again) and ends no step of it. -/
+theorem old_moves_false :
+    ¬ OldMovesOnOfOnMain ∧ ¬ OldMovesOnMain settleAttestations ∧ ¬ OldMovesOnMain settlePass ∧
+      ((settleAttestations stuckStep).s.tasks.getD 1 default).wait = WaitJoin ∧
+      ((settleAttestations stuckStep).s.tasks.getD 1 default).«at» = 1 := by
   obtain ⟨-, -, -, hm, -, -, hws, -, -, hN, ha, hl⟩ := stuck_is_main_gate
-  obtain ⟨m, hm', hall⟩ := h stuckStep hN ha hl
-  obtain ⟨f, hf, -⟩ := hall 1 (by decide +kernel) hm hws (by unfold SettleAttest.JoinReady; decide +kernel)
-  have he : m = [] := by
-    have h0 : (oldSettleAttestations stuckStep).effects = [] := controls.2.1
-    rw [h0] at hm'
-    exact (List.append_eq_nil_iff.mp hm'.symm).2
-  rw [he] at hf
-  cases hf
+  have hr : SettleAttest.JoinReady (rerunDone stuckStep).s (stuck.tasks.getD 1 default) := by
+    unfold SettleAttest.JoinReady; decide +kernel
+  have hno : ¬ SettleAttest.MovesOn stuck (stuck.tasks.getD 1 default) := by decide +kernel
+  refine ⟨fun h => hno (h _ _ hm hws), fun h => ?_, fun h => ?_, by decide +kernel, by decide +kernel⟩
+  · obtain ⟨m, hm', hall⟩ := h stuckStep hN ha hl
+    obtain ⟨f, hf, hk', ht, -⟩ := hall 1 (by decide +kernel) hm hws hr
+    have he : (settleAttestations stuckStep).effects = m := by rw [hm']; rfl
+    have hno' : (settleAttestations stuckStep).effects.any
+        (fun e => e.kind == EffectEndStep && e.step.task == "m") = false := by decide +kernel
+    rw [he, List.any_eq_false] at hno'
+    exact hno' f hf (by rw [hk', ht]; decide +kernel)
+  · obtain ⟨m, hm', hall⟩ := h stuckStep hN ha hl
+    obtain ⟨f, hf, hk', ht, -⟩ := hall 1 (by decide +kernel) hm hws hr
+    have he : (settlePass stuckStep).effects = m := by rw [hm']; rfl
+    have hno' : (settlePass stuckStep).effects.any
+        (fun e => e.kind == EffectEndStep && e.step.task == "m") = false := by decide +kernel
+    rw [he, List.any_eq_false] at hno'
+    exact hno' f hf (by rw [hk', ht]; decide +kernel)
 
 /-- info: 'Workflow.Faults.MainGateStalls.rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rule
@@ -237,5 +309,9 @@ theorem refutes_settle : ¬ MovesOnMain oldSettleAttestations := by
 #guard_msgs in #print axioms refutes_gate
 /-- info: 'Workflow.Faults.MainGateStalls.refutes_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_settle
+/-- info: 'Workflow.Faults.MainGateStalls.stuckJoined_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms stuckJoined_facts
+/-- info: 'Workflow.Faults.MainGateStalls.old_moves_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms old_moves_false
 
 end Workflow.Faults.MainGateStalls

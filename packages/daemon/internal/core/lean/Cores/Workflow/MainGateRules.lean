@@ -7,10 +7,12 @@ import Cores.Workflow.StaleEvidenceRules
 LEGION's decision of 2026-12-18 15:49Z (INFRA-3570), on ProgressProof's `mainGate` (`r5_stuck`): the merge task `m`,
 whose own pull request a person merged to main, waits for attestation at its review step for its input `t`, which
 passed again at `h1` after a carried re-admission returned it; `t`'s finish waits for `m`'s attestation at `h1`, which
-only `m`'s review run again could write, and a task on main is never rejoined (`!onMain t`). `m`'s work is on main, so
-its review step passes as R7 says for work on main: no more work is asked of a merged task, and it moves on and takes
-its merge. The copy's gate (`mergeAttested`) lets a task on main through whatever the other tasks (`GateOpen`). What
-`t@h1` then needs is the close's (`Cores/Close/Unmerged.lean` on `infra-6532/close-unmerged-head`).
+only `m`'s review run again could write, and the rejoin then took no task on main (`!onMain t`). `m`'s work is on main,
+so its review step passes as R7 says for work on main: no more work is asked of a merged task, and it moves on and
+takes its merge. The copy's gate (`mergeAttested`) lets a task on main through whatever the other tasks (`GateOpen`).
+What `t@h1` then needs is the close's (`Cores/Close/Unmerged.lean` on `infra-6532/close-unmerged-head`). Since LEGION's
+decision of 2026-12-19 02:28:59Z the waiting rejoin takes a task on main too: at `r5_stuck`, `m`'s join holding `t` at
+`h0`, the settle now rejoins `m`, and its review runs again on `t@h1`.
 
 - `mergeAttested_on_main`: the copy's gate lets every task on main through (`StandsOnMainAtGate`), with no hypothesis
   on the other tasks; `standsMerged_of_onMain`: it implies `MergedGate.StandsMergedAtGate`, the statement before.
@@ -21,11 +23,13 @@ its merge. The copy's gate (`mergeAttested`) lets a task on main through whateve
   takes the merge already made, whatever the other tasks (`MergedGate.merged_gate_takes_merge` with that hypothesis
   dropped).
 - `pass_moves_on_main` and `settle_moves_on_main`: **its next move**: one `settlePass` moves every task on main that
-  waits for attestation where its work stands and its join is ready (`WaitsSettled`): its step ends and it moves on
-  (`MovedOn`); the whole settle ends the step of every such task whose join the rerun of the done attesters, the first
-  step of each pass, leaves ready (the rerun can take a need of it: `StaleEvidence.settle_waits_on_rerun_need`). Its
-  gate is read open at its move because the settle writes no task's own pull request or on-main fact
-  (`settleAt_onMain`).
+  waits for attestation where its work stands and its join is ready (`WaitsSettled`), and that the waiting rejoin
+  spares (`RejoinSpares`: since LEGION 2026-12-19 02:28:59Z the waiting rejoin takes a task on main too): its step
+  ends and it moves on (`MovedOn`); the whole settle ends the step of every such task whose join the rerun of the done
+  attesters, the first step of each pass, leaves ready (the rerun can take a need of it:
+  `StaleEvidence.settle_waits_on_rerun_need`). Its gate is read open at its move because the settle writes no task's
+  own pull request or on-main fact (`settleAt_onMain`). Without the spare both are false
+  (`Faults/MainGateStalls.lean`, `old_moves_false`: at `stuck` the copy rejoins `m`, its join holding `t` at `h0`).
 -/
 
 namespace Workflow
@@ -231,38 +235,51 @@ theorem settleAt_onMain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (j
   obtain ⟨-, hd⟩ := settleAt_from st hN j (by omega)
   rw [onMain_doneOrSame (hd j (Nat.le_refl j)), finishAttested_onMain]
 
-/-- A task on main that waits for attestation where its work stands moves on by the rule. -/
-theorem movesOn_of_onMain {s : State} {T : Task} (hm : onMain T = true) (hw : WaitsSettled s T) :
-    SettleAttest.MovesOn s T :=
-  ⟨hw, fun h => by rw [hm] at h; exact absurd h.2.1 (by decide), fun _ h => by rw [hm] at h; exact absurd h (by decide)⟩
+/-- The waiting rejoin spares `T`: `T` implements, or its work is not rejected, its join is current and its own
+evidence is not stale. Since LEGION's decision of 2026-12-19 02:28:59Z the waiting rejoin takes a task on main too
+(the 20:16Z form; main's `workflow/attestation.go:718` reads no own pull request), so a task on main moves on only
+where the rejoin spares it: `MovesOn`'s second conjunct. -/
+def RejoinSpares (s : State) (T : Task) : Prop :=
+  ¬ (implements T = false ∧ (WorkRejected s T ∨ joinedCurrent s.tasks T = false ∨ ownEvidenceStale s T = true))
+
+instance (s : State) (T : Task) : Decidable (RejoinSpares s T) := by unfold RejoinSpares; infer_instance
+
+/-- A task on main that waits for attestation where its work stands, and that the waiting rejoin spares, moves on by
+the rule. Without the spare it is false: `Faults/MainGateStalls.lean`'s `old_moves_false` at `stuck`. -/
+theorem movesOn_of_onMain {s : State} {T : Task} (hm : onMain T = true) (hw : WaitsSettled s T)
+    (hk : RejoinSpares s T) : SettleAttest.MovesOn s T :=
+  ⟨hw, hk, fun _ h => by rw [hm] at h; exact absurd h (by decide)⟩
 
 /-- **Its next move, in one pass of the settle**: from every stepping with distinct task ids on a plan that attests and
 a tree that does not linger, every task on main that waits for attestation where its work stands and its join is ready
-(`WaitsSettled`) is moved on: its step ends with its row's claim and record (`EndsStep`), and it leaves its place as
-the move on does (`MovedOn`). The rule before it held such a task at its gate while another task was not done. -/
+(`WaitsSettled`), and that the waiting rejoin spares (`RejoinSpares`), is moved on: its step ends with its row's claim
+and record (`EndsStep`), and it leaves its place as the move on does (`MovedOn`). The rule before it held such a task
+at its gate while another task was not done. -/
 theorem pass_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settlePass st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       onMain (st.s.tasks.getD j default) = true → WaitsSettled st.s (st.s.tasks.getD j default) →
+      RejoinSpares st.s (st.s.tasks.getD j default) →
       EndsStep st.s (st.s.tasks.getD j default) m ∧
         MovedOn st j ((settlePass st).s.tasks.getD j default) (st.effects ++ m) := by
   obtain ⟨m, hm, hR⟩ := settle_rule st hN ha hlin
-  refine ⟨m, hm, fun j hj hmain hw => ?_⟩
+  refine ⟨m, hm, fun j hj hmain hw hk => ?_⟩
   have hg : GateOpensAt (settleAt st j) j := by
     unfold GateOpensAt GateOpen
     exact Or.inl ((finishAttested_onMain _ j).trans ((settleAt_onMain st hN j hj).trans hmain))
-  exact (hR j hj).2.2.1 (movesOn_of_onMain hmain hw) (Or.inr hg)
+  exact (hR j hj).2.2.1 (movesOn_of_onMain hmain hw hk) (Or.inr hg)
 
 /-- **Its next move, in the whole settle**: the settle of the attestations ends the step of every such task of its
 input whose join the rerun of the done attesters leaves ready. Each pass of the settle is the rerun, then `settlePass`
 (`settlePassDone`, LEGION 2026-12-18 15:08Z), and the rerun can take a need of the task (a done tester holding stale
 evidence), whose join is then not ready: the pass skips it. `StaleEvidence.settle_waits_on_rerun_need` states that case:
-the settle leaves the need running and waiting for its join, and the task waiting on it. -/
+the settle leaves the need running and waiting for its join, and the task waiting on it. A task the waiting rejoin
+takes is rejoined instead (LEGION 2026-12-19 02:28:59Z, `RejoinSpares`). -/
 theorem settle_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       onMain (st.s.tasks.getD j default) = true → WaitsSettled st.s (st.s.tasks.getD j default) →
-      JoinReady (rerunDone st).s (st.s.tasks.getD j default) →
+      RejoinSpares st.s (st.s.tasks.getD j default) → JoinReady (rerunDone st).s (st.s.tasks.getD j default) →
       EndsStep st.s (st.s.tasks.getD j default) m := by
   obtain ⟨-, hs0, m0, hm0, -⟩ := RerunDone.rerunDone_tasks st hN (by simp [ha, hlin])
   have hN' : ((rerunDone st).s.tasks.map (·.id)).Nodup := by rw [RerunDone.rerunDone_ids]; exact hN
@@ -286,8 +303,9 @@ theorem settle_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
     rw [hrows] at h
     exact h
   have hR' : ∀ j, j < st.s.tasks.length → onMain (st.s.tasks.getD j default) = true →
-      WaitsSettled st.s (st.s.tasks.getD j default) → JoinReady (rerunDone st).s (st.s.tasks.getD j default) →
-      EndsStep st.s (st.s.tasks.getD j default) m1 := fun j hj hmain hw hr => by
+      WaitsSettled st.s (st.s.tasks.getD j default) → RejoinSpares st.s (st.s.tasks.getD j default) →
+      JoinReady (rerunDone st).s (st.s.tasks.getD j default) →
+      EndsStep st.s (st.s.tasks.getD j default) m1 := fun j hj hmain hw hk hr => by
     have hTj := hT j hw.1
     have hw' : WaitsSettled (rerunDone st).s ((rerunDone st).s.tasks.getD j default) := by
       rw [hTj]
@@ -296,7 +314,23 @@ theorem settle_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
       unfold WorkStandsDoc stepRow at this ⊢
       rw [hrows]
       exact this
-    have h := (hR j (by rw [hlen]; exact hj) (by rw [hTj]; exact hmain) hw').1
+    -- the rejoin reads the task's row, its join and its own evidence, which the rerun keeps where the join is ready
+    have hk' : RejoinSpares (rerunDone st).s ((rerunDone st).s.tasks.getD j default) := by
+      rw [hTj]
+      rintro ⟨hi, hr'⟩
+      refine hk ⟨hi, ?_⟩
+      rcases hr' with h1 | h1 | h1
+      · left
+        unfold WorkRejected stepRow at h1 ⊢
+        rw [hrows] at h1
+        exact h1
+      · right; left
+        rw [← RejoinMono.joinedCurrent_rej (RerunDone.rerunDone_rej st hN).tasks _ hr]
+        exact h1
+      · right; right
+        rw [← RejoinMono.ownEvidenceStale_rej (RerunDone.rerunDone_rej st hN)]
+        exact h1
+    have h := (hR j (by rw [hlen]; exact hj) (by rw [hTj]; exact hmain) hw' hk').1
     rw [hTj] at h
     exact hE _ _ h
   obtain ⟨k, -, hS, -, hfix⟩ := SettleFixpoint.settle_repeats st hN
@@ -304,21 +338,21 @@ theorem settle_moves_on_main (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
   | zero =>
     have hfix' : settlePassDone st = st := hfix
     have he : (settlePass (rerunDone st)).effects = st.effects := congrArg Stepping.effects hfix'
-    refine ⟨m0 ++ m1, ?_, fun j hj hmain hw hr => ?_⟩
+    refine ⟨m0 ++ m1, ?_, fun j hj hmain hw hk hr => ?_⟩
     · rw [hS]
       show st.effects = _
       rw [← List.append_assoc, ← hm0, ← hm1, he]
-    · obtain ⟨f, hf, hf'⟩ := hR' j hj hmain hw hr
+    · obtain ⟨f, hf, hf'⟩ := hR' j hj hmain hw hk hr
       exact ⟨f, List.mem_append_right _ hf, hf'⟩
   | succ k =>
     obtain ⟨m2, hm2⟩ := StaleEvidence.passes_effects k (settlePassDone st) (RerunDone.passDone_ids st hN)
-    refine ⟨m0 ++ (m1 ++ m2), ?_, fun j hj hmain hw hr => ?_⟩
+    refine ⟨m0 ++ (m1 ++ m2), ?_, fun j hj hmain hw hk hr => ?_⟩
     · rw [hS]
       show (SettleRepeat.passes k (settlePassDone st)).effects = _
       rw [hm2]
       show (settlePass (rerunDone st)).effects ++ m2 = _
       rw [hm1, hm0, List.append_assoc, List.append_assoc]
-    · obtain ⟨f, hf, hf'⟩ := hR' j hj hmain hw hr
+    · obtain ⟨f, hf, hf'⟩ := hR' j hj hmain hw hk hr
       exact ⟨f, List.mem_append_right _ (List.mem_append_left _ hf), hf'⟩
 
 /-! ## The axioms check -/

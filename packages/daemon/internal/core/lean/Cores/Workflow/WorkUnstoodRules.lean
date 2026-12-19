@@ -8,11 +8,12 @@ left at the end: model the review handler as an engine write now, on the #10082 
 review handler (`ReviewHandler.lean`) leaves a task that implements nothing waiting for its attestation at a row that no
 report completed and that holds the reviewer's request for changes; a person's later review can replace that decision.
 The settle skipped such a task (`row.completed == 0 && ...`) until a report stood its work, and a waiting task runs no
-step, so none came. The rule: the settle rejoins an attester, its own work not on main and its join ready, that waits for
-its attestation where its work does not stand (`RejoinsWaiting`'s first case), so its attesting step runs again, as it
-does for a failure or a stale join. A task that implements keeps waiting there, as LEGION's `81211bb4` has it; the other
-half of the rule, a report at any time stands its work (`report` writes its completion as at least 1), is
-`Faults/WorkUnstoodWaits.lean`'s `report_stands`.
+step, so none came. The rule: the settle rejoins an attester, its join ready, that waits for its attestation where its
+work does not stand (`RejoinsWaiting`'s first case), so its attesting step runs again, as it does for a failure or a
+stale join. Since LEGION's decision of 2026-12-19 02:28:59Z this holds whether or not its own work is on main (main's
+`workflow/attestation.go:718`); the theorems below read it off main, as they were stated, and stay true. A task that
+implements keeps waiting there, as LEGION's `81211bb4` has it; the other half of the rule, a report at any time stands
+its work (`report` writes its completion as at least 1), is `Faults/WorkUnstoodWaits.lean`'s `report_stands`.
 
 - `pass_rejoins_unstood`: one pass of the settle rejoins each such attester of its input, its join asked.
 - `settle_rejoins_unstood`: the whole settle asks the join of each whose join the rerun of the done attesters, the first
@@ -42,7 +43,7 @@ theorem pass_rejoins_unstood (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
   refine ⟨m, hm, fun j hj hi hmn hw hu hok => ?_⟩
   have hA := hR j hj
   unfold AttestRule at hA
-  exact hA.2.1 (Or.inr ⟨hi, hmn, hw, Or.inl hu⟩) hok
+  exact hA.2.1 (Or.inr ⟨hi, hw, Or.inl hu⟩) hok
 
 /-- A rejoined task does not wait for its attestation. -/
 theorem rejoined_not_waiting {s : State} {T : Task} (h : T = Rejoined T) (hw : WaitsReady s T) : False := by

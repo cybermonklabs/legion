@@ -840,7 +840,7 @@ theorem rule_finish {x : Stepping} {k : Nat} (hk : k < x.s.tasks.length)
   · rcases hr.2.2.1 with hc | ⟨-, hs⟩
     · exact finishAttested_keeps x hk hc
     · exact finishAttested_keeps_stale x hk hs
-  · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.2.1.1]; decide)
+  · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.1.1]; decide)
 
 theorem moves_finish {x : Stepping} {k : Nat} (hm : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default :=
@@ -851,9 +851,9 @@ theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : 
   · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
     · rw [hm.1.1] at hp; exact absurd hp (by decide)
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
-  · rcases h.2.2.2 with hu | hr
+  · rcases h.2.2 with hu | hr
     · exact hu hm.1.2.2.2.2
-    · exact hm.2.1 ⟨h.1, h.2.1, hr⟩
+    · exact hm.2.1 ⟨h.1, hr⟩
 
 /-- One step of a pass that moves no task keeps `Claim`; a held task's step is its ancestry read alone. -/
 theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm : NoMove x)
@@ -889,7 +889,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         rw [hck, hFT]
         rcases hr with hr | hr
         · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
-        · unfold isDone; rw [hr.2.2.1.1]; decide
+        · unfold isDone; rw [hr.2.1.1]; decide
       refine ⟨⟨by simp [rejoinedFrom, hlen], fun j hj => ?_, finished_rejoin hF hkc hi hd,
         hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h => absurd h hnm⟩
       by_cases hjk : j = k
@@ -1050,8 +1050,8 @@ theorem waitsReady_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : 
 
 theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsWaiting y.s t) :
     RejoinsWaiting x.s t := by
-  refine ⟨h.1, h.2.1, waitsReady_back hy h.2.2.1, ?_⟩
-  rcases h.2.2.2 with hw | hw | hw
+  refine ⟨h.1, waitsReady_back hy h.2.1, ?_⟩
+  rcases h.2.2 with hw | hw | hw
   · left
     unfold WorkStandsDoc at hw ⊢
     rw [← stepRow_back hy t]
@@ -1061,14 +1061,14 @@ theorem waiting_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Tas
     rw [← stepRow_back hy t]
     exact hw
   · right; right
-    rw [← joinedCurrent_back hy t h.2.2.1.2.2.1, ← stale_back hy t]
+    rw [← joinedCurrent_back hy t h.2.1.2.2.1, ← stale_back hy t]
     exact hw
 
 theorem moves_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : SettleAttest.MovesOn y.s t) :
     SettleAttest.MovesOn x.s t := by
   have hr := h.1.2.2.1
   have hrow := stepRow_back hy t
-  refine ⟨settled_back hy h.1, fun ⟨h1, h2, h3⟩ => h.2.1 ⟨h1, h2, ?_⟩, ?_⟩
+  refine ⟨settled_back hy h.1, fun ⟨h1, h3⟩ => h.2.1 ⟨h1, ?_⟩, ?_⟩
   · rcases h3 with h3 | h3
     · left
       unfold WorkRejected at h3 ⊢
@@ -1086,7 +1086,7 @@ theorem reenters_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Ta
     ReentersReview x.s t := by
   have hr := h.1.2.2.1
   have hrow := stepRow_back hy t
-  refine ⟨settled_back hy h.1, fun ⟨h1, h2, h3⟩ => h.2.1 ⟨h1, h2, ?_⟩, fun hl => h.2.2 fun h1 h2 => ?_⟩
+  refine ⟨settled_back hy h.1, fun ⟨h1, h3⟩ => h.2.1 ⟨h1, ?_⟩, fun hl => h.2.2 fun h1 h2 => ?_⟩
   · rcases h3 with h3 | h3
     · left
       unfold WorkRejected at h3 ⊢
@@ -1104,7 +1104,7 @@ theorem no_rule_rejoined {s : State} {t : Task} (h : RejoinsIdle s (Rejoined t) 
   · rcases h.2.2.2.1 with hp | ⟨-, hw, -⟩
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
     · exact absurd (show WaitJoin = "" from hw) (by decide)
-  · exact absurd (show WaitJoin = WaitAttestation from h.2.2.1.2.1) (by decide)
+  · exact absurd (show WaitJoin = WaitAttestation from h.2.1.2.1) (by decide)
 
 /-- **A pass that moves no task on leaves a state the next pass keeps.** Its finish changes nothing (the state is
 finished: `Finished`); its rule rejoins nothing (a task it would rejoin on the output, the pass rejoined, and a rejoined
@@ -1151,7 +1151,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
         · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩
           · exact absurd (show TaskDone = TaskPassed from hp) (by decide)
           · exact absurd (show TaskDone = TaskRunning from hp) (by decide)
-        · exact absurd (show TaskDone = TaskRunning from hr.2.2.1.1) (by decide)
+        · exact absurd (show TaskDone = TaskRunning from hr.2.1.1) (by decide)
   · have hU : y.s.tasks.getD k default = x.s.tasks.getD k default := by
       rw [hyk] at hmv ⊢
       unfold after at hmv ⊢

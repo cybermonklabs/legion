@@ -519,8 +519,10 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- step run again writes the pass its coverage needs (`ownEvidenceStale`, LEGION 2026-12-18 07:39Z). So does one
     -- whose work does not stand: a waiting task runs no step, so no report will stand it, and the engine's review
     -- handler leaves a request for changes on a row no report completed (LEGION 2026-12-18 08:34Z, item (9), #10082;
-    -- `ReviewHandler.lean`).
-    if !implements t && !onMain t &&
+    -- `ReviewHandler.lean`). An attester whose own work is on main rejoins too, as main does (LEGION 2026-12-19
+    -- 02:28:59Z, the 20:16Z form; main's `workflow/attestation.go:718` reads no own pull request here): it implements
+    -- nothing, so the rejoin sends none of its merged work back (`MergedNeverBack.lean`).
+    if !implements t &&
         (unstood || rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
