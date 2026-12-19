@@ -376,9 +376,9 @@ The package is public, so the target pulls it with no login and needs no token: 
 
 BuildKit keys each step by its instruction, its parent's key and the content of each file it copies or binds, so a step whose key the cache holds is served, and a changed step and every step after it run.
 So a change in the repository cannot ride a cache hit: the change that breaks a stage changes its key, and so does every build argument.
-An input that is not pinned can change upstream with no change of key, and a hit then serves what main's last export fetched: the `apt-get install`s with no versions (plugin-deps, tools, toolchain, textsearch-build and runtime-base, Debian's and PGDG's packages), go-base's `apk add git`, the notices stage's LICENSE texts and HEAD checks, fetched from raw.githubusercontent.com by tag with no checksum, and webkit-check's Playwright WebKit download, by revision.
-The cache export reads no cache at all, so on each push to main that the release's paths name it builds every stage again from upstream and shows such a drift first, while the release's build and merge groups pass on the last good export; a hit is at most as old as main's last successful export.
-It reads none because a stage that a cache served puts no layers of its own into the export: the release's build reading the `mode=min` Actions cache served 101 of 201 steps and never ran the tar stage (run 49971799417), and an export built that way would hold no step of tar, so a merge group that changed a later step of tar would build the whole stage, its downloads included.
+An input that is not pinned can change upstream with no change of key, and a hit then serves what the cache last fetched: the intermediate stages' `apt-get install`s with no versions (plugin-deps, tools, toolchain and textsearch-build, Debian's and PGDG's packages), go-base's `apk add git`, the notices stage's LICENSE texts and HEAD checks, fetched from raw.githubusercontent.com by tag with no checksum, and webkit-check's Playwright WebKit download, by revision; runtime-base's `apt-get install` is a layer of the final image, which the Actions cache already served to every build before the registry cache.
+The cache export runs again, from upstream, every stage that the Actions cache does not serve to it, on each push to main that the release's paths name, and shows such a drift there first, while the release's build and merge groups pass on the last good export; a hit is at most as old as the cache that served it.
+A stage the export skips because the Actions cache served a final layer that copies from it puts no layers of its own into the export ([why the export reads the Actions cache](#why-the-export-reads-the-actions-cache)).
 The go stage links the run's commit, so its binaries differ on every commit, and every runtime step from their copy on runs again, the final probe among them.
 A cache whose import fails (a missing or private package, a digest the registry no longer holds, a 403 or a 404) makes BuildKit print the import's error and run every step, without failing the build (moby/buildkit v0.33.1, `solver/llbsolver/bridge.go`, lines 114-133 and 329-341).
 A layer that fails to download after the import succeeded fails the build: a step that misses and needs a cached input's layer pulls it then, and that error fails the step (`solver/llbsolver/ops/exec.go` line 213, `solver/jobs.go` lines 1078-1123, `solver/edge.go` lines 700-706).
@@ -408,6 +408,15 @@ The release's build now also reads the registry cache at the digest main saved (
 The layers it reads are the ones main's own export built from the same keys, so an image built from them is the image a cold build would make from the same inputs, up to the upstream drift the export catches first ([that section](#why-the-image-target-reads-mains-layer-cache)).
 A failed import makes it build every step; a layer that fails to download after a good import fails its build, as for any ghcr pull it already makes.
 With no digest saved yet (the first release after this change), it reads only the Actions cache, as before.
+
+## Why the export reads the Actions cache
+
+When two caches hold a record for the same step, BuildKit takes the newest (moby/buildkit v0.33.1, `solver/exporter.go` lines 315-338, `solver/combinedcache.go` lines 116-146).
+An export that read no cache would rebuild every step, and its records would be newer than the Actions cache's, so the release's build, which reads both, would take the export's fresh copy of nearly every final layer: a new layer for each step before `COPY --from=go`, with new bytes for the same inputs.
+Consecutive release images now share 44 of their 58 layers, 1.98 of 2.10 GB, so each node would pull about 2 GB again on every release.
+The export therefore reads the Actions cache too: the final image's layers it exports are the Actions cache's own records, with their own dates, and the release's build takes no newer copy of them.
+It costs one gap: a stage that the export skips, because a final layer that copies from it hit, puts no layers of its own into the export (the release's build reading the Actions cache served 101 of 201 steps and never ran the tar stage, run 49971799417), so a merge group that changes a later step of such a stage builds that stage from its changed step on.
+The control's row D tests that gap on tar: a comment change in tar-check.sh, behind a proxy no one serves, passes if the export holds tar's steps and fails on tar's download if it does not.
 
 ## Why the image target reads only a digest main saved
 

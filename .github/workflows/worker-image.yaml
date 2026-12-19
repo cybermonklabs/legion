@@ -215,7 +215,7 @@ jobs:
 
       # The release's build reads the registry cache the cache export wrote, at the digest main
       # saved, so its builder stages (go-deps, go-build and the rest) are served. The export reads
-      # no cache at all, so every stage it exports is one it built from upstream on that push.
+      # the Actions cache alone, so the final image's layers keep the records the release reads.
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-releases-build-reads-the-registry-cache
       - name: Read the registry cache's digest
         if: ${{ !inputs.cache_export }}
@@ -238,12 +238,12 @@ jobs:
           provenance: false
           push: ${{ inputs.publish && !inputs.cache_export }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
-          # A cache_export call reads nothing: a stage a cache served would put no layers of its own
-          # into the export, and a merge group that changed a later step of it would build the whole
-          # stage, its fetches included.
-          # why: .github/ci-notes/ci-job-worker-image.md#why-a-workflow-of-its-own-writes-the-registry-cache
+          # Every build reads the Actions cache; a cache_export call reads only that one, so the
+          # final image's layers it exports are the Actions cache's own, and a release that reads
+          # both caches takes no newer copy of them.
+          # why: .github/ci-notes/ci-job-worker-image.md#why-the-export-reads-the-actions-cache
           cache-from: |
-            ${{ !inputs.cache_export && 'type=gha,scope=worker-image' || '' }}
+            type=gha,scope=worker-image
             ${{ env.WORKER_IMAGE_CACHE_DIGEST != '' && format('type=registry,ref=ghcr.io/{0}/worker-image-cache@{1}', github.repository, env.WORKER_IMAGE_CACHE_DIGEST) || '' }}
           # A cache_export call on main writes the registry cache the image target reads, every
           # stage's layers, at the digest the steps after this one save; every other build on main
