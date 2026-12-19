@@ -188,7 +188,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	deletedAt = deletedAt.UTC()
 	referenceChanges, clear, err := s.clearDeletedPostBody(
-		ledger.ReadContext(r.Context()), tx, refs.ItemComment, comment.ID, comment.Body, quoteIsBody, comment.Author, actor, deletedAt)
+		ledger.ReadContext(r.Context()), tx, refs.ItemComment, comment.ID, comment.Body, quoteIsBody, comment.Author, store.OwnerOf(comment.IssueKey, comment.ArtifactID), actor, deletedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

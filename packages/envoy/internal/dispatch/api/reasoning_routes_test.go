@@ -764,7 +764,7 @@ func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 	}
 
 	for login, want := range map[string][]string{"alice": {lens.Address, hidden.Address}, "bob": {lens.Address}} {
-		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{Kind: "user", ID: login},
+		counts, err := refs.BacklinkCounts(t.Context(), rig.database.Pool, model.Actor{Kind: "user", ID: login}, *model.ServerViewer,
 			refs.ItemComment.BlockKind(), []string{node}, nil)
 		if err != nil {
 			t.Fatalf("count the comment block's backlinks as %s: %v", login, err)

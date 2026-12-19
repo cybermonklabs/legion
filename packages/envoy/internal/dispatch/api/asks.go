@@ -33,7 +33,11 @@ const (
 )
 
 func (s *server) askIDInputForOwner(ctx context.Context, q queryer, who model.Actor, owner owner) error {
-	asks, _, err := s.queryOwnerAsks(ctx, q, who, owner, "open")
+	// The asks name the hints of a refusal and no count of theirs is answered, so they are read
+	// as the server reads for itself (countReads).
+	reader := who
+	reader.Viewer = model.ServerViewer
+	asks, _, err := s.queryOwnerAsks(ctx, q, reader, owner, "open")
 	if err != nil {
 		return err
 	}
@@ -749,7 +753,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, store.OwnerOf(ask.IssueKey, ask.ArtifactID), "ask", ask.ID, previous.Question, ask.Question)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
@@ -1070,7 +1074,8 @@ type issueAskRow struct {
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+	caller, r, ok := s.resolveCaller(w, r)
+	if !ok || refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)
@@ -1088,8 +1093,9 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who, ok := s.actingReader(w, r)
-	if !ok {
+	who, err := s.readerViewing(r, caller, caller.Recorded())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if page != nil {
@@ -1179,7 +1185,7 @@ type askRead struct {
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
@@ -1191,7 +1197,13 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	// The ask read is the one caller that serialises the count; the write paths load the row
 	// only to check its owner and answer from their own re-read, so they do not pay for it. The
 	// same goes for the part ids of its options and of its answer, and its part revision.
-	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, who, []*model.Ask{&ask}); err != nil {
+	who := caller.Recorded()
+	counter, err := s.readerViewing(r, caller, who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, counter, []*model.Ask{&ask}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

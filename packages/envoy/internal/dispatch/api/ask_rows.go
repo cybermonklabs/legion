@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -300,12 +301,31 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 	if len(asks) == 0 {
 		return nil
 	}
-	counts, err := refs.BacklinkCounts(ctx, q, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
+	reads, err := countReads(who)
+	if err != nil {
+		return err
+	}
+	counts, err := refs.BacklinkCounts(ctx, q, who, reads, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
 	if err != nil {
 		return err
 	}
 	applyAskBacklinkCounts(asks, counts)
 	return nil
+}
+
+// errCountWithoutViewer is countReads's refusal of a reader that carries no projects.
+var errCountWithoutViewer = errors.New("count backlinks: the reader carries no projects to count for")
+
+// countReads is the projects a backlink count read for who is held to (refs.BacklinkCounts): the
+// projects who's request reads (model.Actor.Viewer), which each read of asks or of an issue that a
+// caller is shown sets (readerViewing), and model.ServerViewer for a count no caller is shown
+// (askIDInputForOwner). A reader that carries none is refused, so a read that forgets to set them
+// fails rather than counts the edges of every project.
+func countReads(who model.Actor) (model.Viewer, error) {
+	if who.Viewer == nil {
+		return model.Viewer{}, errCountWithoutViewer
+	}
+	return *who.Viewer, nil
 }
 
 // applyAskBacklinkCounts stamps each ask with its count, zero included, from what the count
@@ -353,15 +373,29 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 // queueAskCountsAndParts queues in b each ask's inbound graph-edge count and then the part ids of
 // its options and of its answer with its part revision, and returns the apply that stamps both
 // once the batch is closed, with the count's refusal: the read of one ask (attachAskReadFields)
-// and a list's batch (queueAskDetails) both queue them here. A refused count queues nothing of its
-// own, and the part ids are queued all the same.
+// and a list's batch (queueAskDetails) both queue them here, and so does an event read, whose
+// payloads carry the asks' details (attachAskEventFields). A refused count queues nothing of its
+// own, and the part ids are queued all the same. No ask counts nothing, so it asks nothing of who
+// (countReads): an issue read that holds no ask reads no projects for one. Nor does a read whose
+// payloads every subscriber shares (withSharedAskPayloads, the live stream's replay and the
+// relay): a count is one reader's, so those asks carry none, and their apply stamps none, where
+// the apply of a count stamps every ask, zero included.
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	counted := len(askIDs) > 0 && !sharedAskPayloads(ctx)
+	var err error
+	if counted {
+		var reads model.Viewer
+		if reads, err = countReads(who); err == nil {
+			err = refs.QueueBacklinkCounts(ctx, b, who, reads, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+		}
+	}
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
-		applyAskBacklinkCounts(asks, counts)
+		if counted {
+			applyAskBacklinkCounts(asks, counts)
+		}
 		applyAskPartIDs(asks, partIDs)
 	}, err
 }
@@ -389,9 +423,10 @@ func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 }
 
 // loadAskDetails sends queueAskDetails's statements as a batch of their own on q, for an ask read
-// that queues nothing else: an event payload's asks, and the ask a /api/v2 write answers. The
-// batch holds q's connection until its results close, so nothing else reads the database in
-// between.
+// that queues nothing else: the ask a /api/v2 write answers, and the asks of event payloads
+// (attachAskEventFields), counted for the one reader a feed is shown and for nobody in a payload
+// every subscriber shares (queueAskCountsAndParts). The batch holds q's connection until its
+// results close, so nothing else reads the database in between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	return sendAskDetails(ctx, q, who, asks, queueAskDetails)
 }

@@ -37,14 +37,14 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := model.Actor{Kind: "user", ID: "alice"}
-	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"IBLOCK-1"}, nil)
+	counts, err := BacklinkCounts(ctx, database.Pool, reader, *model.ServerViewer, "issue", []string{"IBLOCK-1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if counts["IBLOCK-1"] != 3000 {
 		t.Fatalf("got %d backlinks, want 3000", counts["IBLOCK-1"])
 	}
-	statement, args, err := backlinkCountStatement(ctx, reader, "issue", []string{"IBLOCK-1"}, nil)
+	statement, args, err := backlinkCountStatement(ctx, reader, *model.ServerViewer, "issue", []string{"IBLOCK-1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

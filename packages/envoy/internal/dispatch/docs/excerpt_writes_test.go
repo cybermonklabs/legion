@@ -1451,7 +1451,8 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 						}
 						counted = append(counted, moved...)
 					}
-					change, err := refs.CountedChanges(ctx, tx, counted)
+					owner := store.ArtifactOwner(document)
+					change, err := refs.CountedChanges(ctx, tx, &owner, counted)
 					if err != nil {
 						return err
 					}

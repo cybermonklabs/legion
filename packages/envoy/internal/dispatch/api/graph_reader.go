@@ -144,6 +144,24 @@ func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
 }
 
+// unreadProject reports whether project, the project a node of the reference graph belongs to
+// ("" for a node of none: a file of an agent's conversation, a person, a session), is one viewer
+// does not read: such a node is answered as a node no row holds where it is named itself
+// (unreadNodeAnswer), and an edge to it is no edge of a read of the graph. A node of a project is
+// read where the viewer sees that project (viewerReads, access.ProjectClause's rule). A node of no
+// project is read by an open viewer, a full member or the server, as access.OpenClause holds such
+// a row, whether or not a project is private: spec v21's decision d2 makes such rows visible to full
+// members (and to their parties, which row security, INFRA-6168's slice 9, adds), so a restricted
+// member reads none until then. Every read that holds a node to the caller's projects - the
+// references reads, an issue's references read and the lens read - asks this one rule; a backlink
+// count binds the same clauses (refs' hiddenRow).
+func unreadProject(viewer model.Viewer, project string) bool {
+	if project == "" {
+		return !viewer.Open && !viewer.All
+	}
+	return !viewerReads(viewer, project)
+}
+
 // callerViewer is the projects the caller of a request a gate already admitted may read now
 // (viewerOf), for a helper that writes no refusal of its own. It resolves that caller again on a
 // context its access-log line is masked from (accesslog.Detached), as a socket's heartbeat does
@@ -228,6 +246,43 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 		lazy.viewer, lazy.err = s.viewerOf(ctx, lazy.caller)
 	})
 	return lazy.viewer, lazy.err
+}
+
+// readerViewing is who carrying the projects caller reads now (model.Actor.Viewer), read once for r
+// (withRequestViewer, requestViewer): the reader a read that counts the reference graph counts for
+// (countReads), so that no count it answers holds an edge of a project the caller does not read.
+// caller is r's caller as the route already resolved it (optionalActor, resolveCaller), its
+// credential kept, so the read looks its caller up once a request rather than again for its
+// counts. It is read before the read's own transaction opens, since a pool read inside one is
+// refused (poolguard.ErrNestedAcquire). A read at a past time counts nothing (readIssueParts,
+// queueAskDetails), so it reads no projects for one and answers who as it stands.
+func (s *server) readerViewing(r *http.Request, caller, who model.Actor) (model.Actor, error) {
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		return who, nil
+	}
+	viewer, err := s.requestViewer(withRequestViewer(r.Context(), caller))
+	if err != nil {
+		return who, err
+	}
+	who.Viewer = &viewer
+	return who, nil
+}
+
+// countingReader is the request's caller, resolved once (resolveCaller), as the reader of a read
+// whose answer counts the reference graph for it (readerViewing), with the request that carries
+// that caller. A caller that does not resolve, or whose projects cannot be read, is answered
+// here, and false.
+func (s *server) countingReader(w http.ResponseWriter, r *http.Request) (model.Actor, *http.Request, bool) {
+	caller, resolved, ok := s.resolveCaller(w, r)
+	if !ok {
+		return model.Actor{}, r, false
+	}
+	who, err := s.readerViewing(resolved, caller, caller.Recorded())
+	if err != nil {
+		s.writeHandlerError(w, resolved, err)
+		return model.Actor{}, resolved, false
+	}
+	return who, resolved, true
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

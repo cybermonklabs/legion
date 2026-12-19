@@ -37,18 +37,18 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Fatal(err)
 	}
 	who := model.Actor{Kind: "user", ID: "alice"}
-	counts, err := BacklinkCounts(ctx, database.Pool, who, "issue", []string{"ICOST-1"}, nil)
+	counts, err := BacklinkCounts(ctx, database.Pool, who, *model.ServerViewer, "issue", []string{"ICOST-1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if counts["ICOST-1"] != 3000 {
 		t.Fatalf("got %d backlinks, want 3000", counts["ICOST-1"])
 	}
-	other, err := BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "bob"}, "issue", []string{"ICOST-1"}, nil)
+	other, err := BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "bob"}, *model.ServerViewer, "issue", []string{"ICOST-1"}, nil)
 	if err != nil || other["ICOST-1"] != 2970 {
 		t.Fatalf("other reader's count = %d, error %v; want 2970", other["ICOST-1"], err)
 	}
-	statement, args, err := backlinkCountStatement(ctx, who, "issue", []string{"ICOST-1"}, nil)
+	statement, args, err := backlinkCountStatement(ctx, who, *model.ServerViewer, "issue", []string{"ICOST-1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

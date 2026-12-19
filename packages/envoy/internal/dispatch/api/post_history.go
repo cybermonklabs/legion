@@ -162,14 +162,17 @@ var errDeleteContended error = &apiError{
 // request's for a message, whose route queues on no ledger. Only an issue message is deleted, so
 // both kinds cite what they mention and the index reconciles the post's own references. author
 // is the author the post's row records, whom the index resolves the post's short ids for
-// (planEditedItem), and actor the caller the delete is recorded under.
+// (planEditedItem), owner the owner of the post's events, whose event its counted targets are
+// named for, and actor the caller the delete is recorded under.
 func (s *server) clearDeletedPostBody(
 	ctx context.Context,
 	tx pgx.Tx,
 	kind refs.ItemKind,
 	itemID, previousBody string,
 	quoteIsBody bool,
-	author, actor model.Actor,
+	author model.Actor,
+	owner *store.Owner,
+	actor model.Actor,
 	deletedAt time.Time,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
 	statement := `update messages set body = '', deleted_at = $3, deleted_by = $2 where id = $1`
@@ -192,7 +195,7 @@ func (s *server) clearDeletedPostBody(
 	}
 	// The update that clears the body is queued, so the index is planned from the empty body the
 	// write leaves rather than read back, as an edit's is (planEditedItem).
-	changes, index, err := s.planEditedItem(ctx, tx, author, kind, itemID, previousBody, "", deletedAt, nil)
+	changes, index, err := s.planEditedItem(ctx, tx, author, owner, kind, itemID, previousBody, "", deletedAt, nil)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}

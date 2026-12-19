@@ -598,14 +598,15 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 // subscription's catch-up pages through the same rows (readEventsAfterID).
 //
 // The relay reads one page for every subscriber at once and resolves no credential, so it reads
-// as one that proves no author (refs' visibility registry).
+// as one that proves no author (refs' visibility registry), and its payloads, which every
+// subscriber shares, carry no count (withSharedAskPayloads).
 func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
 			defer ended()
 		}
 	}
-	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
+	return r.server.readEventsAfterIDOnLog(withSharedAskPayloads(ctx), model.Actor{}, after, afterAt, through, maxEventReplay)
 }
 
 // publish fans one page out to g's subscribers and moves g's cursor to its last event, under mu.

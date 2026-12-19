@@ -165,7 +165,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	// below, so the index is planned from the body it writes, as the comment edit's is
 	// (planEditedItem).
 	referenceChanges, index, err := s.planEditedItem(
-		r.Context(), tx, message.Author, refs.ItemMessage, message.ID, previousBody, message.Body, editedAt, nil)
+		r.Context(), tx, message.Author, store.OwnerOf(message.IssueKey, nil), refs.ItemMessage, message.ID, previousBody, message.Body, editedAt, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -268,7 +268,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	referenceChanges, clear, err := s.clearDeletedPostBody(
-		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, actor, deletedAt)
+		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, store.OwnerOf(message.IssueKey, nil), actor, deletedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

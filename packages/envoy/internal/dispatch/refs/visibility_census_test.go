@@ -487,14 +487,14 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				return err
 			})
 			record("BacklinkCounts", "BacklinkCounts of kind "+kind, func() error {
-				_, err := BacklinkCounts(ctx, recorder, who, kind, []string{"no-such-node"}, nil)
+				_, err := BacklinkCounts(ctx, recorder, who, model.Viewer{}, kind, []string{"no-such-node"}, nil)
 				return err
 			})
 			// The batched half queues its statement rather than issuing it on a queryer: the
 			// statement recorded is the one queued, and the batch is sent so Postgres runs it.
 			record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
 				batch := &pgx.Batch{}
-				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
+				if err := QueueBacklinkCounts(ctx, batch, who, model.Viewer{}, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
 				for _, queued := range batch.QueuedQueries {

@@ -329,11 +329,17 @@ func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 // (askV2Rows): its identity event, its backlink count, its part ids and its rewrite
 // (prepareAsksV2), its address and its trees (finishAsksV2), its anchor's block position on the
 // read of one ask (single) alone, and the thread where include asks for it, read with the rows'
-// texts through one reader, so the texts are one query and one store. It reads them as who, the
-// caller's credential as a read of the graph takes it (actingReader, requestReader), which its
-// caller resolves rather than this.
-func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
-	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
+// texts through one reader, so the texts are one query and one store. caller is the request's
+// caller as its route resolved it (optionalActor, resolveCaller), its credential kept, which the
+// route resolves rather than this: the rows are read as its recorded actor, as a read of the graph
+// takes one (actingReader), and their backlinks counted for the projects it reads (readerViewing).
+func (s *server) completeAsksV2(ctx context.Context, r *http.Request, caller model.Actor, rows []askV2, thread, single bool) error {
+	who := caller.Recorded()
+	counter, err := s.readerViewing(r, caller, who)
+	if err != nil {
+		return err
+	}
+	if err := s.prepareAsksV2(ctx, counter, rows, single); err != nil {
 		return err
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
@@ -497,13 +503,13 @@ func askNotFoundV2(id string) *apiError {
 }
 
 // readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members,
-// as who (completeAsksV2).
-func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
+// for caller (completeAsksV2).
+func (s *server) readAskV2(ctx context.Context, r *http.Request, caller model.Actor, id string, include askV2Include) (askV2, error) {
 	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
 	if err != nil {
 		return askV2{}, err
 	}
-	if err := s.completeAsksV2(ctx, r, who, rows, include.thread, true); err != nil {
+	if err := s.completeAsksV2(ctx, r, caller, rows, include.thread, true); err != nil {
 		return askV2{}, err
 	}
 	return rows[0], nil
@@ -529,8 +535,8 @@ func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Acto
 // askReadBack, reads its tables on q (writtenAskRowsV2): the write's transaction, before it
 // commits, or the pool for writeUnchanged's no-op. answer then completes the row, after the write
 // commits, or at once for writeUnchanged's no-op (completeWrittenAskV2). reader is the caller's
-// credential (requestReader), which newWrittenAskV2 resolves when the route makes one, since q
-// holds no request.
+// recorded actor with the projects its credential reads (readerViewing), which newWrittenAskV2
+// resolves when the route makes one, since q holds no request.
 type writtenAskV2 struct {
 	server *server
 	reader model.Actor
@@ -538,9 +544,21 @@ type writtenAskV2 struct {
 }
 
 // newWrittenAskV2 is the writtenAskV2 of a /api/v2 request that answers an ask, read as the
-// request's caller.
-func (s *server) newWrittenAskV2(r *http.Request) *writtenAskV2 {
-	return &writtenAskV2{server: s, reader: s.requestReader(r)}
+// request's caller with the projects it reads (readerViewing), read here, before the write's
+// transaction opens, from the one resolution of the caller (optionalActor). It writes a refusal
+// itself and answers false.
+func (s *server) newWrittenAskV2(w http.ResponseWriter, r *http.Request) (*writtenAskV2, bool) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return nil, false
+	}
+	reader, err := s.readerViewing(r, caller, caller.Recorded())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return &writtenAskV2{server: s, reader: reader}, true
 }
 
 // readBack reads the rows of the ask id names on q: the write's transaction, or the pool for
@@ -665,7 +683,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	who := actor.Recorded()
 	query := v2Query[askListV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
@@ -760,7 +777,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, actor, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -800,7 +817,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -812,7 +829,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, who, id, include)
+	row, err := s.readAskV2(r.Context(), r, caller, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -833,7 +850,10 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[editAskV2Input](r)
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
 	switch {
 	case input.AskedOf != nil && reword:
@@ -877,7 +897,10 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
 		actor, ok := s.actingPerson(w, r)
@@ -1045,7 +1068,7 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
 // of them.
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -1074,7 +1097,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, caller, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1092,7 +1115,10 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack)
 	if !ok {
 		return

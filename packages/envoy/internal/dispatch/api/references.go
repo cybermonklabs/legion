@@ -117,13 +117,22 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 // mentions a document wrote, as getReferences describes them, each as caller's recorded actor may
 // see it. A document, or a block of one, of a project caller does not read now (hiddenDocumentRefs)
 // is answered before anything of it is read, as a document no row holds is answered
-// (missingReferencedDocument). caller's projects are read once for the request, and only where it
-// needs them (withRequestViewer). It writes a refusal itself and answers false, so each route writes
-// only what it answers.
+// (missingReferencedDocument). Every other node of such a project - an issue, an ask, a comment, a
+// message, a block of an item, a finding - is answered as the same reference to a node no row
+// holds once its node, or for a block its item, is read (unreadNodeAnswer, itemBlockReferenceNode),
+// and an edge whose far node belongs to such a project is no edge of the answer (unreadProject).
+// caller's projects are read once for the request, whatever the reference names (withRequestViewer,
+// requestViewer), so whether that read runs says nothing of whether a record exists. It writes a
+// refusal itself and answers false, so each route writes only what it answers.
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
 	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -151,7 +160,7 @@ func (s *server) readReferences(
 	// address as any node of the registry is, through its own kind's predicate.
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
 		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.itemBlockReferenceNode(r.Context(), who, viewer, query, ref)
 		} else {
 			node, err = s.blockReferenceNode(r.Context(), who, query, ref)
 		}
@@ -209,6 +218,10 @@ func (s *server) readReferences(
 			s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
 			return graphReferencesRead{}, false
 		}
+		if unreadProject(viewer, node.Project) {
+			s.writeHandlerError(w, r, unreadNodeAnswer(query, ref))
+			return graphReferencesRead{}, false
+		}
 	}
 	// When this build knows none of the kinds the caller named, no edge is of them; refs.Edges
 	// with no Kinds would read every kind.
@@ -225,7 +238,7 @@ func (s *server) readReferences(
 	edges := []refs.Edge{}
 	var listed graphEdgeList
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
+		read, err := s.inReferencesListRead(r.Context(), who, viewer, query, trees)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -270,6 +283,17 @@ func missingReferencedDocument(query refs.Query, ref text.Ref) error {
 		return errorf(apicode.NotFound, "no %s at %s", query.Kind, address)
 	}
 	return errorf(apicode.NotFound, "no document at %s", address)
+}
+
+// unreadNodeAnswer is what readReferences answers ref, a reference whose node belongs to a project
+// the caller does not read: the 404 of the same reference to a node no row holds, the document's
+// for a document (missingReferencedDocument), whose address a read by its links has swapped for
+// its uuid by then, and for every other kind the 404 of a node refs.Node finds nothing for.
+func unreadNodeAnswer(query refs.Query, ref text.Ref) error {
+	if ref.Kind == "artifact" {
+		return missingReferencedDocument(query, ref)
+	}
+	return errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
 }
 
 // graphNodeText is the key readGraphFootnotes reads the queried node's own text under, in the one
@@ -1143,7 +1167,11 @@ func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, re
 // current block, no recorded text at the pin, and a pin past the current revision - names the
 // deletion as well (itemBlockNotFound): every read of a deleted post says that it is deleted and
 // gives no part of what it said.
-func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
+//
+// An item of a project viewer, the projects the request's caller reads now, does not read is
+// answered as an item no row holds, before anything more of it is read: no block, revision or
+// delete mark of it is read for the caller.
+func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, viewer model.Viewer, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	kind := refs.ItemKind(ref.Item)
 	noun := itemBlockNoun(ref.Item)
@@ -1151,7 +1179,7 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 	if err != nil {
 		return model.GraphNode{}, err
 	}
-	if !found {
+	if !found || unreadProject(viewer, item.Project) {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no %s %s", ref.Item, ref.ID)
 	}
 	node, current, err := refs.Node(ctx, pool, who, query.Kind, query.ID, true)
@@ -1384,7 +1412,8 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 }
 
 // inReferencesListRead is getReferences's list: query's edges, each with what its excerpt was cut
-// from (refs.Edges), with, on an inbound read, the excerpts stored on the document mentions
+// from (refs.Edges), less each whose far node belongs to a project viewer does not read
+// (unreadProject), with, on an inbound read, the excerpts stored on the document mentions
 // among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
 // document blocks whose stored cuts may need one to draw their task-form comments
 // (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
@@ -1400,13 +1429,14 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 // the statement of whole texts, the read's last, runs under a statement_timeout of its own
 // (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff holds the route's read to
 // it on a session that starts at jit = on.
-func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
+func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, viewer model.Viewer, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
+		list.edges = slices.DeleteFunc(list.edges, func(edge refs.Edge) bool { return unreadProject(viewer, edge.Node.Project) })
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err

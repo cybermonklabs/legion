@@ -690,7 +690,7 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 		t.Errorf("OPS-1 backlinks = %#v; want an empty list", unknownOnly)
 	}
 
-	counts, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-1", "OPS-1"}, nil)
+	counts, err := BacklinkCounts(ctx, tx, model.Actor{}, *model.ServerViewer, "issue", []string{"CORE-1", "OPS-1"}, nil)
 	if err != nil {
 		t.Errorf("count issue backlinks: %v", err)
 	} else if want := map[string]int{"CORE-1": 1}; !reflect.DeepEqual(counts, want) {
@@ -698,13 +698,13 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	}
 	// Every ask read passes AskBacklinkExclusions, so this is the count each ask card and the
 	// Inbox show: the comment's mention stays and the unknown-kind row stays out.
-	askCounts, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-1", "OPS-1"}, AskBacklinkExclusions)
+	askCounts, err := BacklinkCounts(ctx, tx, model.Actor{}, *model.ServerViewer, "issue", []string{"CORE-1", "OPS-1"}, AskBacklinkExclusions)
 	if err != nil {
 		t.Errorf("count issue backlinks with the ask exclusions: %v", err)
 	} else if want := map[string]int{"CORE-1": 1}; !reflect.DeepEqual(askCounts, want) {
 		t.Errorf("issue backlink counts with the ask exclusions = %v; want %v", askCounts, want)
 	}
-	excluded, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-1", "OPS-1"}, []string{"mentions"})
+	excluded, err := BacklinkCounts(ctx, tx, model.Actor{}, *model.ServerViewer, "issue", []string{"CORE-1", "OPS-1"}, []string{"mentions"})
 	if err != nil {
 		t.Errorf("count issue backlinks excluding mentions: %v", err)
 	} else if len(excluded) != 0 {
@@ -715,10 +715,12 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 // A cited document or file is named as its Referenced by panel is opened - its uuid and its
 // dispatch:// address, an issue's primary document as its spec - beside the issues and asks; a
 // block of a document by its node id, its reference and its document's uuid, whatever block the
-// document holds now; a citation that resolves to nothing is not named. Each kind is capped on its
-// own: an index citing 25 documents names every one, and past CountedChangeLimit documents the
-// event names none of them, says documents were cut and still names the issue and the block,
-// with the truncated flag an older reader falls back on set.
+// document holds now; a citation that resolves to nothing is not named. A file of an agent's
+// conversation, which belongs to no project, is named while no project is private, as on main
+// (eventHides; R10407f's R5): the private leg, where it is not, is the api's event row. Each kind
+// is capped on its own: an index citing 25 documents names every one, and past CountedChangeLimit
+// documents the event names none of them, says documents were cut and still names the issue and
+// the block, with the truncated flag an older reader falls back on set.
 func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -741,7 +743,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		t.Fatalf("create agent artifact: %v", err)
 	}
 
-	changes, err := CountedChanges(ctx, tx, []Target{
+	changes, err := CountedChanges(ctx, tx, nil, []Target{
 		{Kind: "artifact", ID: runbookKey},
 		{Kind: "issue", ID: "CORE-1"},
 		{Kind: "artifact", ID: specKey},
@@ -772,7 +774,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		documents = append(documents, Target{Kind: "artifact", ID: key})
 	}
 	for _, count := range []int{25, CountedChangeLimit} {
-		named, err := CountedChanges(ctx, tx, documents[:count])
+		named, err := CountedChanges(ctx, tx, nil, documents[:count])
 		if err != nil {
 			t.Fatalf("resolve %d documents: %v", count, err)
 		}
@@ -780,7 +782,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 			t.Fatalf("%d documents named %d (truncated kinds %v), want every one", count, len(named.Targets), named.TruncatedKinds)
 		}
 	}
-	pastCap, err := CountedChanges(ctx, tx, append(documents[:CountedChangeLimit+1:CountedChangeLimit+1],
+	pastCap, err := CountedChanges(ctx, tx, nil, append(documents[:CountedChangeLimit+1:CountedChangeLimit+1],
 		Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "block", ID: specKey + "#ship_it"}))
 	if err != nil {
 		t.Fatalf("resolve targets past the cap: %v", err)
@@ -853,7 +855,7 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			changes, err := CountedChanges(ctx, tx, []Target{test.target})
+			changes, err := CountedChanges(ctx, tx, nil, []Target{test.target})
 			if err != nil {
 				t.Fatalf("name what a change of %s %s moved: %v", test.target.Kind, test.target.ID, err)
 			}
@@ -892,7 +894,7 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		if len(targets) != CountedChangeLimit+1 {
 			t.Fatalf("wrote %d comments; want one on each of %d issues", len(targets), CountedChangeLimit+1)
 		}
-		changes, err := CountedChanges(ctx, tx, targets)
+		changes, err := CountedChanges(ctx, tx, nil, targets)
 		if err != nil {
 			t.Fatalf("name what a change of %d comments moved: %v", len(targets), err)
 		}

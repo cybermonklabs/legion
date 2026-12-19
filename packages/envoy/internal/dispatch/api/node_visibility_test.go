@@ -302,11 +302,11 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		var counted map[string]int
 		recordReader("the "+kind+" backlink counts", func(ctx context.Context) {
 			var err error
-			if counted, err = refs.BacklinkCounts(ctx, pool, reader, kind, ids, nil); err != nil {
+			if counted, err = refs.BacklinkCounts(ctx, pool, reader, *model.ServerViewer, kind, ids, nil); err != nil {
 				t.Fatalf("count %s backlinks: %v", kind, err)
 			}
 		})
-		never, err := refs.BacklinkCounts(t.Context(), absent.database.Pool, reader, kind, privateNodeIDs(absent, kind), nil)
+		never, err := refs.BacklinkCounts(t.Context(), absent.database.Pool, reader, *model.ServerViewer, kind, privateNodeIDs(absent, kind), nil)
 		if err != nil {
 			t.Fatalf("count %s backlinks where the node was never written: %v", kind, err)
 		}
@@ -322,7 +322,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 			}
 		}
 	}
-	if authored, err := refs.BacklinkCounts(t.Context(), pool, author, "block", []string{held.last, held.private}, nil); err != nil {
+	if authored, err := refs.BacklinkCounts(t.Context(), pool, author, *model.ServerViewer, "block", []string{held.last, held.private}, nil); err != nil {
 		t.Fatalf("count block backlinks as the author: %v", err)
 	} else if authored[held.last] == 0 || authored[held.private] == 0 {
 		t.Errorf("the author counts %v, want a backlink of the last block from the private one and of the private one from the chain", authored)

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -1087,12 +1088,14 @@ func mustEventFrameID(t *testing.T, frame LiveEventFrame) int64 {
 	return event.ID
 }
 
-// TestLiveAskEventFrameCarriesTheReadTimeFields: an ask payload cannot carry opened_event_id or
-// referenced_by_count from the write that appended it, so both are attached at read time
-// (attachAskEventFields). Sourcing the live feed through the same row read as the replay
-// (readEventRows) and the same encoding (encodeLiveEvent) is what makes the frame a page receives
-// live and the frame it receives when it resumes the same bytes; a hand-rolled live read would
-// hand a page an ask without them, and only a resubscribe would repair it.
+// TestLiveAskEventFrameCarriesTheReadTimeFields: an ask payload cannot carry opened_event_id from
+// the write that appended it, so it is attached at read time (attachAskEventFields). Sourcing the
+// live feed through the same row read as the replay (readEventRows) and the same encoding
+// (encodeLiveEvent) is what makes the frame a page receives live and the frame it receives when it
+// resumes the same bytes; a hand-rolled live read would hand a page an ask without it, and only a
+// resubscribe would repair it. Every subscriber shares the frame, so it carries no
+// referenced_by_count, which counts for one reader's projects (queueAskCountsAndParts): a page reads
+// the count through its own read of the ask.
 func TestLiveAskEventFrameCarriesTheReadTimeFields(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -1124,11 +1127,11 @@ func TestLiveAskEventFrameCarriesTheReadTimeFields(t *testing.T) {
 	if err := json.Unmarshal(liveFrame.Event, &event); err != nil {
 		t.Fatalf("decode the live ask.opened event %s: %v", liveFrame.Event, err)
 	}
-	for _, field := range []string{"opened_event_id", "referenced_by_count"} {
-		value, ok := event.Payload[field]
-		if !ok || string(value) == "null" {
-			t.Fatalf("live ask.opened payload = %s, want a read-time %s", liveFrame.Event, field)
-		}
+	if value, ok := event.Payload["opened_event_id"]; !ok || string(value) == "null" {
+		t.Fatalf("live ask.opened payload = %s, want a read-time opened_event_id", liveFrame.Event)
+	}
+	if value, ok := event.Payload[model.ReferencedByCountKey]; ok {
+		t.Fatalf("live ask.opened payload = %s carries referenced_by_count %s, want none in a frame every subscriber shares", liveFrame.Event, value)
 	}
 }
 

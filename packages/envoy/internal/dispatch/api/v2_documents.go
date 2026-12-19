@@ -655,7 +655,10 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	if !s.requireAuthenticated(w, r) || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	status, answer, answered := s.requestApproval(w, r, v2Body[approvalRequestInput](r), written.readBack)
 	if !answered {
 		return
@@ -697,7 +700,7 @@ type artifactAsksV2Query = issueAsksV2Query
 // listArtifactAsksV2 answers GET /api/v2/artifacts/{id}/asks: a project document's asks, oldest
 // first, one page of them, each the row a list of asks answers.
 func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	caller, r, ok := s.resolveCaller(w, r)
 	if !ok {
 		return
 	}
@@ -727,7 +730,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, caller, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -745,7 +748,10 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	_, advice, suggestions, ok := s.openAsk(w, r, owner, v2Body[createAskInput](r), written.readBack)
 	if !ok {
 		return

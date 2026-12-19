@@ -128,7 +128,7 @@ func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	if !slices.Contains(refstest.BacklinkKinds(), graphstore.KindInteraction) {
 		t.Errorf("refs.backlinkArms declares no arms for %s: it declares %v", graphstore.KindInteraction, refstest.BacklinkKinds())
 	}
-	counted, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, graphstore.KindInteraction, []string{uuid.NewString()}, nil)
+	counted, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, *model.ServerViewer, graphstore.KindInteraction, []string{uuid.NewString()}, nil)
 	t.Logf("a count of an interaction answers %v, %v", counted, err)
 	if err != nil {
 		t.Errorf("a count of an interaction is refused: %v", err)
@@ -136,7 +136,7 @@ func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	// The refusal a kind with no arms meets, so the answer above is read as the count's own. It
 	// carries no sentinel, so it is read by the kind it names.
 	const undeclared = "no_such_node_kind"
-	if _, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, undeclared, []string{"x"}, nil); err == nil ||
+	if _, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, *model.ServerViewer, undeclared, []string{"x"}, nil); err == nil ||
 		!graphstoretest.NamesAsAWord(err.Error(), undeclared) {
 		t.Errorf("a count of %s, which declares no arms, answers %v, want the refusal backlinkTargetArms makes, naming %s", undeclared, err, undeclared)
 	}
@@ -184,7 +184,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	// and the tuples into it behind that count.
 	personNode := func(who interactionCredential) (int, []string) {
 		t.Helper()
-		counts, err := refs.BacklinkCounts(ctx, pool, who.actor, graphstore.KindPerson, []string{"alice"}, nil)
+		counts, err := refs.BacklinkCounts(ctx, pool, who.actor, *model.ServerViewer, graphstore.KindPerson, []string{"alice"}, nil)
 		if err != nil {
 			t.Fatalf("count the backlinks of alice's person node as %s: %v", who.name, err)
 		}
@@ -302,7 +302,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		}
 	}
 	// A count of the run is answered, not refused: the comment's changed_by_run points at it.
-	if counts, err := refs.BacklinkCounts(ctx, pool, alice.actor, graphstore.KindInteraction, []string{run}, nil); err != nil || counts[run] != 1 {
+	if counts, err := refs.BacklinkCounts(ctx, pool, alice.actor, *model.ServerViewer, graphstore.KindInteraction, []string{run}, nil); err != nil || counts[run] != 1 {
 		t.Errorf("%s counts the backlinks of its run as %v (%v), want the comment's one changed_by_run", alice.name, counts, err)
 	}
 

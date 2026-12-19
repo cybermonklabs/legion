@@ -141,7 +141,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
-			counts, err := refs.BacklinkCounts(refs.WithResultNodes(ctx), rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, kind, []string{id}, nil)
+			counts, err := refs.BacklinkCounts(refs.WithResultNodes(ctx), rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, *model.ServerViewer, kind, []string{id}, nil)
 			if err != nil || counts[id] < 1 {
 				t.Errorf("the backlink count of %s is %v (%v), want the lens on it counted", row.on, counts, err)
 			}
@@ -402,7 +402,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 
 			// Every SQL batch stays within lensReadBatch.
 			spy := &lensReadQueryer{inner: rig.database.Pool}
-			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, chain[0].Address, true)
+			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, *model.ServerViewer, chain[0].Address, true)
 			if err != nil {
 				t.Fatalf("readLenses whole chain: %v", err)
 			}
@@ -457,7 +457,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	batches := (len(chain) + lensReadBatch - 1) / lensReadBatch
 
 	spy := &lensReadQueryer{inner: rig.database.Pool}
-	whole, err := readLenses(context.Background(), spy, alice, chain[0].Address, true)
+	whole, err := readLenses(context.Background(), spy, alice, *model.ServerViewer, chain[0].Address, true)
 	if err != nil {
 		t.Fatalf("read the whole chain: %v", err)
 	}

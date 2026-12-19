@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // unsetIssue is the issue an issue.created's changed list is measured from: no field holds a
@@ -97,7 +98,7 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 // title) moves. Every issue the write added to or removed from blocked_by is named too, since its
 // referenced_by_count counts the edge. A create passes unsetIssue as before, which names every
 // blocker the new issue holds. CountedChanges names each target once, so a blocker both reasons
-// name appears once.
+// name appears once, and names them for the issue's own event, so none of another private project.
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
 	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
 	name := func(key string) {
@@ -121,5 +122,6 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 			name(blocker)
 		}
 	}
-	return refs.CountedChanges(ctx, tx, targets)
+	owner := store.IssueOwner(after.Key)
+	return refs.CountedChanges(ctx, tx, &owner, targets)
 }

@@ -313,7 +313,8 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // eligible excerpt debt, even when no mention needs an UPDATE. With nil excerpts new mentions
 // start owed (refs.Replacement.Queue).
 //
-// It counts the targets moved, which its blocks and their mentions moved, as well. A document
+// It counts the targets moved, which its blocks and their mentions moved, as well, for the
+// document's own event (refs.CountedChanges). A document
 // mention shows the block holding it as its excerpt, so a target whose served answer the record
 // moves is counted beside the ones whose edges the version inserted or deleted
 // (refs.ExcerptsMoved, worked out here by the record rule before the reconciliation and the
@@ -358,7 +359,8 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 			}
 		}
 	}
-	changes, err := refs.CountedChanges(ctx, tx, counted)
+	document := store.ArtifactOwner(artifactID)
+	changes, err := refs.CountedChanges(ctx, tx, &document, counted)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -539,10 +541,12 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 
 // planReplaceCounted is the read half of a reconciliation this package writes: it plans the
 // reconciliation of fromKind/fromID's references with found (planReplacement), resolves the
-// counted targets it and moved move, and returns those with the step that writes it.
+// counted targets it and moved move for the event of owner, the source's (refs.CountedChanges),
+// and returns those with the step that writes it.
 func planReplaceCounted(
 	ctx context.Context,
 	tx pgx.Tx,
+	owner *store.Owner,
 	fromKind, fromID string,
 	found []text.Ref,
 	insertedAt *time.Time,
@@ -552,7 +556,7 @@ func planReplaceCounted(
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
+	changes, err := refs.CountedChanges(ctx, tx, owner, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -664,7 +668,7 @@ func planAskPartsCounted(
 	}
 	if questionReconciled {
 		indexing = indexing.SettlingForms()
-		counted, err := refs.CountedChanges(ctx, tx, indexing.Moved())
+		counted, err := refs.CountedChanges(ctx, tx, store.OwnerOf(ask.IssueKey, ask.ArtifactID), indexing.Moved())
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
@@ -677,7 +681,7 @@ func planAskPartsCounted(
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	counted, err := refs.CountedChanges(ctx, tx, slices.Concat(indexing.Moved(), question.Changed()))
+	counted, err := refs.CountedChanges(ctx, tx, store.OwnerOf(ask.IssueKey, ask.ArtifactID), slices.Concat(indexing.Moved(), question.Changed()))
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -696,17 +700,18 @@ func planAskPartsCounted(
 }
 
 // planAskReferences is planReplaceCounted for ask askID, whose references are the ones its
-// question cites, read with the whole grammar through r (refs.Reader.Mentions).
-func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string) (model.ReferenceChanges, WriteStep, error) {
-	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
+// question cites, read with the whole grammar through r (refs.Reader.Mentions), named for the
+// event of owner, the ask's.
+func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, owner *store.Owner, askID, question string) (model.ReferenceChanges, WriteStep, error) {
+	return planReplaceCounted(ctx, tx, owner, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
 }
 
 // planEditedAskReferences is planAskReferences for an edit of the ask's question from previous:
 // it also counts every target the question still cites when the edit moves the head of its text,
 // which each of the ask's edges shows, cut against r's deployment (refs.EditedTargets).
-func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, previous, question string) (model.ReferenceChanges, WriteStep, error) {
+func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, owner *store.Owner, askID, previous, question string) (model.ReferenceChanges, WriteStep, error) {
 	found := text.Refs(r.Mentions(question))
-	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
+	return planReplaceCounted(ctx, tx, owner, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
 }
 
 // ExcerptsOwedChannel is the Postgres notification channel every artifact mention left owed an

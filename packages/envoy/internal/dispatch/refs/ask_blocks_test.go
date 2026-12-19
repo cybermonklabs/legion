@@ -575,7 +575,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan the ask's question: %v", err)
 	}
-	if _, err := CountedChanges(ctx, tx, replacement.Changed()); err != nil {
+	if _, err := CountedChanges(ctx, tx, nil, replacement.Changed()); err != nil {
 		t.Fatalf("count what the ask's question moved: %v", err)
 	}
 	at := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
@@ -587,7 +587,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan the ask's parts: %v", err)
 	}
-	if _, err := CountedChanges(ctx, tx, indexing.Moved()); err != nil {
+	if _, err := CountedChanges(ctx, tx, nil, indexing.Moved()); err != nil {
 		t.Fatalf("count what the ask's parts moved: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
