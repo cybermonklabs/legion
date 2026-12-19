@@ -105,6 +105,9 @@ type KeyValue struct {
 	// noStreamWait is how long a write the server answers "no response from stream" is sent again
 	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
 	noStreamWait time.Duration
+	// createConfirmed is whether the create-only open that built the handle had its own create
+	// confirmed by a cluster's answer, which carries did_create (CreateConfirmedByServer).
+	createConfirmed bool
 	// defaultWait is the wait OpenKeyValueWaiting gave the handle: the default timeout of its
 	// jetstream handle, which a request through it with no deadline of its own waits, and the bound
 	// of a watcher's create where no client's request wait bounds it (watchWithin). Zero for every
@@ -360,6 +363,13 @@ func (kv KeyValue) Legacy() nats.KeyValue {
 // opens its bucket once and keeps it (the webhook redelivery sweep's openState).
 func (kv KeyValue) Opened() bool {
 	return kv.legacy != nil
+}
+
+// CreateConfirmedByServer reports whether a successful CreateMissingCopiedBucket got a
+// clustered STREAM.CREATE answer with did_create. A standalone server or a context that
+// hides the field cannot confirm which client created the bucket.
+func (kv KeyValue) CreateConfirmedByServer() bool {
+	return kv.createConfirmed
 }
 
 // WatchHandle is the jetstream handle kv's watches and its calls under a context (GetWithin,
