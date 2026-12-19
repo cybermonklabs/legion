@@ -168,7 +168,7 @@ func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	head := testrepo.Commit(t, dir, map[string]string{"README.md": "head\n"}, nil, "a commit")
 	t.Chdir(dir)
 	for _, tc := range []struct{ mode, base, head, names string }{
-		{"merged-range", "", head, `.github/scripts/ci-leg.sh sets both from the selection`},
+		{"merged-range", "", head, `in CI, .github/scripts/ci-leg.sh writes both to the file LEGION_CHANGE_RANGE_FILE names`},
 		{"merged-range", "", head, "REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main)"},
 		{"head", mainTip, "", "REGISTRY_HEAD_SHA"},
 		{"first-parent", mainTip, head, `REGISTRY_MODE is "first-parent"`},
@@ -182,9 +182,12 @@ func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 }
 
 // setRange gives the test the range a CI run names (REGISTRY_MODE, REGISTRY_BASE_SHA and
-// REGISTRY_HEAD_SHA), or, with no mode, none of the three, as a local run has.
+// REGISTRY_HEAD_SHA) through its environment, as a local run names it, with no change-range file
+// (LEGION_CHANGE_RANGE_FILE, which CI passes this test) beside it; or, with no mode, none of the
+// three.
 func setRange(t *testing.T, mode, base, head string) {
 	t.Helper()
+	t.Setenv("LEGION_CHANGE_RANGE_FILE", "")
 	for name, value := range map[string]string{"REGISTRY_MODE": mode, "REGISTRY_BASE_SHA": base, "REGISTRY_HEAD_SHA": head} {
 		t.Setenv(name, value)
 		if mode == "" {
@@ -204,7 +207,7 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), self, "-test.run="+run, "-test.v", "-test.count=1")
-	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA="}
+	inputs := []string{"CI_COMPARISON_KIND=", "REGISTRY_MODE=", "REGISTRY_BASE_SHA=", "REGISTRY_HEAD_SHA=", "LEGION_CHANGE_RANGE_FILE="}
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		return slices.ContainsFunc(inputs, func(input string) bool { return strings.HasPrefix(variable, input) })
 	}), env...)

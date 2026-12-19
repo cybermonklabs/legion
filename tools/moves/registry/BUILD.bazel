@@ -5,9 +5,12 @@ load("//bazel/go:defs.bzl", "go_test")
 # its all_files. REGISTRY_MODE names the CI check's mode; REGISTRY_HEAD_SHA and REGISTRY_BASE_SHA,
 # its range, change on every run, so the test reads them from the file LEGION_CHANGE_RANGE_FILE
 # names (.github/scripts/ci-leg.sh writes it) when it runs, and they are in no action key. A local
-# run without a mode checks HEAD against origin/main. History between the commits is not a declared
-# input, so the target stays outside the cache. CI_COMPARISON_KIND=none skips the check against a
-# base (registry_test.go says why).
+# run without a mode checks HEAD against origin/main. The limit, which bazel/sh/defs.bzl
+# (change_range_error) enforces: the target stays external (its no-sandbox makes it so; never
+# cacheable = True) until it declares as data what its verdict depends on: the base's bytes of
+# each registry directory and, in merged-range mode, which checks each registry-changing commit on
+# the group's first-parent line against its own first parent, the history of that whole range.
+# CI_COMPARISON_KIND=none skips the check against a base (registry_test.go says why).
 go_test(
     name = "registry_test",
     srcs = [

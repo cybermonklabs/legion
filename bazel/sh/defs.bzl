@@ -150,6 +150,43 @@ def test_tags(tags, cacheable = False):
         return tags + ["external"]
     return tags
 
+# The values that change on every run of a CI leg (.github/scripts/ci-leg.sh): the tested commit,
+# the change base and the registry check's range. A test whose environment (env or env_inherit)
+# names one holds it in its action key, so no run could reuse another run's result.
+RUN_VALUES = ["GITHUB_SHA", "LEGION_BASE_SHA", "REGISTRY_BASE_SHA", "REGISTRY_HEAD_SHA"]
+
+# The variable that names the leg's change-range file, through which a test reads the base and the
+# tested commit when it runs (bazel/sh/checkout.sh, tools/moves/registry), outside its action key.
+CHANGE_RANGE_FILE = "LEGION_CHANGE_RANGE_FILE"
+
+def change_range_error(target, env_inherit, env, tags):
+    """Why the target's environment cannot load, or None.
+
+    A test may not name a run value of RUN_VALUES in its environment: it reads them from the file
+    CHANGE_RANGE_FILE names. A test that names that file stays external: the file is no declared
+    input, so the base and the tested commit are in no action key, and a cached result would be
+    served across every base and range.
+
+    Args:
+      target: the target, as its macro names it in a refusal.
+      env_inherit: the test's env_inherit.
+      env: the test's env.
+      tags: the public test's final tags (test_tags', and service_test_tags' for a service test).
+    """
+    names = list(env_inherit or []) + list((env or {}).keys())
+    named = [name for name in RUN_VALUES if name in names]
+    if named:
+        return ("%s: its environment names %s, which change on every CI run, so its action key would too and no run could reuse " +
+                "another's result: inherit %s and read them from that file when the test runs (bazel/sh/checkout.sh does it " +
+                "for a step or a harness in the checkout)") % (target, ", ".join(named), CHANGE_RANGE_FILE)
+    if CHANGE_RANGE_FILE in names and "external" not in tags:
+        return ("%s: it reads the change range from the file %s names, which no target declares, so neither the base nor " +
+                "the tested commit is in its action key, and a cached result would be served across every base and range: " +
+                "it stays external (no cacheable = True) until it declares as data the base's bytes it compares (a " +
+                "change_base repository, bazel/change_base.bzl) and, where it judges a merged range commit by commit, that " +
+                "range's history") % (target, CHANGE_RANGE_FILE)
+    return None
+
 # Bazel's four timeout categories with their seconds (--test_timeout's defaults), shortest first,
 # and the category each size implies when a test gives no timeout.
 _TIMEOUTS = [("short", 60), ("moderate", 300), ("long", 900), ("eternal", 3600)]
@@ -227,6 +264,9 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, job_services, kwargs)
         return
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
+    error = change_range_error("deadline_test //%s:%s" % (native.package_name(), name), kwargs.get("env_inherit"), kwargs.get("env"), tags)
+    if error:
+        fail(error)
     if deadline == None:
         sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
         return
@@ -269,6 +309,9 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable,
     # and service_test_tags then drops only the exits (bazel/go/services.bzl says why).
     public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable), job_services)
+    error = change_range_error(target, env_inherit, env, public_tags)
+    if error:
+        fail(error)
     service_name = name + "_service" if deadline != None else name
     service_test(
         name = service_name,
@@ -442,6 +485,9 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         **kwargs
     )
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), [])
+    error = change_range_error(caller, env_inherit, env, public_tags)
+    if error:
+        fail(error)
     run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     service_name = name + "_service" if deadline != None else name
     service_test(

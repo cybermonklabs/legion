@@ -4,7 +4,9 @@
 # runs checkout.sh from a scratch checkout, as a step_test runs it:
 #   from the file   each variable the file names reaches the command, and a ${LEGION_BASE_SHA}
 #                   argument expands to the file's value;
-#   environment     a variable the test's environment already holds (--test_env) wins;
+#   environment     without the file, a variable the test's environment holds (--test_env, a
+#                   local run) is the command's; beside the file, any of the range's variables in
+#                   the environment fails the run, naming it, so such a --test_env cannot reach CI;
 #   no variable     with no LEGION_CHANGE_RANGE_FILE nothing is set, and a ${LEGION_BASE_SHA}
 #                   argument fails, naming the variable;
 #   refused         a file that does not exist, and a line of another variable, fail by name.
@@ -70,8 +72,17 @@ step LEGION_CHANGE_RANGE_FILE="$work/range.env" -- echo --base '${LEGION_BASE_SH
 check "an argument names the file's base" "$(is "$out" "--base $base")"
 
 echo "case: environment"
-step LEGION_CHANGE_RANGE_FILE="$work/range.env" LEGION_BASE_SHA=fromenv -- sh -c 'printf "%s %s" "$LEGION_BASE_SHA" "$REGISTRY_HEAD_SHA"'
-check "a variable of the environment wins, the others come from the file" "$(is "$out" "fromenv $head")"
+# shellcheck disable=SC2016 # the command's own expansion, in the child shell
+step LEGION_BASE_SHA=fromenv -- sh -c 'printf "%s" "$LEGION_BASE_SHA"'
+check "without the file, the environment's base is the command's" "$(is "$out" fromenv)"
+for name in LEGION_BASE_SHA REGISTRY_BASE_SHA REGISTRY_HEAD_SHA; do
+  step LEGION_CHANGE_RANGE_FILE="$work/range.env" "$name=fromenv" -- true
+  check "$name in the environment beside the file exits 2" "$(is "$status" 2)"
+  check "and names it" "$(contains "$out" "the environment holds $name beside the change-range file $work/range.env")"
+done
+# An empty value is a value: Bazel's --test_env=NAME= sets it.
+step LEGION_CHANGE_RANGE_FILE="$work/range.env" LEGION_BASE_SHA= -- true
+check "an empty LEGION_BASE_SHA beside the file exits 2 too" "$(is "$status" 2)"
 
 echo "case: no variable"
 step -- sh -c 'printf "%s" "${LEGION_BASE_SHA-unset}"'

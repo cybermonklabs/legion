@@ -92,7 +92,7 @@ load(
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "change_range_error", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
@@ -319,6 +319,14 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
+
+    # The public test's final tags: test_tags', then service_test_tags' for a service test.
+    public_tags = test_tags(tags, cacheable = cacheable)
+    if services:
+        public_tags = service_test_tags(public_tags, job_services)
+    error = change_range_error("go_test " + _label(name), env_inherit, env, public_tags)
+    if error:
+        fail(error)
     if deadline == None and check == None and tagged == None and not tools and not services and not images:
         if not keep_inner_args:
             fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)

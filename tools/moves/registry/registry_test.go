@@ -91,17 +91,21 @@ func registryReport(ctx context.Context) (check.Report, error) {
 	}
 }
 
-// rangeValue reads one commit of the run's range: from the test's environment, where a local run
-// passes it (--test_env), or else from the change-range file that .github/scripts/ci-leg.sh writes
-// and LEGION_CHANGE_RANGE_FILE names. The commits change on every run, so CI keeps them out of the
-// environment, which is in this test's action key, and the file is read only when the test runs.
+// rangeValue reads one commit of the run's range: from the change-range file that
+// .github/scripts/ci-leg.sh writes and LEGION_CHANGE_RANGE_FILE names, or, in a local run without
+// that file, from the test's environment (--test_env). The commits change on every run, so CI keeps
+// them out of the environment, which is in this test's action key, and the file is read only when
+// the test runs. A run names its range by the file or by its environment, never both: a value in
+// the environment beside the file fails, so a --test_env value cannot reach CI, whose every leg
+// passes the file.
 func rangeValue(name string) (string, error) {
-	if value, set := os.LookupEnv(name); set {
-		return value, nil
-	}
+	value, set := os.LookupEnv(name)
 	file := os.Getenv("LEGION_CHANGE_RANGE_FILE")
 	if file == "" {
-		return "", nil
+		return value, nil
+	}
+	if set {
+		return "", fmt.Errorf("the environment holds %s beside the change-range file %s: a run names its range by the file or by its environment, never both, and CI names it by the file", name, file)
 	}
 	content, err := os.ReadFile(file)
 	if err != nil {
@@ -115,24 +119,28 @@ func rangeValue(name string) (string, error) {
 	return "", nil
 }
 
-// TestRangeValueReadsTheEnvironmentThenTheFile: a commit the test's environment names wins, the
-// change-range file names the rest, and a file that cannot be read fails rather than reading as no
-// range.
-func TestRangeValueReadsTheEnvironmentThenTheFile(t *testing.T) {
+// TestRangeValueReadsTheFileOrTheEnvironment: with the change-range file, each commit comes from
+// it; without it, from the environment; a commit in the environment beside the file fails, and so
+// does a file that cannot be read, rather than reading as no range.
+func TestRangeValueReadsTheFileOrTheEnvironment(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "change-range.env")
 	if err := os.WriteFile(file, []byte("REGISTRY_HEAD_SHA=head\nLEGION_BASE_SHA=base\nREGISTRY_BASE_SHA=base\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	setRange(t, "", "", "")
 	t.Setenv("LEGION_CHANGE_RANGE_FILE", file)
-	t.Setenv("REGISTRY_HEAD_SHA", "fromenv")
-	t.Setenv("REGISTRY_BASE_SHA", "")
-	if err := os.Unsetenv("REGISTRY_BASE_SHA"); err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]string{"REGISTRY_HEAD_SHA": "fromenv", "REGISTRY_BASE_SHA": "base"} {
+	for name, want := range map[string]string{"REGISTRY_HEAD_SHA": "head", "REGISTRY_BASE_SHA": "base"} {
 		if got, err := rangeValue(name); err != nil || got != want {
-			t.Errorf("rangeValue(%s) = %q, %v; want %q", name, got, err, want)
+			t.Errorf("rangeValue(%s) over the file = %q, %v; want %q", name, got, err, want)
 		}
+	}
+	t.Setenv("REGISTRY_HEAD_SHA", "fromenv")
+	if got, err := rangeValue("REGISTRY_HEAD_SHA"); err == nil || !strings.Contains(err.Error(), "the environment holds REGISTRY_HEAD_SHA beside the change-range file") {
+		t.Errorf("rangeValue with the file and the environment = %q, %v; want the refusal of both", got, err)
+	}
+	t.Setenv("LEGION_CHANGE_RANGE_FILE", "")
+	if got, err := rangeValue("REGISTRY_HEAD_SHA"); err != nil || got != "fromenv" {
+		t.Errorf("rangeValue without the file = %q, %v; want the environment's %q", got, err, "fromenv")
 	}
 	t.Setenv("LEGION_CHANGE_RANGE_FILE", filepath.Join(t.TempDir(), "missing.env"))
 	if got, err := rangeValue("REGISTRY_BASE_SHA"); err == nil {

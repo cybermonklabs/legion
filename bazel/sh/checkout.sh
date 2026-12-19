@@ -24,8 +24,16 @@
 # reaches the test as a file that .github/scripts/ci-leg.sh writes and LEGION_CHANGE_RANGE_FILE
 # names (a path that is the same in every run), read here when the test runs: a value in the test's
 # environment is in its action key, and a file no target declares is not. Each LEGION_BASE_SHA,
-# REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA line of it sets that variable, unless the environment
-# already holds it, as --test_env=LEGION_BASE_SHA=<commit> does outside CI.
+# REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA line of it sets that variable. A run names its range by
+# the file or by its environment, never both: with the file, a value of one of those variables in
+# the environment fails the run, so a --test_env=LEGION_BASE_SHA=<commit>, which a local run
+# without the file may pass, cannot reach CI, whose every leg passes the file. bazel/sh/defs.bzl
+# refuses to load a test that inherits one of them, or that inherits the file and is not external.
+# The limit that keeps the file's readers external: the file is no declared input, so neither the
+# base nor the tested commit is in a reader's action key. A reader stays external until it declares
+# as data the base's bytes it compares (a change_base repository, bazel/change_base.bzl) and, where
+# it judges a merged range commit by commit (the registry check, the server README guard), that
+# range's history.
 set -euo pipefail
 
 usage='usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [<argument>...]'
@@ -53,9 +61,12 @@ shift
 cd "$root/$directory"
 if [ -n "${LEGION_CHANGE_RANGE_FILE:-}" ]; then
   [ -f "$LEGION_CHANGE_RANGE_FILE" ] || { echo "checkout.sh: LEGION_CHANGE_RANGE_FILE names $LEGION_CHANGE_RANGE_FILE, which is no file" >&2; exit 2; }
+  for name in LEGION_BASE_SHA REGISTRY_BASE_SHA REGISTRY_HEAD_SHA; do
+    [ -z "${!name+set}" ] || { echo "checkout.sh: the environment holds $name beside the change-range file $LEGION_CHANGE_RANGE_FILE: a run names its range by the file or by its environment, never both, and CI names it by the file" >&2; exit 2; }
+  done
   while IFS='=' read -r name value || [ -n "$name" ]; do
     case $name in
-      LEGION_BASE_SHA | REGISTRY_BASE_SHA | REGISTRY_HEAD_SHA) [ -n "${!name+set}" ] || export "$name=$value" ;;
+      LEGION_BASE_SHA | REGISTRY_BASE_SHA | REGISTRY_HEAD_SHA) export "$name=$value" ;;
       *) echo "checkout.sh: $LEGION_CHANGE_RANGE_FILE holds the line \"$name=$value\", and a change range names only LEGION_BASE_SHA, REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA" >&2; exit 2 ;;
     esac
   done < "$LEGION_CHANGE_RANGE_FILE"
