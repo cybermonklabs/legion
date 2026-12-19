@@ -259,19 +259,14 @@ function holdsValue(value: unknown): boolean {
   return value !== undefined && value !== null && value !== "";
 }
 
-/** An image element that holds a link or a link title: the names of those it holds, its `src`. */
-interface LinkedImage {
-  held: string[];
-  src: unknown;
-}
-
 /**
- * Each image element of `scratch`'s tree that holds a link or a link title. Only public reads are
- * used: children, names and attributes. It asks for the tree by its name, which defines it on the
- * document it is called on, so it is only ever called on a scratch copy (`scratchOf`).
+ * Each image element of `scratch`'s tree that holds a link or a link title, with the names of those
+ * it holds. Only public reads are used: children, names and attributes. It asks for the tree by its
+ * name, which defines it on the document it is called on, so it is only ever called on a scratch
+ * copy (`scratchOf`).
  */
-function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, LinkedImage> {
-  const linked = new Map<Y.XmlElement, LinkedImage>();
+function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, string[]> {
+  const linked = new Map<Y.XmlElement, string[]>();
   const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
     for (const child of parent.toArray()) {
       if (!(child instanceof Y.XmlElement)) {
@@ -280,7 +275,7 @@ function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, LinkedImage> {
       if (child.nodeName === "image") {
         const held = IMAGE_LINK_ATTRIBUTES.filter((name) => holdsValue(child.getAttribute(name)));
         if (held.length > 0) {
-          linked.set(child, { held, src: child.getAttribute("src") });
+          linked.set(child, held);
         }
       }
       walk(child);
@@ -291,23 +286,23 @@ function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, LinkedImage> {
 }
 
 /**
- * Whether a row applied since `linked` was read (`linkedImages`) took a link or a link title away
- * from an image element that still stands and keeps its `src`. An editor built before them,
- * Milkdown's stock image, builds an image without either, and y-prosemirror (1.3.7,
- * `updateYFragment`) removes from an element each attribute its node lacks, so a row such an editor
- * saved while its socket was writable - in the seconds before the admission's re-check closes it -
- * writes a linked image back without its link, at its own `src`. This build's editor takes a link
- * away only with its picture: it deletes the image whole, or puts another picture in its place,
- * which y-prosemirror writes onto the same element, since it matches two `image` elements by name
- * and sets each attribute the new node holds (`link: ""` among them, and that picture's `src`).
- * A deleted type's item is read through yjs 13.6.32's `_item`, as `addsParking` reads the store.
+ * Whether a row applied since `linked` was read (`linkedImages`) removed the link or the link title
+ * key from an image element that still stands. An editor built before them, Milkdown's stock image,
+ * builds an image without either, and y-prosemirror (1.3.7, `updateYFragment`) removes from an
+ * element each attribute its node lacks, so a row such an editor saved while its socket was
+ * writable - in the seconds before the admission's re-check closes it - writes a linked image back
+ * without those keys. This build's editor never removes them: its image node always holds both,
+ * `""` where it has none, so a picture it puts in a linked picture's place, which y-prosemirror
+ * writes onto the same element (it matches two `image` elements by name), sets `link: ""` whatever
+ * the picture's `src`. A deleted type's item is read through yjs 13.6.32's `_item`, as
+ * `addsParking` reads the store.
  */
-function removesALink(linked: Map<Y.XmlElement, LinkedImage>): boolean {
-  for (const [image, { held, src }] of linked) {
-    if (image._item?.deleted || image.getAttribute("src") !== src) {
+function removesALink(linked: Map<Y.XmlElement, string[]>): boolean {
+  for (const [image, held] of linked) {
+    if (image._item?.deleted) {
       continue;
     }
-    if (held.some((name) => !holdsValue(image.getAttribute(name)))) {
+    if (held.some((name) => image.getAttribute(name) === undefined)) {
       return true;
     }
   }
