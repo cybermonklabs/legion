@@ -987,7 +987,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.natsReplicas > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
 	}
-	// The consumer-name setting follows the replica count, only when it is set.
+	if s.streamsOperatorMade {
+		appEnv = append(appEnv, valueEnv(bus.StreamsOperatorMadeEnvVar, "1"))
+	}
+	// The consumer-name setting follows the NATS settings, only when it is set.
 	// The listener's copy comes from core's Env (dispatchListenerEnv).
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))

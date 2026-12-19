@@ -716,6 +716,54 @@ harness_test(
     ],
 )
 
+# The writer hold's forced-order runs: the TestForcedOrder rows of envoy-infra's writerhold and
+# streams packages (the five TestForcedOrderHold rows and TestForcedOrderCensusBarrier among them),
+# in the infra module (-C packages/envoy/infra), once on the linked server and once on v2.10.29.
+# -noskip fails a run in which any forced-order test or subtest skipped, so every row must run on
+# each server. Their go_srcs are //packages/envoy:writer_hold_proof_go_srcs, which hold the two
+# packages' tests and every package they import.
+# keep
+[
+    harness_test(
+        name = name,
+        timeout = "eternal",
+        src = "forced-order.sh",
+        args = [
+            "-C",
+            "packages/envoy/infra",
+            "-noskip",
+        ] + server + [
+            "./writerhold/",
+            "./streams/",
+        ],
+        checkout = True,
+        data = [
+            ":files",
+            "//:go_work",
+            "//packages/envoy:writer_hold_proof_go_srcs",
+            "//packages/envoy/infra/streams:all_files",
+            "//packages/envoy/infra/writerhold:all_files",
+            "//packages/envoy/internal/testnats:all_files",
+        ],
+        deadline = 1200,
+        env = {"GO_TEST_TIMEOUT": "15m"},
+        tags = [
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+    for name, server in [
+        ("forced_order_writer_hold_linked_test", []),
+        (
+            "forced_order_writer_hold_v2_10_29_test",
+            [
+                "-server",
+                "2.10.29",
+            ],
+        ),
+    ]
+]
+
 # The shared Go sources of the forced-order runs, with every package their tests import.
 # keep
 go_srcs(

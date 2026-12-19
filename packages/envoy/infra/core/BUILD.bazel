@@ -55,6 +55,7 @@ go_test(
         "pyfmt_test.go",
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",
+        "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
     # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
@@ -63,6 +64,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
+        "//packages/envoy/natsgrant:testdata/merge-base-grants.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":core"],

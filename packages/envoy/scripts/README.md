@@ -821,11 +821,12 @@ answer `natsprobe` exits 4 for; the hub lists the listener's connection authoriz
 `listener/<its machine id>`; and with one broker killed, three new sessions are each
 admitted within 2 s, the first counted from the kill. A session opened before the hub has
 read the killed broker's close can be routed to the dead replica and refused at the hub's
-authorization timeout, so the check opens the first session once the hub lists one
-`envoy-broker-callout` connection fewer (both brokers' connections carry that name, with the
-broker's build after it when the binary names one), and says how long the drop took. The last
-line is `all 6 assertions passed` (exit 0) or `<k> of 6 assertions failed` (exit 1); a probe that
-reports nothing reads `UNKNOWN` and fails.
+authorization timeout, so the check opens the first session once the hub lists one auth service
+connection fewer (each broker's is named `envoy-auth <build>`, or `envoy-auth <build> hold-aware`
+when it reads the hold row, the name the NATS writer hold's report requires, with the broker's
+build after it when the binary names one; the dev stack's brokers read no hold row), and says
+how long the drop took. The last line is `all 6 assertions passed` (exit 0) or
+`<k> of 6 assertions failed` (exit 1); a probe that reports nothing reads `UNKNOWN` and fails.
 
 ```bash
 LEGION_TEST_PG_DSN=postgres://... bash scripts/callout-check.sh   # starts and stops its own stack
@@ -997,13 +998,16 @@ fails at its own deadline, since the stop then waits for the parked goroutine. A
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
-events and replaces a skip-only package's `ok` with `FAIL`.
+events and replaces a skip-only package's `ok` with `FAIL`. With `-noskip` it also fails a package
+where any `TestForcedOrder` test or subtest skipped, and prints that package's `ok` as `FAIL`; only
+the writer hold's forced-order targets pass it, since other callers' tests skip by design where a
+nats-server version has no hook point they hold at.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
-The refusal harness and the two server targets can run concurrently; none is exclusive.
+`forced-order.test.sh` checks twelve cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, a failing package whose `--- FAIL` event follows another package's output chunk with no newline, and one skipped test beside a passing one, which fails the run under `-noskip` and only under it.
+The refusal harness and the server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
@@ -1013,8 +1017,9 @@ The linked target's listener row holds `dedupe.reset`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
 `forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+`forced_order_writer_hold_linked_test` and `forced_order_writer_hold_v2_10_29_test` run the script with `-C packages/envoy/infra -noskip` over `./writerhold/ ./streams/`, on the linked server and on v2.10.29: every row of the writer hold and the census barrier must run on both.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's, the infra module's and the daemon's, fail until the hooks are ported.
+Every other forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included; the writer hold's two take 15 minutes and 1,200 seconds.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.

@@ -210,7 +210,7 @@ func refusedInTime(t *testing.T, relay *testnats.UnansweredRelay, owner *Client,
 		refused := errors.Is(err, ErrPublishDenied)
 		switch {
 		case refused:
-		case unanswered(err):
+		case Unanswered(err):
 			testwait.Until(t, "the record of the refusal of "+subject+" that the "+what+" ended without", func() (bool, bool) {
 				held := owner.holdsRefusal(subject, sentAt)
 				return held, held
@@ -239,7 +239,7 @@ func shortWaitKeyValue(t *testing.T, conn *nats.Conn, bucket string) KeyValue {
 	}
 	return testwait.Until(t, "the open of "+bucket+"'s handle on the short wait to be answered", func() (KeyValue, bool) {
 		kv, err := OpenKeyValue(t.Context(), conn, js, bucket)
-		if unanswered(err) {
+		if Unanswered(err) {
 			return kv, false
 		}
 		if err != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
@@ -787,10 +788,15 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 }
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
-// decode, which evicted the session. A delete or purge marker that removed the entry the copy held
+// decode, which evicted the session. The hold barrier's key (kvrecords.HoldBarrierKey), which a
+// held command puts with its hold id as the plain value, is no session: the copy keeps no row of it
+// and nothing is logged. A delete or purge marker that removed the entry the copy held
 // is reported to OnDelete, unless a delete of this registry's own is in flight for the session
 // (beginOwnDeleteLocked), whose marker it can be.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if entry.Key == kvrecords.HoldBarrierKey {
+		return
+	}
 	r := c.r
 	r.mu.Lock()
 	defer r.unlockAndNotify()

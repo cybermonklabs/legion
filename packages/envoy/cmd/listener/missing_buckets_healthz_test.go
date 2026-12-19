@@ -180,12 +180,13 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 }
 
 // The repair a listener names for a missing bucket, in /healthz's error and in the action of the
-// ERROR line the alarm pages on, is the runbook's: `envoy-infra buckets create`, with --break-glass
-// until the auth service's cutover, which needs no listener stopped. A repair that says "stop
-// every listener of the deployment, then run `envoy-infra buckets create`" fails this test: before
-// the cutover no hub holds the key that create needs, so an operator who followed it would take a
-// full outage for a create the hub then refuses.
-func TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate(t *testing.T) {
+// ERROR line the alarm pages on, is the runbook's: `envoy-infra buckets create --nats <hub>
+// --bucket <bucket>`, run as a listener's NATS user or a user granted the bucket's create, which
+// takes no writer proof and no hold and needs no listener stopped. A repair that names the removed
+// `--break-glass` flag, or says "stop every listener of the deployment, then run `envoy-infra
+// buckets create`", fails this test: the command refuses that flag, and an absent bucket holds no
+// write to lose, so an operator who stopped every listener would take a full outage for nothing.
+func TestTheMissingBucketRepairIsTheRunbooksCreate(t *testing.T) {
 	t.Parallel()
 	logs := &cmdtest.LockedBuffer{}
 	missing := &missingBuckets{}
@@ -201,13 +202,16 @@ func TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate(t *testing.T) {
 		"/healthz error":        (&bucketsMissingError{buckets: []string{bus.SessionBucket}}).Error(),
 		"the ERROR line action": line.Action,
 	} {
-		for _, want := range []string{"`envoy-infra buckets create`", "`--break-glass`", "packages/envoy/infra/README.md#envoy-infra-buckets"} {
+		for _, want := range []string{"`envoy-infra buckets create --nats <hub> --bucket <bucket>`", "NATS_NKEY_SEED_FILE", "packages/envoy/infra/README.md#envoy-infra-buckets"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s = %q, want it to name %s", name, text, want)
 			}
 		}
+		if strings.Contains(text, "--break-glass") {
+			t.Errorf("%s = %q, want no `--break-glass`: `envoy-infra buckets create` has no such flag", name, text)
+		}
 		if strings.Contains(text, "stop every listener") {
-			t.Errorf("%s = %q, want no step that stops every listener: a break-glass create needs none", name, text)
+			t.Errorf("%s = %q, want no step that stops every listener: the create needs none", name, text)
 		}
 	}
 }

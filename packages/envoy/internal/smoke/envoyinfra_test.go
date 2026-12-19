@@ -70,7 +70,7 @@ func TestEnvoyInfraInImage(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("envoy-infra buckets --help in the image = %d, want 0:\n%s", code, printed)
 	}
-	for _, want := range []string{"usage: envoy-infra buckets create|recreate|check --nats URL", "--inbox-prefix", "--replicas"} {
+	for _, want := range []string{"usage: envoy-infra buckets create --nats URL", "--inbox-prefix", "--replicas"} {
 		if !strings.Contains(printed, want) {
 			t.Fatalf("envoy-infra buckets --help in the image does not print %q:\n%s", want, printed)
 		}

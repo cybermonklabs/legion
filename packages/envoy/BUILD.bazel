@@ -152,7 +152,14 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/streams:all_files",
         "//packages/envoy/infra/topology:all_files",
+        "//packages/envoy/infra/writerhold:all_files",
+        "//packages/envoy/infra/writerhold/heldcmd:all_files",
+        "//packages/envoy/infra/writerhold/holdnative:all_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
+        "//packages/envoy/infra/writerhold/holdtest:all_files",
+        "//packages/envoy/infra/writerhold/internal/dialobserve:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -447,6 +454,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/streamset:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -605,7 +613,14 @@ filegroup(
         "//packages/envoy/infra/routes:context_files",
         "//packages/envoy/infra/scripts:context_files",
         "//packages/envoy/infra/seed:context_files",
+        "//packages/envoy/infra/streams:context_files",
         "//packages/envoy/infra/topology:context_files",
+        "//packages/envoy/infra/writerhold:context_files",
+        "//packages/envoy/infra/writerhold/heldcmd:context_files",
+        "//packages/envoy/infra/writerhold/holdnative:context_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:context_files",
+        "//packages/envoy/infra/writerhold/holdtest:context_files",
+        "//packages/envoy/infra/writerhold/internal/dialobserve:context_files",
         "//packages/envoy/internal/alonetest:context_files",
         "//packages/envoy/internal/buildversion:context_files",
         "//packages/envoy/internal/bus:context_files",
@@ -900,6 +915,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:context_files",
         "//packages/envoy/internal/stacktest:context_files",
         "//packages/envoy/internal/store:context_files",
+        "//packages/envoy/internal/streamset:context_files",
         "//packages/envoy/internal/testbaseline:context_files",
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
@@ -1673,6 +1689,19 @@ go_srcs(
     ],
 )
 
+# The writerhold and streams tests the writer hold's forced-order targets run with the host go
+# (//packages/envoy/scripts:forced_order_writer_hold_*_test). The sources, compiling nothing.
+# keep
+go_srcs(
+    name = "writer_hold_proof_go_srcs",
+    testonly = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+    deps = [
+        "//packages/envoy/infra/streams:streams_test",
+        "//packages/envoy/infra/writerhold:writerhold_test",
+    ],
+)
+
 # What envoy-go-build's edited-migrations step builds with Bazel
 # (//.github/ci/jobs:envoy-go-build_steps): the edited-migrations command's sources.
 # keep
@@ -2064,6 +2093,7 @@ go_srcs(
         "//packages/envoy/internal/sockettest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
@@ -2494,6 +2524,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:go_files",
         "//packages/envoy/internal/stacktest:go_files",
         "//packages/envoy/internal/store:go_files",
+        "//packages/envoy/internal/streamset:go_files",
         "//packages/envoy/internal/testbaseline:go_files",
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",

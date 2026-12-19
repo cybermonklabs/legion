@@ -57,6 +57,12 @@ go_test(
     ],
 )
 
+# keep
+exports_files(
+    ["testdata/merge-base-grants.json"],
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
+)
+
 # The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
 # keep
 go_tagged_test(

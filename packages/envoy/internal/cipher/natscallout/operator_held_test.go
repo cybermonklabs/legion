@@ -39,9 +39,8 @@ const snapshotChunk = 4096
 // does (snapshots.go:355-514, :558-613): the stream's info first (Manager.LoadStream, which the
 // backup cannot start without), then the snapshot request, its deliver subject a response inbox of
 // nc's own, each chunk acknowledged on the reply the server sends it with, until the empty message
-// that ends it. It answers an error naming the step that failed. jsm.go itself is not imported:
-// v0.5.0 requires antithesis-sdk-go v0.8.0, which would turn the Antithesis SDK nats-server links
-// from no-op to enabled in every module of the workspace.
+// that ends it. It answers an error naming the step that failed. jsm.go itself is not imported,
+// which keeps it out of the envoy module's requirements.
 func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
 	info, err := nc.Request("$JS.API.STREAM.INFO."+stream, nil, answerWait)
 	if err != nil {

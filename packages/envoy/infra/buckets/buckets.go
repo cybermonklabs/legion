@@ -1,86 +1,77 @@
 // Package buckets is `envoy-infra buckets`: the one command that creates the buckets a listener
-// copies (bus.CopiedBuckets), and checks that no writer of them runs.
+// copies (bus.CopiedBuckets), recreates one, restores one from a backup, and backs them up.
 //
 // A write such a bucket acknowledged is lost when the bucket is deleted and created again, and the
 // listener that made it told its caller it landed: the ack names the stream and its sequence, never
-// the bucket's incarnation. So no listener creates one, and recreate, which would delete one,
-// refuses outside the writer hold, `envoy-infra hold` (recreateRefusal). A listener that finds a
-// bucket missing serves its writes 503 and names it on /healthz until this command creates it.
+// the bucket's incarnation. So no listener creates one, and this command deletes or replaces a
+// bucket only inside the NATS writer hold (package writerhold) on the clustered hub: while the hold
+// is set, no client but the operator and the auth service is connected to any server of the hub,
+// none can connect, and every server has restarted since the hold began. The hold is exclusion at
+// the server, so no writer gets past it by running where nobody looked, under another name, after a
+// check, or during a restore. A listener that finds a bucket missing serves its writes 503 and names
+// it on /healthz until `create` makes it.
 //
-// create takes no writer proof (createBuckets). A bucket that is absent holds no write to lose: the
-// writes its deleted stream acknowledged were lost with it, and every listener has answered the
-// writes that need it 503 since, so a create while listeners run loses nothing more. create makes
-// each absent bucket at the copies asked for, with the bucket's own configuration
-// (bus.CopiedBucketConfig, the configuration the listeners' bus declares for it), and never
-// changes a bucket that is there. So it can run again: a bucket there at those copies with that
+// `create` takes no writer proof and no hold (createBuckets). A bucket that is absent holds no write
+// to lose: the writes its deleted stream acknowledged were lost with it, and every listener has
+// answered the writes that need it 503 since, so a create while listeners run loses nothing more.
+// create makes each absent bucket at the copies asked for, with the bucket's own configuration
+// (bus.CopiedBucketConfig, the configuration the listeners' bus declares for it), and never changes
+// a bucket that is there. So it can run again: a bucket there at those copies with that
 // configuration is present and left as it is, and one there with other copies or another
 // configuration refuses the run, naming each difference, before anything is created. That lets a
 // provisioning step run on every start, such as the single-node compose file's buckets service,
 // which `docker compose up` runs again while the listener it provisioned still serves, and a Job
 // run on every apply.
 //
-// recreate refuses before it reads or calls anything, whatever its arguments: it opens no NATS
-// connection, runs no kubectl, ssh or sh, sends no HTTP request and deletes nothing. No observation
-// stands in for the hold, because no observation excludes a writer: a writer can connect, write
-// and leave between two reads; the canonical auth.conf shows neither the grants each server has
-// loaded nor the auth service's per-connection decisions; and a server-side writer (a stream
-// source, a republish, a push consumer) needs no open connection. The held recreate replaces the
-// refusal. It runs only inside an established and verified `buckets-recreate` hold, from before
-// its first delete through its last create.
+// create connects as the user the environment names (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED, such
+// as a listener's NATS user on a hub), as the user the --nats URL's user info names, or with no
+// credential, and takes its replies under --inbox-prefix: nats.go's own _INBOX. by default, which a
+// listener's user subscribes (_INBOX.>), as a Job running as the clustered hub's gke user does. A
+// request of create that the server refuses under the run's grant is sent again for up to
+// refusalWait, since a grant just applied reaches a hub at its next reload (untilGranted). It
+// refuses, before it connects, a platform token in the environment or a service user in the URL's
+// user info (createCommand): under a hold the auth service answers the operator's token with the
+// held grant, which holds the copied buckets' create, so such a run would make a bucket outside the
+// hold's journal and postcheck. So outside a hold create makes a missing copied bucket only as a
+// static user or a --nats URL user the hub admits: it cannot run on a hub whose only static user
+// is the auth service's own, as `hold set` requires, nor once the hub's streamsOperatorMade input
+// and the broker's BROKER_NATS_STREAMS_OPERATOR_MADE are both on, which leave no static user and
+// no token a copied bucket's create. There, only `restore`, inside its hold, makes such a bucket
+// again, and only from a backup.
 //
-// check's proof is best effort, observation of the places the operator names, and each of its runs
-// says so (bestEffortWarning). It changes nothing and holds nothing once it returns, for a step
-// another tool makes, such as a `nats stream restore`. It reads:
+// `recreate`, `restore` and `backup` are the hold's commands. `recreate` and `restore` each run as
+// their workflow's final command (buckets-recreate, buckets-restore), and `backup` as the first
+// command of either. `recreate` deletes each bucket, so it runs only with --hold, in the
+// buckets-recreate hold whose `backup` is done; with no --hold it refuses before it reads anything
+// else (recreateRefusal). With no --hold, `restore` prepares and sets a hold of its workflow itself,
+// the preflight recording each target bucket as possibly absent, and `backup --workflow
+// recreate|restore` sets that hold. With --hold each runs in that hold, set already or set again
+// (writerhold.RunHeld). Each then changes the buckets on the operator's one connection under the
+// held grant (natsgrant.Operator(held)), checks each protected stream against what it did
+// (writerhold.Postcheck), and writes its done entry. The hold stays set; `envoy-infra hold release
+// --hold <id> --reason R --nats URL...` ends it.
 //
-//   - Kubernetes, for each --kube-context: no pod the API lists runs a writer container that has
-//     not terminated, and no node's kubelet runtime list (/api/v1/nodes/<node>/proxy/runningpods/)
-//     holds one either, since a pod deleted with --force leaves its containers running after the
-//     API forgets it. A node whose runtime list does not answer blocks.
-//   - Hosts, for each --host, through ssh (or --ssh, a program taking ssh's arguments): no process
-//     on the host is named envoy-listener (or envoy-dispatch). An unreachable host blocks, and so
-//     does a query that did not run to its end or enumerated no process at all.
-//   - This machine, with --this-machine: the same query, run here through sh with no ssh, read and
-//     judged as a host's. In a container it reads the processes the container's PID namespace
-//     holds, so it proves the machine only where the container shares the machine's (docker's
-//     --pid host, compose's pid: host).
-//   - The census, for each --connz (a hub server's monitoring URL): no connection named as a
-//     writer's is open. It can only add a blocker: an empty census proves no process absent.
+// `backup` snapshots each bucket's stream into a directory of its own, with a manifest of each
+// archive's sha256 and stream state, on the held grant, since a snapshot names its own deliver
+// subject. `restore --from` validates that manifest before anything else and restores each named
+// bucket from it, in the same hold.
 //
-// --first-deployment adds one check to the proof, and replaces none of it: the server must hold
-// neither the notification stream, which a shared listener creates at its first connect, nor any
-// of the buckets. An empty server is no proof that no writer runs - a hub on a new disk is empty
-// while its old clients still run - so the inventory is required with it as without.
-// create takes none of these flags (createUsage): it would check nothing with them.
-//
-// The command takes its replies under --inbox-prefix: InboxPrefix, the buckets user's, by default,
-// and _INBOX. for a listener's user, which subscribes _INBOX.> and no other reply prefix, such as
-// a Job that runs create as the clustered hub's gke user. A request of create that the server
-// refuses under the run's grant is sent again for up to refusalWait, since a grant just applied
-// reaches a hub at its next reload (untilGranted).
-//
-// Until the auth service's cutover lets the operator connect through the auth service, an operator
-// who holds no key of the buckets user - the deployment repository declares that user with none -
-// runs `create --break-glass` as the NATS user of a listener of the same hub. That user may create
-// these buckets and receive replies on nats.go's default inbox prefix. The run logs the operator
-// (createCommand). The pull request that removes the create grant from listener users at the
-// cutover deletes the flag with it.
+// On every path a --nats URL with white space at either end, or one nats.go would not read as
+// written, is refused before anything connects, with a fixed line that prints no part of the URL
+// (writerhold.HubFlags.RefusedNATSURL, which `envoy-infra hold` and `streams` run too). A connect
+// that fails after it names the server without the URL's user info (bus.NATSURLWithoutUserinfo).
 package buckets
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -89,32 +80,27 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
+	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/holdrecord"
 )
 
-// Runner runs a program with args and returns its standard output; an error carries what it wrote
-// to standard error. The command runs kubectl and ssh through it.
-type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
+// The hold's commands of `envoy-infra buckets`, each in the hold's table: recreate and restore each
+// their workflow's final command, and backup the first command of the recreate and restore
+// workflows.
+const (
+	CommandRecreate = "buckets recreate"
+	CommandRestore  = "buckets restore"
+	CommandBackup   = "buckets backup"
+)
 
-// execRunner runs the program for real.
-func execRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return out, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
+// backupWorkflows are the holds a backup with no --hold prepares, by its --workflow.
+var backupWorkflows = map[string]holdrecord.Workflow{
+	"recreate": holdrecord.WorkflowBucketsRecreate,
+	"restore":  holdrecord.WorkflowBucketsRestore,
 }
 
-// Command runs `envoy-infra buckets` with args, the words after "buckets", and returns its exit
-// code: 0 done, 1 refused or failed, 2 a usage error.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return command(ctx, args, stdout, stderr, execRunner, http.DefaultClient)
-}
-
-// operatorEnvironment is the environment the command connects with: the process's own, but for
+// operatorEnvironment is the environment create connects with: the process's own, but for
 // ENVOY_ALLOW_REMOTE_NATS, which it always answers "1". The command is the operator's, run from a
 // workstation against the deployment's hub on another machine, which bus.Connect refuses unless
 // that variable says the run means it (bus.AllowRemoteEnvVar); --nats names the hub explicitly.
@@ -125,326 +111,378 @@ func operatorEnvironment(name string) (string, bool) {
 	return os.LookupEnv(name)
 }
 
-// InboxPrefix is the prefix the command's reply inboxes take by default (--inbox-prefix,
-// bus.WithInboxPrefix), so the deployment's buckets user is granted subscribe on InboxPrefix.>
-// alone: a user granted _INBOX.> would receive every other client's replies, a session's push
-// deliveries among them.
-const InboxPrefix = "_INBOX_envoy_buckets"
-
-// connectionName is the base NATS client name for check and create.
+// connectionName is create's NATS client name.
 const connectionName = "envoy-infra-buckets"
 
-// Grant is the NATS grant the command's user needs, and nothing more. It publishes to the
-// notification stream's info, which every connection reads and --first-deployment reads again, and
-// for each bucket a listener copies, its stream's info, which create and --first-deployment read,
-// and its create; create reads the account's JetStream info before each create, as nats.go's own
-// create does. It subscribes to its own reply inboxes alone (InboxPrefix). No command sends a
-// stream update (create raises and changes no bucket) or a stream delete (recreate refuses before
-// it connects), so the grant holds neither. The same user runs the restore after check (`nats
-// stream restore` with --inbox-prefix=_INBOX_envoy_buckets), which no command of this package
-// sends, so the grant also holds each copied bucket's restore request and the subject its chunks
-// go to (nats-server 2.15.1, jetstream_api.go:91-94 and 170-172).
-// TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep runs every step and that restore under it,
-// and fails on a subject it holds that none of them sends. The deployment's buckets user is
-// granted exactly this until the auth service's auth callout replaces the static user at the
-// cutover.
-func Grant() (publish, subscribe []string) {
-	publish = []string{"$JS.API.INFO", "$JS.API.STREAM.INFO." + bus.Stream}
-	for _, bucket := range bus.CopiedBuckets() {
-		for _, verb := range []string{"INFO", "CREATE", "RESTORE"} {
-			publish = append(publish, "$JS.API.STREAM."+verb+".KV_"+bucket)
-		}
-		publish = append(publish, "$JS.SNAPSHOT.RESTORE.KV_"+bucket+".*")
-	}
-	return publish, []string{InboxPrefix + ".>"}
-}
-
-// recreateRefusal stands until the held recreate replaces it. command writes it before it reads
-// any argument, so no run of recreate connects, runs kubectl, ssh or sh, sends an HTTP request or
-// deletes anything, whatever its arguments. No observation stands in for the hold: the package
-// comment says why.
-const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold,
-and this build carries no recreate that runs inside that hold. No reading of pods, processes or
-connections proves that no writer runs, and a bucket deleted under a writer loses every write it
-acknowledged. Nothing was read or changed.
+// recreateRefusal is a recreate's answer with no --hold. Command writes it before it reads any
+// other argument, so such a run connects to nothing, sends no request and deletes nothing, whatever
+// its other arguments. No observation stands in for the hold, because no observation excludes a
+// writer: a writer can connect, write and leave between two reads; the canonical auth.conf shows
+// neither the grants each server has loaded nor the auth service's per-connection decisions; and a
+// server-side writer (a stream source, a republish, a push consumer) needs no open connection.
+const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold.
+No reading of pods, processes or connections proves that no writer runs, and a bucket deleted
+under a writer loses every write it acknowledged. Nothing was read or changed.
+To recreate a bucket, run it with --hold ID in the buckets-recreate hold that
+envoy-infra buckets backup --workflow recreate --to DIR set, once that backup is done.
 To make a bucket that is absent, run envoy-infra buckets create.
 `
 
-// bestEffortWarning is printed on every check run, and with the usage, to standard error, before
-// anything else: the proof is observation, not exclusion. Each way it names is a test that asserts
-// today's outcome (buckets_test.go, TestBestEffort...). create takes no proof, and its run needs no
-// writer stopped (createBuckets), so the warning and its instruction are not its to print; recreate
-// refuses before it prints anything else (recreateRefusal).
-const bestEffortWarning = `envoy-infra buckets: WARNING: this proof is best effort. A writer gets past it three ways:
-  - an omitted host or dev box: only the --kube-context, --host and --this-machine you name are checked;
-  - a renamed binary: a host is checked by process name (envoy-listener, listener, dispatch, ...);
-  - an unheld restore: check holds nothing through a later nats stream restore.
-Before a check, stop every envoy-listener of the deployment (and every envoy-dispatch, for
-envoy_ci_state) and confirm on each host that it has ended. A create takes no proof: it makes
-only a bucket that is absent. A server-side hold, which leaves no writer a connection, replaces
-this.
-`
-
-const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]
-       envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
+const usage = `usage: envoy-infra buckets create --nats URL [--inbox-prefix P] [--bucket NAME]... [--replicas N]
+       envoy-infra buckets recreate --hold ID --reason R --bucket NAME... [options]
+       envoy-infra buckets restore [--hold ID] --reason R --from DIR --bucket NAME... [options]
+       envoy-infra buckets backup (--workflow recreate|restore | --hold ID) --reason R --to DIR [options]
 
   create     make every copied bucket (or each --bucket) that is absent, at --replicas copies
-             with its own configuration, and take no writer proof: an absent bucket holds no
-             write to lose. A bucket there at those copies with that configuration is present
+             with its own configuration, with no writer proof and no hold: an absent bucket holds
+             no write to lose. A bucket there at those copies with that configuration is present
              and left as it is (exit 0); one there with other copies or another configuration
              refuses the run, naming each difference, and nothing is created (exit 1)
-  recreate   refused: it deletes no bucket outside the writer hold, envoy-infra hold, which this
-             build does not carry. It reads, connects to and deletes nothing, whatever its flags
-             (exit 1)
-  check      prove no writer runs, and change nothing
+  recreate   delete each --bucket and create it again, inside the buckets-recreate hold
+             "buckets backup --workflow recreate" set (--hold ID), once that backup is done.
+             With no --hold it is refused: it reads, connects to and deletes nothing (exit 1)
+  restore    restore each --bucket from --from DIR, a backup's directory, inside a
+             buckets-restore hold; the backup's manifest is validated first
+  backup     snapshot each --bucket (default: every one) into --to DIR, inside a buckets-recreate or
+             buckets-restore hold (--workflow recreate|restore, or --hold ID), as its first command
 
-The writers are every envoy-listener of the deployment, and every envoy-dispatch when the CI state
-bucket is among the buckets. check requires the proof, and create refuses its flags, which would
-check nothing:
-  --kube-context CTX   a Kubernetes context to check, repeatable ("" is kubectl's current one)
-  --host TARGET        a machine to query through ssh, repeatable
-  --ssh PROGRAM        the program run as ssh (default ssh), such as a wrapper over SSM
-  --this-machine       the machine the command runs on, queried here with no ssh; in a container
-                       it sees the machine's processes only with the machine's PID namespace
-                       (docker --pid host, compose pid: host)
-  --connz URL          a hub server's monitoring URL whose connections to read, repeatable
-  --first-deployment   also require that the server holds no notification stream and no bucket
-
-  --nats URL           the NATS server, as a user that may read and create the buckets'
-                       streams (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED in the environment)
+create's flags:
+  --nats URL           the NATS server, as a user that may read and create the buckets' streams
+                       (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED in the environment, or the URL's
+                       user info); a platform token in the environment or a service user in the
+                       URL's user info is refused
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
-                       (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
-                       listener's user, which subscribes _INBOX.>)
-  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create)
+                       (default _INBOX., which a listener's user subscribes)
+  --bucket NAME        a copied bucket to make, repeatable (default: every one)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
 
 create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
 a grant just applied reaches a hub at its next reload; then the refusal fails the run.
 
-Until the auth service's cutover, create runs with a listener's credential instead:
-  --break-glass        run create as a listener's NATS user (NATS_NKEY_SEED_FILE or
-                       NATS_NKEY_SEED), its replies on the default _INBOX. prefix; each --bucket
-                       is judged and made as create does, and nothing is updated or deleted
-  --operator NAME      who runs it, named in the line logged before each create; required with
-                       --break-glass
+The hold's commands, recreate, restore and backup: with no --hold, restore prepares and sets a hold
+of its workflow itself, as envoy-infra hold set does; recreate is refused without --hold. With
+--hold they run in that hold, setting it first when its hold set is not done. The hold stays set:
+envoy-infra hold release --hold ID --reason R --nats URL... ends it.
+
+  --hold ID            the hold to run in
+  --reason R           why, as the hold records it
+  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for backup)
+  --replicas N         the copies recreate makes a bucket with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
+  --from DIR           restore's backup directory
+  --to DIR             backup's directory; one that already holds a manifest.json is refused
+
+The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
+--signing-key-secret, --nats URL (repeatable), --probe-token-file,
+--kube-namespace, --statefulset and --configmap.
 `
 
-// stringList is a repeatable flag.
-type stringList []string
+// options are a run's flags.
+type options struct {
+	writerhold.HubFlags
+	action, holdID, reason, from, to, workflow, inboxPrefix string
+	buckets                                                 flagerr.StringList
+	replicas                                                int
+}
 
-func (l *stringList) String() string     { return strings.Join(*l, ",") }
-func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
-
-func command(ctx context.Context, args []string, stdout, stderr io.Writer, run Runner, client *http.Client) int {
-	if len(args) > 0 && args[0] == "recreate" {
-		fmt.Fprint(stderr, recreateRefusal)
-		return 1
-	}
-	if len(args) == 0 || (args[0] != "create" && args[0] != "check") {
-		fmt.Fprint(stderr, bestEffortWarning)
-		help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
+// Command runs `envoy-infra buckets` with args, the words after "buckets", on deps, and returns its
+// exit code: 0 done, 1 refused or failed, 2 a usage error or an UNKNOWN reading. A real run's deps
+// are writerhold.RealDeps(); this package's tests give their writerhold/holdtest stack's. create
+// reads no deps: it connects to its --nats server itself. The hold's flags are required and checked
+// whatever deps a run takes.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
+	actions := []string{"create", "recreate", "restore", "backup"}
+	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
-		if help {
+		if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
 			return 0
 		}
 		return 2
 	}
-	action := args[0]
-	flags := flag.NewFlagSet("envoy-infra buckets "+action, flag.ContinueOnError)
-	// The flag package's own message quotes a value it could not parse, so what it writes is
-	// printed only after --help, whose listing holds no word given (see below).
-	var parsed bytes.Buffer
-	flags.SetOutput(&parsed)
-	var f fence
-	var buckets stringList
-	var natsURL, operator, inboxPrefix string
-	var breakGlass bool
-	replicas := 0
-	flags.Var((*stringList)(&f.kubeContexts), "kube-context", "a Kubernetes context to check")
-	flags.Var((*stringList)(&f.hosts), "host", "a machine to query through ssh")
-	flags.BoolVar(&f.thisMachine, "this-machine", false, "the machine the command runs on, queried with no ssh")
-	flags.StringVar(&f.ssh, "ssh", "ssh", "the program run as ssh")
-	flags.Var((*stringList)(&f.connz), "connz", "a hub server's monitoring URL")
-	flags.BoolVar(&f.firstDeployment, "first-deployment", false, "the server has never served a listener")
-	flags.StringVar(&natsURL, "nats", "", "the NATS server")
-	flags.StringVar(&inboxPrefix, "inbox-prefix", InboxPrefix, "the prefix of the run's reply inboxes")
-	flags.Var(&buckets, "bucket", "a copied bucket")
-	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
-	flags.BoolVar(&breakGlass, "break-glass", false, "run create as a listener's NATS user")
-	flags.StringVar(&operator, "operator", "", "who runs a --break-glass create")
-	err := flags.Parse(args[1:])
-	if action == "check" {
-		fmt.Fprint(stderr, bestEffortWarning)
+	if args[0] == "recreate" && !namesHold(args[1:]) {
+		fmt.Fprint(stderr, recreateRefusal)
+		return 1
 	}
-	// No word the command was given is echoed where the parse could not read it as one of its own:
-	// a seed may have been pasted there, and `envoy-infra seed` and `render` echo none either. A
-	// stray argument is named by its position, a malformed value by its flag, and any other word
-	// the parse refused not at all.
-	if err != nil {
-		switch {
-		case errors.Is(err, flag.ErrHelp):
-			fmt.Fprint(stderr, parsed.String())
-		case strings.HasPrefix(err.Error(), "flag needs an argument: -"):
-			// The flag package says this only of a flag it defines, so the name is one of ours.
-			fmt.Fprintf(stderr, "envoy-infra buckets: %v\n%s", err, usage)
-		default:
-			if name := flagerr.Malformed(flags, err); name != "" {
-				fmt.Fprintf(stderr, "envoy-infra buckets: --%s: a malformed value (not echoed: a seed may have been pasted there)\n%s", name, usage)
-			} else {
-				fmt.Fprintf(stderr, "envoy-infra buckets: a flag this command does not take, or a malformed one (not echoed: a seed may have been pasted there)\n%s", usage)
-			}
+	o, code := parse(args, stderr)
+	if code >= 0 {
+		return code
+	}
+	if o.HubFlags.RefusedNATSURL(stderr, "envoy-infra buckets") {
+		return 1
+	}
+	if o.action == "create" {
+		return createCommand(ctx, stdout, stderr, o)
+	}
+	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, deps))
+}
+
+// namesHold reports whether args, the words after "recreate", give --hold, in any of the flag
+// package's spellings (-hold or --hold, its value next or after =), before a "--" that ends the
+// flags. It reads no other word.
+func namesHold(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
 		}
-		return 2
+		if arg == "-hold" || arg == "--hold" || strings.HasPrefix(arg, "-hold=") || strings.HasPrefix(arg, "--hold=") {
+			return true
+		}
 	}
-	if flags.NArg() > 0 {
-		// The action is word 1 after "buckets", so the first word the flags left is word
-		// len(args)-NArg()+1.
-		fmt.Fprintf(stderr, "envoy-infra buckets: word %d after \"buckets\" is no flag and no flag's value (not echoed: a seed may have been pasted there)\n%s", len(args)-flags.NArg()+1, usage)
-		return 2
+	return false
+}
+
+// parse reads args into options, or answers the exit code of a usage error or of --help. create
+// takes its own flags and no flag of the hold; the hold's commands take the hold's.
+func parse(args []string, stderr io.Writer) (options, int) {
+	o := options{action: args[0]}
+	flags := flag.NewFlagSet("envoy-infra buckets "+o.action, flag.ContinueOnError)
+	if o.action == "create" {
+		flags.Var((*flagerr.StringList)(&o.NATS), "nats", "the NATS server")
+		flags.StringVar(&o.inboxPrefix, "inbox-prefix", nats.InboxPrefix, "the prefix of the run's reply inboxes")
+	} else {
+		o.HubFlags.Register(flags)
+		flags.StringVar(&o.holdID, "hold", "", "the hold to run in")
+		flags.StringVar(&o.reason, "reason", "", "why, as the hold records it")
+		flags.StringVar(&o.from, "from", "", "restore's backup directory")
+		flags.StringVar(&o.to, "to", "", "backup's directory")
+		flags.StringVar(&o.workflow, "workflow", "", "backup's hold, with no --hold: recreate or restore")
 	}
-	// A flag's value reaches the lines the command writes - a blocker names each --host,
-	// --kube-context and --connz, a refusal each --bucket, the break-glass line --operator - and
-	// the programs it runs, so a value that holds an nkey seed (bus.HoldsSeed), whole or inside it,
-	// is refused naming the flag, never the value, before anything reads it, as seed and render
-	// refuse one.
-	var seeded []string
+	flags.Var(&o.buckets, "bucket", "a copied bucket")
+	flags.IntVar(&o.replicas, "replicas", 0, "the copies a bucket is created with")
+	if code := flagerr.Parse(flags, args[1:], "buckets", usage, stderr); code >= 0 {
+		return o, code
+	}
+	var given []string
+	replicasSet := false
 	flags.Visit(func(set *flag.Flag) {
-		if bus.HoldsSeed(set.Value.String()) {
-			seeded = append(seeded, "--"+set.Name)
-		}
+		given = append(given, set.Name)
+		replicasSet = replicasSet || set.Name == "replicas"
 	})
-	if len(seeded) > 0 {
-		fmt.Fprintf(stderr, "envoy-infra buckets: %s: an nkey seed, which is never an argument (not echoed)\n", strings.Join(seeded, ", "))
-		return 2
-	}
-	if natsURL == "" {
-		fmt.Fprintf(stderr, "envoy-infra buckets: --nats is required\n%s", usage)
-		return 2
-	}
-	for _, bucket := range buckets {
+	for _, bucket := range o.buckets {
 		if _, ok := bus.CopiedBucketConfig(bucket, 1); !ok {
 			fmt.Fprintf(stderr, "envoy-infra buckets: %s is no bucket a listener copies (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
-			return 2
+			return o, 2
 		}
 	}
-	// A bucket named twice is one bucket: it is read, logged and created or checked once.
+	// A bucket named twice is one bucket: it is read, logged and changed once.
 	named := map[string]bool{}
-	buckets = slices.DeleteFunc(buckets, func(bucket string) bool {
+	o.buckets = slices.DeleteFunc(o.buckets, func(bucket string) bool {
 		again := named[bucket]
 		named[bucket] = true
 		return again
 	})
-	if refusal := createUsage(flags, action, breakGlass, operator, len(buckets)); refusal != "" {
-		fmt.Fprintf(stderr, "envoy-infra buckets: %s\n", refusal)
-		return 2
+	if problem := o.usageProblem(given); problem != "" {
+		fmt.Fprintf(stderr, "envoy-infra buckets %s: %s\n%s", o.action, problem, usage)
+		return o, 2
 	}
-	if breakGlass {
-		inboxPrefix = nats.InboxPrefix
-	}
-	inbox, ok := inboxOption(inboxPrefix)
-	if !ok {
-		fmt.Fprintf(stderr, "envoy-infra buckets: --inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s or %s, with no wildcard and no white space\n%s", InboxPrefix, nats.InboxPrefix, usage)
-		return 2
-	}
-	if len(buckets) == 0 {
-		buckets = bus.CopiedBuckets()
+	if len(o.buckets) == 0 {
+		o.buckets = bus.CopiedBuckets()
 	}
 	// The deployment's replica count: --replicas, or else ENVOY_NATS_REPLICAS read as every program
 	// of the deployment reads it (bus.ParseNATSReplicas). Either outside 1 to bus.MaxReplicas is a
 	// usage error, before anything connects.
-	replicasSet := false
-	flags.Visit(func(set *flag.Flag) { replicasSet = replicasSet || set.Name == "replicas" })
 	if replicasSet {
-		if replicas < 1 || replicas > bus.MaxReplicas {
-			fmt.Fprintf(stderr, "envoy-infra buckets: --replicas %d is no replica count: want a whole number of copies from 1 to %d\n", replicas, bus.MaxReplicas)
-			return 2
+		if o.replicas < 1 || o.replicas > bus.MaxReplicas {
+			fmt.Fprintf(stderr, "envoy-infra buckets: --replicas %d is no replica count: want a whole number of copies from 1 to %d\n", o.replicas, bus.MaxReplicas)
+			return o, 2
 		}
-	} else if replicas, err = bus.ParseNATSReplicas(os.Getenv(bus.ReplicasEnvVar)); err != nil {
-		fmt.Fprintf(stderr, "envoy-infra buckets: %v\n", err)
-		return 2
+	} else {
+		var err error
+		if o.replicas, err = bus.ParseNATSReplicas(os.Getenv(bus.ReplicasEnvVar)); err != nil {
+			fmt.Fprintf(stderr, "envoy-infra buckets: %v\n", err)
+			return o, 2
+		}
 	}
-	if action == "create" {
-		return createCommand(ctx, stdout, stderr, natsURL, inbox, breakGlass, operator, buckets, replicas)
-	}
-	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
-		fmt.Fprintln(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too")
-		return 2
-	}
-	f.run, f.http, f.pid = run, client, os.Getpid()
-	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
-
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment)}, inbox...)...)
-	if nc == nil {
-		return 1
-	}
-	defer nc.Close()
-	js := nc.JS()
-
-	if blockers := f.prove(ctx, stdout, js); len(blockers) > 0 {
-		refuse(stderr, blockers)
-		return 1
-	}
-	fmt.Fprintln(stdout, "proven: no writer of the buckets runs")
-	return 0
+	return o, -1
 }
 
-// refuse writes the check refusal and each blocker.
-func refuse(stderr io.Writer, blockers []string) {
-	fmt.Fprint(stderr, "envoy-infra buckets check: refused: a writer of the buckets may still run, and a bucket created under it loses every write the deleted one acknowledged\n")
-	for _, blocker := range blockers {
-		fmt.Fprintf(stderr, "  blocked: %s\n", blocker)
+// usageProblem is what the flags given lack or misuse for the run's action, or "".
+func (o options) usageProblem(given []string) string {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	if o.action == "create" {
+		if len(o.NATS) != 1 {
+			add("create needs one --nats, the server")
+		}
+		if _, ok := inboxOption(o.inboxPrefix); !ok {
+			add("--inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s, with no wildcard and no white space", nats.InboxPrefix)
+		}
+		return strings.Join(problems, "; ")
 	}
+	need := func(name, value string) {
+		if value == "" {
+			add("--%s is required", name)
+		}
+	}
+	problems = append(problems, o.HubFlags.Problems(o.holdID)...)
+	need("reason", o.reason)
+	// Every flag the word does not read is refused, as every other flag is: --workflow is backup's
+	// alone, and --replicas, the copies a bucket is made with, recreate's.
+	if o.action != "backup" && o.workflow != "" {
+		add("--workflow is backup's")
+	}
+	if (o.action == "restore" || o.action == "backup") && slices.Contains(given, "replicas") {
+		add("--replicas is create's and recreate's")
+	}
+	switch o.action {
+	case "backup":
+		need("to", o.to)
+		if o.from != "" {
+			add("--from is restore's")
+		}
+		if o.holdID == "" {
+			if _, ok := backupWorkflows[o.workflow]; !ok {
+				add("--workflow recreate or restore is required with no --hold: a backup is the first command of a buckets-recreate or buckets-restore hold")
+			}
+		} else if o.workflow != "" {
+			add("--workflow is not taken with --hold: the hold's workflow is in its record")
+		}
+		return strings.Join(problems, "; ")
+	case "recreate":
+		if len(o.buckets) == 0 {
+			add("recreate needs each --bucket it deletes")
+		}
+		// namesHold let the run past recreateRefusal on --hold's spelling alone; an empty value
+		// (--hold= or --hold "") would set a new hold, which RunHeld then refuses to run the
+		// recreate in, leaving the hub held. A recreate deletes each bucket, so the hold's table
+		// admits it only after a done backup of its hold: it runs in the hold `buckets backup
+		// --workflow recreate` set.
+		if o.holdID == "" {
+			add("recreate needs --hold, the buckets-recreate hold whose `buckets backup --workflow recreate --to DIR` is done")
+		}
+	case "restore":
+		need("from", o.from)
+		if len(o.buckets) == 0 {
+			add("restore needs each --bucket it restores")
+		}
+	}
+	if o.to != "" {
+		add("--to is backup's")
+	}
+	if o.action != "restore" && o.from != "" {
+		add("--from is restore's")
+	}
+	return strings.Join(problems, "; ")
 }
 
-// createUsage is why the flags of a run misuse create's flags, or "" when they do not: create
-// takes no writer proof, so it takes no proof flag, which would check nothing; --break-glass is
-// create's alone, takes its replies on _INBOX. with no --inbox-prefix, and needs --operator and
-// each --bucket it creates; --operator names a break-glass run and nothing else. An operator name
-// holding a control character, a line break among them, is refused, so the run's log line stays
-// one line.
-func createUsage(flags *flag.FlagSet, action string, breakGlass bool, operator string, buckets int) string {
-	if !breakGlass && operator != "" {
-		return "--operator names who runs a --break-glass create; leave it off without --break-glass"
-	}
-	if breakGlass && action != "create" {
-		return "--break-glass is create's alone: it creates an absent bucket and does nothing else, so it does not prove that no writer runs (check)"
-	}
-	if action != "create" {
-		return ""
-	}
-	var proof []string
-	inboxSet := false
-	flags.Visit(func(set *flag.Flag) {
-		switch set.Name {
-		case "kube-context", "host", "this-machine", "ssh", "connz", "first-deployment":
-			proof = append(proof, "--"+set.Name)
-		case "inbox-prefix":
-			inboxSet = true
+// run runs a held command: recreate, restore or backup.
+func run(ctx context.Context, o options, stdout io.Writer, deps writerhold.Deps) error {
+	var manifest *Manifest
+	if o.action == "restore" {
+		// The archive is validated before the hold's preflight, so a hold is set only for a
+		// restore whose archive is whole.
+		m, err := ReadManifest(o.from, o.buckets)
+		if err != nil {
+			return err
 		}
-	})
-	if len(proof) > 0 {
-		return "create takes no writer proof, so " + strings.Join(proof, " and ") + " would check nothing: leave them off (check takes them)"
+		manifest = m
 	}
-	if !breakGlass {
-		return ""
+	op, err := deps.Operator(ctx, o.HubFlags)
+	if err != nil {
+		return err
 	}
-	if inboxSet {
-		return "--break-glass takes its replies on " + nats.InboxPrefix + " already: leave --inbox-prefix off"
+	// records is opened after the switch; the recreate's change reads it, by then set, when RunHeld
+	// runs it.
+	var records *holdrecord.Client
+	c := writerhold.HeldCommand{
+		HoldID: o.holdID,
+		Reason: o.reason,
+		Absent: streams(o.buckets),
+		Inputs: map[string]string{},
 	}
-	if strings.TrimSpace(operator) == "" || strings.ContainsFunc(operator, unicode.IsControl) {
-		return "--break-glass needs --operator, who runs it, on one line: the run logs it"
+	for _, bucket := range o.buckets {
+		c.Inputs["bucket."+bucket] = bucket
 	}
-	if buckets == 0 {
-		return "--break-glass needs each --bucket it creates"
+	switch o.action {
+	case "recreate":
+		c.Workflow, c.Command = holdrecord.WorkflowBucketsRecreate, CommandRecreate
+		c.Change = func(ctx context.Context, nc *nats.Conn, holdID string) (map[string]writerhold.Change, map[string]string, error) {
+			// Before any delete: every bucket named must be in the hold's backup.
+			d, _, err := records.Journal(ctx, holdID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := backupCovers(d, o.buckets); err != nil {
+				return nil, nil, err
+			}
+			return recreate(ctx, nc, stdout, o.buckets, o.replicas, op.RestartLimit)
+		}
+	case "restore":
+		c.Workflow, c.Command = holdrecord.WorkflowBucketsRestore, CommandRestore
+		for _, bucket := range o.buckets {
+			c.Inputs["sha256."+bucket] = manifest.Buckets[bucket].SHA256
+		}
+		c.Change = func(ctx context.Context, nc *nats.Conn, _ string) (map[string]writerhold.Change, map[string]string, error) {
+			return restoreAll(ctx, nc, stdout, o.from, manifest, o.buckets, op.RestartLimit)
+		}
+	case "backup":
+		// The backup is the first command of the buckets-recreate and buckets-restore workflows: a
+		// snapshot names its deliver subject, which the server publishes to with no check of the
+		// requester's publish rights, so no snapshot runs outside a hold. It writes only the archive,
+		// and a failure leaves the hub unchanged. With --hold it runs in that hold's own workflow.
+		c.Command, c.Absent = CommandBackup, nil
+		if o.holdID == "" {
+			c.Workflow = backupWorkflows[o.workflow]
+		}
+		c.Change = func(ctx context.Context, nc *nats.Conn, _ string) (map[string]writerhold.Change, map[string]string, error) {
+			outputs, err := Backup(ctx, nc, o.to, o.buckets, stdout)
+			return nil, outputs, err
+		}
 	}
-	return ""
+	records, err = deps.Records(ctx, o.HubFlags, true)
+	if err != nil {
+		return err
+	}
+	_, err = writerhold.RunHeld(ctx, records, op, c, stdout)
+	return err
+}
+
+// streams are buckets' streams.
+func streams(buckets []string) []string {
+	out := make([]string, len(buckets))
+	for i, bucket := range buckets {
+		out[i] = "KV_" + bucket
+	}
+	return out
+}
+
+// recreate deletes each of buckets and creates it again, the create made again within bound while
+// JetStream cannot place it (writerhold.RetryPlacement). A rerun after a delete finds the bucket
+// missing and creates it. A failure is a *writerhold.Left naming what the command left: each
+// bucket recreated before it, and the failing one deleted or possibly deleted.
+func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
+	js, err := nc.JetStream(nats.Context(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	changes, outputs := map[string]writerhold.Change{}, map[string]string{}
+	var left []string
+	failed := func(what string, err error) (map[string]writerhold.Change, map[string]string, error) {
+		return nil, nil, &writerhold.Left{What: strings.Join(append(left, what), ", "), Err: err}
+	}
+	for _, bucket := range buckets {
+		if err := js.DeleteStream("KV_"+bucket, nats.Context(ctx)); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+			return failed("KV_"+bucket+" possibly deleted", fmt.Errorf("delete %s: %w", bucket, err))
+		}
+		fmt.Fprintf(stdout, "deleted %s\n", bucket)
+		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket+" again", stdout, func() error {
+			_, err := bus.CreateCopiedBucket(ctx, nc, js, bucket, replicas)
+			return err
+		}); err != nil {
+			return failed("KV_"+bucket+" deleted and possibly not created again", fmt.Errorf("create %s again: %w", bucket, err))
+		}
+		fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, replicas)
+		left = append(left, "KV_"+bucket+" recreated")
+		changes["KV_"+bucket] = writerhold.Change{Kind: writerhold.ChangeRecreated}
+		outputs["bucket."+bucket] = "recreated"
+	}
+	return changes, outputs, nil
 }
 
 // inboxOption is the connection option the prefix --inbox-prefix names, or false when prefix is
 // no inbox prefix: none for nats.go's own _INBOX. (written with or without its final dot), which a
-// listener's user subscribes (_INBOX.>), and bus.WithInboxPrefix for any other, such as
-// InboxPrefix, the buckets user's. A prefix is one or more subject tokens joined by dots, with no
-// wildcard and no white space.
+// listener's user subscribes (_INBOX.>), and bus.WithInboxPrefix for any other, such as the
+// operator's. A prefix is one or more subject tokens joined by dots, with no wildcard and no white
+// space.
 func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	prefix = strings.TrimSuffix(prefix, ".")
 	if prefix == "" || strings.ContainsAny(prefix, "*>") || strings.ContainsFunc(prefix, unicode.IsSpace) || slices.Contains(strings.Split(prefix, "."), "") {
@@ -456,37 +494,49 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-// createCommand is create: it connects to natsURL as the user the environment names
-// (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), its replies under the prefix inbox sets
-// (--inbox-prefix), and makes each of buckets that is absent (createBuckets) until ctx ends, which
-// main makes an interrupt or SIGTERM do. The default is the buckets user's prefix, InboxPrefix; a
-// listener's user, which subscribes _INBOX.> alone, runs it with _INBOX., as a Job running as the
-// clustered hub's gke user does. A break-glass run is a listener user's until the auth service's
-// cutover, on _INBOX., and logs one line on standard error before each create, naming the
-// operator, the hub, the bucket and that the run is break-glass.
+// createCommand is create: it connects to its one --nats server as the user the environment names
+// (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), or the user the URL's user info names, its replies
+// under the prefix --inbox-prefix names (inboxOption), and makes each of o.buckets that is absent
+// (createBuckets) until ctx ends, which main makes an interrupt or SIGTERM do.
+//
+// A service's credential refuses the run before it connects: a platform token in the environment
+// (the service variables bus.WithEnvironment presents one from), or a --nats URL whose user info
+// names a service's user with a password, which nats.go sends in its CONNECT in place of the
+// environment's credential (bus.ServiceCredentialSources). Under a hold the auth service answers
+// the operator's token with the held grant, which holds the copied buckets' create, so a run with
+// it would make a bucket outside the hold's journal and postcheck. Without one a run connects by a
+// static user's seed, by the URL's user info when that names no service's user, or with no
+// credential. A held hub has no static user but the auth service's own (hold set's render check
+// refuses any other, and CheckReload stops the hold at the proof or report that reads a later
+// reload), so the hub refuses a seed's connect itself; and a URL user it lists no static user for
+// goes to the auth service, which admits no user that is not a service's (natscallout.Decide
+// refuses it as no credential), so the hub refuses that connect too.
 //
 // The connection logs no line for the server's refusal of a publish
 // (bus.WithPublishRefusalsUnlogged): each refused request answers that refusal, and the run sends
 // it again for up to refusalWait and says so once (untilGranted), so a line of the connection's
 // own would only repeat it.
-func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
-	name := connectionName
-	if breakGlass {
-		name += "-break-glass"
+func createCommand(ctx context.Context, stdout, stderr io.Writer, o options) int {
+	natsURL := o.NATS[0]
+	variables, positions := bus.ServiceCredentialSources(operatorEnvironment, o.NATS)
+	var presents []string
+	if len(variables) > 0 {
+		presents = append(presents, "the environment sets "+strings.Join(variables, " and "))
 	}
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
+	if len(positions) > 0 {
+		presents = append(presents, "the user info of --nats "+bus.NATSURLWithoutUserinfo(natsURL)+" names a service user")
+	}
+	if len(presents) > 0 {
+		fmt.Fprintf(stderr, "envoy-infra buckets create: refused: %s, through which the run would present a platform token: create connects by a static user's seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), by a --nats user that is no service's, or with no credential, and under a hold the auth service answers the operator's token with the held grant, which holds the copied buckets' create, so the run would make a bucket outside the hold's journal and postcheck; remove it\n", strings.Join(presents, ", and "))
+		return 1
+	}
+	inbox, _ := inboxOption(o.inboxPrefix)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
 	if nc == nil {
 		return 1
 	}
 	defer nc.Close()
-	announce := func(string) {}
-	if breakGlass {
-		hub := bus.NATSURLWithoutUserinfo(natsURL)
-		announce = func(bucket string) {
-			fmt.Fprintf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, as the environment's NATS user and with no writer proof\n", operator, bucket, hub)
-		}
-	}
-	return createBuckets(ctx, stdout, stderr, nc.Conn, nc.JS(), buckets, replicas, announce)
+	return createBuckets(ctx, stdout, stderr, nc.Conn, nc.JS(), o.buckets, o.replicas)
 }
 
 // createBuckets reads each of buckets' streams (STREAM.INFO KV_<bucket>) and judges each against its
@@ -504,9 +554,9 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // unanswered again, and opens, raises and updates no bucket it finds there: a create the server
 // answers "stream name already in use" is answered so, with no read or update of that stream
 // after it, whatever the server reports for the stream, so the run sends no STREAM.UPDATE on any
-// server version. announce is called before each create. When the lookup finds the bucket or the
-// create finds the stream already there (bus.ErrBucketExists), the run reads the stream again,
-// until the member answering holds it (judgeMadeBucket).
+// server version. When the lookup finds the bucket or the create finds the stream already there
+// (bus.ErrBucketExists), the run reads the stream again, until the member answering holds it
+// (judgeMadeBucket).
 // A cluster's answer without did_create shows the stream was already there. Another client made
 // it unless this run lost an earlier create answer (bus.ErrStreamCreateSent). In that case, this
 // run's own create may have made it. The run says the bucket is present when it matches, or stops
@@ -533,7 +583,7 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // with ctx, the check before each create reads it, and the create sends no request once it has
 // ended. A create it had already sent when ctx ended is not called back, and lands: the line says
 // so.
-func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int, announce func(bucket string)) int {
+func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int) int {
 	deadline := time.Now().Add(refusalWait)
 	version, err := bus.ServerVersion(conn)
 	if err != nil {
@@ -570,7 +620,6 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		if ctx.Err() != nil {
 			return stopped(ctx, stderr)
 		}
-		announce(bucket)
 		kv, err := untilGranted(ctx, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
 			return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
 		})
@@ -900,31 +949,18 @@ func republished(republish *jetstream.RePublish) string {
 	return republish.Source + " to " + republish.Destination
 }
 
-// The fixed lines connect prints for a --nats URL it cannot use, which name no part of the URL, not
-// even the host: such a URL can hold credential text there.
-const (
-	unreadableURL = "envoy-infra buckets: connect: the --nats URL does not parse as user info and a server, so no part of it is printed: percent-encode every character of its user and its password but letters, digits and `-._~` (`/`, `?`, `#`, `@` and `:` among them)"
-	paddedURL     = "envoy-infra buckets: connect: the --nats URL starts or ends with white space (a space, a tab or a line break), so it is not dialed and no part of it is printed: give it with none"
-)
+// unreadableURL is the fixed line connect prints for a --nats URL nats.go would not read as written,
+// which names no part of the URL, not even the host: such a URL can hold credential text there.
+const unreadableURL = "envoy-infra buckets: connect: the --nats URL does not parse as user info and a server, so no part of it is printed: percent-encode every character of its user and its password but letters, digits and `-._~` (`/`, `?`, `#`, `@` and `:` among them)"
 
-// connect is both paths' connect to natsURL, or nil once it has written why there is none. The
-// command hands nats.go any URL, since it sets bus.AllowRemoteEnvVar, so before any dial it refuses
-// a URL with white space at either end (paddedURL): bus reads the URL trimmed, and nats.go as given,
-// so the two would read different URLs, and nats.go's parse would fail only after the connect's ten
-// tries a second apart.
-//
-// A connect that fails prints one line. bus.Connect refuses, before any dial, a URL nats.go would
-// not read as written (bus.ErrUnreadableNATSURL): one that does not parse, such as a port that is
-// no number, and one whose user info a parse does not read where it is written. A `/`, `?` or `#`
-// in its user or password ends the authority there, and nats.go would dial the credential's head.
-// That prints unreadableURL, since the server line below would name what the parse read as the
-// host. Any other failure names the server without the URL's user info
-// (bus.NATSURLWithoutUserinfo) and the error, which then quotes no URL.
+// connect is create's connect to natsURL, or nil once it has written why there is none. Command has
+// already refused a URL with white space at either end or one whose user info a parse does not
+// read where it is written (writerhold.HubFlags.RefusedNATSURL). bus.Connect refuses, before any
+// dial, a URL nats.go would not read as written (bus.ErrUnreadableNATSURL), which prints
+// unreadableURL, since the server line below would name what the parse read as the host. Any other
+// failure names the server without the URL's user info (bus.NATSURLWithoutUserinfo) and the error,
+// which then quotes no URL.
 func connect(stderr io.Writer, natsURL string, options ...bus.ConnectOption) *bus.Client {
-	if natsURL != strings.TrimSpace(natsURL) {
-		fmt.Fprintln(stderr, paddedURL)
-		return nil
-	}
 	nc, err := bus.Connect([]string{natsURL}, options...)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableNATSURL):
@@ -935,349 +971,4 @@ func connect(stderr io.Writer, natsURL string, options ...bus.ConnectOption) *bu
 		return nil
 	}
 	return nc
-}
-
-// fence is the proof that no writer of the buckets runs.
-type fence struct {
-	kubeContexts []string
-	hosts        []string
-	// thisMachine queries the machine the command runs on, through sh rather than ssh; pid is the
-	// command's own process id, which proveThisMachine reads.
-	thisMachine     bool
-	pid             int
-	ssh             string
-	connz           []string
-	firstDeployment bool
-	// dispatch says envoy-dispatch is a writer too: the CI state bucket is among the buckets.
-	dispatch bool
-	run      Runner
-	http     *http.Client
-}
-
-// writerContainers are the container names a writer runs as in this repository's Kubernetes
-// workloads: the clustered hub's listener (infra/gcp/clusteredhub_listener.go), Dispatch's
-// listener and Dispatch itself (infra/gcp/dispatch_kube.go).
-func (f fence) writerContainers() []string {
-	names := []string{"listener", "envoy-listener"}
-	if f.dispatch {
-		names = append(names, "envoy-dispatch")
-	}
-	return names
-}
-
-// writerProcesses are the names a writer's process runs as on a machine (its /proc/<pid>/comm, the
-// executable's name cut to 15 bytes), as shell case patterns: every name this repository builds or
-// runs the listener as - envoy-listener (docker/Dockerfile, the plugins, every e2e script),
-// listener (`go run ./cmd/listener`, scripts/dev-stack.sh, scripts/e2e-refill.sh) and the held-port
-// wrapper's envoy-listener-heldport, whose comm is cut to envoy-listener- - and, when the CI state
-// bucket is among the buckets, every name it runs Dispatch as: envoy-dispatch, dispatch, and the
-// dispatch-<build> names of the e2e scripts' two-build comparisons (dispatch-e2e, dispatch-head,
-// dispatch-base). A binary renamed to anything else is not recognised; that is one of the ways a
-// writer gets past this proof (bestEffortWarning).
-func (f fence) writerProcesses() []string {
-	names := []string{"envoy-listener", "envoy-listener-*", "listener"}
-	if f.dispatch {
-		names = append(names, "envoy-dispatch", "dispatch", "dispatch-*")
-	}
-	return names
-}
-
-// writerConnections are the names a writer's NATS connections carry: every listener's role lane
-// and its session consumers' (internal/bus), and Dispatch's. The listener's main connection carries
-// the bus's default name, which other programs share, so the role lane, which every listener
-// opens, is what names it.
-func (f fence) writerConnections() []string {
-	names := []string{"envoy-role-lane", "envoy-session-consumers"}
-	if f.dispatch {
-		names = append(names, "dispatch")
-	}
-	return names
-}
-
-// prove takes every proof the fence was given and returns what blocks: nothing when every writer
-// is proven ended. It writes each proof it took to out.
-func (f fence) prove(ctx context.Context, out io.Writer, js nats.JetStreamContext) []string {
-	var blockers []string
-	if f.firstDeployment {
-		blockers = append(blockers, firstDeploymentBlockers(js)...)
-		if len(blockers) == 0 {
-			fmt.Fprintln(out, "proven: the server holds no notification stream and no copied bucket, so no listener has connected to it")
-		}
-	}
-	for _, kube := range f.kubeContexts {
-		blockers = append(blockers, f.provePods(ctx, out, kube)...)
-	}
-	for _, host := range f.hosts {
-		blockers = append(blockers, f.proveHost(ctx, out, host)...)
-	}
-	if f.thisMachine {
-		blockers = append(blockers, f.proveThisMachine(ctx, out)...)
-	}
-	for _, monitor := range f.connz {
-		blockers = append(blockers, f.census(ctx, out, monitor)...)
-	}
-	return blockers
-}
-
-// firstDeploymentBlockers is what keeps a server from being a first deployment's: the
-// notification stream, which a shared listener creates at its first connect, or any copied bucket.
-func firstDeploymentBlockers(js nats.JetStreamContext) []string {
-	var blockers []string
-	for _, stream := range append([]string{bus.Stream}, prefixed(bus.CopiedBuckets())...) {
-		_, err := js.StreamInfo(stream)
-		switch {
-		case errors.Is(err, nats.ErrStreamNotFound):
-		case err != nil:
-			blockers = append(blockers, fmt.Sprintf("--first-deployment: could not read %s: %v", stream, err))
-		default:
-			blockers = append(blockers, fmt.Sprintf("--first-deployment: the server holds %s, so a writer has run against it: name the writers to prove ended instead", stream))
-		}
-	}
-	return blockers
-}
-
-func prefixed(buckets []string) []string {
-	streams := make([]string, len(buckets))
-	for i, bucket := range buckets {
-		streams[i] = "KV_" + bucket
-	}
-	return streams
-}
-
-// subprocessTimeout bounds each kubectl and ssh call the proof makes: a connected API request or
-// remote command that stops answering is killed at it (exec.CommandContext) and blocks the proof,
-// rather than holding the command until the operator interrupts it. kubectl's own request timeout
-// (kubectlRequestTimeout) sits inside it, so kubectl reports its own expiry first. A test lowers it.
-var subprocessTimeout = time.Minute
-
-// kubectlRequestTimeout is kubectl's --request-timeout, within subprocessTimeout.
-const kubectlRequestTimeout = "45s"
-
-// call runs name with args through the fence's runner within subprocessTimeout, and answers a call
-// that did not finish in it as an error naming the bound.
-func (f fence) call(ctx context.Context, name string, args ...string) ([]byte, error) {
-	bounded, cancel := context.WithTimeout(ctx, subprocessTimeout)
-	defer cancel()
-	out, err := f.run(bounded, name, args...)
-	if errors.Is(bounded.Err(), context.DeadlineExceeded) {
-		return out, fmt.Errorf("%s did not finish within %s: %w", name, subprocessTimeout, bounded.Err())
-	}
-	return out, err
-}
-
-// kubectl runs kubectl in context kube ("" for the current one), with kubectl's own request
-// timeout, within subprocessTimeout.
-func (f fence) kubectl(ctx context.Context, kube string, args ...string) ([]byte, error) {
-	args = append([]string{"--request-timeout=" + kubectlRequestTimeout}, args...)
-	if kube != "" {
-		args = append([]string{"--context", kube}, args...)
-	}
-	return f.call(ctx, "kubectl", args...)
-}
-
-// podList is the part of a Kubernetes PodList the fence reads, from the API and from a kubelet's
-// runtime list alike.
-type podList struct {
-	Items []struct {
-		Metadata struct {
-			Name      string `json:"name"`
-			Namespace string `json:"namespace"`
-			UID       string `json:"uid"`
-		} `json:"metadata"`
-		Spec struct {
-			NodeName   string `json:"nodeName"`
-			Containers []struct {
-				Name string `json:"name"`
-			} `json:"containers"`
-		} `json:"spec"`
-		Status struct {
-			ContainerStatuses []struct {
-				Name  string `json:"name"`
-				State struct {
-					Terminated *struct{} `json:"terminated"`
-				} `json:"state"`
-			} `json:"containerStatuses"`
-		} `json:"status"`
-	} `json:"items"`
-}
-
-// provePods proves, for one Kubernetes context, that no writer container runs: none in a pod the
-// API lists that has not terminated, and none in any node's kubelet runtime list. Each read that
-// fails blocks.
-func (f fence) provePods(ctx context.Context, out io.Writer, kube string) []string {
-	label := kube
-	if label == "" {
-		label = "the current context"
-	}
-	writers := f.writerContainers()
-	var blockers []string
-	raw, err := f.kubectl(ctx, kube, "get", "pods", "--all-namespaces", "-o", "json")
-	var pods podList
-	if err == nil {
-		err = json.Unmarshal(raw, &pods)
-	}
-	if err != nil {
-		return []string{fmt.Sprintf("kubernetes %s: list pods: %v", label, err)}
-	}
-	for _, pod := range pods.Items {
-		for _, container := range pod.Spec.Containers {
-			if !slices.Contains(writers, container.Name) {
-				continue
-			}
-			terminated := false
-			for _, status := range pod.Status.ContainerStatuses {
-				if status.Name == container.Name && status.State.Terminated != nil {
-					terminated = true
-				}
-			}
-			if !terminated {
-				blockers = append(blockers, fmt.Sprintf("kubernetes %s: pod %s/%s (uid %s, node %s) runs container %s",
-					label, pod.Metadata.Namespace, pod.Metadata.Name, pod.Metadata.UID, pod.Spec.NodeName, container.Name))
-			}
-		}
-	}
-	raw, err = f.kubectl(ctx, kube, "get", "nodes", "-o", "jsonpath={.items[*].metadata.name}")
-	if err != nil {
-		return append(blockers, fmt.Sprintf("kubernetes %s: list nodes: %v", label, err))
-	}
-	nodes := strings.Fields(string(raw))
-	if len(nodes) == 0 {
-		return append(blockers, fmt.Sprintf("kubernetes %s: the node list is empty, so no runtime was read", label))
-	}
-	for _, node := range nodes {
-		raw, err := f.kubectl(ctx, kube, "get", "--raw", "/api/v1/nodes/"+url.PathEscape(node)+"/proxy/runningpods/")
-		var running podList
-		if err == nil {
-			err = json.Unmarshal(raw, &running)
-		}
-		if err != nil {
-			blockers = append(blockers, fmt.Sprintf("kubernetes %s: node %s: read its runtime's running pods: %v", label, node, err))
-			continue
-		}
-		for _, pod := range running.Items {
-			for _, container := range pod.Spec.Containers {
-				if slices.Contains(writers, container.Name) {
-					blockers = append(blockers, fmt.Sprintf("kubernetes %s: node %s's runtime still runs pod %s/%s (uid %s) container %s, whatever the API lists",
-						label, node, pod.Metadata.Namespace, pod.Metadata.Name, pod.Metadata.UID, container.Name))
-				}
-			}
-		}
-	}
-	if len(blockers) == 0 {
-		fmt.Fprintf(out, "proven: kubernetes %s: no pod the API lists and no running pod of %d nodes' runtimes runs %s\n", label, len(nodes), strings.Join(writers, " or "))
-	}
-	return blockers
-}
-
-// hostQueryDone ends a host query that ran to its end, after the count of the processes it read.
-const hostQueryDone = "envoy-buckets-host-query-done"
-
-// hostQuery is the shell the host query runs: each process whose name is a writer's, its pid and
-// name, then how many processes it read and hostQueryDone. A process's name (/proc/<pid>/comm) is
-// readable whoever runs the query, where its executable is not.
-func hostQuery(names []string) string {
-	return `n=0; for d in /proc/[0-9]*; do read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
-		strings.Join(names, "|") + `) echo "${d#/proc/} $c";; esac; done; echo "processes=$n"; echo ` + hostQueryDone
-}
-
-// proveHost proves that no writer process runs on host, through ssh: the query ran to its end, read
-// at least one process, and found none named as a writer (processBlockers).
-func (f fence) proveHost(ctx context.Context, out io.Writer, host string) []string {
-	raw, err := f.call(ctx, f.ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, hostQuery(f.writerProcesses()))
-	if err != nil {
-		return []string{fmt.Sprintf("host %s: unreachable or the query failed: %v", host, err)}
-	}
-	return f.processBlockers(out, "host "+host, raw)
-}
-
-// proveThisMachine proves that no writer process runs on the machine the command runs on: the host
-// query, run here through sh, judged as a host's (processBlockers). In a container it reads only
-// the PID namespace the container holds, which is the machine's with docker's --pid host. A command
-// that is process 1 of its PID namespace is a container's entrypoint in a namespace of its own -
-// on a machine, process 1 is its init - so its query would read the container's processes alone
-// and report the machine clean: it blocks instead. A container whose entrypoint is something else
-// (a shell that runs the command) is not caught this way, which the usage and the runbook say.
-func (f fence) proveThisMachine(ctx context.Context, out io.Writer) []string {
-	if f.pid == 1 {
-		return []string{"this machine: the command is process 1 of its PID namespace, so it runs in a container that does not share the machine's, and its query would read that container's processes alone: run it with docker's --pid host, or compose's pid: host"}
-	}
-	raw, err := f.call(ctx, "sh", "-c", hostQuery(f.writerProcesses()))
-	if err != nil {
-		return []string{fmt.Sprintf("this machine: the query failed: %v", err)}
-	}
-	return f.processBlockers(out, "this machine", raw)
-}
-
-// processBlockers judges raw, what the host query printed on place: it blocks unless the query ran
-// to its end and read at least one process, and on each process named as a writer.
-func (f fence) processBlockers(out io.Writer, place string, raw []byte) []string {
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) < 2 || lines[len(lines)-1] != hostQueryDone {
-		return []string{fmt.Sprintf("%s: the query did not run to its end: %q", place, string(raw))}
-	}
-	count, err := strconv.Atoi(strings.TrimPrefix(lines[len(lines)-2], "processes="))
-	if err != nil || count == 0 {
-		return []string{fmt.Sprintf("%s: the query read no process at all, so it proves nothing: %q", place, string(raw))}
-	}
-	var blockers []string
-	for _, line := range lines[:len(lines)-2] {
-		blockers = append(blockers, fmt.Sprintf("%s: process %s runs", place, line))
-	}
-	if len(blockers) == 0 {
-		fmt.Fprintf(out, "proven: %s: none of its %d processes is %s\n", place, count, strings.Join(f.writerProcesses(), " or "))
-	}
-	return blockers
-}
-
-// connzPage is the part of a /connz page the census reads.
-type connzPage struct {
-	Total       int `json:"total"`
-	Offset      int `json:"offset"`
-	Connections []struct {
-		Name string `json:"name"`
-		IP   string `json:"ip"`
-		Port int    `json:"port"`
-		User string `json:"authorized_user"`
-	} `json:"connections"`
-}
-
-// census reads every page of monitor's /connz and blocks on each connection named as a writer's.
-// It proves nothing on its own: a frozen process holds no connection, so it finds a live writer no
-// inventory named and is no substitute for one.
-func (f fence) census(ctx context.Context, out io.Writer, monitor string) []string {
-	names := f.writerConnections()
-	var blockers []string
-	read := 0
-	for offset := 0; ; {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(monitor, "/")+"/connz?auth=true&limit=1024&offset="+strconv.Itoa(offset), nil)
-		if err != nil {
-			cancel()
-			return append(blockers, fmt.Sprintf("connz %s: %v", monitor, err))
-		}
-		response, err := f.http.Do(request)
-		var page connzPage
-		if err == nil {
-			err = json.NewDecoder(response.Body).Decode(&page)
-			_ = response.Body.Close()
-		}
-		cancel()
-		if err != nil {
-			return append(blockers, fmt.Sprintf("connz %s: %v", monitor, err))
-		}
-		for _, connection := range page.Connections {
-			if slices.Contains(names, connection.Name) {
-				blockers = append(blockers, fmt.Sprintf("connz %s: connection %q from %s:%d as %q is open", monitor, connection.Name, connection.IP, connection.Port, connection.User))
-			}
-		}
-		read += len(page.Connections)
-		offset += len(page.Connections)
-		if len(page.Connections) == 0 || offset >= page.Total {
-			break
-		}
-	}
-	if len(blockers) == 0 {
-		fmt.Fprintf(out, "census: connz %s: none of %d connections is named %s (this adds to the proof above and is none on its own)\n", monitor, read, strings.Join(names, " or "))
-	}
-	return blockers
 }
