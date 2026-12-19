@@ -951,6 +951,32 @@ export function restoreStatements(
   };
 }
 
+/** The tables of a snapshot the restore reloads with at least this many rows: the ones whose
+ *  rewrite leaves enough dead row versions, unset hint bits and cleared visibility-map pages to
+ *  slow the next row's reads of them. */
+const vacuumedRows = 50;
+
+/** Each snapshot's VACUUM statement, read once in this worker (`restoredVacuum`). */
+const vacuums = new Map<string, Promise<string[]>>();
+
+/** The VACUUM the restore of `schema` runs after its commit, as the reset vacuums the store's two
+ *  tables after its own (e2e/reset.ts): of the tables it reloads with `vacuumedRows` or more rows,
+ *  so the row after it reads them with their dead versions gone, their hint bits set and their
+ *  pages all-visible again, as it would read rows the seed wrote. None where no table is that
+ *  large. VACUUM cannot run inside a transaction block, so it is a statement of its own. */
+export function restoredVacuum(schema: string): Promise<string[]> {
+  const at = snapshotSchema(schema);
+  let vacuum = vacuums.get(at);
+  if (vacuum === undefined) {
+    vacuum = sql(
+      `SELECT coalesce(string_agg(rel, ', ' ORDER BY ord), '') FROM ${at}.e2e_tables
+         WHERE rows >= ${vacuumedRows}`
+    ).then((tables) => (tables === "" ? [] : [`VACUUM ${tables}`]));
+    vacuums.set(at, vacuum);
+  }
+  return vacuum;
+}
+
 /** How many rows the snapshot `schema` holds of `table`; refused where the set holds no such
  *  table. */
 export async function snapshotRowCount(schema: string, table: string): Promise<number> {
