@@ -69,11 +69,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -639,12 +635,12 @@ theorem acts_okN (stepFn : State → Event → State × List Effect)
       (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
-/-- The fact's loads (`FactLoads`) with the plant: its acts as `FactActsN` admits them, its write narrowed
-(`Progress.WriteNarrowed`: no end of every task) with the rows sorted, no act inside its close, and its result's lines
+/-- The fact's loads (`FactLoads`) with the plant: its acts as `FactActsN` admits them, the rows after its write
+sorted, no act inside its close, and its result's lines
 of the shape. -/
 theorem acts_loads : Progress.FactLoads stepWith before acts 100 [] :=
   ⟨acts_okN stepWith (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
-    ⟨Progress.writeNarrowed_of (by decide +kernel), by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
+    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: the planted gate keeps it waiting for
 attestation, so it is neither idle nor waiting for its agent or a join; its head's read stands, so none is due; `a`, the

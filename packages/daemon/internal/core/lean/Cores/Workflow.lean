@@ -212,6 +212,8 @@ import Cores.Workflow.Faults.MergePullIgnored
 import Cores.Workflow.OwnPullChange
 import Cores.Workflow.Faults.LateCloseCleared
 import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.SignOffRules
+import Cores.Workflow.Faults.SignOffRefused
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

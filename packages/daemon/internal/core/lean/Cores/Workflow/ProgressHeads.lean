@@ -26,9 +26,11 @@ names a task, every task of that id has started (`NeedsStarted`), and a task wai
 step its task stands at (`ReportOfStep`, the completion route's input contract) and an own pull request event that
 moves an implementation names a head (`PullOfStep`). `write_headsKept`, `write_startsKept`: every engine write of
 FactNext's `EngineWrite` keeps both but the end of every task (`HeadsNarrowed`), the rows after it the loader's
-(`RowsSorted`) and the tasks of the loader's shape (`Rows.Contract`). `acts_headsKept`, `close_headsKept`,
-`factOf_headsKept` and `runFacts_headsKept` carry them through acts, closes, facts and runs, with the tasks' distinct
-ids.
+(`RowsSorted`) and the tasks of the loader's shape (`Rows.Contract`). The end of every task gives the ended state
+(`EndedState`, `endTasks_ended`), which every core event (`step_endedK`) and every engine write (`write_ended`) keeps
+or leaves for a state that keeps `HeadsKept`, and where `HeadsRecorded` holds (`headsRecorded_of_ended`).
+`acts_headsKept`, `close_headsKept`, `factOf_headsKept` and `runFacts_headsKept` carry `HeadsKept ∨ EndedState` and
+`StartsKept` through acts, closes, facts and runs, with the tasks' distinct ids, every engine write admitted.
 
 Routes, each kernel-checked:
 
@@ -1469,10 +1471,27 @@ theorem KpE.waitAttestation {a x : Stepping} {ti : Nat} (h : KpE a x) (hw : Wait
 
 /-! ### The head a pass records -/
 
-/-- The pass of the task at `ti`, of a line of the shape `Shape`, records a non-empty head wherever it records one. -/
+/-- Off the owner's sign-off of a task that implements nothing, the head a pass records (`passHead`, `Attest.lean`) is
+the one `passHeadOf` reads: its step's head (`stepHead`), the chain both write. At that sign-off the head is the task's
+joined head (LEGION 2026-12-19 06:55:33Z, `SignOffRules.passHead_signOff`). -/
+theorem passHead_at_eq {T : Task} (row : Row)
+    (h : (stepAt T T.«at»).1.phase ≠ Accepting ∨ implements T = true) :
+    passHead T (stepAt T T.«at»).1 row = passHeadOf T row := by
+  have hs : passHead T (stepAt T T.«at»).1 row = stepHead T (stepAt T T.«at»).1 row := by
+    rcases h with h | h
+    · simp [passHead, h]
+    · simp [passHead, h]
+  rw [hs]
+  unfold stepHead passHeadOf
+  cases h1 : ((stepAt T T.«at»).1.phase == Reviewing && row.decision.state == DecisionApproved) <;> simp [h1] <;>
+    split <;> rfl
+
+/-- The pass of the task at `ti`, of a line of the shape `Shape`, records a non-empty head wherever it records one (the
+head `passAttested` records, `passHead`). -/
 def HeadOK (st : Stepping) (ti : Nat) : Prop :=
   Shape (st.s.tasks.getD ti default) → passRecordsHead st.s (st.s.tasks.getD ti default) = true →
-    passHeadOf (st.s.tasks.getD ti default)
+    passHead (st.s.tasks.getD ti default)
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) ≠ ""
 
@@ -1493,20 +1512,22 @@ theorem passRecords_iff (s : State) (t : Task) :
     cases (t.«at» == lastImplementation t) <;> cases isStepPlace t (t.«at» + 1) <;> rfl
 
 /-- What `passAttested`'s first part writes: the task's passed and joined heads alone; the passed head stays, or is
-the head `passHeadOf` reads where the pass records one, and is that head where the pass records one at the task's last
+the head `passHead` gives where the pass records one, and is that head where the pass records one at the task's last
 implementation step or where it implements nothing. -/
 theorem passRecorded_spec (st : Stepping) (ti : Nat) :
     ∃ p jh pm, (SettleFrame.passRecorded st ti).1 =
         { st.s.tasks.getD ti default with passedHead := p, joinedHead := jh, passedHeadOnMain := pm } ∧
       (p = (st.s.tasks.getD ti default).passedHead ∨
-        p = passHeadOf (st.s.tasks.getD ti default)
+        p = passHead (st.s.tasks.getD ti default)
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
           (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
             (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) ∧
           passRecordsHead st.s (st.s.tasks.getD ti default) = true) ∧
       (passRecordsHead st.s (st.s.tasks.getD ti default) = true →
         ((st.s.tasks.getD ti default).«at» == lastImplementation (st.s.tasks.getD ti default) ||
           !implements (st.s.tasks.getD ti default)) = true →
-        p = passHeadOf (st.s.tasks.getD ti default)
+        p = passHead (st.s.tasks.getD ti default)
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1
           (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
             (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role)) ∧
       (pm = (st.s.tasks.getD ti default).passedHeadOnMain ∨ passRecordsHead st.s (st.s.tasks.getD ti default) = true) ∧
@@ -1519,8 +1540,7 @@ theorem passRecorded_spec (st : Stepping) (ti : Nat) :
   split
   · rename_i hr
     rw [hc] at hr
-    unfold passHeadOf
-    split <;> split <;> split <;> rename_i h1 h2 h3 <;> refine ⟨_, _, _, rfl, ?_, ?_, ?_, ?_⟩ <;> simp_all
+    split <;> rename_i h1 <;> refine ⟨_, _, _, rfl, ?_, ?_, ?_, ?_⟩ <;> simp_all
   · rename_i hr
     rw [hc] at hr
     exact ⟨T.passedHead, T.joinedHead, T.passedHeadOnMain, rfl, Or.inl rfl, fun h => absurd h hr, Or.inl rfl, id⟩
@@ -1774,7 +1794,7 @@ theorem passRecorded_same {st : Stepping} {ti : Nat} (h : (SettleFrame.passRecor
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
   · intro _; rfl
 
 /-- The task `passAttested`'s first part writes carries a passed head where its pass moves it past its last recording
@@ -2972,13 +2992,18 @@ theorem passHeadOf_rows {T : Task} {a b : Row} (h1 : a.commit = b.commit) (h2 : 
 def HeadAt (S : State) (T : Task) : Prop :=
   Shape T → passRecordsHead S T = true → passHeadOf T (rowAt S.rows T.id T.«at» (stepAt T T.«at»).1.role) ≠ ""
 
+/-- A task that agrees with `T`, whose pass `HeadAt` reads and which stands at no acceptance, records a non-empty head
+wherever it records one: off the owner's sign-off the head is `passHeadOf`'s (`passHead_at_eq`). -/
 theorem headOK_of_agree {x : Stepping} {ti : Nat} {S : State} {T : Task} (h : HeadAt S T)
-    (ha : x.s.attests = S.attests) (hr : x.s.rows = S.rows) (hT : Agree (x.s.tasks.getD ti default) T) :
+    (ha : x.s.attests = S.attests) (hr : x.s.rows = S.rows) (hT : Agree (x.s.tasks.getD ti default) T)
+    (hna : (stepAt T T.«at»).1.phase ≠ Accepting) :
     HeadOK x ti := by
   intro hS hrec
   have hl := hT.2.2.1
   rw [passRecordsHead_agree ha hT] at hrec
-  rw [passHeadOf_agree hT, hr, stepAt_line hl, hT.1, hT.2.1]
+  have hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Accepting := by
+    rw [hT.2.1, stepAt_line hl]; exact hna
+  rw [passHead_at_eq _ (Or.inl hph), passHeadOf_agree hT, hr, stepAt_line hl, hT.1, hT.2.1]
   exact h ((shape_congr hl).1 hS) hrec
 
 /-! ### The row a report writes -/
@@ -3532,7 +3557,13 @@ theorem moveOK_report {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
     unfold stepAt
     rw [hag.2.2.1]
     exact hok
-  refine ⟨headOK_of_agree (headAt_report hT hR hc ha hcond hrows) rfl rfl hag, fun _ hS hw => ?_, hokX⟩
+  have hna : (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Accepting := by
+    rcases hcond with h | h
+    · simp only [PassCond, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+      rcases h with ((h | h) | ⟨h | h, -⟩) | ⟨h, -⟩ <;>
+        rw [(standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.2] <;> decide
+    · rw [(standing_run h hpass (by decide) (by decide) (by decide) (by decide) (by decide)).2.2]; decide
+  refine ⟨headOK_of_agree (headAt_report hT hR hc ha hcond hrows) rfl rfl hag hna, fun _ hS hw => ?_, hokX⟩
   right
   exact no_failHeld_of_code (code_cases (code_of_taken hT hc hl)) hS ha hsame.1 (getD_shape' hsame.1 _) hag.2.1
     hag.2.2.2.1 hw
@@ -3992,7 +4023,7 @@ theorem pull_moveOK {s : State} {X : Stepping} {p : PullRequestEvent} (hP : Pull
   refine ⟨fun hS _ => ?_, fun _ hS _ => Or.inl ?_, hok⟩
   · have hmem := stepAt_mem hS.1 hok
     have hrole : (stepAt T T.«at»).1.role = Implementer := (hS.2.2.2.2.2 _ hmem).1 hph
-    rw [hrole]
+    rw [passHead_at_eq _ (Or.inl (by rw [hph]; decide)), hrole]
     rw [rolePlace_at hok hrole] at hcm'
     exact passHeadOf_commit (by rw [hph]; decide) (by rw [hcm']; exact hhead)
   · unfold implements
@@ -6339,10 +6370,10 @@ theorem startsKept_replan {s : State} {tasks : List Task} (h : StartsKept s)
 
 /-! ### Every write -/
 
-/-- **The writes `HeadsKept` and `StartsKept` are proved for**, indexed by the write (`EngineWrite`): every write but
-the end of every task (`EngineWrite.endTasks`), which has no constructor. The review writes and the settle rejoin an
-attester on main (`reviewOnMain_rejoins`, `ownMergeOnMain_rejoins`); a version keeps an attester's fail
-(`replan_failHeld`). -/
+/-- **The writes `write_headsKept` and `write_startsKept` read**, indexed by the write (`EngineWrite`): every write
+but the end of every task (`EngineWrite.endTasks`), which gives the ended state instead (`endTasks_ended`;
+`narrowed_or_endTasks` splits the two). The review writes and the settle rejoin an attester on main
+(`reviewOnMain_rejoins`, `ownMergeOnMain_rejoins`); a version keeps an attester's fail (`replan_failHeld`). -/
 inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → EngineWrite s s' Q R → Prop
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
   | joinAnswer {s i head inputs blocked h1 h2} :
@@ -6364,8 +6395,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | tell {s m h1 h2} : HeadsNarrowed (EngineWrite.tell s m h1 h2)
   | waitAttest {s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
       HeadsNarrowed (EngineWrite.waitAttest s i ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
-  | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7} :
-      HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7)
+  | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7 h8} :
+      HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8)
   | joinAgain {s i h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.joinAgain s i h1 h2 h3 h4 h5)
   | readyJoin {s i h1} : HeadsNarrowed (EngineWrite.readyJoin s i h1)
   | runStarted {s tasks h1 h2 h3 h4} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4)
@@ -6377,8 +6408,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
       HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6)
   | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8} :
       HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8)
-  | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8} :
-      HeadsNarrowed (EngineWrite.readmitCarried s s' rs h1 h2 h3 h4 h5 h6 h7 h8)
+  | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :
+      HeadsNarrowed (EngineWrite.readmitCarried s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | treeClear {s s' h1 h2 h3 h4 h5 h6 h7 h8} : HeadsNarrowed (EngineWrite.treeClear s s' h1 h2 h3 h4 h5 h6 h7 h8)
   | owner {s o} : HeadsNarrowed (EngineWrite.owner s o)
   | tree {s tr o} : HeadsNarrowed (EngineWrite.tree s tr o)
@@ -6412,7 +6443,7 @@ theorem write_headsKept {s s' : State} {Q R : List (String × Int64)} (hw : Engi
   | closeHeldWrite => exact heads_update h rfl rfl rfl rfl
   | tell => exact heads_update h rfl rfl rfl rfl
   | @waitAttest i ra _ _ _ _ _ _ _ h8 _ _ => exact writeB_waitAttest h i ra h8
-  | @passHead i head passed _ _ _ h4 _ h6 _ => exact writeB_passHead h i head passed h4 h6
+  | @passHead i head passed _ _ _ h4 _ h6 _ _ => exact writeB_passHead h i head passed h4 h6
   | @joinAgain i _ _ _ _ _ => exact writeB_joinAgain h i
   | @readyJoin i hR => exact writeB_readyJoin h i hR hr
   | runStarted => exact writeB_runStarted h.1 (by assumption) (by assumption) (by assumption)
@@ -6552,18 +6583,17 @@ The end of every task (`endTasks`) keeps each passed head, so a task that never 
 and the issue out of the workflow or a task verifying, so the settle reruns no done attester (`rerunsDone`) and nothing
 opens a task; an open attester (`OpenAttesting`) has none to read, so `HeadsRecorded` holds there. -/
 
-/-- **The ended state**: the rows sorted, the issue out of the workflow or a task verifying, every task done or
-verifying and waiting for nothing. -/
+/-- **The ended state**: the issue out of the workflow or a task verifying, every task done or verifying and waiting
+for nothing. -/
 def EndedState (s : State) : Prop :=
-  RowsSorted s.rows ∧ (s.outOfWorkflow = true ∨ ∃ t ∈ s.tasks, t.state = TaskVerifying) ∧
-    ∀ t ∈ s.tasks, isDone t = true ∧ t.wait = ""
+  (s.outOfWorkflow = true ∨ ∃ t ∈ s.tasks, t.state = TaskVerifying) ∧ ∀ t ∈ s.tasks, isDone t = true ∧ t.wait = ""
 
 instance (s : State) : Decidable (EndedState s) := by unfold EndedState; infer_instance
 
 /-- **`HeadsRecorded` holds in an ended state**: no task is passed or running, so none attests (`Attesting`). -/
 theorem headsRecorded_of_ended {s : State} (h : EndedState s) : HeadsRecorded s := by
   rintro t ⟨ht, -, hA⟩
-  have hd := (h.2.2 t ht).1
+  have hd := (h.2 t ht).1
   unfold isDone at hd
   rcases hA with hA | ⟨hA, -⟩ <;> rw [hA] at hd <;> exact absurd hd (by decide)
 
@@ -6574,12 +6604,12 @@ theorem endTasks_ended {s : State} {ts : List Task} {leave : Bool} (hl : ts.leng
     (hk : ∀ k < s.tasks.length, ts.getD k default =
       { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
                         wait := "" })
-    (hr : RowsSorted s.rows) (hm : leave = false → ∃ t ∈ s.tasks, merges t = true) :
+    (hm : leave = false → ∃ t ∈ s.tasks, merges t = true) :
     EndedState { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } := by
   have hmem : ∀ v ∈ ts, ∃ k < s.tasks.length, v = ts.getD k default := fun v hv => by
     obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hv
     exact ⟨k, by omega, by simp [List.getD_eq_getElem?_getD, hk']⟩
-  refine ⟨hr, ?_, fun v hv => ?_⟩
+  refine ⟨?_, fun v hv => ?_⟩
   · cases leave with
     | true => exact Or.inl rfl
     | false =>
@@ -6619,8 +6649,8 @@ theorem endTasks_startsKept {s : State} {ts : List Task} {leave : Bool} (hl : ts
   exact absurd hw (by decide)
 
 /-- A state whose tasks, index by index, keep an ended state's states and waits, its issue out of the workflow where
-that one's was, its rows sorted, is ended. -/
-theorem ended_carry {s s' : State} (h : EndedState s) (hr : RowsSorted s'.rows)
+that one's was, is ended. -/
+theorem ended_carry {s s' : State} (h : EndedState s)
     (hl : s'.tasks.length = s.tasks.length)
     (hk : ∀ k < s.tasks.length, (taskAt s' k).state = (taskAt s k).state ∧ (taskAt s' k).wait = (taskAt s k).wait)
     (ho : s.outOfWorkflow = true → s'.outOfWorkflow = true) : EndedState s' := by
@@ -6628,9 +6658,9 @@ theorem ended_carry {s s' : State} (h : EndedState s) (hr : RowsSorted s'.rows)
     obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hv
     exact ⟨k, by omega, by simp [taskAt, List.getD_eq_getElem?_getD, hk']⟩
   have hold : ∀ k < s.tasks.length, isDone (taskAt s k) = true ∧ (taskAt s k).wait = "" := fun k hk' =>
-    h.2.2 (taskAt s k) (show s.tasks.getD k default ∈ s.tasks from Rows.getD_mem hk')
-  refine ⟨hr, ?_, fun v hv => ?_⟩
-  · rcases h.2.1 with ho' | ⟨t, ht, hv⟩
+    h.2 (taskAt s k) (show s.tasks.getD k default ∈ s.tasks from Rows.getD_mem hk')
+  refine ⟨?_, fun v hv => ?_⟩
+  · rcases h.1 with ho' | ⟨t, ht, hv⟩
     · exact Or.inl (ho ho')
     · right
       obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem ht
@@ -6647,78 +6677,926 @@ theorem ended_carry {s s' : State} (h : EndedState s) (hr : RowsSorted s'.rows)
     rw [h1, h2]
     exact ⟨h3, h4⟩
 
-/-- A write that keeps the tasks and the issue's leave keeps the ended state, its rows sorted. -/
-theorem ended_same {s s' : State} (h : EndedState s) (hr : RowsSorted s'.rows) (ht : s'.tasks = s.tasks)
+/-- A write that keeps the tasks and the issue's leave keeps the ended state. -/
+theorem ended_same {s s' : State} (h : EndedState s) (ht : s'.tasks = s.tasks)
     (ho : s'.outOfWorkflow = s.outOfWorkflow) : EndedState s' :=
-  ended_carry h hr (by rw [ht]) (fun k _ => by simp [taskAt, ht]) (fun h' => ho.trans h')
+  ended_carry h (by rw [ht]) (fun k _ => by simp [taskAt, ht]) (fun h' => ho.trans h')
 
-/-- An ended state with no tasks keeps `HeadsKept`. -/
-theorem headsKept_of_ended_nil {s : State} (h : EndedState s) (hn : s.tasks = []) : HeadsKept s :=
-  ⟨h.1, fun u hu => by rw [hn] at hu; exact absurd hu List.not_mem_nil,
+/-- A state with no tasks and its rows sorted keeps `HeadsKept`. -/
+theorem headsKept_of_nil {s : State} (hr : RowsSorted s.rows) (hn : s.tasks = []) : HeadsKept s :=
+  ⟨hr, fun u hu => by rw [hn] at hu; exact absurd hu List.not_mem_nil,
     fun u hu => by rw [hn] at hu; exact absurd hu List.not_mem_nil⟩
 
 /-- A version is refused over an ended state (`VersionOverEnded`, LEGION 2026-12-19 05:54:34Z): out of the workflow,
 or a task verifying. -/
 theorem versionOverEnded_of_ended {s : State} (h : EndedState s) : VersionOverEnded s := by
-  rcases h.2.1 with ho | hv
+  rcases h.1 with ho | hv
   · exact Or.inl ho
   · exact Or.inr (Or.inl hv)
 
+/-! ### The ended walk: every core event from an ended state
+
+From an ended state no core event moves a task: each task is done or verifying and waits for nothing, so every
+guard that moves a task (a running, passed, held or waiting task, or one standing at a step) fails, the settle reruns
+no done attester (`rerunsDone`: out of the workflow, or a task verifying), and no round is open. What the ended state
+reads of each task (`endedView`) and the issue's leave stay. -/
+
+/-- What the ended state reads of a task: its id, its state and its wait. -/
+def endedView (t : Task) : String × TaskState × String := (t.id, t.state, t.wait)
+
+/-- `x` keeps what the ended state reads of `a`: each task's view and the issue's leave. -/
+def EW (a : State) (x : Stepping) : Prop :=
+  x.s.tasks.map endedView = a.tasks.map endedView ∧ x.s.outOfWorkflow = a.outOfWorkflow
+
+theorem EW.calm {a : State} {x y : Stepping} (h : EW a x) (ht : y.s.tasks = x.s.tasks)
+    (ho : y.s.outOfWorkflow = x.s.outOfWorkflow) : EW a y := ⟨by rw [ht]; exact h.1, ho.trans h.2⟩
+
+theorem EW.ended {a : State} {x : Stepping} (ha : EndedState a) (h : EW a x) : EndedState x.s := by
+  refine ⟨?_, fun t ht => ?_⟩
+  · rcases ha.1 with ho | ⟨t, ht, hv⟩
+    · exact Or.inl (h.2.trans ho)
+    · right
+      have hm : endedView t ∈ x.s.tasks.map endedView := by rw [h.1]; exact List.mem_map.mpr ⟨t, ht, rfl⟩
+      obtain ⟨u, hu, he⟩ := List.mem_map.mp hm
+      simp only [endedView, Prod.mk.injEq] at he
+      exact ⟨u, hu, he.2.1.trans hv⟩
+  · have hm : endedView t ∈ a.tasks.map endedView := by rw [← h.1]; exact List.mem_map.mpr ⟨t, ht, rfl⟩
+    obtain ⟨u, hu, he⟩ := List.mem_map.mp hm
+    simp only [endedView, Prod.mk.injEq] at he
+    obtain ⟨hd, hw⟩ := ha.2 u hu
+    unfold isDone at hd ⊢
+    rw [← he.2.1, ← he.2.2]
+    exact ⟨hd, hw⟩
+
+/-- In an ended state each task at an index, or the default past the list, is not running, passed, held or awaiting
+its children, and waits for nothing. -/
+theorem ended_getD {s : State} (h : EndedState s) (i : Nat) :
+    (s.tasks.getD i default).state ≠ TaskRunning ∧ (s.tasks.getD i default).state ≠ TaskPassed ∧
+      (s.tasks.getD i default).state ≠ TaskHeldForChildren ∧ (s.tasks.getD i default).state ≠ TaskHeld ∧
+      (s.tasks.getD i default).state ≠ TaskAwaitingChildren ∧ (s.tasks.getD i default).wait = "" := by
+  rcases getD_mem_or (l := s.tasks) i with hm | hd
+  · obtain ⟨h1, h2⟩ := h.2 _ hm
+    unfold isDone at h1
+    refine ⟨?_, ?_, ?_, ?_, ?_, h2⟩ <;> intro he <;> rw [he] at h1 <;> exact absurd h1 (by decide)
+  · rw [hd]
+    exact ⟨by decide, by decide, by decide, by decide, by decide, rfl⟩
+
+/-- A task not running, passed, held or awaiting its children stands verifying or done. -/
+theorem standing_ended {t : Task} (h1 : t.state ≠ TaskRunning) (h2 : t.state ≠ TaskPassed)
+    (h3 : t.state ≠ TaskHeldForChildren) (h4 : t.state ≠ TaskHeld) (h5 : t.state ≠ TaskAwaitingChildren) :
+    standing t = Verifying ∨ standing t = Done := by
+  unfold standing
+  split
+  · rename_i hc
+    simp only [Bool.or_eq_true, beq_iff_eq] at hc
+    rcases hc with hc | hc
+    · exact absurd hc h1
+    · exact absurd hc h2
+  split
+  · rename_i hc
+    simp only [Bool.or_eq_true, beq_iff_eq] at hc
+    rcases hc with hc | hc
+    · exact absurd hc h3
+    · exact absurd hc h4
+  split
+  · rename_i hc
+    simp only [beq_iff_eq] at hc
+    exact absurd hc h5
+  split
+  · exact Or.inl rfl
+  · exact Or.inr rfl
+
+theorem ended_standing {s : State} (h : EndedState s) (i : Nat) :
+    standing (s.tasks.getD i default) = Verifying ∨ standing (s.tasks.getD i default) = Done := by
+  obtain ⟨h1, h2, h3, h4, h5, -⟩ := ended_getD h i
+  exact standing_ended h1 h2 h3 h4 h5
+
+/-- An ended state's settle reruns no done attester (`rerunsDone`): out of the workflow, or a task verifying. -/
+theorem rerunsDone_ended {s : State} (h : EndedState s) (t : Task) : rerunsDone s t = false := by
+  rcases h.1 with ho | ⟨u, hu, hv⟩
+  · simp [rerunsDone, ho]
+  · have hany : s.tasks.any (fun u => u.state == TaskVerifying) = true :=
+      List.any_eq_true.mpr ⟨u, hu, by simp [hv]⟩
+    simp [rerunsDone, hany]
+
+/-- A loop whose every pass from `b` leaves `b` leaves `b`. -/
+theorem forIn_fix {α β : Type} (l : List α) (b : β) (f : α → β → Id (ForInStep β))
+    (h : ∀ x ∈ l, f x b = pure (ForInStep.yield b)) : forIn l b f = pure b := by
+  induction l with
+  | nil => rfl
+  | cons x l ih =>
+    rw [List.forIn_cons, h x List.mem_cons_self]
+    exact ih fun y hy => h y (List.mem_cons_of_mem _ hy)
+
+theorem EW.rerunDone {a : State} {x : Stepping} (ha : EndedState a) (h : EW a x)
+    (hN : (x.s.tasks.map (·.id)).Nodup) : EW a (Workflow.rerunDone x) := by
+  have hx := h.ended ha
+  by_cases hg : x.s.attests = false ∨ x.s.lingers = true
+  · have e : Workflow.rerunDone x = x := by
+      unfold Workflow.rerunDone
+      rcases hg with hg | hg <;> simp [hg]
+    rw [e]; exact h
+  · refine h.calm ?_ (RerunDone.rerunDone_outOfWorkflow x)
+    rw [(RerunDone.rerunDone_tasks x hN hg).1]
+    have hid : ∀ t ∈ x.s.tasks, RerunDone.rerunOf x.s t = t := fun t _ => by
+      simp [RerunDone.rerunOf, rerunsDone_ended hx t]
+    rw [List.map_congr_left hid, List.map_id']
+
+/-- The finish of the attestations leaves an ended state's tasks: none is passed. -/
+theorem finishAttested_ended {x : Stepping} (hx : EndedState x.s) :
+    (Workflow.finishAttested x).s.tasks = x.s.tasks ∧
+      (Workflow.finishAttested x).s.outOfWorkflow = x.s.outOfWorkflow := by
+  have hW := SettleFrame.whole_finishAttested x
+  refine ⟨?_, (SettleKeeps.Kept.finishAttested (SettleKeeps.Kept.refl x)).2.2.2.2.2.1⟩
+  have hlen : (Workflow.finishAttested x).s.tasks.length = x.s.tasks.length := by
+    simpa using congrArg List.length hW.1.2.2.1
+  have hget : ∀ i, (Workflow.finishAttested x).s.tasks.getD i default = x.s.tasks.getD i default := fun i => by
+    rcases hW.2 i with e | ⟨hp, -⟩
+    · exact e
+    · exact absurd hp (ended_getD hx i).2.1
+  refine List.ext_getElem hlen fun i h1 h2 => ?_
+  have := hget i
+  rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1, Option.getD_some, List.getD_eq_getElem?_getD,
+    List.getElem?_eq_getElem h2, Option.getD_some] at this
+
+/-- One pass of the settle over an ended state leaves its tasks and its leave: the finish makes nothing done, and the
+loop skips every task (not passed or running). -/
+theorem settlePass_ended {x : Stepping} (hx : EndedState x.s) :
+    (Workflow.settlePass x).s.tasks = x.s.tasks ∧ (Workflow.settlePass x).s.outOfWorkflow = x.s.outOfWorkflow := by
+  obtain ⟨hFt, hFo⟩ := finishAttested_ended hx
+  have hFx : EndedState (Workflow.finishAttested x).s := by
+    refine ⟨?_, ?_⟩
+    · rw [hFo, hFt]; exact hx.1
+    · rw [hFt]; exact hx.2
+  suffices e : Workflow.settlePass x = x ∨ Workflow.settlePass x = Workflow.finishAttested x by
+    rcases e with e | e <;> rw [e]
+    · exact ⟨rfl, rfl⟩
+    · exact ⟨hFt, hFo⟩
+  unfold Workflow.settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inl rfl
+  · right
+    refine SettleFrame.forIn_pos (P := fun _ y => y = Workflow.finishAttested x) _ _ _ rfl ?_
+    intro n _ b hb
+    subst hb
+    obtain ⟨h1, h2, -, -, -, -⟩ := ended_getD hFx n
+    refine ⟨Workflow.finishAttested x, ?_, rfl⟩
+    try dsimp only
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+      rcases hc.1.1.2 with hc' | hc'
+      · exact absurd hc' h2
+      · exact absurd hc'.1.1 h1
+    split
+    · rfl
+    · rename_i hB
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hB
+      exact absurd hB.1.1.1 h1
+
+theorem EW.settlePass {a : State} {x : Stepping} (ha : EndedState a) (h : EW a x) : EW a (Workflow.settlePass x) :=
+  h.calm (settlePass_ended (h.ended ha)).1 (settlePass_ended (h.ended ha)).2
+
+/-- An ended state's tasks and leave make an ended state. -/
+theorem ended_of_eq {x y : State} (h : EndedState x) (ht : y.tasks = x.tasks) (ho : y.outOfWorkflow = x.outOfWorkflow) :
+    EndedState y := by
+  refine ⟨?_, ?_⟩
+  · rw [ho, ht]; exact h.1
+  · rw [ht]; exact h.2
+
+/-- The settle of the attestations over an ended state leaves its tasks and its leave: each pass reruns nothing and
+moves nothing. -/
+theorem settleAttestations_ended {x : Stepping} (hx : EndedState x.s) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    (Workflow.settleAttestations x).s.tasks = x.s.tasks ∧
+      (Workflow.settleAttestations x).s.outOfWorkflow = x.s.outOfWorkflow := by
+  refine SettleRepeat.settle_inv (fun y => y.s.tasks = x.s.tasks ∧ y.s.outOfWorkflow = x.s.outOfWorkflow)
+    (fun y hy => ?_) x ⟨rfl, rfl⟩
+  have hy' : EndedState y.s := ended_of_eq hx hy.1 hy.2
+  have hyN : (y.s.tasks.map (·.id)).Nodup := by rw [hy.1]; exact hN
+  have hr : (Workflow.rerunDone y).s.tasks = y.s.tasks ∧
+      (Workflow.rerunDone y).s.outOfWorkflow = y.s.outOfWorkflow := by
+    refine ⟨?_, RerunDone.rerunDone_outOfWorkflow y⟩
+    by_cases hg : y.s.attests = false ∨ y.s.lingers = true
+    · have e : Workflow.rerunDone y = y := by
+        unfold Workflow.rerunDone
+        rcases hg with hg | hg <;> simp [hg]
+      rw [e]
+    · rw [(RerunDone.rerunDone_tasks y hyN hg).1]
+      have hid : ∀ t ∈ y.s.tasks, RerunDone.rerunOf y.s t = t := fun t _ => by
+        simp [RerunDone.rerunOf, rerunsDone_ended hy' t]
+      rw [List.map_congr_left hid, List.map_id']
+  have hrx : EndedState (Workflow.rerunDone y).s := ended_of_eq hy' hr.1 hr.2
+  obtain ⟨hp1, hp2⟩ := settlePass_ended hrx
+  exact ⟨hp1.trans (hr.1.trans hy.1), hp2.trans (hr.2.trans hy.2)⟩
+
+/-- The release of tasks held for their children, the carried joins and the returns of lacking inputs skip every task
+of an ended state. -/
+theorem releaseHeldRetro_ended {x : Stepping} (hx : EndedState x.s) : Workflow.releaseHeldRetro x = x := by
+  unfold Workflow.releaseHeldRetro
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    refine forIn_fix _ _ _ fun ti _ => ?_
+    obtain ⟨-, -, h3, -, -, -⟩ := ended_getD hx ti
+    simp only [List.getD_eq_getElem?_getD] at h3
+    simp [h3] <;> rfl
+
+theorem joinCarried_ended {x : Stepping} (hx : EndedState x.s) : Workflow.joinCarried x = x := by
+  unfold Workflow.joinCarried
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    refine forIn_fix _ _ _ fun ti _ => ?_
+    obtain ⟨h1, -, -, -, -, -⟩ := ended_getD hx ti
+    simp only [List.getD_eq_getElem?_getD] at h1
+    simp [h1] <;> rfl
+
+theorem returnLacking_ended {x : Stepping} (hx : EndedState x.s) : Workflow.returnLacking x = x := by
+  rw [returnLacking_eq]
+  split
+  · rfl
+  · show Id.run (forIn x.s.tasks x fun t p => pure (ForInStep.yield (lackingStep x.s t p))) = x
+    rw [forIn_fix _ _ _ fun t ht => ?_]
+    · rfl
+    obtain ⟨hd, -⟩ := hx.2 t ht
+    have hst : t.state ≠ TaskPassed ∧ t.state ≠ TaskRunning := by
+      unfold isDone at hd
+      constructor <;> intro he <;> rw [he] at hd <;> exact absurd hd (by decide)
+    have h1 : returnsLacking x.s t = false := by simp [returnsLacking, hst.1, hst.2]
+    have h2 : rejoinsUnread x.s t = false := by simp [rejoinsUnread, hst.1, hst.2]
+    simp [lackingStep, h1, h2]
+
+/-- The end of the runs that stand over leaves the tasks and the leave. -/
+theorem endOverRuns_out (st : Stepping) (starting : Option StartPlace) :
+    (endOverRuns st starting).s.outOfWorkflow = st.s.outOfWorkflow := by
+  have hloop : ∀ (l : List OpenRun) (b0 : Stepping × List OpenRun) f, b0.1.s.outOfWorkflow = st.s.outOfWorkflow →
+      (∀ r ∈ l, ∀ b : Stepping × List OpenRun, b.1.s.outOfWorkflow = st.s.outOfWorkflow →
+        (Id.run (f r b)).value.1.s.outOfWorkflow = st.s.outOfWorkflow) →
+      (Id.run (forIn l b0 f)).1.s.outOfWorkflow = st.s.outOfWorkflow :=
+    fun l b0 f h0 hf => forIn_inv (fun b : Stepping × List OpenRun => b.1.s.outOfWorkflow = st.s.outOfWorkflow) h0 hf
+  unfold Workflow.endOverRuns
+  dsimp only [Id.run, pure, bind]
+  split
+  · refine hloop _ _ _ rfl fun r _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    split
+    · exact hb
+    split
+    · exact ((SettleKeeps.Kept.mootOwed (SettleKeeps.Kept.refl b.1)).2.2.2.2.2.1).trans hb
+    · exact hb
+  · refine hloop _ _ _ rfl fun r _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    split
+    · exact hb
+    split
+    · exact ((SettleKeeps.Kept.mootOwed (SettleKeeps.Kept.refl b.1)).2.2.2.2.2.1).trans hb
+    · exact hb
+
+theorem EW.endOverRuns {a : State} {x : Stepping} {starting : Option StartPlace} (h : EW a x) :
+    EW a (Workflow.endOverRuns x starting) :=
+  h.calm (Workflow.endOverRuns_tasks x starting) (endOverRuns_out x starting)
+
+/-- **`Settle` from an ended state leaves its tasks and its leave.** -/
+theorem ended_settle {s : State} (at_ : Core.Time) (h : EndedState s) (hN : (s.tasks.map (·.id)).Nodup) :
+    (settle s at_).1.tasks = s.tasks ∧ (settle s at_).1.outOfWorkflow = s.outOfWorkflow := by
+  obtain ⟨a1, a2⟩ := settleAttestations_ended (x := { s, effects := [], «at» := at_ }) h hN
+  have hx1 : EndedState (Workflow.endOverRuns (Workflow.settleAttestations { s, effects := [], «at» := at_ }) none).s :=
+    ended_of_eq h ((Workflow.endOverRuns_tasks _ _).trans a1) ((endOverRuns_out _ _).trans a2)
+  unfold settle
+  dsimp only
+  rw [releaseHeldRetro_ended hx1, joinCarried_ended hx1, returnLacking_ended hx1]
+  exact ⟨(Workflow.endOverRuns_tasks _ _).trans a1, (endOverRuns_out _ _).trans a2⟩
+
+theorem ended_settleStart {s : State} (at_ : Core.Time) (p : StartPlace) :
+    (settleStart s at_ p).1.tasks = s.tasks ∧ (settleStart s at_ p).1.outOfWorkflow = s.outOfWorkflow :=
+  ⟨Workflow.endOverRuns_tasks _ _, endOverRuns_out _ _⟩
+
+/-- What the ended state reads of a list of tasks, through `C5Reach.Places`. -/
+theorem endedView_places (l : List Task) :
+    l.map endedView = (C5Reach.Places l).map (fun p => (p.1, p.2.2.2.1, p.2.2.2.2)) := by
+  simp [C5Reach.Places, endedView, List.map_map, Function.comp_def]
+
+/-- The evidence kept by a report leaves the tasks and the leave. -/
+theorem keepEvidence_out (st : Stepping) (kept : List Attestation) :
+    (keepEvidence st kept).s.tasks = st.s.tasks ∧ (keepEvidence st kept).s.outOfWorkflow = st.s.outOfWorkflow := by
+  unfold keepEvidence
+  exact forIn_inv (fun y : Stepping => y.s.tasks = st.s.tasks ∧ y.s.outOfWorkflow = st.s.outOfWorkflow) ⟨rfl, rfl⟩
+    fun _ _ b hb => hb
+
+/-- A task written at an index with the view of the one there keeps the view of the list. -/
+theorem view_put {l : List Task} {i : Nat} {T : Task} (h : endedView T = endedView (l.getD i default)) :
+    (putTask l i T).map endedView = l.map endedView := by
+  unfold putTask
+  rw [List.map_set]
+  by_cases hi : i < l.length
+  · have e : endedView T = (l.map endedView)[i]'(by simpa using hi) := by
+      rw [h]; simp [List.getD_eq_getElem?_getD, hi]
+    rw [e]
+    exact List.set_getElem_self _
+  · exact List.set_eq_of_length_le (by simpa using hi)
+
+/-- Keeping a report's attestations keeps what the ended state reads of each task and the leave: it writes the
+reported task's joined head and inputs alone (`joinedOf_fields`). -/
+theorem keepAttestations_view (x : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
+    (Workflow.keepAttestations x ti r kept).s.tasks.map endedView = x.s.tasks.map endedView ∧
+      (Workflow.keepAttestations x ti r kept).s.outOfWorkflow = x.s.outOfWorkflow := by
+  obtain ⟨e1, e2⟩ := keepEvidence_out x kept
+  rw [keepAttestations_eq]
+  split
+  · rw [e1]; exact ⟨rfl, e2⟩
+  · refine ⟨?_, e2⟩
+    show (putTask (Workflow.keepEvidence x kept).s.tasks ti
+      (joinedOf ((Workflow.keepEvidence x kept).s.tasks.getD ti default) r)).map endedView = _
+    rw [e1]
+    obtain ⟨j1, -, -, j4, j5⟩ := joinedOf_fields (x.s.tasks.getD ti default) r
+    exact view_put (by simp only [endedView, (shape_eq j1).1, j4, j5])
+
+theorem keep_view_of {x : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} {L : List Task}
+    {o : Bool} (h1 : x.s.tasks = L) (h2 : x.s.outOfWorkflow = o) :
+    (Workflow.keepAttestations x ti r kept).s.tasks.map endedView = L.map endedView ∧
+      (Workflow.keepAttestations x ti r kept).s.outOfWorkflow = o := by
+  obtain ⟨k1, k2⟩ := keepAttestations_view x ti r kept
+  subst h1 h2
+  exact ⟨k1, k2⟩
+
+/-- Rule 17's taking keeps what the ended state reads of each task and the leave (`takenSt_facts`' reading). -/
+theorem takenSt_view (s : State) (t : Core.Time) (r : Report) :
+    (Workflow.takenSt s t r).s.tasks.map endedView = s.tasks.map endedView ∧
+      (Workflow.takenSt s t r).s.outOfWorkflow = s.outOfWorkflow := by
+  unfold Workflow.takenSt
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact keep_view_of (by rw [closeOwed_eq]; rfl) (by rw [closeOwed_eq]; rfl)
+  · rw [closeOwed_eq]
+    exact ⟨rfl, rfl⟩
+
+/-- The late review's tells leave the tasks and the leave. -/
+theorem tellLateReview_calm (st : Stepping) (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) :
+    (tellLateReview st ti entry c row).s.tasks = st.s.tasks ∧
+      (tellLateReview st ti entry c row).s.outOfWorkflow = st.s.outOfWorkflow := by
+  unfold tellLateReview
+  dsimp only [Id.run, pure, bind]
+  refine forIn_inv (fun y : Stepping => y.s.tasks = st.s.tasks ∧ y.s.outOfWorkflow = st.s.outOfWorkflow) ⟨rfl, rfl⟩
+    fun _ _ b hb => ?_
+  try dsimp only
+  repeat' split
+  all_goals exact hb
+
+/-- A taken report of a task of an ended state moves nothing: its task stands verifying or done, so no branch of rule
+17 that moves a task runs (`afterTaken_left`, `afterTaken_late`, `afterTaken_other`). -/
+theorem afterTaken_ended {s : State} (h : EndedState s) (t : Core.Time) (r : Report) :
+    (Workflow.afterTaken s t r).s.tasks.map endedView = s.tasks.map endedView ∧
+      (Workflow.afterTaken s t r).s.outOfWorkflow = s.outOfWorkflow := by
+  obtain ⟨hv, ho⟩ := takenSt_view s t r
+  have hst := ended_standing h (Case.index s r)
+  cases hc : Case.current s r with
+  | false =>
+    rw [afterTaken_left hc]
+    dsimp only
+    refine ⟨?_, ?_⟩ <;> (repeat' split) <;> first | exact hv | exact ho
+  | true =>
+  cases hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r with
+  | true =>
+    rw [afterTaken_late hc hl]
+    dsimp only
+    obtain ⟨e1, e2⟩ := tellLateReview_calm (Workflow.takenSt s t r) (Case.index s r) (reportedRun s r).1.entry
+      (carried s t r) (completedRow s t r)
+    generalize tellLateReview (Workflow.takenSt s t r) (Case.index s r) (reportedRun s r).1.entry
+      (carried s t r) (completedRow s t r) = X at e1 e2 ⊢
+    have hX : X.s.tasks.map endedView = s.tasks.map endedView ∧ X.s.outOfWorkflow = s.outOfWorkflow :=
+      ⟨(congrArg (List.map endedView) e1).trans hv, e2.trans ho⟩
+    split
+    · exact hX
+    · exact hX
+  | false =>
+  have hS : Case.stands s r = Verifying ∨ Case.stands s r = Done := hst
+  have hp : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
+    rcases hS with e | e <;> rw [e] <;> decide
+  have hi : (Case.stands s r == Implementing) = false := by rcases hS with e | e <;> rw [e] <;> decide
+  have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false := by
+    rcases hS with e | e <;> rw [e] <;> decide
+  have hr : (Case.stands s r == Reviewing) = false := by rcases hS with e | e <;> rw [e] <;> decide
+  rw [afterTaken_other hc hl hp hi ht hr]
+  generalize Workflow.takenSt s t r = X at hv ho ⊢
+  unfold readStep rateStep
+  refine ⟨?_, ?_⟩ <;> (repeat' split) <;> first | exact hv | exact ho
+
+/-- A report of an ended state moves nothing: a refusal writes no task, and a taken report's stepping keeps what the
+ended state reads (`afterTaken_ended`), which the settle keeps (`settleAttestations_ended`). -/
+theorem report_ended {s : State} (h : EndedState s) (hN : (s.tasks.map (·.id)).Nodup) (t : Core.Time) (r : Report) :
+    (report s t r).1.tasks.map endedView = s.tasks.map endedView ∧ (report s t r).1.outOfWorkflow = s.outOfWorkflow := by
+  have hrf : ∀ (X : Stepping) (status : Int64) (code w : String), X.s.tasks = s.tasks →
+      X.s.outOfWorkflow = s.outOfWorkflow →
+      (refuse X status code w).1.tasks.map endedView = s.tasks.map endedView ∧
+        (refuse X status code w).1.outOfWorkflow = s.outOfWorkflow := fun X _ _ _ e o => by
+    show X.s.tasks.map endedView = _ ∧ X.s.outOfWorkflow = _
+    rw [e, o]; exact ⟨rfl, rfl⟩
+  rcases report_cases s r with h' | h' | h' | h' | h' | h' | h' | h' | h' | h' | ⟨hJ, hRL⟩ | h'
+  · rw [report_invalidReturnTo h']; exact hrf _ _ _ _ rfl rfl
+  · rw [report_appliedSame h']; exact ⟨rfl, rfl⟩
+  · rw [report_changedRetry h']; exact hrf _ _ _ _ rfl rfl
+  · rw [report_writeFailed h']; exact hrf _ _ _ _ rfl rfl
+  · rw [report_noRun h']
+    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+      with h1 | ⟨code, w, h1⟩
+    · rw [h1]; exact ⟨rfl, rfl⟩
+    · rw [h1]; exact hrf _ _ _ _ rfl rfl
+  · obtain ⟨w, hw⟩ := report_stale (t := t) h'
+    rw [hw]; exact hrf _ _ _ _ rfl rfl
+  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h'
+    rw [hw]; exact hrf _ _ _ _ rfl rfl
+  · obtain ⟨w, hw⟩ := report_author (t := t) h'
+    rw [hw]; exact hrf _ _ _ _ rfl rfl
+  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h'
+    rw [hw]; exact hrf _ _ _ _ rfl rfl
+  · obtain ⟨w, hw⟩ := report_behind (t := t) h'
+    rw [hw]
+    refine hrf _ _ _ _ ?_ ?_ <;> (repeat' split) <;> rfl
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+    · rw [hw]; exact hrf _ _ _ _ rfl rfl
+    · rw [hw]; exact hrf _ _ _ _ rfl rfl
+  · rw [report_afterTaken h']
+    obtain ⟨a1, a2⟩ := afterTaken_ended h t r
+    have hA : EndedState (Workflow.afterTaken s t r).s := EW.ended (x := Workflow.afterTaken s t r) h ⟨a1, a2⟩
+    have hAN : ((Workflow.afterTaken s t r).s.tasks.map (·.id)).Nodup := by
+      have e : (Workflow.afterTaken s t r).s.tasks.map (·.id) = s.tasks.map (·.id) := by
+        have h' := congrArg (List.map (·.1)) a1
+        simpa [List.map_map, endedView, Function.comp_def] using h'
+      rw [e]; exact hN
+    obtain ⟨b1, b2⟩ := settleAttestations_ended hA hAN
+    show (Workflow.settleAttestations (Workflow.afterTaken s t r)).s.tasks.map endedView = _ ∧
+      (Workflow.settleAttestations (Workflow.afterTaken s t r)).s.outOfWorkflow = _
+    rw [b1, b2]
+    exact ⟨a1, a2⟩
+
+/-- An own pull request event over an ended state moves nothing: no task stands at its merge or its implementation. -/
+theorem pullRequestEvent_ended {s : State} (h : EndedState s) (at_ : Core.Time) (p : PullRequestEvent) :
+    (pullRequestEvent s at_ p).1.tasks = s.tasks ∧ (pullRequestEvent s at_ p).1.outOfWorkflow = s.outOfWorkflow := by
+  unfold pullRequestEvent
+  dsimp only [Id.run, pure, bind]
+  split
+  · refine ⟨?_, ?_⟩ <;> first | rfl | trivial
+  · generalize taskIndex s.tasks p.task = q
+    rcases q with ⟨ti, found⟩
+    dsimp only
+    have hM : (standing (s.tasks.getD ti default) == Merging) = false := by
+      rcases ended_standing h ti with e | e <;> rw [e] <;> decide
+    have hI : (standing (s.tasks.getD ti default) != Implementing) = true := by
+      rcases ended_standing h ti with e | e <;> rw [e] <;> decide
+    simp only [hM, hI, Bool.and_false, Bool.or_true, Bool.false_eq_true, ↓reduceIte]
+    refine ⟨?_, ?_⟩ <;> first | rfl | trivial
+
+/-- `agentAvailable` over an ended state moves nothing: it moots waits, and no waiter's task waits for its agent. -/
+theorem agentAvailable_ended {s : State} (h : EndedState s) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint) :
+    (agentAvailable s at_ g point).1.tasks = s.tasks ∧
+      (agentAvailable s at_ g point).1.outOfWorkflow = s.outOfWorkflow := by
+  let P : Stepping × Nat → Prop := fun b => b.1.s.tasks = s.tasks ∧ b.1.s.outOfWorkflow = s.outOfWorkflow
+  have hL : ∀ (l : List AgentWaiter) (b0 : Stepping × Nat)
+      (f : AgentWaiter → Stepping × Nat → Id (ForInStep (Stepping × Nat))), P b0 →
+      (∀ w ∈ l, ∀ b : Stepping × Nat, P b → P (Id.run (f w b)).value) → P (Id.run (forIn l b0 f)) :=
+    fun l b0 f h0 hf => forIn_inv P h0 hf
+  have hmoot : ∀ (b : Stepping) (i : Nat) (by_ : Core.Withdrawal), (mootAgentWait b i by_).s.tasks = b.s.tasks ∧
+      (mootAgentWait b i by_).s.outOfWorkflow = b.s.outOfWorkflow := fun _ _ _ => ⟨rfl, rfl⟩
+  have hstart : ∀ (b : Stepping × Nat), P b → ¬ invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) = "" :=
+    fun b hb h3 => by
+      have hw := (Close.invalidAgentWait_keeps h3).2.2.1
+      rw [hb.1] at hw
+      rw [(ended_getD h _).2.2.2.2.2] at hw
+      exact absurd hw (by decide)
+  unfold agentAvailable
+  split
+  · refine ⟨?_, ?_⟩ <;> first | rfl | trivial
+  · simp only [Id.run_bind, id_bind, id_pure, id_run]
+    have h0 : P ({ s, effects := [], «at» := at_ }, 0) := ⟨rfl, rfl⟩
+    split
+    · split
+      · refine hL _ _ _ h0 fun w _ b hb => ?_
+        split
+        · split
+          · exact ⟨(hmoot _ _ _).1.trans hb.1, (hmoot _ _ _).2.trans hb.2⟩
+          · exact hb
+        · exact hb
+      · refine hL _ _ _ (hL _ _ _ h0 fun w _ b hb => ?_) fun w _ b hb => ?_
+        · split
+          · split
+            · exact ⟨(hmoot _ _ _).1.trans hb.1, (hmoot _ _ _).2.trans hb.2⟩
+            · exact hb
+          · exact hb
+        · split
+          · exact hb
+          · rename_i hc
+            simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
+            obtain ⟨⟨⟨⟨-, -⟩, h3⟩, -⟩, -⟩ := hc
+            exact absurd (by simpa using h3) (hstart b hb)
+    · split
+      · refine ⟨?_, ?_⟩ <;> first | rfl | trivial
+      · refine hL _ _ _ h0 fun w _ b hb => ?_
+        split
+        · exact hb
+        · rename_i hc
+          simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
+          obtain ⟨⟨⟨⟨-, -⟩, h3⟩, -⟩, -⟩ := hc
+          exact absurd (by simpa using h3) (hstart b hb)
+
+/-- `awaitAgent` over an ended state changes nothing: its start's task does not run (`AwaitAgentRepeat.Takes`). -/
+theorem awaitAgent_ended {s : State} (h : EndedState s) (at_ : Core.Time) (start : Owe) :
+    (awaitAgent s at_ start).1 = s := by
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with e | ⟨ti, stp, hT, -, -, -⟩ | ⟨ti, stp, hT, -, -, -⟩ |
+      ⟨ti, stp, since, hT, -, -⟩
+  · rw [e]
+  all_goals exact absurd hT.2.2.2.1 (ended_getD h ti).1
+
+/-- A state that keeps an ended state's view of each task and its leave is ended. -/
+theorem ended_of_view {a b : State} (ha : EndedState a) (hv : b.tasks.map endedView = a.tasks.map endedView)
+    (ho : b.outOfWorkflow = a.outOfWorkflow) : EndedState b :=
+  EW.ended (x := { s := b, effects := [], «at» := 0 }) ha ⟨hv, ho⟩
+
+/-- **Every core event from an ended state keeps what it reads**: each task's id, state and wait, and the leave. -/
+theorem step_ended (s : State) (e : Event) (h : EndedState s) (hN : (s.tasks.map (·.id)).Nodup) :
+    (step s e).1.tasks.map endedView = s.tasks.map endedView ∧ (step s e).1.outOfWorkflow = s.outOfWorkflow := by
+  have heq : ∀ {s' : State}, s'.tasks = s.tasks → s'.outOfWorkflow = s.outOfWorkflow →
+      s'.tasks.map endedView = s.tasks.map endedView ∧ s'.outOfWorkflow = s.outOfWorkflow :=
+    fun ht ho => ⟨by rw [ht], ho⟩
+  unfold step
+  by_cases h1 : (e.kind == EventReport) = true
+  · simp only [h1, ↓reduceIte]
+    exact report_ended h hN _ _
+  by_cases h2 : (e.kind == EventDelivered) = true
+  · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
+    rw [closeOwed_eq]
+    refine ⟨?_, ?_⟩ <;> first | rfl | trivial
+  by_cases h3 : (e.kind == EventPullRequest) = true
+  · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
+    exact heq (pullRequestEvent_ended h _ _).1 (pullRequestEvent_ended h _ _).2
+  by_cases h4 : (e.kind == EventAgentAvailable) = true
+  · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
+    exact heq (agentAvailable_ended h _ _ _).1 (agentAvailable_ended h _ _ _).2
+  by_cases h7 : (e.kind == EventAwaitAgent) = true
+  · simp only [h1, h2, h3, h4, h7, Bool.false_eq_true, ↓reduceIte]
+    rw [awaitAgent_ended h]
+    refine ⟨?_, ?_⟩ <;> first | rfl | trivial
+  by_cases h8 : (e.kind == EventSettle) = true
+  · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
+    exact heq (ended_settle _ h hN).1 (ended_settle _ h hN).2
+  by_cases h9 : (e.kind == EventSettleStart) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+    exact heq (ended_settleStart _ _).1 (ended_settleStart _ _).2
+  by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+    exact heq (agentAvailable_ended h _ _ _).1 (agentAvailable_ended h _ _ _).2
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+    refine ⟨?_, ?_⟩ <;> first | rfl | trivial
+
+/-- An ended state that keeps an earlier one's task shapes keeps its `StartsKept`: every task has started, none waits
+for its agent, and each need names a task as it did. -/
+theorem startsKept_ended {a b : State} (ha : EndedState a) (hb : EndedState b) (hS : StartsKept a)
+    (hsh : b.tasks.map shape = a.tasks.map shape) : StartsKept b := by
+  refine ⟨needsStarted_of hsh (fun i => ⟨fun hu => absurd hu.1 (ended_getD hb i).1,
+    fun hu => absurd hu.1 (ended_getD ha i).1⟩) hS.1, fun t ht hw => ?_⟩
+  rw [(hb.2 t ht).2] at hw
+  exact absurd hw (by decide)
+
+/-- **Every core event keeps an ended state ended and its `StartsKept`.** -/
+theorem step_endedK (s : State) (e : Event) (h : EndedState s) (hS : StartsKept s)
+    (hN : (s.tasks.map (·.id)).Nodup) : EndedState (step s e).1 ∧ StartsKept (step s e).1 := by
+  obtain ⟨hv, ho⟩ := step_ended s e h hN
+  have hE := ended_of_view h hv ho
+  obtain ⟨x, hx, hD⟩ := step_doneOut s e hN
+  refine ⟨hE, startsKept_ended h hE hS ?_⟩
+  rw [hx]; exact hD.2.1
+
+/-! ### Every engine write from an ended state -/
+
+/-- An ended state in which each need names a task keeps `StartsKept`: every task has started, none waits. -/
+theorem startsKept_of_ended {s : State} (h : EndedState s)
+    (hex : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) : StartsKept s := by
+  refine ⟨fun t ht _ n hn => ⟨hex t ht n hn, fun u hu _ hU => ?_⟩, fun t ht hw => ?_⟩
+  · have hd := (h.2 u hu).1
+    unfold isDone at hd
+    rw [hU.1] at hd
+    exact absurd hd (by decide)
+  · rw [(h.2 t ht).2] at hw
+    exact absurd hw (by decide)
+
+/-- A write of one task that keeps its state and wait keeps the ended state. -/
+theorem ended_set {s s' : State} {i : Nat} {T : Task} (h : EndedState s) (ht : s'.tasks = s.tasks.set i T)
+    (hst : T.state = (s.tasks.getD i default).state) (hw : T.wait = (s.tasks.getD i default).wait)
+    (ho : s'.outOfWorkflow = s.outOfWorkflow) : EndedState s' := by
+  refine ended_carry h (by rw [ht, List.length_set]) (fun k hk => ?_) (fun h' => ho.trans h')
+  show (s'.tasks.getD k default).state = (s.tasks.getD k default).state ∧
+    (s'.tasks.getD k default).wait = (s.tasks.getD k default).wait
+  rw [ht]
+  by_cases hik : i = k
+  · subst hik
+    rw [C5Frames.getD_set_self hk]
+    exact ⟨hst, hw⟩
+  · rw [getD_set_ne hik]
+    exact ⟨rfl, rfl⟩
+
+/-- `x` keeps `s`'s tasks and the issue's leave. -/
+def CalmAs (s x : State) : Prop := x.tasks = s.tasks ∧ x.outOfWorkflow = s.outOfWorkflow
+
+theorem calmAs_refl (s : State) : CalmAs s s := ⟨rfl, rfl⟩
+
+theorem calm_of {s x y : State} (h : CalmAs s x) (ht : y.tasks = x.tasks) (ho : y.outOfWorkflow = x.outOfWorkflow) :
+    CalmAs s y := ⟨ht.trans h.1, ho.trans h.2⟩
+
+/-- The engine's settle of a round that is not open writes nothing (`engineReviewRound`'s default round). -/
+theorem engineSettleReview_closed {st : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
+    {answered : Bool} (ho : reviewRoundOpen (st.s.tasks.getD ti default) = false) :
+    engineSettleReview st ti row before said answered = some st := by
+  have ho' : reviewRoundOpen (st.s.tasks[ti]?.getD default) = false := by
+    simpa [List.getD_eq_getElem?_getD] using ho
+  unfold engineSettleReview engineReviewRound
+  simp [ho'] <;> rfl
+
+/-- No round is open over a loaded task of an ended state (`running_of_open`). -/
+theorem reviewOpen_ended {s : State} (h : EndedState s) {ti : Nat} (hl : LoadedState (s.tasks.getD ti default)) :
+    reviewRoundOpen (s.tasks.getD ti default) = false := by
+  cases ho : reviewRoundOpen (s.tasks.getD ti default)
+  · rfl
+  · exact absurd (running_of_open ho hl).1 (ended_getD h ti).1
+
+theorem ended_settle_core {s : State} {x st : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
+    {answered : Bool} (h : EndedState s) (hc : CalmAs s x.s)
+    (hl : LoadedState (s.tasks.getD ti default)) (hst : engineSettleReview x ti row before said answered = some st) :
+    CalmAs s st.s := by
+  have ho : reviewRoundOpen (x.s.tasks.getD ti default) = false := by rw [hc.1]; exact reviewOpen_ended h hl
+  rw [engineSettleReview_closed ho] at hst
+  cases hst
+  exact hc
+
+set_option maxHeartbeats 1000000 in
+/-- **The engine's review handler over an ended state moves nothing**: its exits write rows, linked pull requests
+and the move time, and its settle finds no open round. -/
+theorem reviewHandler_ended {s : State} {at_ : Core.Time} {v : ReviewFact} (h : EndedState s)
+    (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) :
+    CalmAs s (Workflow.reviewHandler s at_ v).1 := by
+  unfold Workflow.reviewHandler
+  generalize hx : taskIndex s.tasks v.task = x at hl
+  obtain ⟨ti, found⟩ := x
+  dsimp only at hl
+  generalize hb : ({ s := s, effects := [], «at» := at_ } : Stepping) = b
+  have hbs : b.s = s := by rw [← hb]
+  have hC : CalmAs s b.s := by rw [hbs]; exact calmAs_refl s
+  dsimp only [Id.run, pure, bind]
+  have hC2 : CalmAs s (seeReview b v).s := by
+    unfold Workflow.seeReview
+    split
+    · exact calm_of hC rfl rfl
+    · exact hC
+  generalize seeReview b v = b2 at hC2
+  generalize s.tasks.getD ti default = t
+  generalize rowAt s.rows t.id (rolePlace t Reviewer) Reviewer = row0
+  generalize (entryRun s.runs t.id (rolePlace t Reviewer) Reviewer).1 = en
+  cases found
+  · simp only [Bool.not_false, Bool.true_or, ↓reduceIte]
+    exact calmAs_refl s
+  · repeat' (first
+      | with_reducible refine hk_fst_ite (P := CalmAs s) ?_ ?_
+      | refine hk_settleMatch (P := CalmAs s) (calmAs_refl s) fun st hst => ended_settle_core h ?_ hl hst)
+    all_goals first
+      | with_reducible exact calmAs_refl s
+      | exact calm_of hC rfl rfl
+      | exact calm_of hC2 rfl rfl
+
+theorem roundSettle_ended {s : State} {at_ : Core.Time} {task : String} {before : Round} {said : String}
+    {answered : Bool} (h : EndedState s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) :
+    CalmAs s (roundSettle s at_ task before said answered).1 := by
+  unfold roundSettle
+  generalize hx : taskIndex s.tasks task = x at hl
+  obtain ⟨ti, found⟩ := x
+  dsimp only at hl ⊢
+  cases found
+  · exact calmAs_refl s
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · rename_i st hst
+      exact ended_settle_core (x := { s := s, effects := [], «at» := at_ }) h (calmAs_refl s) hl hst
+    · exact calmAs_refl s
+
+/-- **Every engine write from an ended state keeps it ended, or opens a state that keeps `HeadsKept`, with
+`StartsKept`**: a write that would move a finished task is refused (`engineMove`'s guard, `readyJoin`, `waitAttest`,
+`joinAnswer`, `joinUnqueue`), a version over an ended issue is refused (`VersionOverEnded`), a re-admission carries
+a verifying task as it stood (it is refused out of the workflow), and a new generation or the default plan opens a
+plan that keeps `HeadsKept`. -/
+theorem write_ended {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R) (h : EndedState s)
+    (hr : RowsSorted s'.rows) (hex : ∀ t ∈ s'.tasks, ∀ n ∈ t.needs, ∃ u ∈ s'.tasks, u.id = n) :
+    (HeadsKept s' ∨ EndedState s') ∧ StartsKept s' := by
+  have fin : EndedState s' → (HeadsKept s' ∨ EndedState s') ∧ StartsKept s' :=
+    fun hE => ⟨Or.inr hE, startsKept_of_ended hE hex⟩
+  cases hw with
+  | readAnswer i inputs => exact fin (ended_set h rfl rfl rfl rfl)
+  | joinAnswer i head inputs blocked hw0 => exact absurd (hw0.symm.trans (ended_getD h i).2.2.2.2.2) (by decide)
+  | startRun r run rows => exact fin (ended_same h rfl rfl)
+  | runEnd => exact fin (ended_same h rfl rfl)
+  | gitHub s' _ hg =>
+    obtain ⟨-, -, hl, hk, he⟩ := hg
+    refine fin (ended_carry h hl (fun k hk' => ?_) (fun ho => by rw [he]; exact ho))
+    rw [(hk k hk').1]
+    exact ⟨rfl, rfl⟩
+  | snapshot => exact fin (ended_same h rfl rfl)
+  | ancestry tasks hA =>
+    obtain ⟨hl, hk⟩ := hA
+    refine fin (ended_carry h hl (fun k hk' => ?_) (fun ho => ho))
+    obtain ⟨e, -⟩ := hk k (by rw [hl]; exact hk')
+    show (tasks.getD k default).state = _ ∧ (tasks.getD k default).wait = _
+    rw [e]
+    exact ⟨rfl, rfl⟩
+  | engineMove i t merger ra hi _ _ _ _ _ _ _ _ hdone =>
+    exact absurd (Or.inr (h.2 _ (Rows.getD_mem hi)).1) hdone
+  | wanted => exact fin ⟨Or.inl rfl, h.2⟩
+  | endTasks ts leave hl hk hm => exact ⟨Or.inr (endTasks_ended hl hk hm), endTasks_startsKept hl hk hex⟩
+  | reviewHandler «at» v hl => exact fin (ended_same h (reviewHandler_ended h hl).1 (reviewHandler_ended h hl).2)
+  | roundSettle «at» task before said answered hl =>
+    exact fin (ended_same h (roundSettle_ended h hl).1 (roundSettle_ended h hl).2)
+  | moved => exact fin (ended_same h rfl rfl)
+  | closeHeldWrite => exact fin (ended_same h rfl rfl)
+  | tell => exact fin (ended_same h rfl rfl)
+  | waitAttest i ra _ _ hrun => exact absurd hrun (ended_getD h i).1
+  | passHead i head passed => exact fin (ended_set h rfl rfl rfl rfl)
+  | joinAgain i => exact fin (ended_set h rfl rfl rfl rfl)
+  | readyJoin i hR => exact absurd hR.2.1.1 (ended_getD h i).1
+  | runStarted tasks _ hl htk =>
+    refine fin (ended_carry h hl (fun k hk' => ?_) (fun ho => ho))
+    show (tasks.getD k default).state = _ ∧ (tasks.getD k default).wait = _
+    rw [(htk k hk').1]
+    exact ⟨rfl, rfl⟩
+  | signedOff => exact fin (ended_same h rfl rfl)
+  | signOffTaken => exact fin (ended_same h rfl rfl)
+  | retroOpens => exact fin (ended_same h rfl rfl)
+  | rowWrite => exact fin (ended_same h rfl rfl)
+  | replan tasks rows planRoles _ hvo => exact absurd (versionOverEnded_of_ended h) hvo
+  | newRun s' st «at» line rs _ htasks _ _ _ _ _ heq =>
+    refine ⟨Or.inl (writeB_newRun hr (congrArg State.attests heq)), fun t ht _ n hn => ?_, fun v hv hw => ?_⟩
+    · rw [htasks, List.mem_singleton] at ht
+      subst ht
+      exact absurd hn (show n ∉ ([] : List String) from List.not_mem_nil)
+    · rw [htasks, List.mem_singleton] at hv
+      subst hv
+      rw [show ∀ a b c, (noPlanTask a b c).wait = "" from fun _ _ _ => rfl] at hw
+      exact absurd hw (by decide)
+  | readmitCarried s' rs _ _ hl htk _ _ _ _ hout =>
+    refine fin (ended_carry h hl (fun k hk' => ?_) (fun ho => absurd (ho.symm.trans hout) (by decide)))
+    have hw0 : (taskAt s k).wait = "" := (ended_getD h k).2.2.2.2.2
+    rw [htk k hk']
+    refine ⟨rfl, ?_⟩
+    show (if (taskAt s k).wait = WaitAgent then "" else (taskAt s k).wait) = (taskAt s k).wait
+    rw [hw0]
+    split <;> rfl
+  | treeClear s' _ _ _ _ _ hl htk heq =>
+    refine fin (ended_carry h hl (fun k hk' => ?_) (fun ho => by rw [heq]; exact ho))
+    rcases htk k hk' with e | ⟨-, e⟩ <;> rw [e] <;> exact ⟨rfl, rfl⟩
+  | owner => exact fin (ended_same h rfl rfl)
+  | tree => exact fin (ended_same h rfl rfl)
+  | treeWaits => exact fin (ended_same h rfl rfl)
+  | childrenWaitEnd => exact fin (ended_same h rfl rfl)
+  | defaultPlanAtClose st «at» old line =>
+    refine ⟨Or.inl (writeB_defaultPlan line hr), fun t ht _ n hn => ?_, fun v hv hw => ?_⟩
+    · simp only [List.mem_singleton] at ht
+      subst ht
+      exact absurd hn (show n ∉ ([] : List String) from List.not_mem_nil)
+    · simp only [List.mem_singleton] at hv
+      subst hv
+      exact absurd hw (show ¬ ((default : Task).wait = WaitAgent) by decide)
+  | joinUnqueue i _ hrun => exact absurd hrun (ended_getD h i).1
+
+/-- Each engine write is one `HeadsNarrowed` reads, or the end of every task (`EngineWrite.endTasks`). -/
+theorem narrowed_or_endTasks {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R) :
+    HeadsNarrowed hw ∨ ∃ ts leave, ts.length = s.tasks.length ∧
+      (∀ k < s.tasks.length, ts.getD k default =
+        { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
+                          wait := "" }) ∧
+      (leave = false → ∃ t ∈ s.tasks, merges t = true) ∧
+      s' = { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } := by
+  cases hw with
+  | endTasks ts leave hl hk hm => exact Or.inr ⟨ts, leave, hl, hk, hm, rfl⟩
+  | readAnswer => exact Or.inl (by apply HeadsNarrowed.readAnswer <;> assumption)
+  | joinAnswer => exact Or.inl (by apply HeadsNarrowed.joinAnswer <;> assumption)
+  | startRun => exact Or.inl (by apply HeadsNarrowed.startRun <;> assumption)
+  | runEnd => exact Or.inl (by apply HeadsNarrowed.runEnd <;> assumption)
+  | gitHub => exact Or.inl (by apply HeadsNarrowed.gitHub <;> assumption)
+  | snapshot => exact Or.inl (by apply HeadsNarrowed.snapshot <;> assumption)
+  | ancestry => exact Or.inl (by apply HeadsNarrowed.ancestry <;> assumption)
+  | engineMove => exact Or.inl (by apply HeadsNarrowed.engineMove <;> assumption)
+  | wanted => exact Or.inl (by apply HeadsNarrowed.wanted <;> assumption)
+  | reviewHandler => exact Or.inl (by apply HeadsNarrowed.reviewHandler <;> assumption)
+  | roundSettle => exact Or.inl (by apply HeadsNarrowed.roundSettle <;> assumption)
+  | moved => exact Or.inl (by apply HeadsNarrowed.moved <;> assumption)
+  | closeHeldWrite => exact Or.inl (by apply HeadsNarrowed.closeHeldWrite <;> assumption)
+  | tell => exact Or.inl (by apply HeadsNarrowed.tell <;> assumption)
+  | waitAttest => exact Or.inl (by apply HeadsNarrowed.waitAttest <;> assumption)
+  | passHead => exact Or.inl (by apply HeadsNarrowed.passHead <;> assumption)
+  | joinAgain => exact Or.inl (by apply HeadsNarrowed.joinAgain <;> assumption)
+  | readyJoin => exact Or.inl (by apply HeadsNarrowed.readyJoin <;> assumption)
+  | runStarted => exact Or.inl (by apply HeadsNarrowed.runStarted <;> assumption)
+  | signedOff => exact Or.inl (by apply HeadsNarrowed.signedOff <;> assumption)
+  | signOffTaken => exact Or.inl (by apply HeadsNarrowed.signOffTaken <;> assumption)
+  | retroOpens => exact Or.inl (by apply HeadsNarrowed.retroOpens <;> assumption)
+  | rowWrite => exact Or.inl (by apply HeadsNarrowed.rowWrite <;> assumption)
+  | replan => exact Or.inl (by apply HeadsNarrowed.replan <;> assumption)
+  | newRun => exact Or.inl (by apply HeadsNarrowed.newRun <;> assumption)
+  | readmitCarried => exact Or.inl (by apply HeadsNarrowed.readmitCarried <;> assumption)
+  | treeClear => exact Or.inl (by apply HeadsNarrowed.treeClear <;> assumption)
+  | owner => exact Or.inl (by apply HeadsNarrowed.owner <;> assumption)
+  | tree => exact Or.inl (by apply HeadsNarrowed.tree <;> assumption)
+  | treeWaits => exact Or.inl (by apply HeadsNarrowed.treeWaits <;> assumption)
+  | childrenWaitEnd => exact Or.inl (by apply HeadsNarrowed.childrenWaitEnd <;> assumption)
+  | defaultPlanAtClose => exact Or.inl (by apply HeadsNarrowed.defaultPlanAtClose <;> assumption)
+  | joinUnqueue => exact Or.inl (by apply HeadsNarrowed.joinUnqueue <;> assumption)
+
+/-- **Every engine write keeps `HeadsKept` or the ended state, with `StartsKept`**, from either, where the rows after
+it are sorted and the tasks after it are the contract's (`Contract`: distinct ids, each need naming a task). -/
+theorem write_keptOrEnded {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
+    (h : HeadsKept s ∨ EndedState s) (hS : StartsKept s) (hN : (s.tasks.map (·.id)).Nodup)
+    (hr : RowsSorted s'.rows) (hC : Contract s') : (HeadsKept s' ∨ EndedState s') ∧ StartsKept s' := by
+  have hex : ∀ t ∈ s'.tasks, ∀ n ∈ t.needs, ∃ u ∈ s'.tasks, u.id = n := hC.2.2.2.2.2.2.2.2.2
+  rcases h with hk | he
+  · rcases narrowed_or_endTasks hw with hn | ⟨ts, leave, hl, hkk, hm, rfl⟩
+    · exact ⟨Or.inl (write_headsKept hw hn hk hS hN hr hC.1), write_startsKept hw hn hk hS hN⟩
+    · exact ⟨Or.inr (endTasks_ended hl hkk hm), endTasks_startsKept hl hkk hex⟩
+  · exact write_ended hw he hr hex
+
 /-- What the walk reads of a list of acts, from the state `s` it is applied to: a report is of the step its task stands
-at (`ReportOfStep`), an own pull request event that moves an implementation names a head (`PullOfStep`), each write is
-narrowed (`HeadsNarrowed`), and the rows after each write are the loader's, sorted (`RowsSorted`,
-`corerun/workflowcore/load.go:439-441`; ProgressProof's `LoaderContract`, to come). -/
+at (`ReportOfStep`), an own pull request event that moves an implementation names a head (`PullOfStep`), and the rows
+after each write are the loader's, sorted (`RowsSorted`, `corerun/workflowcore/load.go:439-441`; ProgressProof's
+`LoaderContract`, to come). Every engine write is admitted. -/
 def ActsHeads : State → List Act → Prop
   | _, [] => True
   | s, .event e :: acts => (e.kind = EventReport → ReportOfStep s e.report) ∧
       (e.kind = EventPullRequest → PullOfStep s e.pullRequest) ∧ ActsHeads (step s e).1 acts
-  | s, .write s' :: acts => (∀ Q R (hw : EngineWrite s s' Q R), HeadsNarrowed hw) ∧ RowsSorted s'.rows ∧
-      ActsHeads s' acts
+  | s, .write s' :: acts => RowsSorted s'.rows ∧ ActsHeads s' acts
 
-/-- **Every act list the contract on acts admits**, read as `ActsHeads` reads it, keeps `HeadsKept`, `StartsKept` and
-the tasks' distinct ids, and ends where `final` holds, whatever the guard (the fact's acts, and the close's
-`CloseAct`s). -/
+/-- `HeadsRecorded` holds where `HeadsKept` or the ended state does. -/
+theorem headsRecorded_of_keptOrEnded {s : State} (h : HeadsKept s ∨ EndedState s) (hshape : ∀ u ∈ s.tasks, Shape u)
+    (hnd : (s.tasks.map (·.id)).Nodup) (hatt : ∀ t ∈ s.tasks, Attesting t → s.attests = true) : HeadsRecorded s := by
+  rcases h with h | h
+  · exact headsRecorded_of_kept h hshape hnd hatt
+  · exact headsRecorded_of_ended h
+
+/-- **Every core event keeps `HeadsKept` or the ended state, with `StartsKept`**, from either. -/
+theorem step_keptOrEnded (s : State) (e : Event) (h : HeadsKept s ∨ EndedState s) (hS : StartsKept s)
+    (hN : (s.tasks.map (·.id)).Nodup) (hR : e.kind = EventReport → ReportOfStep s e.report)
+    (hP : e.kind = EventPullRequest → PullOfStep s e.pullRequest) :
+    (HeadsKept (step s e).1 ∨ EndedState (step s e).1) ∧ StartsKept (step s e).1 := by
+  rcases h with hk | he
+  · obtain ⟨a, b⟩ := step_headsKept s e hk hS hN hR hP
+    exact ⟨Or.inl a, b⟩
+  · obtain ⟨a, b⟩ := step_endedK s e he hS hN
+    exact ⟨Or.inr a, b⟩
+
+/-- **Every act list the contract on acts admits**, read as `ActsHeads` reads it, keeps `HeadsKept` or the ended state,
+`StartsKept` and the tasks' distinct ids, and ends where `final` holds, whatever the guard (the fact's acts, and the
+close's `CloseAct`s). -/
 theorem acts_headsKept {guard : State → Act → Prop} {final : State → Prop} :
-    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), HeadsKept s → StartsKept s →
+    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), (HeadsKept s ∨ EndedState s) → StartsKept s →
       (s.tasks.map (·.id)).Nodup → ActsHeads s acts → ActsOK step guard final s P acts →
-      HeadsKept (runActs step s acts) ∧ StartsKept (runActs step s acts) ∧
+      (HeadsKept (runActs step s acts) ∨ EndedState (runActs step s acts)) ∧ StartsKept (runActs step s acts) ∧
         ((runActs step s acts).tasks.map (·.id)).Nodup ∧ final (runActs step s acts)
   | [], _, _, h, hS, hN, _, hF => ⟨h, hS, hN, hF.2⟩
   | .event e :: acts, s, P, h, hS, hN, hH, hF => by
     obtain ⟨hR, hP, hH⟩ := hH
     obtain ⟨-, -, -, hF⟩ := hF
-    obtain ⟨h1, hS1⟩ := step_headsKept s e h hS hN hR hP
+    obtain ⟨h1, hS1⟩ := step_keptOrEnded s e h hS hN hR hP
     exact acts_headsKept acts (step s e).1 (pendAfter P e) h1 hS1 (step_nodup s e hN) hH hF
   | .write s' :: acts, s, P, h, hS, hN, hH, hF => by
-    obtain ⟨hn, hr, hH⟩ := hH
+    obtain ⟨hr, hH⟩ := hH
     obtain ⟨-, Q, R, hw, hC, -, -, hF⟩ := hF
-    exact acts_headsKept acts s' _ (write_headsKept hw (hn Q R hw) h hS hN hr hC.1)
-      (write_startsKept hw (hn Q R hw) h hS hN) hC.1.1 hH hF
+    obtain ⟨h1, hS1⟩ := write_keptOrEnded hw h hS hN hr hC
+    exact acts_headsKept acts s' _ h1 hS1 hC.1.1 hH hF
 
-/-- **The close of a fact keeps `HeadsKept`**, `StartsKept` and the tasks' distinct ids: its `Settle`, the engine's acts
-inside it as `ActsHeads` reads them, its `AgentAvailable`. -/
-theorem close_headsKept (s : State) («at» : Core.Time) (mid : List Act) (h : HeadsKept s) (hS : StartsKept s)
-    (hN : (s.tasks.map (·.id)).Nodup) (hC : CloseOK step «at» mid s)
+/-- **The close of a fact keeps `HeadsKept` or the ended state**, `StartsKept` and the tasks' distinct ids: its
+`Settle`, the engine's acts inside it as `ActsHeads` reads them, its `AgentAvailable`. -/
+theorem close_headsKept (s : State) («at» : Core.Time) (mid : List Act) (h : HeadsKept s ∨ EndedState s)
+    (hS : StartsKept s) (hN : (s.tasks.map (·.id)).Nodup) (hC : CloseOK step «at» mid s)
     (hM : ActsHeads (step s (NewSettle «at»)).1 mid) :
-    HeadsKept (closeFact step s «at» mid) ∧ StartsKept (closeFact step s «at» mid) ∧
-      ((closeFact step s «at» mid).tasks.map (·.id)).Nodup := by
+    (HeadsKept (closeFact step s «at» mid) ∨ EndedState (closeFact step s «at» mid)) ∧
+      StartsKept (closeFact step s «at» mid) ∧ ((closeFact step s «at» mid).tasks.map (·.id)).Nodup := by
   obtain ⟨-, hMok⟩ := hC
   have k1 : (NewSettle «at»).kind = EventSettle := rfl
   have k2 : ∀ g, (NewAgentAvailable «at» g).kind = EventAgentAvailable := fun _ => rfl
-  obtain ⟨hs1, hS1⟩ := step_headsKept s (NewSettle «at») h hS hN (fun he => absurd (k1.symm.trans he) (by decide))
+  obtain ⟨hs1, hS1⟩ := step_keptOrEnded s (NewSettle «at») h hS hN (fun he => absurd (k1.symm.trans he) (by decide))
     (fun he => absurd (k1.symm.trans he) (by decide))
   obtain ⟨h2, hS2, hN2, -⟩ := acts_headsKept mid _ [] hs1 hS1 (step_nodup _ _ hN) hM hMok
-  obtain ⟨h3, hS3⟩ := step_headsKept _ _ h2 hS2 hN2 (fun he => absurd ((k2 _).symm.trans he) (by decide))
+  obtain ⟨h3, hS3⟩ := step_keptOrEnded _ _ h2 hS2 hN2 (fun he => absurd ((k2 _).symm.trans he) (by decide))
     (fun he => absurd ((k2 _).symm.trans he) (by decide))
   exact ⟨h3, hS3, step_nodup _ _ hN2⟩
 
-/-- **Every fact keeps `HeadsKept`**, `StartsKept` and the tasks' distinct ids, where its acts and its close's acts are
-as `ActsHeads` reads them. -/
-theorem factOf_headsKept {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act} (h : HeadsKept s)
-    (hS : StartsKept s) (hN : (s.tasks.map (·.id)).Nodup) (hF : FactActs step «at» mid s [] acts)
-    (hH : ActsHeads s acts) (hM : ActsHeads (step (runActs step s acts) (NewSettle «at»)).1 mid) :
-    HeadsKept (factOf step s acts «at» mid) ∧ StartsKept (factOf step s acts «at» mid) ∧
-      ((factOf step s acts «at» mid).tasks.map (·.id)).Nodup := by
+/-- **Every fact keeps `HeadsKept` or the ended state**, `StartsKept` and the tasks' distinct ids, where its acts and
+its close's acts are as `ActsHeads` reads them. -/
+theorem factOf_headsKept {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act}
+    (h : HeadsKept s ∨ EndedState s) (hS : StartsKept s) (hN : (s.tasks.map (·.id)).Nodup)
+    (hF : FactActs step «at» mid s [] acts) (hH : ActsHeads s acts)
+    (hM : ActsHeads (step (runActs step s acts) (NewSettle «at»)).1 mid) :
+    (HeadsKept (factOf step s acts «at» mid) ∨ EndedState (factOf step s acts «at» mid)) ∧
+      StartsKept (factOf step s acts «at» mid) ∧ ((factOf step s acts «at» mid).tasks.map (·.id)).Nodup := by
   obtain ⟨h1, hS1, hN1, hc⟩ := acts_headsKept acts s [] h hS hN hH hF
   exact close_headsKept _ «at» mid h1 hS1 hN1 hc hM
 
@@ -6729,11 +7607,11 @@ def FactsHeads : State → List (List Act × Core.Time × List Act) → Prop
   | s, (acts, «at», mid) :: facts => ActsHeads s acts ∧ ActsHeads (step (runActs step s acts) (NewSettle «at»)).1 mid ∧
       FactsHeads (factOf step s acts «at» mid) facts
 
-/-- **Every run of facts keeps `HeadsKept`**, `StartsKept` and the tasks' distinct ids. -/
+/-- **Every run of facts keeps `HeadsKept` or the ended state**, `StartsKept` and the tasks' distinct ids. -/
 theorem runFacts_headsKept :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), HeadsKept s → StartsKept s →
+    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), (HeadsKept s ∨ EndedState s) → StartsKept s →
       (s.tasks.map (·.id)).Nodup → FactsOK step s facts → FactsHeads s facts →
-      HeadsKept (runFacts step s facts) ∧ StartsKept (runFacts step s facts) ∧
+      (HeadsKept (runFacts step s facts) ∨ EndedState (runFacts step s facts)) ∧ StartsKept (runFacts step s facts) ∧
         ((runFacts step s facts).tasks.map (·.id)).Nodup
   | [], _, h, hS, hN, _, _ => ⟨h, hS, hN⟩
   | (acts, «at», mid) :: facts, s, h, hS, hN, hok, hH => by
@@ -6891,6 +7769,22 @@ info: 'Workflow.Progress.Heads.factOf_headsKept' depends on axioms: [propext, Cl
 info: 'Workflow.Progress.Heads.runFacts_headsKept' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms Workflow.Progress.Heads.runFacts_headsKept
+/--
+info: 'Workflow.Progress.Heads.step_endedK' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Progress.Heads.step_endedK
+/--
+info: 'Workflow.Progress.Heads.write_ended' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Progress.Heads.write_ended
+/--
+info: 'Workflow.Progress.Heads.write_keptOrEnded' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Progress.Heads.write_keptOrEnded
+/--
+info: 'Workflow.Progress.Heads.headsRecorded_of_keptOrEnded' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.Progress.Heads.headsRecorded_of_keptOrEnded
 
 end Heads
 end Progress
