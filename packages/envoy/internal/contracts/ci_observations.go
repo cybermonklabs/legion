@@ -55,6 +55,9 @@ type CIObservation struct {
 	Conclusion              string
 	// ObservedAt is completed_at, else started_at for runs, or updated_at for suites, unmodified.
 	ObservedAt string
+	// StartedAt is a check run's started_at, "" for a suite and for a run GitHub gave none: when
+	// the run began, which decides whether a run of ci-ok's proves a check (CIOKRunProves).
+	StartedAt string
 }
 
 // GithubApp is the signed App identity, not the delivery target header.
@@ -112,7 +115,7 @@ func GithubCIObservation(run GithubCheckRun, owner, repo, number string) (CIObse
 	}
 	return NormalizeCIObservation(CIObservation{Owner: owner, Repo: repo, Number: number, SHA: run.HeadSHA, AppID: run.App.ID.Text(),
 		Status: run.Status, Conclusion: run.Conclusion, CheckName: run.Name, CheckRunID: id, URL: run.HTMLURL,
-		ObservedAt: cmp.Or(run.CompletedAt, run.StartedAt)}, true)
+		ObservedAt: cmp.Or(run.CompletedAt, run.StartedAt), StartedAt: run.StartedAt}, true)
 }
 
 // GithubSuiteObservation maps one webhook suite under the caller's pull request number.
@@ -133,6 +136,7 @@ func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	obs.Conclusion = ciText(obs.Conclusion)
 	obs.URL = ciText(obs.URL)
 	obs.ObservedAt = ciText(obs.ObservedAt)
+	obs.StartedAt = ciText(obs.StartedAt)
 	return obs, true
 }
 func ciText(text string) string { return truncateWithEllipsis(text, maxEnvelopeTextRunes) }
