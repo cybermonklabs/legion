@@ -58,8 +58,11 @@ var keyTablesWithoutRowKey = map[string]string{
 
 // keySeeds are the rows the key tests write, at least one for each table of keyFills but those of
 // keyTablesWithoutRowKey, in an order in which each row's parent is written first: the issue-owned
-// rows here, then the documents and their rows (documentKeySeeds).
-var keySeeds = slices.Concat([]keySeed{
+// rows (issueKeySeeds), then the documents and their rows (documentKeySeeds).
+var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds())
+
+// issueKeySeeds are the rows of keySeeds that no document owns.
+var issueKeySeeds = []keySeed{
 	{
 		table: "check_results", keys: []string{"project_key", "target_project_key"}, want: []string{"PUB", "PRIV"},
 		insert: `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
@@ -227,7 +230,7 @@ var keySeeds = slices.Concat([]keySeed{
 		update:  `update word_questions set state = 'failed', attempts = attempts + 1, last_error = 'seed' where text_key = 'seed-person'`,
 		unmoved: true,
 	},
-}, documentKeySeeds())
+}
 
 // keyTestLog is a logger that writes nowhere, for the fills these tests run.
 var keyTestLog = slog.New(slog.NewTextHandler(io.Discard, nil))
