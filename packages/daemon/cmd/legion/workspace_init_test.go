@@ -793,6 +793,26 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			says: func(*issueVolume) string { return "jj is not on PATH" },
 		},
 		{
+			name: "--virtual with no repository cache",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			code: 3,
+			says: func(*issueVolume) string {
+				return "--virtual needs a repository cache: LEGION_REPOSITORY_CACHE_URL is not set"
+			},
+		},
+		{
+			name: "a --listing that is neither whole nor lazy",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual", "--listing", "half") },
+			code: 3,
+			says: func(*issueVolume) string { return `--listing must be whole or lazy (got "half")` },
+		},
+		{
+			name: "a --listing without --virtual",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--listing", "lazy") },
+			code: 3,
+			says: func(*issueVolume) string { return "--listing is --virtual's alone" },
+		},
+		{
 			name: "an unknown flag",
 			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--bogus") },
 			code: 2,
