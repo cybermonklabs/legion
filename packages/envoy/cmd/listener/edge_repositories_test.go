@@ -1018,7 +1018,7 @@ func TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen(t *testing.T) {
 	item := listenerTestEnvelope(subject, "edge-github-"+id.New())
 	item.Source = "github"
 	item.Payload = `{"kind":"pr","action":"opened"}`
-	unnamed, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+	unnamed, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), laneMsgID(subject, item))
 	if err != nil {
 		t.Fatalf("store a GitHub event that names no repository: %v", err)
 	}

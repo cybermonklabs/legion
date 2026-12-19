@@ -203,7 +203,7 @@ func storeScopeEvent(t *testing.T, rig *scopeRig, subject, payload string) contr
 		item.Source = "github"
 		item.Payload = payload
 	}
-	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), laneMsgID(subject, item)); err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}
 	return item

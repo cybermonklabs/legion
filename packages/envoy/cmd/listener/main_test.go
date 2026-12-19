@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -4125,6 +4126,9 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 		messagesNAKed:     met.NewCounter("test_messages_naked", "test"),
 		deliveryDuration:  met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
 		roleKeptExpired:   met.NewCounter("test_role_kept_expired", "test"),
+		// The relay's lane refusals, under the name main.go registers them by, so a test reads
+		// the series an operator reads.
+		notificationsDropped: newNotificationDroppedCounter(met),
 		// The walk's other counts, and its dead letters stored as main.go stores them, on the
 		// sender's agent subject of this test's own stream.
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
@@ -4276,6 +4280,17 @@ func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
 		PayloadSummary: "listener test notification",
 		TraceID:        id.New(),
 	}
+}
+
+// laneMsgID is the Nats-Msg-Id of a store of item on subject: on a lane the session relay judges
+// (laneaccept.Covers) the id that lane's publisher puts on item, so the relay takes the store as
+// that publisher's publish, and none on any other subject, where a store under no id is what a
+// test means.
+func laneMsgID(subject string, item contracts.Envelope) natsgo.PubOpt {
+	if !laneaccept.Covers(subject) {
+		return natsgo.MsgId("")
+	}
+	return natsgo.MsgId(laneaccept.MsgID(item))
 }
 
 func marshalListenerEnvelope(t *testing.T, item contracts.Envelope) []byte {

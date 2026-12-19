@@ -24,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/laneaccept"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -2329,6 +2331,12 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
+		// A message on a lane one publisher owns reaches the session only as that publisher
+		// stored it (refusesLaneCopy). No frame went out for a refused one, so a gap the restart
+		// named stays on the next frame this run sends.
+		if m.refusesLaneCopy(sessionID, msg) {
+			continue
+		}
 		// At the edge a GitHub event reaches the session only while a fresh answer of its
 		// token's projects names the repository the event itself names (relayVerdict). One that
 		// does not is acknowledged undelivered and counted, and while no such answer can be read
@@ -2583,6 +2591,60 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	m.repositoryGapsMu.Lock()
 	defer m.repositoryGapsMu.Unlock()
 	delete(m.repositoryGaps, sessionID)
+}
+
+// notificationDroppedMetric counts the messages a reader of a lane one publisher owns
+// acknowledged without applying them, as no publish of that publisher (laneaccept.Notification),
+// by reader and reason. Dispatch's readers count the same series on Dispatch's registry.
+const notificationDroppedMetric = "envoy_notification_dropped_total"
+
+// notificationReaderSessionDelivery is the reader label of the session relay's refusals
+// (refusesLaneCopy).
+const notificationReaderSessionDelivery = "session_delivery"
+
+// laneCopyRefusedLine is the WARN line the relay writes for each message it refuses on a lane one
+// publisher owns (refusesLaneCopy).
+const laneCopyRefusedLine = "session relay refused a copy on a lane one publisher owns and acknowledged it undelivered"
+
+// newNotificationDroppedCounter registers notificationDroppedMetric, the listener's one counter of
+// it.
+func newNotificationDroppedCounter(met *metrics.Registry) *metrics.Counter {
+	return met.NewCounter(notificationDroppedMetric,
+		"Messages on Dispatch's lane, GitHub's lane or a Legion daemon's state lane that a reader acknowledged without applying, as no publish of the lane's own publisher (a direct get's answer, or a copy under another message id), by reader (session_delivery) and reason (direct_get_header, not_an_envelope, msg_id, subject)")
+}
+
+// refusesLaneCopy reports whether msg, delivered by sessionID's consumer on a lane one publisher
+// owns (laneaccept.Covers: Dispatch's lane, GitHub's lane, a Legion daemon's state lane), is no
+// publish of that publisher (laneaccept.Notification): a direct get's answer another user had the
+// stream store there, with the direct get's headers or with none, or a copy under another message
+// id. Such a message is acknowledged undelivered, and once acknowledged it is counted under the
+// reader session_delivery and its reason (notificationDroppedMetric) and logged at WARN with its
+// subject, its sequence and the reason. One whose acknowledgement failed is logged as that, and is
+// judged again when the consumer delivers it again. Every other subject is the session's whatever
+// its envelope names: a role forward is stored on the holder's agent subject, away from its
+// envelope's topic, which the rule would refuse.
+func (m *sessionRelays) refusesLaneCopy(sessionID string, msg bus.SessionMessage) bool {
+	if !laneaccept.Covers(msg.Subject) {
+		return false
+	}
+	_, reason := laneaccept.Notification(msg.Subject, msg.Header, msg.Data)
+	if reason == laneaccept.OK {
+		return false
+	}
+	attrs := []slog.Attr{
+		slog.String("session_id", sessionID),
+		slog.String("subject", msg.Subject),
+		slog.Uint64("stream_seq", msg.StreamSeq),
+		slog.String("reason", string(reason)),
+	}
+	if err := msg.Ack(); err != nil {
+		m.logger.Warn("session relay could not acknowledge a copy it refuses on a lane one publisher owns; the consumer delivers it again",
+			append(attrs, slog.String("error", err.Error()))...)
+		return true
+	}
+	m.cfg.notificationsDropped.Inc([2]string{"reader", notificationReaderSessionDelivery}, [2]string{"reason", string(reason)})
+	m.logger.Warn(laneCopyRefusedLine, attrs...)
+	return true
 }
 
 // edgeWithholds reports whether an edge listener withholds msg from sessionID, and why: a frame

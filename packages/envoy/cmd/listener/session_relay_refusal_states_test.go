@@ -102,7 +102,7 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 
 			unreadable := listenerTestEnvelope(topic, "refused-state-"+id.New())
 			unreadable.Payload = `{"delivery":{"mode":"bogus"}}`
-			first, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, unreadable))
+			first, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, unreadable), laneMsgID(topic, unreadable))
 			if err != nil {
 				t.Fatalf("store the unreadable-mode message: %v", err)
 			}
@@ -122,7 +122,7 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 			}
 
 			later := listenerTestEnvelope(topic, "refused-state-later-"+id.New())
-			second, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, later))
+			second, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, later), laneMsgID(topic, later))
 			if err != nil {
 				t.Fatalf("store the later message: %v", err)
 			}

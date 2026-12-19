@@ -350,7 +350,7 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 	item := listenerTestEnvelope(subject, "edge-github-"+id.New())
 	item.Source = "github"
 	item.Payload = fmt.Sprintf(`{"kind":"pr","action":"opened","repo":%q}`, repository)
-	if _, err := r.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	if _, err := r.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), laneMsgID(subject, item)); err != nil {
 		t.Fatalf("store a GitHub event of %s on %s: %v", repository, subject, err)
 	}
 	return item
