@@ -15,8 +15,9 @@ import * as contract from "./dispatch-api";
  * - `readers`: the entries. The ids are the inventory's: G for Dispatch's own Go shapes, writers
  *   and wrappers, D for the Legion daemon's reads, C for this package's contracts and the
  *   published OpenAPI documents, T for the deployed TypeScript readers. Each entry names what it
- *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file and the
- *   text it cites there), how it parses (`mode`), the tests in this tree that hold the entry
+ *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file, or a
+ *   package directory ending in `/` for an envoy anchor, and the text it cites there), how it
+ *   parses (`mode`), the tests in this tree that hold the entry
  *   (`held`, each `[file, name]`), and the tests the change that alters its shape adds (`later`,
  *   named so that change knows what it owes). Where a later change deleted the reader, or a part
  *   of it, the entry keeps its id and says what went and the pull request that took it
