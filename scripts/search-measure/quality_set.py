@@ -6,11 +6,12 @@ import io
 import json
 import re
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 REFERENCE_SET_ISSUE = "INFRA-4896"
 CLASSES = ("key", "exact", "question", "long", "short")
+HALF_CHOICES = ("all", "tuning")
 
 _HELD_OUT_SALT = "infra-4896-set-v1:"
 _HELD_OUT_RULE = f"sha256('{_HELD_OUT_SALT}'+id) even"
@@ -148,10 +149,21 @@ class Query:
 class QuerySet:
     meta: dict
     queries: list[Query]
+    # select_half sets these: the half these queries are, and the IDs of the validated set's other queries.
+    half: str = "all"
+    excluded_query_ids: frozenset[str] = field(default_factory=frozenset, repr=False)
 
     @property
     def version(self):
         return self.meta["version"]
+
+    def keeps_query(self, query_id):
+        """Whether an answer, grade or sample pair of this query ID belongs to the selection.
+
+        Only the set's own queries of the other half are left out: an ID the set does not hold is
+        kept, so the check that refuses an unknown query still sees it.
+        """
+        return query_id not in self.excluded_query_ids
 
     def attach_context(self, other):
         """Copy the later set's context to matching version-1 queries."""
@@ -161,6 +173,25 @@ class QuerySet:
         for query in self.queries:
             if query.id in contexts:
                 query.context = contexts[query.id]
+
+
+def select_half(query_set, half="all"):
+    """Select one half of a set read_set validated whole, in memory.
+
+    The header, each query's stored fields and its split mark stay as read, so the selection is a
+    working view to score and is never written as a set.
+    """
+    if half not in HALF_CHOICES:
+        raise SetRefused(f"half: expected one of {', '.join(HALF_CHOICES)}, got {half!r}")
+    if query_set.half == half:
+        return query_set
+    if half == "all":
+        raise SetRefused("half all: cannot restore all queries from a selected half")
+    queries = [query for query in query_set.queries if not query.held_out]
+    if not queries:
+        raise SetRefused("half tuning: the set has no tuning queries")
+    excluded = frozenset(query.id for query in query_set.queries if query.held_out)
+    return replace(query_set, queries=queries, half=half, excluded_query_ids=excluded)
 
 
 def _json_object(line, label, refused):
