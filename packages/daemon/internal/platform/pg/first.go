@@ -51,12 +51,20 @@ func firstOf(ctx context.Context) []Statement {
 }
 
 // withOpened is a body's context: ctx without a declaration, and with what the begin's declared
-// statements gave. A ctx that declared nothing and a begin that sent nothing give ctx itself.
+// statements gave. A ctx that holds neither a declaration nor another transaction's tags, under a
+// begin that sent nothing, gives ctx itself.
 func withOpened(ctx context.Context, opened []CommandTag) context.Context {
-	if opened == nil && firstOf(ctx) == nil {
+	if opened == nil && firstOf(ctx) == nil && Opened(ctx) == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, firstKey{}, &firstState{opened: opened})
+}
+
+// withoutFirst is ctx holding neither a declaration nor a body's tags: the context of work that is
+// no part of ctx's transaction (ForConcurrentWorker), such as an outcome read, which a declaration
+// would have refused (ErrFirstUnsent), and a worker's own transaction, whose Opened is its own.
+func withoutFirst(ctx context.Context) context.Context {
+	return context.WithValue(ctx, firstKey{}, (*firstState)(nil))
 }
 
 // admitFirst refuses declared statements that are neither a Write nor a Lock, that their

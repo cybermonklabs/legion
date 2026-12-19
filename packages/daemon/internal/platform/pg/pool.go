@@ -35,9 +35,11 @@ import (
 // process-lifetime context, as the daemon's loops run off — since a fresh mark cannot see a
 // connection the parent holds. For the same reason it holds no commit scope: a goroutine started
 // inside a TransactRaw body would otherwise join that body's transaction, run statements on its
-// connection beside the body, and append to its hook list from a second goroutine.
+// connection beside the body, and append to its hook list from a second goroutine. Nor does it hold
+// ctx's declared first statements or a body's tags (withoutFirst): its own transaction declares its
+// own, and Opened in its body is its own.
 func ForConcurrentWorker(ctx context.Context) context.Context {
-	return context.WithValue(poolguard.ForConcurrentWorker(ctx), commitHooksKey{}, (*commitScope)(nil))
+	return context.WithValue(withoutFirst(poolguard.ForConcurrentWorker(ctx)), commitHooksKey{}, (*commitScope)(nil))
 }
 
 // refusalSites records stacks already logged by one diagnostic. Its fixed-size key avoids
