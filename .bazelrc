@@ -18,3 +18,6 @@ import %workspace%/bazel/rc/test.bazelrc
 import %workspace%/bazel/rc/ci.bazelrc
 import %workspace%/bazel/rc/ci-test-env.bazelrc
 import %workspace%/bazel/rc/go.bazelrc
+
+# Continue independent targets after a failure so the leg reports each result.
+build:ci --keep_going
