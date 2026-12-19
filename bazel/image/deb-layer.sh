@@ -18,7 +18,9 @@
 #   starts its path, as dpkg keeps it, and a directory stays where an entry under it stays. `-`
 #   reads none.
 # - <modes> holds `<absolute path>\t<octal mode>` lines, each a mode the layer gives that path in
-#   place of its package's; a path no kept package holds fails, naming it.
+#   place of its package's, and `<absolute path>\t<octal mode> <uid>:<gid>` lines, each a mode and
+#   an owner and group by numeric id; the layer holds each such path once, and a path no kept
+#   package holds fails, naming it.
 #
 # Usage: deb-layer.sh <bsdtar> <index.tsv> <base_status> <filters|-> <modes> <out>
 set -euo pipefail
@@ -117,7 +119,9 @@ rm -f "$work"/package*.tar "$work"/kept*.tar
 # Each entry to drop, as a pattern bsdtar's -X reads: ^ and its name with the pattern characters
 # escaped. bsdtar matches an unanchored pattern at the start of any path element (./bin would drop
 # ./usr/bin), and a pattern ends at any element (a directory's drops what is under it), so a
-# directory is dropped only when nothing under it stays.
+# directory is dropped only when nothing under it stays. A moded path's own entry is dropped, its
+# pattern ending in $, which ends the match at its name, so that a moded directory keeps what is
+# under it; its mtree line below adds it back.
 #
 # dpkg keeps a directory or symlink a filter drops where a path-include's glob up to its first *, ?,
 # [ or \, less its trailing slashes, starts the entry's path as a string, the path being the entry's
@@ -162,6 +166,11 @@ awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" -v listing="$work/
     sub(/\/+$/, "", glob)
     return glob
   }
+  # A name as a pattern bsdtar -X reads.
+  function escaped(name) {
+    gsub(/[\\*?[]/, "\\\\&", name)
+    return "^" name
+  }
   BEGIN {
     while ((getline line < filters) > 0) {
       split(line, parts, "\t")
@@ -179,6 +188,8 @@ awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" -v listing="$work/
     type = substr(line, 1, 1)
     is_dir[NR] = (type == "d")
     entry[NR] = path
+    is_moded[NR] = (path in override)
+    tar_name[NR] = name
     absolute = substr(path, 2)
     keep = 1
     if (path ~ /^\.\/(bin|sbin|lib|lib32|lib64|libx32)$/) keep = 0
@@ -197,29 +208,42 @@ awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" -v listing="$work/
   }
   END {
     for (i = 1; i <= NR; i++) {
+      if (is_moded[i]) {
+        print escaped(tar_name[i]) "$"
+        continue
+      }
       if (kept[i] || (is_dir[i] && (entry[i] in needed) && entry[i] !~ /^\.\/(bin|sbin|lib|lib32|lib64|libx32)$/)) continue
-      pattern = entry[i]
-      gsub(/[\\*?[]/, "\\\\&", pattern)
-      print "^" pattern
+      print escaped(entry[i])
     }
   }
 ' "$work/names" > "$work/excludes"
 
-# Each moded path, from an mtree line of the merged tar with the mode replaced, its content the
-# file taken out of that tar.
+# Each moded path, from an mtree line of the merged tar with the mode replaced, and the uid and gid
+# where modes gives an owner, its content the file taken out of that tar. A line with an owner has
+# no uname or gname: modes gives ids alone, and an extractor that reads names, as GNU tar run as
+# root does, takes a name over its id.
 : > "$work/moded.mtree"
 if [ -s "$modes" ]; then
   echo "#mtree" > "$work/moded.mtree"
   "$bsdtar" -cf "$work/merged.mtree" --format=mtree --options '!all,type,uid,gid,uname,gname,mode,time,link' @"$work/merged.tar"
   mkdir "$work/moded-content"
-  while IFS=$'\t' read -r path mode; do
+  while IFS=$'\t' read -r path value; do
     [ -n "$path" ] || continue
+    read -r mode owner <<<"$value"
     line=$(awk -v name=".$path" '$1 == name { print; exit }' "$work/merged.mtree")
     [ -n "$line" ] || fail "modes names $path, which no package of the layer holds"
     "$bsdtar" -xf "$work/merged.tar" -C "$work/moded-content" ".$path"
-    awk -v mode="$mode" -v contents="$work/moded-content$path" '{
-      for (i = 2; i <= NF; i++) if ($i ~ /^mode=/) $i = "mode=" mode
-      print $0 " contents=" contents
+    awk -v mode="$mode" -v owner="$owner" -v contents="$work/moded-content$path" '{
+      split(owner, ids, ":")
+      out = $1
+      for (i = 2; i <= NF; i++) {
+        if ($i ~ /^mode=/) $i = "mode=" mode
+        else if (owner != "" && $i ~ /^uid=/) $i = "uid=" ids[1]
+        else if (owner != "" && $i ~ /^gid=/) $i = "gid=" ids[2]
+        else if (owner != "" && $i ~ /^[ug]name=/) continue
+        out = out " " $i
+      }
+      print out " contents=" contents
     }' <<<"$line" >> "$work/moded.mtree"
   done < "$modes"
 fi

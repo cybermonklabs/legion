@@ -123,12 +123,28 @@ def apt_set(name, packages, pgdg_rows = {}, **kwargs):
         **kwargs
     )
 
+def _digits(text, allowed):
+    return text != "" and all([c in allowed for c in text.elems()])
+
+def _is_mode(value):
+    """Whether value is `<octal mode>`, of three or four digits, or `<octal mode> <uid>:<gid>`."""
+    mode, space, owner = value.partition(" ")
+    if len(mode) not in (3, 4) or not _digits(mode, "01234567"):
+        return False
+    uid, _, gid = owner.partition(":")
+    return not space or (_digits(uid, "0123456789") and _digits(gid, "0123456789"))
+
 def _deb_layer_impl(ctx):
     index = [f for f in ctx.files.apt_set if f.basename == "index.tsv"]
     if len(index) != 1:
         fail("deb_layer %s: %s gives no one index.tsv; name an apt_set" % (ctx.label, ctx.attr.apt_set.label))
     modes = ctx.actions.declare_file(ctx.label.name + ".modes")
-    ctx.actions.write(modes, "".join(["%s\t%s\n" % (path, mode) for path, mode in sorted(ctx.attr.modes.items())]))
+    lines = []
+    for path, value in sorted(ctx.attr.modes.items()):
+        if not _is_mode(value):
+            fail("deb_layer %s: modes gives %s %r; give `<octal mode>`, of three or four digits, or `<octal mode> <uid>:<gid>` with numeric ids" % (ctx.label, path, value))
+        lines.append("%s\t%s\n" % (path, value))
+    ctx.actions.write(modes, "".join(lines))
     out = ctx.actions.declare_file(ctx.label.name + ".tar.gz")
     filters = ctx.file.path_filters
     _run(
@@ -146,7 +162,7 @@ deb_layer = rule(
     attrs = {
         "apt_set": attr.label(mandatory = True, doc = "The apt_set whose packages the layer holds."),
         "base_status": attr.label(mandatory = True, allow_single_file = True, doc = "The base's /var/lib/dpkg/status."),
-        "modes": attr.string_dict(doc = "A mode the layer gives an absolute path in place of its package's, by path."),
+        "modes": attr.string_dict(doc = "By absolute path, the mode the layer gives that path in place of its package's, `<octal mode>` of three or four digits, or that mode and an owner and group, `<octal mode> <uid>:<gid>` with numeric ids; a value of another form fails. rules_distroless runs no install script, so modes gives a path what its package's install script would, such as by chown or dpkg-statoverride."),
         "path_filters": attr.label(allow_single_file = True, doc = "The base's dpkg path filters, such as /etc/dpkg/dpkg.cfg.d/docker."),
         "_script": attr.label(default = Label("//bazel/image:deb-layer.sh"), allow_single_file = True),
     },
