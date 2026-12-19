@@ -58,10 +58,6 @@ Their `images` name the loaders `//packages/envoy/image:listener_built_load` and
 So the image is an input of each such test's key, which Bazel builds or takes from the remote cache as it does any other input, a cached result is served as any other is, and no leg or job builds an image for a test.
 No test inherits `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE` and no target carries `ci-shared-image`; targets.py gives no variable a leg of its own, and ci-leg.sh prepare builds no image.
 
-Before the images were Bazel targets, the job's last leg, the image leg, held every test that inherited one of those two variables, and its prepare step built `//packages/envoy:smoke_image` and the held-port image on it under `--nocache_test_results`, since a cached result loaded no image into the runner's Docker.
-The tests read the image by a tag outside their keys, so none of their results could be cached.
-A `smoke-image` job had built the image before that: after `targets`, and before any x86_64 or browser leg could start, 5.2 to 5.6 minutes in runs 49453248856 (cold) and 49459318325 (warm), both at c01806ec.
-
 ## Other image builds
 
 The worker image target keeps `merge-group-placement`; the real-cluster sandbox rigs that need a head-built image also retain their group and daily placement.
