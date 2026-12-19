@@ -223,10 +223,7 @@ func (r *StallRelay) serve() {
 		if err != nil {
 			return
 		}
-		if err := keepSmallestReceiveBuffer(client); err != nil {
-			_ = client.Close()
-			continue
-		}
+		_ = keepSmallestReceiveBuffer // mutant: the listener's setting alone
 		server, err := net.Dial("tcp", r.target)
 		if err != nil {
 			_ = client.Close()
