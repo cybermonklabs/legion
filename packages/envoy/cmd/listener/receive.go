@@ -203,8 +203,8 @@ const (
 	// handBackReleaseWait bounds its wait for the lease's loop to stop before the release.
 	handBackDrainWait   = 2 * time.Second
 	handBackReleaseWait = 2 * time.Second
-	// receiveFlushWait bounds each flush a term's end makes of what it sent the server: its
-	// unsubscribe, or the NAKs it handed back.
+	// receiveFlushWait bounds each flush a term makes of what it sent the server: its subscribe
+	// (begin, resubscribe), and at its end its unsubscribe or the NAKs it handed back.
 	receiveFlushWait = time.Second
 	// handBackMax is the longest a holder's graceful stop takes, besides a lease call that hangs:
 	// the grace and its cancel's wait, the linger (lingerMax after the NAKs, or its floor after a
@@ -1254,7 +1254,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	// The server counts the subscription once it has read it; a flush that fails, while the
 	// connection is down, leaves it to nats.go to send again on the reconnect, and the term is
 	// recorded receiving once a resubscribe on the new connection has flushed.
-	flushed := conn.FlushTimeout(time.Second) == nil
+	flushed := conn.FlushTimeout(receiveFlushWait) == nil
 	l := r.lease.Load()
 	if flushed && l != nil {
 		l.SetReceiving(term)
@@ -1321,7 +1321,7 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	if l != nil {
 		l.SetDeliverSubject(subject)
 	}
-	if conn.FlushTimeout(time.Second) == nil && l != nil {
+	if conn.FlushTimeout(receiveFlushWait) == nil && l != nil {
 		l.SetReceiving(term)
 	}
 	r.logger.Info("durable resubscribed", slog.String("consumer", r.consumer), slog.String("deliver_subject", subject))
