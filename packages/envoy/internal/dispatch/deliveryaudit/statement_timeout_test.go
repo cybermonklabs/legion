@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const auditRunnerPIDQuery = `select pid from pg_stat_activity where datname = current_database() and application_name = $1`
+
 // Each script answers past the role's default statement_timeout, and writes what psql writes for
 // it. The role's sessions start at storetest.LockWaitRoleDefault, and a transaction of the test's
 // own holds the first table the script reads in access exclusive mode until
@@ -30,9 +32,21 @@ import (
 func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T) {
 	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
-	database := storetest.Open(t)
-	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	databaseURL := database.Pool.Config().ConnString()
+	staleDatabase := storetest.Open(t)
+	staleURL := staleDatabase.Pool.Config().ConnString()
+	// A previous runner can remain in pg_stat_activity after it answers. Leave a same-named
+	// connection open so each script must prove it cannot select that unrelated backend.
+	config, err := pgx.ParseConfig(staleURL)
+	if err != nil {
+		t.Fatalf("parse the stale runner's connection: %v", err)
+	}
+	config.RuntimeParams["application_name"] = "envoy-dispatch delivery-audit"
+	stale, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the stale runner's backend: %v", err)
+	}
+	t.Cleanup(func() { _ = stale.Close(context.Background()) })
+	stalePID := stale.PgConn().PID()
 	for _, script := range []struct {
 		name, sql, table, psql string
 		variables              map[string]string
@@ -43,6 +57,17 @@ func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T)
 			map[string]string{"comment": "00000000-0000-4000-8000-000000000000"}},
 	} {
 		t.Run(script.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+			databaseURL := database.Pool.Config().ConnString()
+			var unrelatedPID uint32
+			err := database.Pool.QueryRow(ctx, auditRunnerPIDQuery, "envoy-dispatch delivery-audit").Scan(&unrelatedPID)
+			if err == nil {
+				t.Fatalf("the runner lookup sees unrelated backend %d (stale backend %d), want no backend before this runner starts", unrelatedPID, stalePID)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("check for an unrelated runner backend: %v", err)
+			}
 			psql, err := os.ReadFile(filepath.Join("testdata", script.psql))
 			if err != nil {
 				t.Fatalf("read psql's output: %v", err)
@@ -75,9 +100,7 @@ func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T)
 				default:
 				}
 				var pid uint32
-				err := database.Pool.QueryRow(ctx, `
-					select pid from pg_stat_activity where datname = current_database() and application_name = $1
-				`, "envoy-dispatch delivery-audit").Scan(&pid)
+				err := database.Pool.QueryRow(ctx, auditRunnerPIDQuery, "envoy-dispatch delivery-audit").Scan(&pid)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return 0, false
 				}
