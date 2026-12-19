@@ -26,13 +26,16 @@ import (
 
 // startClaudeBridge closes the stdout it takes even when its Remaining read fails, which happens
 // to a test with no more than testwait.Margin left, before any bridge process exists. The test
-// runs again as a child whose deadline is that margin away, and the child's cleanup checks that
-// the stdout it handed over is closed.
+// runs again as a child whose deadline is that margin away. Just before it calls
+// startClaudeBridge, the child logs that no more than the margin is left, so the parent knows the
+// setup failed at that read and not at a later step; the child's cleanup checks that the stdout
+// it handed over is closed.
 func TestClaudeBridgeClosesCallerStdoutOnSetupFailure(t *testing.T) {
 	t.Parallel()
 	const childEnv = "LEGION_TEST_BRIDGE_SETUP_FAILURE"
 	const closed = "the caller's stdout closed after setup failed"
 	const returned = "startClaudeBridge returned instead of failing at its Remaining read"
+	const atRead = "no more than testwait.Margin is left as the child calls startClaudeBridge"
 	if os.Getenv(childEnv) == "1" {
 		stdout, err := os.Create(filepath.Join(t.TempDir(), "bridge-stdout"))
 		if err != nil {
@@ -45,6 +48,11 @@ func TestClaudeBridgeClosesCallerStdoutOnSetupFailure(t *testing.T) {
 			}
 			t.Log(closed)
 		})
+		if deadline, finite := t.Deadline(); !finite || time.Until(deadline) > testwait.Margin {
+			t.Fatalf("the child's deadline %s (finite %t) leaves more than testwait.Margin (%s), so startClaudeBridge's Remaining read would not fail",
+				deadline.Format(time.RFC3339Nano), finite, testwait.Margin)
+		}
+		t.Log(atRead)
 		startClaudeBridge(t, "", stdout)
 		t.Fatal(returned)
 	}
@@ -55,6 +63,7 @@ func TestClaudeBridgeClosesCallerStdoutOnSetupFailure(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
 		strings.Contains(string(output), returned) ||
+		!strings.Contains(string(output), atRead) ||
 		!strings.Contains(string(output), closed) {
 		t.Fatalf("the child must fail at startClaudeBridge's Remaining read with its stdout closed (%v):\n%s", err, output)
 	}
