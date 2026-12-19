@@ -1041,7 +1041,7 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // It answers whether it queued a row. One of its own rules queues nothing and is no error: an
 // older notice of the same kind, issue, role and claim still waits unsent. It queues a notice
 // whether or not a controller is registered: the notice core decides where the notice goes, and
-// with no controller registered it writes the notice into the project's outage item. A caller
+// with no controller registered it writes the notice on its issue with one alert. A caller
 // that records something of its own about the wake must know which happened, and one does: the
 // stalled-tree rule marks a root only for a notice that went into the outbox, in this same
 // transaction (tellStalledTrees). Every other caller has nothing to record and drops the answer.
@@ -1083,7 +1083,7 @@ func (a *Admission) wakeRegisteredController(ctx context.Context, tx pgx.Tx, not
 // so a run of the same cause on the same claim is one wake and another claim's run is a wake of its
 // own (record.NoticePerClaim). It is queued whether or not a controller is registered, since the
 // machine tells at exactly the sixth turn in a row and a notice not queued now is never queued:
-// with no controller registered, the notice core writes it into the project's outage item.
+// with no controller registered, the notice core writes it on its issue with one alert.
 func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
 	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
 	return err

@@ -2988,10 +2988,16 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 		},
 		escalation: payload,
 		ended: func(ctx context.Context, how string) error {
-			if how == noticeToIssue {
-				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect could not take it, so it is written on its issue")
+			if how != noticeToIssue {
+				return nil
 			}
-			return nil
+			// A person's spec decision the notice reports is kept for the root's next architect
+			// start, which names it: the runner's bookkeeping beside the core's issue page.
+			_, key := payload.Published(row.ID)
+			if err := r.keepIssueDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+				return err
+			}
+			return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect could not take it, so it is written on its issue")
 		},
 		wakeMark: row.HeldByPause,
 	}
@@ -3010,9 +3016,9 @@ func noticeKindOf(kind record.NoticeKind) notice.Kind {
 
 // roleMessage runs one message to a role's topic, keyed by the row so a retried row is one
 // delivery (record.RoleMessage), through the notice core (runRoleNotice): the core publishes it to
-// the role and asks Envoy to keep it for the role's next session, starts a released role, and sends
-// it to the controller when the role cannot take it or no session took it within Envoy's keep. A
-// row a project's pause held wakes its role under that pause (noticeJob.wakeMark).
+// the role and asks Envoy to keep it for the role's next session, starts a released role, and
+// writes it on its issue with one alert when the role cannot take it or no session took it by the
+// core's bound. A row a project's pause held wakes its role under that pause (noticeJob.wakeMark).
 //
 // A row waits before each publish while an older role message of its issue to the same role is in
 // the outbox, so a role reads its messages in the order they were made: each retries on its own
@@ -3027,6 +3033,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	}
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
+	}
+	if r.supervisor == nil {
+		return errors.New("role message executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
 	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: r.recipientRole(token),

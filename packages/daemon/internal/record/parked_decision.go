@@ -91,11 +91,11 @@ func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.S
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
 // RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
-// both paths that find one follow: the workflow's answer, resolution or reply on an ask of a tree
-// nobody runs (workflow's ask_mirror.go), and the outbox's spec decision whose notice no architect
-// took (the daemon's parkDecision). issue is where in Dispatch the decision was made, root its
-// tree's root, and nobodyHears says the caller found nobody inside the tree to hear it. The rules,
-// in order:
+// the workflow follows for its answer, resolution or reply on an ask of a tree nobody runs
+// (workflow's ask_mirror.go) and for a person's approval whose handover a later change of the
+// root's status refused (workflow's refuseHandover). issue is where in Dispatch the decision was
+// made, root its tree's root, and nobodyHears says the caller found nobody inside the tree to hear
+// it. The rules, in order:
 //
 //   - A root that waits for its slot (WaitsForSlot) keeps a person's decision for the start its
 //     admission will queue, and the controller is told nothing: the tree already runs again.
@@ -115,32 +115,23 @@ func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 //     slot, and the one parked-decision controller notice that names it, the decision, where in
 //     Dispatch, who made it, and what spec says of it.
 //
-// spec is the notice that reported a spec decision (the daemon's parkDecision passes the one no
-// architect took), and the controller notice carries what it says as it says it: the version, a
-// changes request's reason, and Dispatch's mark of the review with the document reviewed
-// (Notice.Review, Notice.Artifact). A decision no notice reported, an ask's, passes the zero
-// Notice. The mark is the notice's own and never the time the decision is kept at, which is the
-// daemon's clock where the notice gave none (ParkedDecision.At), because the publish of a relayed
-// changes request asks again whether the person's approval followed it (the daemon's
+// spec is the notice that reported the decision, and the controller notice carries what it says as
+// it says it: the version, a changes request's reason, and Dispatch's mark of the review with the
+// document reviewed (Notice.Review, Notice.Artifact). A decision no notice reported, an ask's,
+// passes the zero Notice. The mark is the notice's own and never the time the decision is kept at,
+// which is the caller's clock where the notice gave none (ParkedDecision.At), because the publish
+// of a relayed changes request asks again whether the person's approval followed it (the daemon's
 // controllerNotice), and asks it of that mark and that document.
 //
 // Every write is in the caller's transaction, which the caller keys so that a replay writes none of
 // them again. What it makes of a decision before any write is RelayDecisionOutcome, which is the
 // rule itself: a reader that must know whether the relay carries a decision asks that and writes
-// nothing (workflow.RelaysDecision).
+// nothing (workflow.RelaysDecision). KeepParkedDecision is its keep half alone.
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
 	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
-	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
-	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
+	outcome, err := keepParkedDecision(ctx, tx, store, issue, root, nobodyHears, decision, steps)
+	if err != nil || outcome != RelaySent {
 		return outcome, err
-	}
-	waiting := outcome == RelayKept
-	decision.Issue = issue
-	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
-		return RelayNone, err
-	}
-	if waiting {
-		return RelayKept, nil
 	}
 	row, err := NewOutboxRow(issue, ControllerNotice{Kind: ParkedDecisionNotice,
 		Decision: decision.Decision, Root: root.Key, Ref: decision.Ref, Actor: decision.Actor,
@@ -153,6 +144,40 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 		return RelayNone, err
 	}
 	return RelaySent, nil
+}
+
+// KeepParkedDecision is RelayParkedDecision's keep half, for the notice core's runner (the daemon's
+// keepIssueDecision): a person's spec decision whose notice the core wrote on its issue page,
+// because no architect of its tree took it, is kept for the root's next architect start, which
+// names it (workflow.KeptDecisionsTask), and no controller notice is queued. The issue page is
+// where the notice went, and no agent carries a notice for another, the controller included
+// (internal/core/notice); the kept decision is no carrier, since it reaches the tree's own
+// architect. It keeps the decision where the relay would keep or send it (RelayKept, RelaySent)
+// and answers RelayKept then; every other outcome keeps nothing and is answered as the relay
+// answers it. Its write is in the caller's transaction, which the caller keys.
+func KeepParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
+	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
+	outcome, err := keepParkedDecision(ctx, tx, store, issue, root, nobodyHears, decision, steps)
+	if err != nil || outcome != RelaySent {
+		return outcome, err
+	}
+	return RelayKept, nil
+}
+
+// keepParkedDecision writes decision, decided on issue, as kept for root's next architect start
+// where RelayDecisionOutcome answers RelayKept or RelaySent, and answers that outcome; any other
+// outcome writes nothing.
+func keepParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
+	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
+	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
+	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
+		return outcome, err
+	}
+	decision.Issue = issue
+	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
+		return RelayNone, err
+	}
+	return outcome, nil
 }
 
 // RelayDecisionOutcome is what RelayParkedDecision makes of a decision by actor on root, decided

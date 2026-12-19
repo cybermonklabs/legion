@@ -31,6 +31,104 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 	return encoded, nil
 }
 
+// parkedDecisionSource is the processed-event source of the spec decisions the outbox keeps for a
+// root's next architect start (keepIssueDecision). Its event id is the dedupe key the notice went
+// under (record.Notice.Published), so one decision is kept once however often its row's end runs
+// again after a finish that did not commit. An earlier release marked each decision it relayed
+// under the same source and key, so a decision that release relayed is not kept a second time.
+const parkedDecisionSource = "parked-decision"
+
+// keepIssueDecision keeps the person's spec decision a notice reports for its root's next
+// architect start, once the notice core has written the notice on its issue page because no
+// architect of its tree took it (record.KeepParkedDecision): that start names it
+// (workflow.KeptDecisionsTask) and clears it as it clears every kept decision it names. It queues
+// no controller notice: the issue page is where the notice went, and no agent carries a notice for
+// another, the controller included (internal/core/notice). It is the runner's bookkeeping, outside
+// the core.
+//
+// It runs in a transaction of its own that marks key processed, and keeps nothing for a kind that
+// is no spec decision, for a decision that is no longer the person's word (the gates of the issue
+// it was made on, as the record holds them now, workflow.NoticeSuperseded), nor for a changes
+// request the person has since replaced with a newer one of the same document
+// (workflow.ChangesSuperseded): kept, it would take the newer decision's place under the
+// document's ref. Every outcome logs one line that pairs the row with what became of its decision,
+// once the transaction has committed.
+func (r *outbox) keepIssueDecision(ctx context.Context, issue, root string, notice record.Notice, key string, row int64) error {
+	decision, ok := record.SpecDecision(notice.Kind)
+	if !ok {
+		return nil
+	}
+	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "root", root, "key", key}
+	now := r.now().UTC()
+	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
+	var superseded *workflow.Supersession
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, func() {
+			switch {
+			case !fresh:
+				r.log.Info("outbox spec decision handled before under this key", args...)
+			case !recorded:
+				r.log.Info("outbox spec decision not kept: its root has no record", args...)
+			case superseded != nil && superseded.By == nil:
+				r.log.Info("outbox spec decision not kept: the gate no longer holds the approval it reports",
+					append(args, "version", notice.Version)...)
+			case superseded != nil:
+				r.log.Info("outbox spec decision not kept: the person's approval followed it",
+					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
+			case replaced:
+				r.log.Info("outbox spec decision not kept: a newer changes request of its document replaced it",
+					append(args, "ref", notice.Ref, "version", notice.Version)...)
+			case outcome == record.RelayKept:
+				r.log.Info("outbox spec decision kept for its root's next architect start: its notice is written on its issue", args...)
+			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
+				r.log.Info("outbox spec decision not kept: it names no person", append(args, "ref", notice.Ref)...)
+			case outcome == record.RelayNotParked:
+				r.log.Info("outbox spec decision not kept: its root is not parked", args...)
+			default:
+				r.log.Info("outbox spec decision not kept", append(args, "outcome", outcome)...)
+			}
+		})
+		marked, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)
+		if err != nil || !marked {
+			return err
+		}
+		fresh = true
+		stored, err := r.records.Issue(ctx, tx, root)
+		if err != nil || stored == nil {
+			return err
+		}
+		recorded = true
+		gates, err := r.records.GatesOf(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if superseded = workflow.NoticeSuperseded(gates, r.gatedSteps, issue, notice, decision); superseded != nil {
+			return nil
+		}
+		if decision == record.DecisionDesignChangesRequested {
+			if replaced = workflow.ChangesSuperseded(gates, issue, notice); replaced {
+				return nil
+			}
+		}
+		// The decision is kept at Dispatch's mark of the review it reports (record.Notice.Review), so
+		// a later approval is weighed against it by Dispatch's order and not by this clock; this
+		// clock places it only where the notice carries no time of the review. It is kept with the
+		// document reviewed and its version (record.Notice.Artifact and Version).
+		at := notice.Review.At
+		if at.IsZero() {
+			at = now
+		}
+		outcome, err = record.KeepParkedDecision(ctx, tx, r.records, issue, *stored, true,
+			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
+				Artifact: notice.Artifact, Version: notice.Version},
+			r.gatedSteps)
+		return err
+	}); err != nil {
+		return fmt.Errorf("keep the decision %s carried on %s for its root's next architect start: %w", key, issue, err)
+	}
+	return nil
+}
+
 // settleKept settles what an architect start row's task named of what its tree is owed, once the
 // row has run and whatever its generation or phase made of it. Two things say the task reached
 // the claim: gave, which the run that handed it to the claim knows, and the claim's own record of
