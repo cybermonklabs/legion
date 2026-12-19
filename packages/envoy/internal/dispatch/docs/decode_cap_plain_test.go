@@ -510,14 +510,15 @@ func TestSettlementTakesAnUnreadableAskBlocksStoredStateOffAtTheDecodeCap(t *tes
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Before.\n\n:::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n\nContext.\n")
+	seedServiceText(t, service, artifactID, "Before.\n\n:::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n\nContext.\n")
 	// A browser takes the first option's label off before any settlement reads the block, as
-	// TestEditingBesideAnUnreadableAskBlockAddsNoAsk does, so no ask row is ever opened for it, and
-	// the parse refuses it.
+	// TestEditingBesideAnUnreadableAskBlockAddsNoAsk does, so no ask row is ever opened for it and
+	// the parse refuses it, and puts a state on it, an attribute a version can store.
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if pmdoc.TypeWaitsOnPerson(node.Type) && node.ID() == "ttl" {
 				node.Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: ": 60 seconds"}}
+				node.Attrs.Block["state"] = "resolved"
 				return false
 			}
 			return true
@@ -536,7 +537,7 @@ func TestSettlementTakesAnUnreadableAskBlocksStoredStateOffAtTheDecodeCap(t *tes
 		return state, held
 	}
 	if state, held := stateOf(); !held {
-		t.Fatalf("the unreadable block holds no stored state (%v), want the seeded one", state)
+		t.Fatalf("the unreadable block holds no stored state (%v), want the browser's", state)
 	}
 	if _, err := readAskBlockStrictlyOn(t, service, artifactID, "ttl"); err == nil {
 		t.Fatal("the edited block reads, want it unreadable")
