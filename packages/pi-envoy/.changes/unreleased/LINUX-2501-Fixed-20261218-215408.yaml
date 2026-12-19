@@ -32,7 +32,9 @@ body: |-
   first, once the session is taken up, through a later move to another branch, and on a
   subagent's page and card once the subagent has ended; a message added to a running turn ends no
   call. A viewer watching the session sees each call in progress with its start time while it
-  runs, and its status as it ends.
+  runs, and its status as it ends. A result an earlier page drew goes out again when the work its
+  call started ends after the result left the live replay, so a viewer holding that page draws the
+  new status and end.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501
