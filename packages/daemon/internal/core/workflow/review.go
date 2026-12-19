@@ -323,8 +323,7 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 // settleRound acts on what the review round of the task at ti comes to after its reviewer's
 // completion, row being the reviewer's row as the completion wrote it and before the round as the
 // completion found it; a move it makes tells ended and ends the reviewer's run (worked). Every exit
-// that moves nothing asks for the round's obligation (openRound): a review round that answers
-// nothing is not silent (LEGION 2026-12-17 23:07Z, INFRA-3570).
+// that moves nothing asks for the round's obligation (openRound), which the runner drops.
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
@@ -384,10 +383,8 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 // openRound asks for the obligation of the review round of the task at ti that the reviewer's
 // completion, worked, left moving nothing: where the task runs, its step waits for nothing, and no
 // task is still owed for it, round names the reviewer's claim and run (Owe) and the words the
-// obligation's work point tells the reviewer (Message); it sends nothing at once. The composed route
-// keys the obligation on the issue, the task, the role and "round", the round effect's id its
-// episode; a later completion of the same open round asks again, and the route closes the open
-// episode answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570).
+// obligation's work point would tell the reviewer (Message). No obligation is opened on it, and
+// the runner sends nothing (EffectRound).
 func (st *stepping) openRound(ti int, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if t.State != TaskRunning || t.Wait != "" || slices.ContainsFunc(st.s.Owed, func(o Owed) bool { return o.Task == t.ID }) {

@@ -211,21 +211,15 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	return false
 }
 
-// Effect: an owed task is carried to the start queue and kept until its delivery or the close or
-// moot of its wait settles it, but for an owed entry a stale refusal sends again (Owe.Resent),
-// which opens no wait and is carried alone; every effect that writes or tells is carried; an
-// obligation effect is kept for the composed step, which holds the obligation table; a refusal is
-// the answer alone.
+// Effect: an obligation effect is kept for the composed step, which holds the obligation table; a
+// refusal is the answer alone (AnswerOf); a round is dropped. Every other kind is carried, and
+// Carry hands it to the one carrier of its kind (carriers), or refuses it where no carrier takes
+// it, so a kind nothing names fails its apply rather than vanishing. An owed task is also kept
+// until its delivery or the close or moot of its wait settles it, but for an owed entry a stale
+// refusal sends again (Owe.Resent), which opens no wait and is carried alone.
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
-	case workflow.EffectOweTask, workflow.EffectOweEntry:
-		view.Carry, view.Keep = true, !f.Owe.Resent
-	case workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectReportStep, workflow.EffectRateRetro,
-		workflow.EffectJudgeClose, workflow.EffectReadMergeState, workflow.EffectAwaitChildren, workflow.EffectPost,
-		workflow.EffectRoleMessage, workflow.EffectTell, workflow.EffectLateReview, workflow.EffectReadInputs, workflow.EffectJoin,
-		workflow.EffectTakeMerge, workflow.EffectAwaitAgent, workflow.EffectTellCloseHolds:
-		view.Carry = true
 	case workflow.EffectOpen:
 		view.Keep = true
 	case workflow.EffectClose:
@@ -238,6 +232,14 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		if f.Moot.Kind == workflow.ObligationStep {
 			view.Ends = core.EffectID(f.Moot.Episode)
 		}
+	case workflow.EffectRefuse:
+	case workflow.EffectRound:
+		// Main's engine tells nobody of a review round that moved nothing, and no obligation
+		// is opened on one, so the round sends nothing.
+	case workflow.EffectOweTask, workflow.EffectOweEntry:
+		view.Carry, view.Keep = true, !f.Owe.Resent
+	default:
+		view.Carry = true
 	}
 	return view
 }

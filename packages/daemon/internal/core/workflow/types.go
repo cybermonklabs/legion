@@ -466,10 +466,9 @@ const EffectJudgeClose EffectKind = "judge_close"
 
 // EffectRound asks for the obligation of a review round the reviewer's completion left moving
 // nothing (openRound): Owe names the reviewer's claim, the task, its place and phase and the run's
-// entry, and Message.Body is what the obligation's work point tells the reviewer later. It sends
-// nothing at once: the composed route opens the obligation on it (kind round), and the architect is
-// told at its deadline only where no taken report of that task by that role, nor a join, owe or wait
-// of the task, closed it first.
+// entry, and Message.Body is what the obligation's work point would tell the reviewer. Neither the
+// composed route nor the runner opens an obligation on it, and the runner sends nothing: a round
+// that moved nothing is silent, as on main.
 const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
