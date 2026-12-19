@@ -273,6 +273,10 @@ CASES = [
          inputs={"two-builds-previous": "2" * 40, "labels": "//a:x_test"}, refusal="labels is read only beside job"),
     Case("labels on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
          inputs={"labels": "//a:x_test"}, refusal="labels is read only beside job"),
+    # A newline in an input the refusal quotes starts no workflow command line of its own.
+    Case("labels without a job holding a newline", "workflow_dispatch", "refs/heads/main",
+         inputs={"migration-base": "1" * 40, "labels": "//a:x_test\n::warning::not ci-route's"},
+         refusal="beside labels '//a:x_test ::warning::not ci-route's'"),
     # A blank labels is no labels, as targets.py reads it.
     Case("dispatch of main with blank labels", "workflow_dispatch", "refs/heads/main",
          inputs={"migration-base": "1" * 40, "labels": " \t"}, route="full"),
@@ -320,6 +324,10 @@ def mismatches(document, case):
             faults.append(f"ci-route.sh admitted it as {result.stdout.strip()!r}")
         elif f"::error::" not in result.stderr or case.refusal not in result.stderr:
             faults.append(f"ci-route.sh's refusal does not say {case.refusal!r}: {result.stderr.strip()}")
+        elif [line for line in result.stderr.splitlines() if line.startswith("::")] != [
+                next(line for line in result.stderr.splitlines() if line.startswith("::error::"))]:
+            faults.append(f"ci-route.sh's refusal prints a workflow command line besides its ::error::: "
+                          f"{result.stderr.strip()}")
     elif result.returncode != 0 or result.stdout != f"{case.route}\n":
         faults.append(f"ci-route.sh printed {result.stdout!r}, exit {result.returncode}, not {case.route!r}: "
                       f"{result.stderr.strip()}")

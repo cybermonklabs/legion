@@ -178,9 +178,9 @@ HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
 RIG_EXECUTABLES = f'labels(binaries, kind("^{RIG_RULE} rule$", //...))'
-# The punctuation of a word Bazel's query reads unquoted, beside letters and digits. A label of
-# --labels holds nothing else, so it is one word of the query quoted_set writes of it, where a
-# quote, a parenthesis, a comma, an operator or a space would change that query.
+# The punctuation, beside letters and digits, of a word Bazel's query reads unquoted. A label of
+# --labels holds nothing else: a stated choice, narrower than the query needs, since quoted_set
+# writes each label between double quotes, where only a double quote would end its word.
 LABEL_PUNCTUATION = "*/@.-_:$~[]"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
@@ -448,10 +448,10 @@ def cannot_run(job, reasons):
 
 def read_labels(words):
     """The labels of --labels' words, as this repository's labels, sorted and each once, and why
-    each other word is none: one that holds a character but letters, digits and LABEL_PUNCTUATION,
-    which would change the query that names it, before any query; a target pattern, which stands
-    for many targets; and a package's shorthand (//<package>), for a target the query names
-    otherwise."""
+    each other word is none: one that holds a character but letters, digits and LABEL_PUNCTUATION
+    (the alphabet of an unquoted query word, narrower than quoted_set's double quotes need), before
+    any query; a target pattern, which stands for many targets; and a package's shorthand
+    (//<package>), for a target the query names otherwise."""
     labels, refused = set(), []
     for word in words:
         odd = sorted({c for c in word if not (c.isascii() and c.isalnum()) and c not in LABEL_PUNCTUATION})
@@ -511,25 +511,26 @@ def labelled(words, job):
     """The named route's tests and steps where --labels names words: the rules of population and
     step_tests over the labels that the labels name (a test_suite's tests are not named by it).
     Each word the route of job cannot run refuses the selection, in one refusal that names each with
-    why, whichever stage finds it: no label or a pattern (read_labels), no target (known_labels, whose
-    failure that names none of the labels joins that refusal), left out of the route (another
-    class's, a graph audit, a shared image), no test, a held inner, or a rig collector's executable."""
+    why, whichever stage finds it: no label or a pattern (read_labels), no target (known_labels),
+    left out of the route (another class's, a graph audit, a shared image), no test, a held inner,
+    or a rig collector's executable. A query that fails joins that refusal, beside every reason
+    found before it."""
     labels, refused = read_labels(words)
     try:
         labels, missing = known_labels(labels)
+        refused += missing
+        tests = {label: rule for label, rule in population(labels).items() if label in labels}
+        steps = {label: rule for label, rule in step_tests(labels).items() if label in labels}
+        absent = [label for label in labels if label not in tests and label not in steps]
+        rules = query_xml(quoted_set(absent)) if absent else {}
+        rig = rig_executables([label for label in absent if label in rules])
     except QueryFailed as failure:
         raise cannot_run(job, refused + [str(failure)]) from failure
-    refused += missing
-    tests = {label: rule for label, rule in population(labels).items() if label in labels}
-    steps = {label: rule for label, rule in step_tests(labels).items() if label in labels}
     why = {}
     for label, rule in {**tests, **steps}.items():
         reason = left_out(rule["tags"], "named", job)
         if reason:
             why[label] = f"{label} is left out of the route ({reason})"
-    absent = [label for label in labels if label not in tests and label not in steps]
-    rules = query_xml(quoted_set(absent)) if absent else {}
-    rig = rig_executables([label for label in absent if label in rules])
     for label in absent:
         rule = rules.get(label)
         held = [tag for tag in HELD_TAGS if rule and tag in rule["tags"]]

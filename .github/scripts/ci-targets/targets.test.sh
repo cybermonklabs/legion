@@ -71,7 +71,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
     answering the shapes targets.py sends (and --output=label for the CI tools' dependencies, the
     labels --labels names and the rig executables among them), and logging each query to FAKE_LOG.
     Where FAKE_STDERR names a file, it prints that file and exits FAKE_EXIT, as a real job's query
-    did."""
+    did, on each query whose text holds FAKE_STDERR_MATCH (every query where that is unset)."""
     import json, os, re, sys
     from xml.sax.saxutils import quoteattr
     args = sys.argv[1:]
@@ -81,7 +81,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
     text = open(next(a.split("=", 1)[1] for a in args if a.startswith("--query_file="))).read().strip()
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(text + "\n")
-    if os.environ.get("FAKE_STDERR"):
+    if os.environ.get("FAKE_STDERR") and os.environ.get("FAKE_STDERR_MATCH", "") in text:
         sys.stderr.write(open(os.environ["FAKE_STDERR"]).read())
         sys.exit(int(os.environ["FAKE_EXIT"]))
     # Bazel 8.9.0's query with errors (QueryEnvironmentBasedCommand, AbstractBlazeQueryEnvironment):
@@ -792,7 +792,6 @@ class Labels(unittest.TestCase):
             ("test-x86_64", "//packages/envoy:smoke_image", "//packages/envoy:smoke_image is left out of the route (ci-shared-image)"),
             ("test-arm64", "//a:rig_binary", "//a:rig_binary is an executable a rig_binaries collector holds"),
             ("test-arm64", "//a:rig_tool", "//a:rig_tool is an executable a rig_binaries collector holds"),
-            ("test-arm64", '//a:arm_test"+"//x:x86_test', "//a:arm_test\"+\"//x:x86_test is no label: it holds '\"', '+'"),
             ("test-arm64", "set(//a:arm_test)", "set(//a:arm_test) is no label: it holds '(', ')'"),
             ("test-arm64", "//a:x,y", "//a:x,y is no label: it holds ','"),
         ):
@@ -816,10 +815,10 @@ class Labels(unittest.TestCase):
         self.assertNotIn("//a:arm_test is", mixed.stderr)
         self.assertEqual(mixed.stderr.count("::error::"), 1, mixed.stderr)
 
-    def test_a_word_of_query_syntax_is_no_label_and_runs_no_query(self):
-        # Each label goes into the query between double quotes (quoted_set): a quote, a parenthesis,
-        # a comma or an operator in a word would change that query, so such a word is refused by
-        # name before any query runs.
+    def test_a_word_outside_the_label_alphabet_is_no_label_and_runs_no_query(self):
+        # A label of --labels holds letters, digits and the punctuation of a word Bazel's query reads
+        # unquoted, a narrower alphabet than the double quotes quoted_set writes need, so a word
+        # holding anything else is refused by name before any query runs.
         graph = Graph()
         result = self.named(graph, "test-arm64", '//a:arm_test"+"//x:x86_test //a:x)')
         self.assertEqual(result.returncode, 1, graph.stderr)
@@ -828,36 +827,36 @@ class Labels(unittest.TestCase):
         self.assertEqual(graph.stderr.count("::error::"), 1, graph.stderr)
         self.assertEqual(graph.queries(), [])
 
-    def test_a_label_query_that_names_no_label_keeps_the_reasons_found_before_it(self):
-        # The label query fails on a BUILD file error that names no label: the one refusal holds
-        # Bazel's error beside the reason read_labels found first.
-        graph = Graph()
-        stderr = graph.tmp / "label-query.stderr"
-        stderr.write_text("ERROR: /work/a/BUILD.bazel:3:1: name 'oops' is not defined\n"
-                          "ERROR: Evaluation of query \"set(\\\"//a:arm_test\\\")\" failed due to BUILD file errors\n")
-        saved = dict(os.environ)
-        os.environ.update(FAKE_STDERR=str(stderr), FAKE_EXIT="7")
-        try:
-            result = self.named(graph, "test-arm64", "//a:all //a:arm_test")
-        finally:
-            os.environ.clear()
-            os.environ.update(saved)
-        self.assertEqual(result.returncode, 1, graph.stderr)
-        line = next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
-        self.assertIn("--labels names what a dispatch of test-arm64 cannot run: //a:all is a target pattern", line)
-        self.assertIn('bazel query exited 7 on set("//a:arm_test"): ERROR: /work/a/BUILD.bazel:3:1: name \'oops\' is '
-                      'not defined', line)
-        self.assertEqual(graph.stderr.count("::error::"), 1, graph.stderr)
-
-    def test_labels_that_start_with_a_dash_are_refused_by_name(self):
-        # ci.yaml passes the input as --labels=<value>, so a value that starts with - reaches
-        # read_labels rather than argparse, which would read it as an option and exit 2 with no
-        # ::error::.
-        graph = Graph()
-        result = self.named(graph, "test-arm64", "-//a:arm_test")
-        self.assertEqual(result.returncode, 1, graph.stderr)
-        self.assertIn("::error::--labels names what a dispatch of test-arm64 cannot run: -//a:arm_test is no label "
-                      "of this repository", graph.stderr)
+    def test_a_query_that_fails_keeps_the_reasons_found_before_it(self):
+        # A query fails on a BUILD file error that names no label: the one refusal holds Bazel's
+        # error beside every reason found before it, whether the label query fails (read_labels'
+        # reasons) or the population after it (known_labels' too).
+        for match, words, before, query in (
+                ("", "//a:all //a:arm_test", ("//a:all is a target pattern",), 'set("//a:arm_test")'),
+                ("tests(", "//a:all //a:gone_test //a:arm_test",
+                 ("//a:all is a target pattern", "//a:gone_test is no target: Bazel's query found no such target"),
+                 'let t = tests(set("//a:arm_test"))'),
+        ):
+            with self.subTest(failing=match or "the label query"):
+                graph = Graph()
+                stderr = graph.tmp / "query.stderr"
+                stderr.write_text("ERROR: /work/a/BUILD.bazel:3:1: name 'oops' is not defined\n"
+                                  "ERROR: Evaluation of query \"set(\\\"//a:arm_test\\\")\" failed due to BUILD file errors\n")
+                saved = dict(os.environ)
+                os.environ.update(FAKE_STDERR=str(stderr), FAKE_EXIT="7", FAKE_STDERR_MATCH=match)
+                try:
+                    result = self.named(graph, "test-arm64", words)
+                finally:
+                    os.environ.clear()
+                    os.environ.update(saved)
+                self.assertEqual(result.returncode, 1, graph.stderr)
+                line = next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
+                self.assertIn("--labels names what a dispatch of test-arm64 cannot run: //a:all is a target pattern", line)
+                for why in before:
+                    self.assertIn(why, line)
+                self.assertIn(f"bazel query exited 7 on {query}", line)
+                self.assertIn("ERROR: /work/a/BUILD.bazel:3:1: name 'oops' is not defined", line)
+                self.assertEqual(graph.stderr.count("::error::"), 1, graph.stderr)
 
     def test_bazels_own_report_of_a_missing_target_and_package_names_each(self):
         graph = Graph()

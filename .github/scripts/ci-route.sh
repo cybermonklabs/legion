@@ -65,8 +65,11 @@ job=${CI_JOB:-}
 labels=${CI_LABELS:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 
+# A refusal quotes dispatch inputs (job, labels); a newline in one would start a workflow command
+# line of its own, so the message is one line.
 refuse() {
-  echo "::error::ci-route refuses this run, so no job of it starts: $*" >&2
+  local message="$*"
+  echo "::error::ci-route refuses this run, so no job of it starts: ${message//[$'\r\n']/ }" >&2
   exit 1
 }
 

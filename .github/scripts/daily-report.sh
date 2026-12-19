@@ -30,7 +30,11 @@ leg_record() {
   fi
   local reasons=()
   if [ ! -d "$dir" ]; then
-    reasons+=("no evidence artifact bazel-bep-$job-$leg, so its pair cannot be read")
+    if [ "bazel-bep-$job-$leg" = "${stray%%$'\t'*}" ]; then
+      reasons+=("the one artifact downloaded is not read as this leg's: its ordinary results name ${stray#*$'\t'} (a build that stopped before its tests, or another leg's artifact), so its pair cannot be read")
+    else
+      reasons+=("no evidence artifact bazel-bep-$job-$leg, so its pair cannot be read")
+    fi
   elif [ "$(jq '.daily | length' <<< "$entry")" -eq 0 ]; then
     if [ -f "$dir/daily/empty" ]; then
       record "$(jq -c '. + {state: "none owed: its daily set is empty", reasons: [], targets: []}' <<< "$base")"
@@ -98,16 +102,21 @@ else
   meta=$(jq -c '{run_id, run_attempt, head_sha, route}' "$selection")
   # actions/download-artifact extracts a pattern's lone match into its path, with no directory of
   # the artifact's name. With one leg owed, an artifact there and no named one is that leg's only
-  # where the labels its ordinary run's test results name are that leg's labels: an empty leg's
-  # artifact, which ran no test, and another leg's are no artifact of the owed leg.
-  lone=
+  # where the labels its ordinary run's test results name are that leg's labels. An empty leg's
+  # artifact, which ran no test, holds no such results; results that name other labels (a build
+  # that stopped before its tests, or another leg's run) are named as such, not as no artifact.
+  lone='' stray=''
   owed=$(jq -c '[.legs | to_entries[] | .key as $job | .value | to_entries[] | select(.value.labels | length > 0)
     | {artifact: "bazel-bep-\($job)-\(.key)", labels: (.value.labels | unique)}]' "$selection")
   if [ "$(jq length <<< "$owed")" -eq 1 ] && [ -f "$legs/ordinary/test-results.jsonl" ] \
-    && ! compgen -G "$legs/bazel-bep-*" > /dev/null \
-    && jq -e -R -s --argjson owed "$owed" '[split("\n")[] | fromjson? | .id.label | strings] | unique == $owed[0].labels' \
-      "$legs/ordinary/test-results.jsonl" > /dev/null; then
-    lone=$(jq -r '.[0].artifact' <<< "$owed")
+    && ! compgen -G "$legs/bazel-bep-*" > /dev/null; then
+    found=$(jq -c -R -s '[split("\n")[] | fromjson? | .id.label | strings] | unique' "$legs/ordinary/test-results.jsonl")
+    if jq -e -n --argjson owed "$owed" --argjson found "$found" '$found == $owed[0].labels' > /dev/null; then
+      lone=$(jq -r '.[0].artifact' <<< "$owed")
+    else
+      stray=$(jq -r --argjson found "$found" '.[0] | .labels as $l
+        | "\(.artifact)\t\([$found[] | select(IN($l[]))] | length) of its \($l | length) label(s) and \([$found[] | select(IN($l[]) | not)] | length) other label(s)"' <<< "$owed")
+    fi
   fi
   while IFS= read -r line; do
     leg_record "$(jq -r .job <<< "$line")" "$(jq -r .leg <<< "$line")" "$(jq -c .entry <<< "$line")"

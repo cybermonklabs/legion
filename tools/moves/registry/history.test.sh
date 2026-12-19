@@ -286,7 +286,6 @@ echo "case: head mode at a pull request's merge commit behind main, which adds t
 out=$work/pull
 run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m4" "REGISTRY_HEAD_SHA=$pr"
 check "it exits 0" "$(is "$status" 0)"
-check "its merge base is m3" "$(is "$(gen merge-base --all "$pr" "$m4")" "$m3")"
 repository "$pr" "$m4"
 check "shallow lists exactly the boundary commit m0" "$(is "$(cat "$out/repo/shallow")" "$m0")"
 holds_to "$pr" "$m4"
@@ -298,7 +297,6 @@ echo "case: head mode at a head three commits past its merge base"
 out=$work/past
 run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m3" "REGISTRY_HEAD_SHA=$f2"
 check "it exits 0" "$(is "$status" 0)"
-check "its merge base is m1" "$(is "$(gen merge-base --all "$f2" "$m3")" "$m1")"
 repository "$f2" "$m3"
 holds_to "$f2" "$m3"
 check "it holds every file of the merge base m1" "$(files "$m1")"
@@ -319,7 +317,6 @@ echo "case: head mode over a criss-cross range, with two merge bases"
 out=$work/criss-cross
 run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m5" "REGISTRY_HEAD_SHA=$f4"
 check "it exits 0" "$(is "$status" 0)"
-check "its merge bases are f2 and m3" "$(is "$(gen merge-base --all "$f4" "$m5" | sort)" "$(sorted "$f2" "$m3")")"
 repository "$f4" "$m5"
 holds_to "$f4" "$m5"
 

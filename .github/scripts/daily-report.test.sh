@@ -239,8 +239,21 @@ ran_ordinary test-arm64 1 //x:other_test
 lone test-arm64 1
 report
 check "exits 1" "$(is "$status" 1)"
-check "names the owed leg's artifact missing" \
-  "$(contains "$err" "UNKNOWN test-arm64 leg 1: no evidence artifact bazel-bep-test-arm64-1, so its pair cannot be read")"
+check "names the artifact's results as another leg's or short, not the artifact missing" \
+  "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is not read as this leg's: its ordinary results name 0 of its 1 label(s) and 1 other label(s)")"
+
+new_case "with one leg owed, a lone artifact whose results are short of the leg's labels names them short"
+selection '{"test-arm64": {"1": {"labels": ["//a:one_test", "//a:two_test"], "daily": ["//a:one_test", "//a:two_test"]}},
+  "test-x86_64": {"1": {"labels": [], "daily": []}}}'
+leg_ran test-arm64 1 //a:one_test //a:two_test
+compared test-arm64 1 //a:one_test same cache PASSED PASSED
+ran_ordinary test-arm64 1 //a:one_test
+lone test-arm64 1
+report
+check "exits 1" "$(is "$status" 1)"
+check "names 1 of its 2 labels, not the artifact missing" \
+  "$(contains "$err" "UNKNOWN test-arm64 leg 1: the one artifact downloaded is not read as this leg's: its ordinary results name 1 of its 2 label(s) and 0 other label(s) (a build that stopped before its tests, or another leg's artifact), so its pair cannot be read")"
+check "and not as no artifact" "$(is "$(grep -c "no evidence artifact" <<< "$err")" 0)"
 
 new_case "with one leg owed, an empty leg's lone artifact, which ran no test, is read as no leg's"
 selection "$ONE_LEG"
