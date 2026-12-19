@@ -1593,11 +1593,9 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 	}
 	requireWaiting := func(answered <-chan error, why string) {
 		t.Helper()
-		select {
-		case err := <-answered:
-			t.Fatalf("awaitAppended answered %v %s", err, why)
-		case <-time.After(50 * time.Millisecond):
-		}
+		testwait.Quiet(t, "awaitAppended's answer "+why, answered, 50*time.Millisecond,
+			"an answer before every class it waits on is stored has no state to show it but the answer itself, "+
+				"and a wait that answers early does so within a clock tick of its call")
 	}
 
 	t.Run("appended", func(t *testing.T) {
