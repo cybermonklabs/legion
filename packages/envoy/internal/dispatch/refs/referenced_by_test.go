@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"reflect"
 	"regexp"
@@ -312,9 +311,9 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 		}
 	})
 	t.Run("a test for each kind the registry resolves", func(t *testing.T) {
-		if tested := slices.Sorted(maps.Keys(referencedByNodeTests)); !slices.Equal(tested, nodeKinds) {
+		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, nodeKinds) {
 			t.Errorf("the count tests that a source resolves to a node for the kinds %v, and nodeRegistry resolves %v: "+
-				"give referencedByNodeTests the test of each kind's loader", tested, nodeKinds)
+				"give each resolved kind's entry the test of its loader (asSource)", tested, nodeKinds)
 		}
 	})
 }
@@ -463,7 +462,7 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 // gives them to (api's readGraphFootnotes, footnoteDocumentsMax): the first max documents, in
 // the order of the whole read's edges of every kind, among the edges whose excerpt is cut from a
 // document's block and calls a footnote (`[^`), a document's own mention carrying the excerpt the
-// route stores on it (StoredExcerpts). The seed holds 21 such documents, past the bound of 16,
+// route stores on it (StoredExcerptsOf). The seed holds 21 such documents, past the bound of 16,
 // their links interleaved in time with other sources', one of them a document's own mention.
 func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T) {
 	t.Parallel()
@@ -493,7 +492,9 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 // and a block of a comment on an issue of PRIV, each the only link of its source - the reader who
 // reads PRIV gets the whole read's list, both rows among it, and the reader who does not gets the
 // same list without those two rows and a count two lower, on each surface, for a person and for a
-// proven session.
+// proven session. The child issue of PRIV is itself no issue to the reader who does not read PRIV:
+// its page holds no node and no row, as an issue that does not exist, and reads none of its
+// candidates; the reader who reads PRIV gets its node and reads them.
 func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, true)
@@ -538,6 +539,27 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 			})
 		}
 	}
+	t.Run("an issue of a project the reader may not read", func(t *testing.T) {
+		for _, read := range []struct {
+			reader referencedByReader
+			reads  bool
+		}{{referencedByAlice, true}, {referencedByBob, false}, {referencedByListingSession, true}, {referencedByUnlistedSession, false}} {
+			recorder := &statementRecorder{Queryer: fixture.database.Pool}
+			page, err := ReferencedByRows(ctx, recorder, privateAuthor, referencedByQueryFor(fixture.privateIssue, ReferencedByDetails, read.reader), 0, 20)
+			if err != nil {
+				t.Fatalf("read the first page of %s for %s: %v", fixture.privateIssue, read.reader.name, err)
+			}
+			node := page.Node.ID == fixture.privateIssue
+			walked := slices.ContainsFunc(recorder.statements, func(statement recordedStatement) bool { return statement.sql == candidatesStatement })
+			if node != read.reads || walked != read.reads {
+				t.Errorf("the page of %s for %s holds its node %v and read its candidates %v; want %v and %v",
+					fixture.privateIssue, read.reader.name, node, walked, read.reads, read.reads)
+			}
+			if !read.reads && (page.Node.Kind != "" || len(page.Edges) != 0 || page.More) {
+				t.Errorf("the page of %s for %s is %+v; want no node and no row", fixture.privateIssue, read.reader.name, page)
+			}
+		}
+	})
 }
 
 // Of 17 documents that each cite an issue from a block whose excerpt calls a footnote, the second
@@ -949,28 +971,23 @@ func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 
 // oracleFootnoteDocuments is the documents today's whole read of issue gives footnotes to, for
 // who, at a bound of max: in the order of refs.Edges' answer, each document's own mention given
-// the excerpt the route stores on it (api's documentMentionExcerpts, StoredExcerpts), the
-// documents of the edges whose excerpt is cut from a document's block and calls a footnote, each
-// once, the first max of them (api's readGraphFootnotes and calledFootnotes).
+// the excerpt the route stores on it (SetDocumentMentionExcerpts), the documents of the edges
+// whose excerpt is cut from a document's block and calls a footnote, each once, the first max of
+// them (api's readGraphFootnotes and calledFootnotes).
 func oracleFootnoteDocuments(t *testing.T, q store.Queryer, who model.Actor, issue string, max int) []string {
 	t.Helper()
 	ctx := context.Background()
-	whole, err := Edges(ctx, q, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: issue})
+	query := Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: issue}
+	whole, err := Edges(ctx, q, who, query)
 	if err != nil {
 		t.Fatalf("read the whole list of %s: %v", issue, err)
 	}
-	stored, err := StoredExcerpts(ctx, q, who, "issue", issue)
-	if err != nil {
+	if err := SetDocumentMentionExcerpts(ctx, q, who, query, whole); err != nil {
 		t.Fatalf("read the stored excerpts of %s: %v", issue, err)
 	}
 	documents := []string{}
 	for _, edge := range whole {
 		excerpt := edge.Excerpt
-		if edge.Kind == "mentions" && edge.Node.Kind == "artifact" {
-			if found, ok := stored[edge.Node.ID]; ok {
-				excerpt = &found
-			}
-		}
 		if excerpt == nil || !strings.Contains(excerpt.Text, "[^") {
 			continue
 		}

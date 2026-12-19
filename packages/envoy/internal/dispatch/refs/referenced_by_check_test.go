@@ -90,11 +90,11 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 			keys = append(keys, candidate.key)
 		}
 	}
-	sql, args, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", onlyEdges: keys, viewer: &viewer})
+	sql, args, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", onlyEdges: keys, viewer: &viewer})
 	if err != nil {
 		t.Fatalf("write the check's statement: %v", err)
 	}
-	statement := explaintest.Statement{SQL: sql, Args: args}
+	statement := explaintest.Statement{SQL: sql + edgeRowsOrder, Args: args}
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
 		scanned := 0.0

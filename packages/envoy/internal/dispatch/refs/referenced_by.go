@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -87,7 +88,8 @@ type ReferencedBySource struct {
 // ReferencedByPage is one page of a surface's list.
 type ReferencedByPage struct {
 	// Node is the issue, as Node answers it for the reader; its zero value where no issue of the
-	// key is one the reader may see, and the page then holds no row.
+	// key is one the reader may see or the issue's project is none the reader reads
+	// (ReferencedByQuery.Viewer), and the page then holds no row.
 	Node model.GraphNode
 	// Edges are the page's rows in the surface's order, each exactly as refs.Edges answers it.
 	Edges []Edge
@@ -99,7 +101,9 @@ type ReferencedByPage struct {
 
 // ReferencedByRows is the page of limit rows at offset of the surface's list of query's issue,
 // for who. A surface that is neither ReferencedByHeader nor ReferencedByDetails, a query that
-// names no issue, a negative offset and a limit below one are refused.
+// names no issue, a negative offset and a limit below one are refused. The issue is read first,
+// and an issue that is no node of the page (ReferencedByPage.Node) answers a page with no row
+// having read none of its links.
 func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
@@ -109,7 +113,7 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 	}
 	page := ReferencedByPage{Edges: []Edge{}, Sources: []ReferencedBySource{}}
 	node, found, err := Node(ctx, q, who, "issue", query.Issue, true)
-	if err != nil || !found {
+	if err != nil || !found || !(query.Viewer.All || slices.Contains(query.Viewer.Sees, node.Project)) {
 		return page, err
 	}
 	page.Node = node
@@ -145,31 +149,33 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 }
 
 // ReferencedByCount is how many rows the surface's list of query's issue holds for who: the rows
-// its pages hold joined. It is one statement, which reads no node: the whole read's own statement
-// (edgeRowsStatement for Query{Direction: "in", Kind: "issue", ID: query.Issue}, with every arm
-// and predicate it binds, and the reader's access rule) counting the rows the surface lists
-// (countedRows), each decided from the row's kind and its source's kind and id where a page
+// its pages hold joined. It is one statement, which reads no node (referencedByCountStatement):
+// the rows of the whole read's own statement that the surface lists, held to the reader's access
+// rule, counted, each decided from the row's kind and its source's kind and id where a page
 // decides it from the node the row resolves to (resolveEdges, ReferencedByQuery.lists). Every row
 // of that statement is a candidate of the walk the pages take
 // (TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates), so the count reads no
 // candidates; TestReferencedByCountIsTheRowsItsPagesHold holds it to the pages joined.
 //
-// q is a pool or one connection, never a transaction: the count reads in a read-only transaction
-// of its own, which opens, sets its plan, counts and rolls back in one pipeline (BatchSender), one
-// round trip on a connection that has the statement prepared and two on its first count, where
-// pgx prepares it. A count that fails leaves its connection in its failed transaction, since the
-// pipeline skips the rollback after a failed statement: the pool closes such a connection as it
-// takes it back, and a caller that passes one connection rolls it back. The statement is pgx's
-// cached one, planned once for each connection under force_generic_plan and read again under
-// that plan until an analyze invalidates it. Planning it with its values took 25 of the count's
-// 133 ms on every request on a preview seeded to production's links, for a plan no better: the
-// issue's id is read behind `(select $1::text)` in either plan, and the generic plan of this
-// statement held after each of 8 analyzes there.
+// q is a pool or one connection, and a transaction is refused: the count reads in a read-only
+// transaction of its own, whose rollback would end the caller's, and which opens, sets its plan,
+// counts and rolls back in one pipeline (BatchSender), one round trip on a connection that has the
+// statement prepared and two on its first count, where pgx prepares it. A count that fails leaves
+// its connection in its failed transaction, since the pipeline skips the rollback after a failed
+// statement: the pool closes such a connection as it takes it back, and a caller that passes one
+// connection rolls it back. The statement is pgx's cached one, planned once for each connection
+// under force_generic_plan and read again under that plan until an analyze invalidates it.
+// Planning it with its values took 25 of the count's 133 ms on every request on a preview seeded
+// to production's links, for a plan no better: the issue's id is read behind `(select $1::text)`
+// in either plan, and the generic plan of this statement held after each of 8 analyzes there.
 func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, query ReferencedByQuery) (int, error) {
+	if _, ok := q.(pgx.Tx); ok {
+		return 0, fmt.Errorf("count the referenced by rows of %s: the count reads in a transaction of its own, and was passed one", query.Issue)
+	}
 	if err := query.valid(); err != nil {
 		return 0, err
 	}
-	statement, args, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer})
+	statement, args, err := referencedByCountStatement(who, query)
 	if err != nil {
 		return 0, err
 	}
@@ -191,8 +197,37 @@ func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, quer
 	return count, nil
 }
 
+// referencedByCountStatement is ReferencedByCount's statement and its arguments: a count of the
+// rows of the whole read's own statement (edgeRowsStatement for Query{Direction: "in", Kind:
+// "issue", ID: query.Issue}, with every arm and predicate it binds) that the surface lists
+// (countedRows.condition). It binds no access rule of the rows' own (Query.viewer): each counted
+// kind's test holds the row's source to it, over the row the test reads.
+func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
+	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
+	if err != nil {
+		return "", nil, err
+	}
+	bind := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
+	}
+	// viewer is the placeholder of the reader's access argument, bound where a test first names it.
+	var viewer func() string
+	if !query.Viewer.All {
+		placeholder := ""
+		viewer = func() string {
+			if placeholder == "" {
+				placeholder = bind(access.VisibilityArgument(query.Viewer))
+			}
+			return placeholder
+		}
+	}
+	return `select count(*) from (` + rows + `) as e where ` + query.counted().condition(bind, seen, viewer), args, nil
+}
+
 // BatchSender sends a batch of statements in one pipeline on one connection: a store.Pool, which
-// sends it on a pooled connection, or one connection of its own.
+// sends it on a pooled connection, or one connection of its own. A pgx.Tx sends one too, and
+// ReferencedByCount refuses it.
 type BatchSender interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
@@ -264,7 +299,7 @@ var candidatesStatement = referencedByCandidatesStatement(func(referencedByArm) 
 
 // footnoteCandidatesStatement reads, of the candidates candidatesStatement reads, those whose
 // stored excerpt calls a footnote (`[^`): a document's block whose excerpt does, and a document's
-// own mention whose stored excerpt, which names a block, does (StoredExcerpts). No other arm's
+// own mention whose stored excerpt, which names a block, does (StoredExcerptsOf). No other arm's
 // candidate is read: an item's block is no document's, and a document attached to the issue is
 // listed by its name.
 var footnoteCandidatesStatement = referencedByCandidatesStatement(func(arm referencedByArm) (string, bool) {
@@ -491,14 +526,15 @@ func resolvedNodeKind(fromKind string) string {
 	return fromKind
 }
 
-// countedRows is what ReferencedByCount keeps a row of the whole read's statement by (Query.counted):
-// that the surface lists it (ReferencedByQuery.lists), decided from the row's kind and its source's
-// kind and id, where a page decides it from the node the row resolves to.
+// countedRows is what ReferencedByCount keeps a row of the whole read's statement by
+// (referencedByCountStatement): that the surface lists it (ReferencedByQuery.lists), decided from
+// the row's kind and its source's kind and id, where a page decides it from the node the row
+// resolves to.
 type countedRows struct {
 	// edgeKinds are the edge kinds the page draws.
 	edgeKinds []string
 	// sourceKinds are the source kinds the registry resolves into a node of a kind the page draws
-	// (resolvedNodeKind), each tested by its loader's conditions (referencedByNodeTests).
+	// (resolvedNodeKind), each tested by its loader's conditions (nodeKind.countTest).
 	sourceKinds []string
 	// ownIssue is, on the new page, the issue whose own asks, comments and messages, and their
 	// blocks, the list leaves out; "" on today's page.
@@ -527,12 +563,12 @@ func (query ReferencedByQuery) counted() *countedRows {
 // and that kind's loader answers a node for the row's source, on the new page one that is, or
 // belongs to, no ask, comment or message of the issue itself. viewer, where it is not nil, answers
 // the placeholder of the reader's access argument, and each kind's test then also holds the
-// source to the access rule (sourceAccess), reading the source's row once for both where its test
-// reads that row.
+// source to the access rule (nodeKind.access), reading the source's row once for both where its
+// test reads that row.
 func (c *countedRows) condition(bind func(value any) string, seen string, viewer func() string) string {
 	var tested []string
 	for _, kind := range c.sourceKinds {
-		if _, ok := referencedByNodeTests[kind]; ok {
+		if nodeRegistry[kind].countTest != nil {
 			tested = append(tested, kind)
 		}
 	}
@@ -552,101 +588,85 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 	condition.WriteString(`e.kind = any(` + bind(c.edgeKinds) + `) and case e.other_kind`)
 	for _, kind := range tested {
 		condition.WriteString(`
-			when '` + kind + `' then ` + referencedByNodeTests[kind](own, seen, viewer))
+			when '` + kind + `' then ` + nodeRegistry[kind].countTest(own, seen, viewer))
 	}
 	condition.WriteString(`
 			else false end`)
 	return condition.String()
 }
 
-// referencedByNodeTests is, for each source kind nodeRegistry resolves, the test that its loader
-// answers a node for a row's source, e.other_id, for the credential bound at seen: an exists over
-// the kind's own table by the conditions the loader reads its rows by (resolveNodesWith), and each
-// join the loader makes that finds a row for every row it starts from, a foreign key's (a document
-// block's document, an item block's item) or a left join's. Of the visibility predicate the loader
-// binds whole, the test binds what the whole read's statement spares through the gate
+// sourceNodeTest is the test of a source kind nodeRegistry resolves (nodeKind.countTest) that its
+// loader answers a node for a row's source, e.other_id, for the credential bound at seen: an exists
+// over the kind's own table by the conditions the loader reads its rows by (resolveNodesWith), and
+// each join the loader makes that finds a row for every row it starts from, a foreign key's (a
+// document block's document, an item block's item) or a left join's. Of the visibility predicate
+// the loader binds whole, the test binds what the whole read's statement spares through the gate
 // (authorOnlyGate, loaderVisible): the statement binds the rest over the same row of graph_nodes
 // (gatedEnd). own answers "" on today's page and on the new page the placeholder of the issue's
 // key, and the test of an ask, a comment or a message, or of a block of one, then also requires
-// that item to belong to no issue or to another (listedEdges). A kind the table lacks is no row of
-// the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry resolves that
-// the table lacks, and writes a source of each kind that names no node.
+// that item to belong to no issue or to another (listedEdges). A kind whose entry carries no test
+// is no row of the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry
+// resolves whose entry carries none, and writes a source of each kind that names no node.
 //
 // viewer is nil or answers the placeholder of the reader's access argument, and then the test
 // also holds the source to the access rule, calling viewer only where it writes the argument, as
 // own is called: the rule of a page reads no viewer, and Postgres refuses a statement that binds an
 // argument no parameter reads. A document, a document's block, an item and an item's block are
-// held to it over the rows the test reads already, in the same exists, as sourceAccess holds them
-// with access's own clauses: a block's node id names one row of its table (its document's or its
-// item's id, '#' and its block id), so the one row passing both tests is each row passing its own.
-// Measured on a preview seeded to production's links, the count read each of those rows twice
-// with the two tests apart, 25 ms of its 133. Every other kind is held to sourceAccess beside its
-// test (accessOf).
-var referencedByNodeTests = map[string]func(own func() string, seen string, viewer func() string) string{
-	// loadIssueNodes.
-	graphstore.KindIssue: func(_ func() string, seen string, viewer func() string) string {
-		return `exists (select 1 from issues x where x.key = e.other_id` + loaderVisible(graphstore.KindIssue, "x.key", seen) + `)` +
-			accessOf(graphstore.KindIssue, viewer)
-	},
-	// loadArtifactNodes, by uuid, as the from side of an edge names a document, whose predicate
-	// reads the store's row by its ref_key.
-	graphstore.KindArtifact: func(_ func() string, seen string, viewer func() string) string {
-		return `exists (select 1 from artifacts x where x.id::text = e.other_id` + loaderVisible(graphstore.KindArtifact, "x.ref_key", seen) +
-			documentAccess("x", viewer) + `)`
-	},
-	// loadAskNodes, loadCommentNodes and loadMessageNodes.
-	string(ItemAsk):     referencedByItemTest(ItemAsk),
-	string(ItemComment): referencedByItemTest(ItemComment),
-	string(ItemMessage): referencedByItemTest(ItemMessage),
-	// loadComponentNodes.
-	"component": func(_ func() string, seen string, viewer func() string) string {
-		return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id` +
-			loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", viewer)
-	},
-	// loadBlockNodes: a current block of a document its delete has not marked.
-	BlockNodeKind: func(_ func() string, seen string, viewer func() string) string {
-		document := ""
-		if viewer != nil {
-			document = ` join artifacts source_document on source_document.id = x.artifact_id`
-		}
-		return `exists (select 1 from document_blocks x` + document + ` where x.node_id = e.other_id
-			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)` +
-			loaderVisible(BlockNodeKind, "x.node_id", seen) + documentAccess("source_document", viewer) + `)`
-	},
-	// loadAskBlockNodes, loadCommentBlockNodes and loadMessageBlockNodes.
-	ItemAsk.BlockKind():     referencedByItemBlockTest(ItemAsk),
-	ItemComment.BlockKind(): referencedByItemBlockTest(ItemComment),
-	ItemMessage.BlockKind(): referencedByItemBlockTest(ItemMessage),
-	// loadStoreNodes.
-	graphstore.KindPerson:  referencedByStoreNodeTest(graphstore.KindPerson),
-	graphstore.KindSession: referencedByStoreNodeTest(graphstore.KindSession),
-	graphstore.KindRole:    referencedByStoreNodeTest(graphstore.KindRole),
-	graphstore.KindPage:    referencedByStoreNodeTest(graphstore.KindPage),
-	// loadLensKindNodes, loadConstraintNodes and loadInteractionNodes.
-	graphstore.KindLensKind:    referencedByStoreNodeTest(graphstore.KindLensKind),
-	graphstore.KindConstraint:  referencedByStoreNodeTest(graphstore.KindConstraint),
-	graphstore.KindInteraction: referencedByStoreNodeTest(graphstore.KindInteraction),
-	// loadReasoningNodes (heldNodesWhere).
-	graphstore.KindLens:      referencedByStoreNodeTest(graphstore.KindLens),
-	graphstore.KindLensBlock: referencedByStoreNodeTest(graphstore.KindLensBlock),
-	graphstore.KindRisk:      referencedByStoreNodeTest(graphstore.KindRisk),
-	// loadResultNodes resolves a result only for a read that opts in (WithResultNodes), which
-	// neither this list nor its count is.
-	ResultNodeKind: func(func() string, string, func() string) string { return `false` },
+// held to it over the rows the test reads already, in the same exists, as their access rules
+// (nodeKind.access) hold them with access's own clauses: a block's node id names one row of its
+// table (its document's or its item's id, '#' and its block id), so the one row passing both tests
+// is each row passing its own. Measured on a preview seeded to production's links, the count read
+// each of those rows twice with the two tests apart, 25 ms of its 133. Every other kind is held to
+// its access rule beside its test (accessOf).
+type sourceNodeTest func(own func() string, seen string, viewer func() string) string
+
+// referencedByIssueTest is the test of an issue (loadIssueNodes).
+func referencedByIssueTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from issues x where x.key = e.other_id` + loaderVisible(graphstore.KindIssue, "x.key", seen) + `)` +
+		accessOf(graphstore.KindIssue, viewer)
 }
 
+// referencedByArtifactTest is the test of a document (loadArtifactNodes), by uuid, as the from
+// side of an edge names a document, whose predicate reads the store's row by its ref_key.
+func referencedByArtifactTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from artifacts x where x.id::text = e.other_id` + loaderVisible(graphstore.KindArtifact, "x.ref_key", seen) +
+		documentAccess("x", viewer) + `)`
+}
+
+// referencedByComponentTest is the test of a component (loadComponentNodes).
+func referencedByComponentTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id` +
+		loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", viewer)
+}
+
+// referencedByBlockTest is the test of a document's block (loadBlockNodes): a current block of a
+// document its delete has not marked.
+func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
+	document := ""
+	if viewer != nil {
+		document = ` join artifacts source_document on source_document.id = x.artifact_id`
+	}
+	return `exists (select 1 from document_blocks x` + document + ` where x.node_id = e.other_id
+			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)` +
+		loaderVisible(BlockNodeKind, "x.node_id", seen) + documentAccess("source_document", viewer) + `)`
+}
+
+// referencedByResultTest is the test of a result, which none passes: loadResultNodes resolves a
+// result only for a read that opts in (WithResultNodes), which neither this list nor its count is.
+func referencedByResultTest(func() string, string, func() string) string { return `false` }
+
 // accessOf is ` and ` the access rule of kind's source, e.other_id, for the viewer whose
-// placeholder viewer answers (sourceAccess), and "" where viewer is nil.
+// placeholder viewer answers (nodeKind.access), and "" where viewer is nil.
 func accessOf(kind string, viewer func() string) string {
 	if viewer == nil {
 		return ""
 	}
-	return ` and ` + sourceAccess[kind]("e.other_id", viewer)
+	return ` and ` + nodeRegistry[kind].access("e.other_id", viewer)
 }
 
 // documentAccess is ` and ` access's clause over the artifacts row alias names, the last condition
 // of the exists that reads it, which `offset 0` ends so it stays a probe of the row's key for each
-// row, as sourceAccess's probes stay; "" where viewer is nil.
+// row, as the access rules' probes stay (sourceAccessRule); "" where viewer is nil.
 func documentAccess(alias string, viewer func() string) string {
 	if viewer == nil {
 		return ""
@@ -685,7 +705,7 @@ func endGateKeeps(kind string) bool {
 // referencedByItemTest is the test of an ask, a comment or a message of kind: the item, by the
 // uuid its edges name it by, and where viewer names the reader's access argument, readable by it
 // (itemReadable) in the same exists.
-func referencedByItemTest(kind ItemKind) func(own func() string, seen string, viewer func() string) string {
+func referencedByItemTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string, seen string, viewer func() string) string {
 		owners, rule := "", ""
@@ -705,7 +725,7 @@ func referencedByItemTest(kind ItemKind) func(own func() string, seen string, vi
 // and of a message only where the message has an issue, since a direct message has no address and
 // loadMessageBlockNodes resolves none of its blocks; where viewer names the reader's access
 // argument, its item readable by it (itemReadable) in the same exists.
-func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen string, viewer func() string) string {
+func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string, seen string, viewer func() string) string {
 		where := ""
@@ -733,7 +753,7 @@ func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen strin
 // referencedByStoreNodeTest is the test of a node of kind the store holds itself: its row, under
 // the kind the store keys it by (StoredKindOf: a finding of a lens is a block whose id names its
 // lens), not gone, and visible by the predicate over that row where the gate spares it.
-func referencedByStoreNodeTest(kind string) func(own func() string, seen string, viewer func() string) string {
+func referencedByStoreNodeTest(kind string) sourceNodeTest {
 	return func(_ func() string, seen string, viewer func() string) string {
 		test := `exists (select 1 from graph_nodes x where x.kind = '` + StoredKindOf(kind) + `' and x.id = e.other_id and x.state <> '` +
 			graphstore.StateGone + `'`

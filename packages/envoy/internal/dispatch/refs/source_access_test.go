@@ -272,8 +272,8 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		}
 	}
 	for _, kind := range nodeKinds {
-		if _, ok := sourceAccess[kind]; !ok {
-			t.Errorf("sourceReadable has no arm for the source kind %s, which nodeRegistry resolves: give sourceAccess its rule", kind)
+		if nodeRegistry[kind].access == nil {
+			t.Errorf("sourceReadable has no arm for the source kind %s, which nodeRegistry resolves: give its entry an access rule (asSource)", kind)
 		}
 		if !covered[kind] {
 			t.Errorf("the case writes no source of the kind %s, which nodeRegistry resolves: write one and name its owner", kind)

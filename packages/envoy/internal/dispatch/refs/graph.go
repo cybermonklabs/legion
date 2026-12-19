@@ -57,16 +57,13 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	// onlyEdges, counted and viewer restrict the read for the paged Referenced by list
-	// (referenced_by.go), the one caller that sets them; unset, the statement and its arguments
-	// are the read's own, byte for byte (edgeRowsStatement).
+	// onlyEdges and viewer restrict the read for the paged Referenced by list (referenced_by.go),
+	// the one caller that sets them; unset, the statement and its arguments are the read's own,
+	// byte for byte (edgeRowsStatement).
 	//
 	// onlyEdges keeps the edges it names, each by its kind and its other end's kind and id as the
 	// read answers them (inEdgeKey).
 	onlyEdges []inEdgeKey
-	// counted makes the statement count the rows its condition keeps (countedRows) in place of
-	// answering them.
-	counted *countedRows
 	// viewer holds an in read's sources to the reader's access rule (sourceReadable). A viewer
 	// that reads every project (All) restricts nothing.
 	viewer *model.Viewer
@@ -112,7 +109,7 @@ func (e *Edge) Source() ExcerptSource {
 
 // ReplaceExcerpt sets the edge's excerpt to excerpt, which was cut from source: the zero
 // ExcerptSource where the read holds no text the excerpt was cut from, as for a stored cut
-// (StoredExcerpts).
+// (StoredExcerptsOf).
 func (e *Edge) ReplaceExcerpt(excerpt *model.GraphExcerpt, source ExcerptSource) {
 	e.Excerpt, e.source, e.sourceOf = excerpt, source, excerpt
 }
@@ -618,11 +615,11 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		// is what keeps a kind out of the statement rather than a case a caller meets.
 		return []edgeRow{}, nil
 	}
-	statement, args, err := edgeRowsStatement(who, query)
+	statement, args, _, err := edgeRowsStatement(who, query)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, statement, args...)
+	rows, err := q.Query(ctx, statement+edgeRowsOrder, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read graph edges: %w", err)
 	}
@@ -641,18 +638,23 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	return edges, nil
 }
 
-// edgeRowsStatement is readEdgeRows' statement for query, whose kind is one nodeKinds holds, and
-// its arguments, as readEdgeRows' comment describes them: the rows the read lists, in the read's
-// order. The three restrictions of the paged Referenced by list (Query.onlyEdges, Query.counted,
-// Query.viewer) each add a condition over the rows' own columns, kind, other_kind and other_id,
-// which Postgres pushes into every arm of graph_edges as it pushes to_kind and to_id; unset, the
-// statement and its arguments are the whole read's, byte for byte.
-func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
+// edgeRowsOrder is the order readEdgeRows reads the rows of edgeRowsStatement in.
+const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
+
+// edgeRowsStatement is readEdgeRows' statement for query, whose kind is one nodeKinds holds, with
+// no order, which readEdgeRows adds (edgeRowsOrder); its arguments, as readEdgeRows' comment
+// describes them; and seen, the placeholder of the acting credential every predicate it renders
+// names. The two restrictions of the paged Referenced by list (Query.onlyEdges, Query.viewer) each
+// add a condition over the rows' own columns, kind, other_kind and other_id, which Postgres pushes
+// into every arm of graph_edges as it pushes to_kind and to_id; unset, the statement and its
+// arguments are the whole read's, byte for byte. ReferencedByCount counts its rows
+// (referencedByCountStatement).
+func edgeRowsStatement(who model.Actor, query Query) (statement string, args []any, seen string, err error) {
 	if query.viewer != nil && query.Direction != "in" {
-		return "", nil, errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
+		return "", nil, "", errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
 	}
 	kind := `'` + query.Kind + `'`
-	args := []any{query.ID}
+	args = []any{query.ID}
 	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
 	// by, for the reads that need it.
 	id, blocks := "$1", "$2"
@@ -662,7 +664,7 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		args = append(args, query.ID)
 	}
 	// The acting credential, bound once and named by every predicate this read renders.
-	seen := "$" + strconv.Itoa(len(args)+1)
+	seen = "$" + strconv.Itoa(len(args)+1)
 	args = append(args, VisibilityArg(who))
 	var arms string
 	switch {
@@ -746,14 +748,10 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 	default:
-		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
-	}
-	columns := `kind, other_kind, other_id, created_at, source_seq, at_block`
-	if query.counted != nil {
-		columns = `count(*)`
+		return "", nil, "", fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
-	sql.WriteString(`select ` + columns + ` from (` + arms + `)
+	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
@@ -789,25 +787,10 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		args = append(args, value)
 		return "$" + strconv.Itoa(len(args))
 	}
-	// viewer is the placeholder of the reader's access argument, bound where a test first names it.
-	var viewer func() string
 	if query.viewer != nil && !query.viewer.All {
-		placeholder := ""
-		viewer = func() string {
-			if placeholder == "" {
-				placeholder = bind(access.VisibilityArgument(*query.viewer))
-			}
-			return placeholder
-		}
-	}
-	switch {
-	case query.counted != nil:
-		// Each counted kind's test holds its source to the access rule too (countedRows.condition).
-		sql.WriteString(" and (" + query.counted.condition(bind, seen, viewer) + ")")
-	case viewer != nil:
 		// other_kind and other_id are the source's kind and its id as the from side spells it
 		// (edgeFrom): the access rule reads the same row the source's own loader reads.
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", viewer()))
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", bind(access.VisibilityArgument(*query.viewer))))
 	}
 	if len(query.onlyEdges) > 0 {
 		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each
@@ -837,10 +820,7 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		// a batch of 32 runs in 1.2 ms beside about 6.5 ms of planning.
 		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
-	if query.counted == nil {
-		sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	}
-	return sql.String(), args, nil
+	return sql.String(), args, seen, nil
 }
 
 func foldsAnswers(query Query) bool {

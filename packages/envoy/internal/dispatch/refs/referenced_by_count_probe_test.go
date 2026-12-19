@@ -95,8 +95,7 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 	seedBlockRefProbe(t, ctx, database.Pool)
 	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
-	sql, args, err := edgeRowsStatement(reader.who, Query{Direction: "in", Kind: "issue", ID: "PROBE-1",
-		counted: referencedByQueryFor("PROBE-1", ReferencedByDetails, reader).counted(), viewer: &reader.viewer})
+	sql, args, err := referencedByCountStatement(reader.who, referencedByQueryFor("PROBE-1", ReferencedByDetails, reader))
 	if err != nil {
 		t.Fatalf("write the count's statement: %v", err)
 	}
@@ -139,7 +138,7 @@ func TestTheCountIsACachedGenericPlan(t *testing.T) {
 			t.Fatalf("count the list of %s: %v", fixture.issue, err)
 		}
 	}
-	statement, _, err := edgeRowsStatement(referencedByBob.who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer})
+	statement, _, err := referencedByCountStatement(referencedByBob.who, query)
 	if err != nil {
 		t.Fatalf("write the count's statement: %v", err)
 	}
@@ -153,6 +152,35 @@ func TestTheCountIsACachedGenericPlan(t *testing.T) {
 	}
 	if generic != 2 || custom != 0 {
 		t.Errorf("the count's two executions ran %d generic plans and %d custom ones; want 2 and 0", generic, custom)
+	}
+}
+
+// The count refuses a transaction (ReferencedByCount): it reads in a read-only transaction of its
+// own, whose rollback would end the caller's. Passed a transaction that has set a value of its own,
+// it answers an error, and the transaction still holds the value. Were the count sent on the
+// transaction, it would answer no error, and its rollback would end the transaction and the value.
+func TestTheCountRefusesATransaction(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the caller's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const name = "the caller's transaction"
+	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
+		t.Fatalf("set the transaction's own value: %v", err)
+	}
+	if _, err := ReferencedByCount(ctx, tx, referencedByBob.who, referencedByQueryFor("ACME-1", ReferencedByDetails, referencedByBob)); err == nil {
+		t.Errorf("the count passed a transaction answered no error")
+	}
+	var held string
+	if err := tx.QueryRow(ctx, `select current_setting('application_name')`).Scan(&held); err != nil {
+		t.Fatalf("read the transaction's own value: %v", err)
+	}
+	if held != name {
+		t.Errorf("after the count the transaction's application_name is %q, want %q: the count ended the caller's transaction", held, name)
 	}
 }
 

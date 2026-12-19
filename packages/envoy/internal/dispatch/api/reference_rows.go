@@ -79,16 +79,15 @@ type referencedByCountV2 struct {
 }
 
 // listReferenceRowsV2 answers GET /api/v2/reference-rows (and its /api/v1 path): the page
-// refs.ReferencedByRows reads, shaped as readReferences shapes the whole read. The issue's node is
-// read first, on the pool, as the count reads it, so an issue of a project the caller may not read
-// is answered 404 before any of its list is read. The page, the excerpts stored on the documents'
-// own mentions among its rows (refs.SetDocumentMentionExcerpts), the documents whose excerpts the
-// whole read gives footnotes (footnotedEdges) and the whole texts of the blocks whose cuts may need
-// one (graphExcerptBlockTexts) are then read in one read transaction whose first statement sets jit
-// off (inJITOffRead), as inReferencesListRead reads the whole list, and nothing is parsed inside
-// it; the node the page answers is the one that transaction reads, held to the same test. For a
-// caller that sent Dispatch-Trees: 1 each excerpt then carries its tree with the footnotes the
-// whole read gives it (readGraphFootnotes) and without the task-form comments the whole read hides
+// refs.ReferencedByRows reads, shaped as readReferences shapes the whole read. The page, the
+// excerpts stored on the documents' own mentions among its rows (refs.SetDocumentMentionExcerpts),
+// the documents whose excerpts the whole read gives footnotes (footnotedEdges) and the whole texts
+// of the blocks whose cuts may need one (graphExcerptBlockTexts) are read in one read transaction
+// whose first statement sets jit off (inJITOffRead), as inReferencesListRead reads the whole list,
+// and nothing is parsed inside it. The page reads the issue's node before any of its list, so an
+// issue of a project the caller may not read is answered 404 having read no link. For a caller
+// that sent Dispatch-Trees: 1 each excerpt then carries its tree with the footnotes the whole read
+// gives it (readGraphFootnotes) and without the task-form comments the whole read hides
 // (graphExcerptsHidden), so each row is the bytes the same edge is in the whole read's answer.
 func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[referencedByRowsV2Query](r)
@@ -97,26 +96,14 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	node, _, err := refs.Node(ctx, s.deps.Store.Pool, who, "issue", listing.Issue, true)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !referencedByIssueReadable(listing, node) {
-		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
-		return
-	}
 	trees := wantsDisplayTrees(r)
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
 	footnoted := []refs.Edge(nil)
-	err = s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
+	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil {
+		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
 			return err
-		}
-		if !referencedByIssueReadable(listing, page.Node) {
-			return nil
 		}
 		edges := refs.Query{Origins: listing.Origins, Direction: "in", Kind: "issue", ID: listing.Issue}
 		if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, edges, page.Edges); err != nil {
@@ -136,7 +123,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !referencedByIssueReadable(listing, page.Node) {
+	if page.Node.Kind == "" {
 		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
 		return
 	}
