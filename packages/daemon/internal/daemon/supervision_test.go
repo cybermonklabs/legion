@@ -819,7 +819,7 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 const refusedWriteWindow = 100 * time.Millisecond
 
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
-// claim launch_uncertain, which nothing but a release moves on. The daemon tries the release again
+// claim stored launching with no process, which nothing but a release moves on. The daemon tries the release again
 // at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
 // stranded until the next restart (LEGION-650).
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
@@ -844,7 +844,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 		return strings.Contains(logs.String(), `"msg":"supervise: release an uncertain launch`)
 	})
 	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil {
-		t.Fatalf("after the refused release the store holds %s with locator %+v, want launch_uncertain with none", c.State, c.Locator)
+		t.Fatalf("after the refused release the store holds %s with locator %+v, want launching with none", c.State, c.Locator)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("spawns while the store refuses the release = %+v, want none", spawns)
@@ -891,14 +891,14 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("spawns after a failed boot reconciliation = %+v, want none while the old pane is unknown", spawns)
 	}
-	if c := d.claim(token); c.State != "launch_uncertain" || c.Locator != nil {
-		t.Fatalf("claim after a failed boot reconciliation = %+v, want persisted launch_uncertain with no locator", c)
+	if c := d.claim(token); c.State != string(supervise.StateLaunching) || c.Locator != nil {
+		t.Fatalf("claim after a failed boot reconciliation = %+v, want persisted launching with no locator", c)
 	}
 	oldShim := dialShim(t, record.address, bootToken)
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion(),
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the launch records no process") {
 		t.Fatalf("old shim register while the pane is uncertain = %d %s, want a named 409", status, body)
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
@@ -907,18 +907,18 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
 		t.Fatalf("old shim ready while the pane is uncertain = %d %s, want %q", status, body, claim.InvalidSecret.Message)
 	}
-	if c := d.claim(token); c.State != "launch_uncertain" || c.Locator != nil {
+	if c := d.claim(token); c.State != string(supervise.StateLaunching) || c.Locator != nil {
 		t.Fatalf("old shim hello, register, and ready produced %+v, want no live state without a locator", c)
 	}
 	_ = oldShim.conn.Close()
 	testwait.Eventually(t, "the old shim's disconnect to leave the claim locator-less", func() bool {
 		c := d.claim(token)
-		return c.State == "launch_uncertain" && c.Locator == nil
+		return c.State == string(supervise.StateLaunching) && c.Locator == nil
 	})
 	status, body = d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
 		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
 	}, true)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the claim is already launched") {
 		t.Fatalf("operator spawn while the old pane is uncertain = %d %s, want a named 409", status, body)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
@@ -933,13 +933,13 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	secondOverrides.orphanSweep = 20 * time.Millisecond
 	restarted := startDaemon(t, cfg, secondOverrides)
 	testwait.Eventually(t, "the second boot's failed reconciliation", func() bool { return len(second.CallsOf("ReconcileOrphans")) >= 1 })
-	if c := restarted.claim(token); c.State != "launch_uncertain" || c.Locator != nil {
-		t.Fatalf("claim after a second failed boot reconciliation = %+v, want persisted launch_uncertain with no locator", c)
+	if c := restarted.claim(token); c.State != string(supervise.StateLaunching) || c.Locator != nil {
+		t.Fatalf("claim after a second failed boot reconciliation = %+v, want persisted launching with no locator", c)
 	}
 	status, body = restarted.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
 		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
 	}, true)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the claim is already launched") {
 		t.Fatalf("operator spawn after a second failed reconciliation = %d %s, want a named 409", status, body)
 	}
 	if spawns := second.CallsOf("Spawn"); len(spawns) != 0 {
@@ -969,7 +969,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 }
 
 // A secret belongs to the registered process it was minted for. A boot repair that finds that the
-// process was never recorded must clear the secret before it makes the claim launch_uncertain: the
+// process was never recorded must clear the secret before it stores the claim launching with no process: the
 // old process cannot authenticate or mint a grant while boot waits for orphan reconciliation.
 func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	t.Parallel()
@@ -997,7 +997,7 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 		t.Fatalf("a stale registration secret minted a grant = %d %s, want %q", status, body, claim.InvalidSecret.Message)
 	}
 	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
-		t.Fatalf("the repaired store claim is %+v, want launch_uncertain with no capability or enrollment", stored)
+		t.Fatalf("the repaired store claim is %+v, want launching with no capability or enrollment", stored)
 	}
 }
 
