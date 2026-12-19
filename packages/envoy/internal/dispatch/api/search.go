@@ -3335,7 +3335,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions != nil {
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
-		filled := parameters.project != "" && s.embeddingProjectKeysFilled(ctx, tx)
+		filled := false
+		if parameters.project != "" {
+			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
+		}
 		statement, shape = meaningStatementAtACut(parameters, filled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
@@ -3346,7 +3351,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && parameters.namesProjects() && s.embeddingProjectKeysFilled(ctx, tx)
+		filled := false
+		if !filtered && parameters.namesProjects() {
+			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
+		}
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
@@ -3505,7 +3515,8 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
 // embeddings row stored before migration 20261109120000 added project_key: the done of the one
 // row 20261109120100 creates for that pass to record its place in, read on the caller's own
-// transaction, which is the connection the meaning statement is about to run on.
+// transaction, which is the connection the meaning statement is about to run on. It answers an
+// error only where it has left that transaction unusable (below).
 //
 // Read per search, with no cache and no flag taken at boot. During a rolling deploy one process
 // makes the pass and the other skips it (api.RunEmbeddingProjectKeyFill,
@@ -3514,11 +3525,11 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // older way for as long as the release lived. This row is the one answer both of them read,
 // and it costs one read of a one-row table on a connection the search already holds.
 //
-// A read that fails answers false, which serves the joined statement: that one finds a row
-// whether it is labelled or not, so of the two answers it is the one that cannot drop rows
-// from the page, where answering true over a half-labelled table would silently lose every
-// row the pass has not reached. A worse plan is the right price for a complete answer, and the
-// failure is logged rather than swallowed: a progress row this process cannot read is a fact
+// A read that fails inside its savepoint answers false, which serves the joined statement: that
+// one finds a row whether it is labelled or not, so of the two answers it is the one that cannot
+// drop rows from the page, where answering true over a half-labelled table would silently lose
+// every row the pass has not reached. A worse plan is the right price for a complete answer, and
+// the failure is logged rather than swallowed: a progress row this process cannot read is a fact
 // about the deployment, not about this request.
 //
 // The read runs inside a savepoint of its own (pgx opens one per nested Begin) because a
@@ -3529,6 +3540,16 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // missing, and a value this process cannot scan, whose first search on each pooled connection
 // met `cached plan must not change result type` (SQLSTATE 0A000), which pgx does not retry
 // inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was.
+//
+// That holds only while the savepoint exists. The SAVEPOINT and the ROLLBACK TO run under the
+// transaction's statement_timeout like its other statements, and on a busy server the bound can
+// end either of them, as an operator's pg_cancel_backend can. A server error in either aborts the
+// transaction itself, with no savepoint left to roll back to, and every later statement of it
+// then fails with SQLSTATE 25P02, which no caller reads as the bound. So those two failures are
+// not answered false: the error goes back to the caller, which ends its search with it before
+// its statement runs, and the error the caller classifies is the transaction's first - the
+// bound's 57014, which a search answers as a timeout and a related-item check as a meaning search
+// that did not answer.
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
 // (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
@@ -3543,8 +3564,8 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // seconds before it degraded - 15,002 ms measured at this change's head, against 202 ms with
 // the setting below (INFRA-988). A search that is going to answer from the joined statement
 // anyway must not spend a quarter of a minute learning that, so the savepoint sets
-// embeddingProjectKeysFilledLockWait before the read and the deferred rollback takes it back
-// off the transaction the meaning statement then runs on.
+// embeddingProjectKeysFilledLockWait before the read and the rollback takes it back off the
+// transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
 // the lock bound and the rollback - for every search that reads it: a project-scoped meaning
@@ -3557,30 +3578,30 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // backends holding it full). This way also keeps the read where both callers already make it,
 // on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
 // places that could drift apart.
-func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
-	degraded := func(err error) bool {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false
-	}
+func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
 	read, err := tx.Begin(ctx)
 	if err != nil {
-		return degraded(err)
+		return false, err
+	}
+	// Inside the savepoint, so the rollback below restores whatever the transaction had: a
+	// `set local` is undone by a rollback to the savepoint it was made in, exactly as the read's
+	// own failure is.
+	var done bool
+	_, err = read.Exec(ctx, embeddingProjectKeysFilledLockWait)
+	if err == nil {
+		err = read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
 	}
 	// Rolled back whether the read answered or failed: it wrote nothing either way, and the
 	// rollback is what hands the transaction back usable when it failed.
-	defer func() { _ = read.Rollback(ctx) }()
-	// Inside the savepoint, so the rollback above restores whatever the transaction had: a
-	// `set local` is undone by a rollback to the savepoint it was made in, exactly as the read's
-	// own failure is.
-	if _, err := read.Exec(ctx, embeddingProjectKeysFilledLockWait); err != nil {
-		return degraded(err)
+	if rollbackErr := read.Rollback(ctx); rollbackErr != nil {
+		return false, errors.Join(err, rollbackErr)
 	}
-	var done bool
-	if err := read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
-		return degraded(err)
+	if err != nil {
+		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+			"error", err)
+		return false, nil
 	}
-	return done
+	return done, nil
 }
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
