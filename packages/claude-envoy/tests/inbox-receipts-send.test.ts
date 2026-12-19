@@ -3,7 +3,11 @@ import { once } from "node:events"
 import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { connect, createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts"
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  TAKEN_TOOL_NAME_MAX_BYTES,
+  TAKEN_TOOL_NAMES_MAX,
+} from "@legion/contracts"
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import {
   DISPATCH_WRITE_RETRY,
@@ -110,7 +114,9 @@ interface Line {
  *  answer the lines in the order they came, as its queue writes them, and ask for the handoff of
  *  each line marked handoff_record when it reaches that line, answering the line and every line
  *  behind it only once that handoff line is acknowledged; `written` lists the lines it handed to
- *  Claude Code, in that order. */
+ *  Claude Code, in that order. `reportTake` adds the bridge's report of the take (`taken`) to each
+ *  answer with a code, as an answer coded transcript_unread carries it where evidence other than
+ *  the Send's row proves the take. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -123,6 +129,7 @@ async function bridge(
   let dropping: string | undefined
   let refusingOthers = false
   let askingHandoffs = false
+  let takenReport: object | undefined
   let takes = 0
   const lines: Line[] = []
   const written: Line[] = []
@@ -188,7 +195,11 @@ async function bridge(
               ? {}
               : answering === undefined || line.message === undefined
                 ? notTaken
-                : { ok: false, code: answering }
+                : {
+                    ok: false,
+                    code: answering,
+                    ...(takenReport === undefined ? {} : { taken: takenReport }),
+                  }
         const text = `${JSON.stringify({ id: line.id, ...answer })}\n`
         if (askingHandoffs) {
           const queued = line
@@ -254,6 +265,9 @@ async function bridge(
     },
     askHandoffs: () => {
       askingHandoffs = true
+    },
+    reportTake: (taken: object) => {
+      takenReport = taken
     },
     settle: (about?: Line, row?: string) =>
       receipt({ kind: "settled", ...(row === undefined ? {} : { row_uuid: row }) }, about),
@@ -3743,6 +3757,91 @@ test("a held person's Send whose transcript_unread line carries the bridge's rep
     await session.close()
   }
 })
+
+const toolNames = (count: number): string[] =>
+  Array.from({ length: count }, (_, index) => `Tool${index}`)
+/** A tool name of TAKEN_TOOL_NAME_MAX_BYTES UTF-8 bytes, in half as many characters. */
+const LONGEST_TOOL_NAME = "é".repeat(TAKEN_TOOL_NAME_MAX_BYTES / 2)
+
+// Dispatch refuses a report of a take past its bounds (`DeliveryTake` in `@legion/contracts`):
+// more than TAKEN_TOOL_NAMES_MAX tool names, a name of more than TAKEN_TOOL_NAME_MAX_BYTES UTF-8
+// bytes, or a word it does not take. Such a report, on the bridge's answer of the Send's line or on
+// its transcript_unread line, reads as none, and the session posts the cannot-tell reply; a report
+// at those bounds is posted as the taken receipt. The name past the bound holds fewer characters
+// than the bound counts bytes, so only a count of its bytes refuses it.
+const TAKEN_REPORTS = [
+  [
+    "at Dispatch's bounds",
+    {
+      reason: "turn_incomplete",
+      tool_record: "named",
+      tools: [...toolNames(TAKEN_TOOL_NAMES_MAX - 1), LONGEST_TOOL_NAME],
+    },
+    "taken",
+  ],
+  [
+    "of more tool names than Dispatch takes",
+    { reason: "turn_incomplete", tool_record: "named", tools: toolNames(TAKEN_TOOL_NAMES_MAX + 1) },
+    "cannot tell",
+  ],
+  [
+    "naming a tool longer than Dispatch takes",
+    { reason: "turn_incomplete", tool_record: "named", tools: [`x${LONGEST_TOOL_NAME}`] },
+    "cannot tell",
+  ],
+  ["of a reason Dispatch does not take", { reason: "row_lost" }, "cannot tell"],
+  [
+    "of a tool record Dispatch does not take",
+    { reason: "turn_incomplete", tool_record: "partial" },
+    "cannot tell",
+  ],
+] as const
+
+/** Hands the pane a person's Send whose take the bridge reports `taken` on `surface`: its answer
+ *  of the Send's line, coded transcript_unread, or the transcript_unread line of the Send it held
+ *  undecided, which is acknowledged once the session has answered the Send. Lets recovery answer
+ *  the Send, and answers what the session posted to its attempt. */
+async function postsOfReportedTake(
+  surface: "answer" | "line",
+  taken: object,
+): Promise<unknown[][]> {
+  const directory = scratch()
+  const inbox = await bridge(
+    join(directory, "inbox.sock"),
+    surface === "answer" ? "transcript_unread" : "undecided",
+  )
+  if (surface === "answer") inbox.reportTake(taken)
+  const session = await pane(directory)
+  try {
+    if (surface === "answer") {
+      expect(await session.deliver(1)).toBe("nak")
+      await until("the receipts connection of the watch", () => inbox.receipts[0])
+    } else {
+      session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+      await until("the receipts connection", () => inbox.receipts[0])
+      await inbox.unread("its row's sync failed", taken)
+      await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+    }
+    await session.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    return [...session.posts]
+  } finally {
+    await session.close()
+  }
+}
+
+for (const [surface, send] of [
+  ["answer", "a person's Send the bridge answers transcript_unread with"],
+  ["line", "a held person's Send whose transcript_unread line carries"],
+] as const) {
+  for (const [bounds, taken, posted] of TAKEN_REPORTS) {
+    test(`${send} a report of its take ${bounds} gets ${posted === "taken" ? "one taken receipt with that report, and no cannot-tell reply" : "the cannot-tell reply, and no taken receipt"}`, async () => {
+      expect(await postsOfReportedTake(surface, taken)).toEqual(
+        posted === "taken" ? [["taken", MESSAGE, 1, taken]] : [["reply", CANNOT_TELL.result]],
+      )
+    })
+  }
+}
 
 // A late first accept that states the bridge's hold, and that Dispatch fails without committing
 // it, leaves the Send's reservation in the turn state with that reason. A restarted plugin's retry,

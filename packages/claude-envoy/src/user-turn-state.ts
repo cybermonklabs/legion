@@ -864,8 +864,10 @@ export function userTurnState(
   const cardReplies = new Map<string, CardReply>(savedPairs(restored.card_replies, CARD_REPLIES))
   const owesGivenUp = (key: string): boolean =>
     givenUp.has(key) && receipts.get(key) === "reserved" && !recoverNative.has(key)
-  /** The reservations whose receipt waits for the Legion bridge's take (`takePending`), with
-   *  entries whose reservation has since settled, which `awaitsTake` and the file leave out. */
+  /** The reservations whose receipt waits for the Legion bridge's take (`takePending`). An entry
+   *  goes at the take (`confirmTake`) or with its reservation's record (`forgetReservation`);
+   *  while the record of a reservation that has ended stays, its entry reads as none
+   *  (`awaitsTake`), and the file leaves it out. */
   const takePending = new Set(restored.take_pending ?? [])
   const confirmedTakes = new Set(restored.take_confirmed ?? [])
   const awaitsTake = (key: string): boolean => {
@@ -875,8 +877,9 @@ export function userTurnState(
   /** Whether the reservation `key` names still stands: reserved, or written and unconfirmed. */
   const standing = (key: string): boolean => receipts.has(key) && receipts.get(key) !== "confirmed"
   /** The reason each reservation's first accept stated for coming late (`lateAccept`), and the
-   *  reservations Dispatch answered with their handoff pending (`handoffOwed`), each with entries
-   *  whose reservation has since ended, which the file leaves out. */
+   *  reservations Dispatch answered with their handoff pending (`handoffOwed`). Each entry goes
+   *  with its reservation's record (`forgetReservation`); while the record of a reservation that
+   *  has ended stays, its entry reads as none, and the file leaves it out. */
   const lateAccepts = new Map<string, LateAcceptReason>(
     savedPairs(restored.late_accepts, LATE_ACCEPT_REASONS),
   )
@@ -931,9 +934,23 @@ export function userTurnState(
   const retireSettledWithdrawal = (key: string): void => {
     if (withdrawals.get(key)?.afterWrite !== true) withdrawals.delete(key)
   }
+  /** Forgets what the reservation of `key` stated beside its record (`lateAccepts`,
+   *  `handoffsOwed`) and its wait for the bridge's take (`takePending`) once that record is gone,
+   *  so a reservation of the key made again states neither and waits for a take only where its
+   *  own handling asks for one (`handleAwaitingTake`). */
+  const forgetReservation = (key: string): void => {
+    lateAccepts.delete(key)
+    handoffsOwed.delete(key)
+    takePending.delete(key)
+  }
   /** Drops the oldest confirmed receipts past the bound (`pruneSettled`), and with each the
-   *  withdrawal of its attempt it settled (`retireSettledWithdrawal`). */
-  const pruneReceipts = (): void => pruneSettled(receipts, "confirmed", retireSettledWithdrawal)
+   *  withdrawal of its attempt it settled (`retireSettledWithdrawal`) and what its reservation
+   *  stated (`forgetReservation`). */
+  const pruneReceipts = (): void =>
+    pruneSettled(receipts, "confirmed", (key) => {
+      retireSettledWithdrawal(key)
+      forgetReservation(key)
+    })
   /** Forgets an attempt the handled history dropped as one a release before write receipts
    *  handled (`beforeReceipts`), and retires its withdrawal where it holds no reservation
    *  (`retireSettledWithdrawal`): only its handled mark showed that withdrawal settled. */
@@ -1246,6 +1263,7 @@ export function userTurnState(
       try {
         await write()
         confirmedTakes.delete(key)
+        forgetReservation(key)
       } catch (error) {
         receipts.set(key, previous)
         throw error

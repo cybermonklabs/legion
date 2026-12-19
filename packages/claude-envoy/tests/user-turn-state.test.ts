@@ -13,13 +13,16 @@ import {
   stopAnswerOwed,
 } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { NativeRowSync } from "../src/claude-transcript"
 import { inboxUserUUID } from "../src/inbox-uuid"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   HANDLED_ATTEMPTS_MAX,
+  NativeRowUnsyncedError,
   pruneStaleSessionTurns,
   readUserTurnState,
   restoredNativeCandidates,
+  type UserTurnState,
   UserTurnStateSchema,
   userTurnState,
   userTurnStateFile,
@@ -283,6 +286,163 @@ test("later Sends never drop a reservation whose positive receipt is still missi
   await resumed.retireReservation("unconfirmed#1")
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
+
+// A reservation's late reason and owed handoff are its own. Once the bounded history has forgotten
+// a key whose reservation was confirmed or retired, a reservation of the key made again, as a
+// settled line of its Send makes one (`../src/user-turn-router`), states neither.
+for (const ended of ["confirmed", "retired"] as const) {
+  test(`a key reserved again after the bounded history forgot its ${ended} reservation carries no stale late-accept reason and no stale owed handoff`, async () => {
+    const file = userTurnStateFile(commandState(), `reserved-again-${ended}`)
+    const key = "again#1"
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle(key, "behind_bridge_hold")
+    await state.oweHandoff(key)
+    expect(state.lateAccept(key)).toBe("behind_bridge_hold")
+    expect(state.handoffOwed(key)).toBe(true)
+    await (ended === "confirmed" ? state.confirmReceipt(key) : state.retireReservation(key))
+    for (let index = 0; index < HANDLED_ATTEMPTS_MAX; index++) {
+      await state.handle(`later-${index}#1`)
+      await state.confirmReceipt(`later-${index}#1`)
+    }
+    expect(state.handled(key)).toBe(false)
+    expect(state.receiptConfirmed(key)).toBe(false)
+    await state.handle(key)
+    expect(state.canRecover(key)).toBe(true)
+    expect([state.lateAccept(key), state.handoffOwed(key)]).toEqual([undefined, false])
+  })
+}
+
+// A reservation's wait for the Legion bridge's take is its own too. A process beside no bridge that
+// takes receipts, as a session resumed outside its pane, restores a reservation a pane's process
+// saved awaiting that take. Once the bounded history has forgotten the key after that reservation
+// was confirmed or retired, a reservation of the key made again there, which a plain `handle`
+// makes (`../src/user-turn-router`), waits for no take: no bridge's take of it can come, and its
+// native write posts its receipt.
+for (const ended of ["confirmed", "retired"] as const) {
+  test(`a key reserved again beside no receipt bridge after the bounded history forgot its ${ended} reservation, restored awaiting the bridge's take, waits for no take, and its native write posts its receipt`, async () => {
+    const file = userTurnStateFile(commandState(), `reserved-again-take-${ended}`)
+    const key = "again#1"
+    await userTurnState(file, await readUserTurnState(file)).handleAwaitingTake(key)
+    const state = userTurnState(file, await readUserTurnState(file))
+    expect(state.takePending(key)).toBe(true)
+    await (ended === "confirmed" ? state.confirmReceipt(key) : state.retireReservation(key))
+    for (let index = 0; index < HANDLED_ATTEMPTS_MAX; index++) {
+      await state.handle(`later-${index}#1`)
+      await state.confirmReceipt(`later-${index}#1`)
+    }
+    expect(state.handled(key)).toBe(false)
+    expect(state.receiptConfirmed(key)).toBe(false)
+    await state.handle(key)
+    let receipts = 0
+    await state.settleNativeWrite(key, async () => {
+      receipts += 1
+    })
+    expect([state.takePending(key), receipts, state.receiptConfirmed(key)]).toEqual([
+      false,
+      1,
+      true,
+    ])
+  })
+}
+
+/** A row sync whose fsync fails, so the row it covers may have been dropped. */
+const failedSync: NativeRowSync = {
+  sync: async () => "failed",
+  held: async () => false,
+  close: async () => undefined,
+}
+
+// Whether an attempt's Send may already be in Claude Code's conversation is a fact about the
+// attempt, not about one reservation of it: its own row in the transcript shows it written, and a
+// failed fsync, the bridge's take with no sync, evidence under its message's tag alone, a guarded
+// bridge's hold of its line or a Stop's mark leave it unknown. A key reserved again after the
+// bounded history forgot it keeps that fact, so the router hands its Send to Claude Code no more
+// (`nativeWritten`, `nativeUnknown` in `../src/user-turn-router`), as the cannot-tell reply an
+// unknown one got says: it was not sent again.
+const ATTEMPT_FACTS: readonly (readonly [
+  string,
+  "written" | "unknown",
+  (file: string, key: string) => Promise<UserTurnState>,
+])[] = [
+  [
+    "whose own row the restore found in the transcript",
+    "written",
+    async (file, key) => {
+      await userTurnState(file, await readUserTurnState(file)).handle(key)
+      const own = new Set([FIRST_ATTEMPT_ROW["written-message"]])
+      return userTurnState(file, await readUserTurnState(file), undefined, own)
+    },
+  ],
+  [
+    "whose row a failed fsync may have dropped",
+    "unknown",
+    async (file, key) => {
+      const restored = await readUserTurnState(file)
+      const state = userTurnState(file, restored, undefined, undefined, failedSync)
+      await state.handle(key)
+      await expect(state.recordNativeWrite(key)).rejects.toThrow(NativeRowUnsyncedError)
+      return state
+    },
+  ],
+  [
+    "whose take the bridge reported before any sync covered its row",
+    "unknown",
+    async (file, key) => {
+      const state = userTurnState(file, await readUserTurnState(file))
+      await state.handle(key)
+      await state.rowUnsyncedAtBridge(key)
+      return state
+    },
+  ],
+  [
+    "whose only evidence is a bridge's answer under its message's tag",
+    "unknown",
+    async (file, key) => {
+      const state = userTurnState(file, await readUserTurnState(file))
+      await state.handle(key)
+      state.legacyAnswer(key)
+      return state
+    },
+  ],
+  [
+    "whose line a guarded bridge held back",
+    "unknown",
+    async (file, key) => {
+      const state = userTurnState(file, await readUserTurnState(file))
+      await state.handle(key)
+      state.legacyConflict(key)
+      return state
+    },
+  ],
+  [
+    "a Stop left unknown",
+    "unknown",
+    async (file, key) => {
+      const state = userTurnState(file, await readUserTurnState(file))
+      await state.handle(key)
+      await state.stopLeftUnknown(key)
+      return state
+    },
+  ],
+]
+
+for (const [fact, write, mark] of ATTEMPT_FACTS) {
+  test(`an attempt ${fact} is still ${write} once reserved again after the bounded history forgot its confirmed reservation, so its Send is not handed to Claude Code again`, async () => {
+    const key = "written-message#1"
+    const state = await mark(userTurnStateFile(commandState(), "attempt-fact"), key)
+    const known = write === "written" ? [true, false] : [false, true]
+    expect([state.nativeWritten(key), state.nativeUnknown(key)]).toEqual(known)
+    await state.confirmReceipt(key)
+    for (let index = 0; index < HANDLED_ATTEMPTS_MAX; index++) {
+      await state.handle(`later-${index}#1`)
+      await state.confirmReceipt(`later-${index}#1`)
+    }
+    expect(state.handled(key)).toBe(false)
+    expect(state.receiptConfirmed(key)).toBe(false)
+    await state.handle(key)
+    expect([state.nativeWritten(key), state.nativeUnknown(key)]).toEqual(known)
+  })
+}
 
 // A retired reservation, such as a legacy accept's, must stay retired when Dispatch's answer
 // later confirms its attempt: a recoverable attempt sends its next frame to the recovery route,
@@ -961,6 +1121,40 @@ for (const lifecycle of ["reserved", "written", "confirmed"] as const) {
     expect((await readUserTurnState(file)).receipt_states).toBeUndefined()
   })
 }
+
+// A retirement whose save fails puts its reservation back with the late reason its first accept
+// stated and its owed handoff, so the accept a retry makes states that reason, also after a restart.
+test("a retirement whose save fails keeps its reservation's late-accept reason and owed handoff, in memory and in the next save", async () => {
+  const file = userTurnStateFile(commandState(), "failed-retirement-late-accept")
+  const key = "message#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key, "before_receipts")
+  await state.oweHandoff(key)
+  await withBlockedStateFile(file, async () => {
+    await expect(actOnAttempt(key, () => state.retireReservation(key))).rejects.toThrow()
+  })
+  expect([state.lateAccept(key), state.handoffOwed(key)]).toEqual(["before_receipts", true])
+  await state.delivered("later-row", "later-message")
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect([restarted.lateAccept(key), restarted.handoffOwed(key)]).toEqual(["before_receipts", true])
+})
+
+// It puts back the reservation's wait for the Legion bridge's take too, so the native write of the
+// reservation that stands again posts no receipt before that take.
+test("a retirement whose save fails keeps its reservation's wait for the bridge's take, so its native write posts no receipt before the take", async () => {
+  const file = userTurnStateFile(commandState(), "failed-retirement-take-pending")
+  const key = "message#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handleAwaitingTake(key)
+  await withBlockedStateFile(file, async () => {
+    await expect(actOnAttempt(key, () => state.retireReservation(key))).rejects.toThrow()
+  })
+  let receipts = 0
+  await state.settleNativeWrite(key, async () => {
+    receipts += 1
+  })
+  expect([state.takePending(key), receipts, state.nativeWritten(key)]).toEqual([true, 0, true])
+})
 
 // A started command whose confirmation cannot be written stays started, with its reservation
 // held, in memory and in the file: a later start does not run it again, a later write saves no
