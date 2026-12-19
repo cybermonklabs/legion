@@ -362,25 +362,27 @@ func rankAcrossHasOwner(t *testing.T, ctx context.Context, database *store.Store
 
 // rankAcrossTry is one try of owners' locks (store.TryLockOwners): the owners it took, and each
 // backend that held the lock of an owner it did not take as the try's failure was read
-// (rankAcrossOwnerHolders), which a holder that has since ended is missing from.
+// (rankAcrossOwnerHolders). A holder that has ended since is missing, and so is the holder of an
+// owner's row, which the try also takes while an earlier build that serialises on owner rows is
+// in the fleet; the rank-first release takes the advisory lock, so this row's fleet takes none.
 type rankAcrossTry struct {
 	Took    []store.Owner
 	Holders []string
 }
 
 // rankAcrossOwnerHolders names each backend that holds the owner lock of one of owners in this
-// database: its pid, its application_name, how long its transaction has run, and the statement
-// it runs or last ran.
+// database, in either mode: its pid, the lock's mode, its application_name, how long its
+// transaction has run, and the statement it runs or last ran.
 func rankAcrossOwnerHolders(t *testing.T, ctx context.Context, database *store.Store, owners ...store.Owner) []string {
 	t.Helper()
 	keys := make([]string, len(owners))
 	for i, owner := range owners {
 		keys[i] = owner.LockKey()
 	}
-	rows, err := database.Pool.Query(ctx, `select format('%s: backend %s (%s, transaction %s old): %s', held.key, l.pid,
+	rows, err := database.Pool.Query(ctx, `select format('%s: backend %s (%s, %s, transaction %s old): %s', held.key, l.pid, l.mode,
 			a.application_name, now() - a.xact_start, left(regexp_replace(a.query, '\s+', ' ', 'g'), 200))
 		from unnest($2::text[]) as held (key)
-		join pg_locks l on l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock' and l.objsubid = 2
+		join pg_locks l on l.locktype = 'advisory' and l.granted and l.objsubid = 2
 			and l.database = (select oid from pg_database where datname = current_database())
 			and l.classid::bigint = $1 and l.objid = (hashtext(held.key)::bigint & 4294967295)::oid
 		join pg_stat_activity a on a.pid = l.pid
@@ -569,13 +571,16 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 		t.Fatalf("the rank-first release's move queues on %s's row without %s's owner lock", b.y, b.x)
 	}
 	// The move gave up a's and moved's owner locks with x's. Other writers take an issue's owner
-	// lock too, one short transaction at a time, on clocks of their own: the rank-first release
-	// writes each document's owed block windows under its issue's lock (refs'
-	// WriteDocumentWindows), and so does a document's settlement. Such a writer queues on a lock the
-	// schedule holds and takes it as soon as the schedule lets it go, so one try can meet it. The
-	// try is made again until it takes both: once such a writer has the lock it holds it for its own
-	// short transaction and waits there for nothing the schedule holds, while a lock the move kept
-	// stays held until the test lets y's row go, which no try here outlasts.
+	// lock too, one short transaction at a time, on clocks of their own: each build's window pass
+	// writes a document's owed block windows under its issue's lock (the rank-first release's
+	// refs.WriteDocumentWindows), and a document's settlement takes it for its version write. Such a
+	// writer queues on a lock the schedule holds and takes it as soon as the schedule lets it go, so
+	// one try can meet it. The try is made again until it takes both: once such a writer has the
+	// lock it holds it for its own short transaction, while a lock the move kept stays held until
+	// the test lets y's row go, which no try here outlasts. The try and the read of the holders run
+	// past ctx's end, which is the moment the wait gives up, so the wait's last reading, which it
+	// prints as it fails, names the holders.
+	reads := context.WithoutCancel(ctx)
 	testwait.Until(t, "a try of the owner locks of "+b.a+" and "+b.moved+", while this build's equal move waits for "+b.q+"'s rank key, to take both: the move gave them up",
 		func() (rankAcrossTry, bool) {
 			select {
@@ -584,14 +589,14 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 			default:
 			}
 			owners := []store.Owner{store.IssueOwner(b.a), store.IssueOwner(b.moved)}
-			took, err := store.TryLockOwners(ctx, database.Pool, owners...)
+			took, err := store.TryLockOwners(reads, database.Pool, owners...)
 			if err != nil {
 				t.Fatalf("try the owner locks of %s and %s: %v", b.a, b.moved, err)
 			}
 			if len(took) == len(owners) {
 				return rankAcrossTry{Took: took}, true
 			}
-			return rankAcrossTry{Took: took, Holders: rankAcrossOwnerHolders(t, ctx, database, owners...)}, false
+			return rankAcrossTry{Took: took, Holders: rankAcrossOwnerHolders(t, reads, database, owners...)}, false
 		})
 	select {
 	case early := <-currentAnswered:
