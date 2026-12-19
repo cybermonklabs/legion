@@ -2,8 +2,9 @@
 each as long as one leg.
 
 The first group runs in a go_test_part with a -test.run of its names. The package's go_test skips
-that group and runs every other test in its sources. The two host-Go guard files compile in a
-separate external target. Moving names between groups rebalances the legs.
+that group and the tree walk listener_credential_bound_test runs (BUILD.bazel's _CREDENTIAL_BOUND),
+and runs every other test in its sources. The two host-Go guard files compile in a separate
+external target. Moving names between groups rebalances the legs.
 """
 
 GROUPS = [
