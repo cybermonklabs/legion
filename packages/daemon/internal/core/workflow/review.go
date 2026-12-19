@@ -400,12 +400,17 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 }
 
 // openRound asks for the obligation of the review round of the task at ti that the reviewer's
-// completion, worked, left moving nothing: where the task runs, its step waits for nothing, and no
-// task is still owed for it, round names the reviewer's claim and run (Owe) and the words the
-// obligation's work point tells the reviewer (Message); it sends nothing at once. The composed route
-// keys the obligation on the issue, the task, the role and "round", the round effect's id its
-// episode; a later completion of the same open round asks again, and the route closes the open
-// episode answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570).
+// completion, worked, left moving nothing: where the task runs, its step waits for nothing, no task
+// is still owed for it, and its round does not wait on GitHub's merge state, round names the
+// reviewer's claim and run (Owe) and the words the obligation's work point tells the reviewer
+// (Message); it sends nothing at once. The composed route keys the obligation on the issue, the
+// task, the role and "round", the round effect's id its episode, which the task keeps (Task.Round);
+// a later completion of the same open round asks again, and the route closes the open episode
+// answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570). A round that waits on GitHub
+// holds no obligation, and the core moots the open episode when the round comes to wait on GitHub
+// or a decision at the head moves the task out of its round (INFRA-6532 spec R7, revised
+// 2026-12-19; the copy's openRound, endRound and clearRound: the guard, the episode, the moot and
+// the clear are LEGION's port).
 func (st *stepping) openRound(ti int, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if t.State != TaskRunning || t.Wait != "" || slices.ContainsFunc(st.s.Owed, func(o Owed) bool { return o.Task == t.ID }) {

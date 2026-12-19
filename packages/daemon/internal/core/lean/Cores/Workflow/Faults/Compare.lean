@@ -175,6 +175,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
+    st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti
   if stands == Retro && r.rating != 0 then
@@ -584,6 +585,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
           st := clearReruns st ti
         st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
+    st := clearRound st ti
     st := settleRoundMovedBack st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti
   if stands == Retro && r.rating != 0 then

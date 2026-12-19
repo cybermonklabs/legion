@@ -643,15 +643,21 @@ theorem contract_of_set {S S' : State} {i : Nat} {X : Task} (h : S'.tasks = S.ta
     · rw [hv]
       decide
 
-/-- Rule 17 keeps the rows' contract: it writes no task's id or line. -/
+/-- Rule 17 keeps the rows' contract: it writes no task's id or line (at a reviewer's completion it writes the round of
+the report's task, `RoundOn`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem contract_failBase {s : State} {t : Core.Time} {r : Report} (hc : Case.current s r = true)
     (ha : s.attests = true) (hC : Rows.Contract s) : Rows.Contract (failBase s t r).s := by
-  obtain ⟨L, ev, he⟩ := failBase_attestTaken (t := t) hc ha
-  rw [he]
-  unfold joinedTasks
-  split
-  · exact contract_of_eq rfl hC
-  · exact contract_of_set rfl hC rfl rfl
+  obtain ⟨-, hR⟩ := failBase_attestTaken (t := t) hc ha
+  have hJ : Rows.Contract { s with tasks := joinedTasks s r } := by
+    unfold joinedTasks
+    split
+    · exact contract_of_eq rfl hC
+    · exact contract_of_set rfl hC rfl rfl
+  unfold RoundOn at hR
+  split at hR
+  · obtain ⟨k, -, ht⟩ := hR
+    exact contract_of_set (S := { s with tasks := joinedTasks s r }) ht hJ rfl rfl
+  · exact contract_of_eq hR hJ
 
 /-- A valid report's failure of inputs, by a task that implements nothing on an attesting plan: before the settle, the
 attester waits for its attestation at its own place, and each revocable failed input with an implementation step
@@ -691,8 +697,18 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
     (n := ended s t r) (w := worked s t r) heq
+  have hY0 : Case.stands s r = Reviewing → ((returnWork (failBase s t r) (Case.index s r) (failRt s r)
+      (carried s t r) (failReason s t r) (ended s t r) (worked s t r)).s.tasks.getD (Case.index s r) default).round =
+      0 := fun hR => by
+    rw [hYS]
+    show ((returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.tasks.getD (Case.index s r)
+      default).round = 0
+    rw [returnAttested_taskAt _ _ _ hlen katt himp hin hfailed]
+    obtain ⟨-, -, -, -, hwt, -⟩ := waitAttestation_withdraws (failBase s t r) (Case.index s r)
+    rw [hwt, getD_set_self_proof hlen]
+    exact failBase_round hv ha hR
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (returnWork (failBase s t r) (Case.index s r)
-    (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r))
+    (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r)) (endsNoRound_zero hY0)
   have hpre : (afterTaken s t r).s =
       { (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s with lastEffect := L } := by
     rw [afterTaken_failAttest hv ha hnl hf, hL, hYS]

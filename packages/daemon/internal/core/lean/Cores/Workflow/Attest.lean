@@ -876,10 +876,17 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
+/-- The subject of the round obligation the composed route keys on a round effect of task `task` of `issue`
+(`core/workflow/doc.go:305`: "kind round, subject issue/task/role/round"), the role the reviewer's. -/
+def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/round"
+
 /-- Go's `rejoinAttester`: a task whose inputs moved joins again from its first attesting place. The join is a return
 out of wherever it stood, so a task that stood at its merge leaves its owed reruns behind (`reruns := []`), as every
 other return out of the merge does (Q2; LEGION 2026-12-18 16:54Z: "the rejoin out of the merge clears the reruns ...
-its steps all run again in order from the first attesting place"). -/
+its steps all run again in order from the first attesting place"). A task that held an open round obligation
+(`round ≠ 0`) leaves its round with it: the core moots that episode (kind `round`, `roundSubject`, by
+`NoLongerWanted`, the shared leaf having no Close outcome for kind `round`) and clears `round` (INFRA-6532 spec R7,
+revised 2026-12-19: the round obligation is open only while the round runs unanswered). -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -889,8 +896,13 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
     return st
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  if t.round != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectMoot
+      moot := { kind := "round", subject := roundSubject st.s.issue t.id, episode := t.round,
+                by_ := Core.NoLongerWanted } }).2
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-                joinAttempt := t.joinAttempt + 1, reruns := [] }
+                joinAttempt := t.joinAttempt + 1, reruns := [], round := 0 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := (emit st { (default : Effect) with
     kind := EffectJoin

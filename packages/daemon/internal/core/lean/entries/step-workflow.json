@@ -93,7 +93,10 @@
       "Cores.Workflow.ApprovalKept",
       "Cores.Workflow.ApprovalBool",
       "Cores.Workflow.Witnesses.ApprovalBool",
-      "Cores.Workflow.Faults.ApprovalBool"
+      "Cores.Workflow.Faults.ApprovalBool",
+      "Cores.Workflow.Faults.RerunReportRefused",
+      "Cores.Workflow.RoundObligation",
+      "Cores.Workflow.Faults.RoundObligation"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -7033,7 +7036,43 @@
     { "name": "Workflow.Faults.ApprovalBool.fires_merge", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_merge" },
     { "name": "Workflow.Faults.ApprovalBool.control_merge_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_merge_here" },
     { "name": "Workflow.Faults.ApprovalBool.fires_earlier", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_earlier" },
-    { "name": "Workflow.Faults.ApprovalBool.control_earlier_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_earlier_here" }
+    { "name": "Workflow.Faults.ApprovalBool.control_earlier_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_earlier_here" },
+    { "name": "Workflow.Faults.RerunReportRefused.fires", "module": "Cores.Workflow.Faults.RerunReportRefused", "test": "TestLean_Faults_RerunReportRefused_fires" },
+    { "name": "Workflow.Faults.RerunReportRefused.control_here", "module": "Cores.Workflow.Faults.RerunReportRefused", "test": "TestLean_Faults_RerunReportRefused_control_here" },
+    { "name": "Workflow.Faults.RerunReportRefused.fires_rerunning", "module": "Cores.Workflow.Faults.RerunReportRefused", "test": "TestLean_Faults_RerunReportRefused_fires_rerunning" },
+    { "name": "Workflow.RoundObligation.openRound_no_round_while_waiting", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_openRound_no_round_while_waiting" },
+    { "name": "Workflow.RoundObligation.unanswered_eq", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_unanswered_eq" },
+    { "name": "Workflow.RoundObligation.not_unanswered", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_not_unanswered" },
+    { "name": "Workflow.RoundObligation.waitOnGitHub_round", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_waitOnGitHub_round" },
+    { "name": "Workflow.RoundObligation.waitOnGitHub_round_main", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_waitOnGitHub_round_main" },
+    { "name": "Workflow.RoundObligation.pullRequestStep_round", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_pullRequestStep_round" },
+    { "name": "Workflow.RoundObligation.completion_round", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_completion_round" },
+    { "name": "Workflow.RoundObligation.completion_settled", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_completion_settled" },
+    { "name": "Workflow.RoundObligation.settle_round", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_settle_round" },
+    { "name": "Workflow.RoundObligation.rejoinAttester_round", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_rejoinAttester_round" },
+    { "name": "Workflow.RoundObligation.step_round_open_only_while_unanswered", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_step_round_open_only_while_unanswered" },
+    { "name": "Workflow.RoundObligation.witness_completion_waits", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_witness_completion_waits" },
+    { "name": "Workflow.RoundObligation.completion_clears_without_moot", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_completion_clears_without_moot" },
+    { "name": "Workflow.RoundObligation.witness_completion_opens", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_witness_completion_opens" },
+    { "name": "Workflow.RoundObligation.witness_review_waits", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_witness_review_waits" },
+    { "name": "Workflow.RoundObligation.witness_review_returns", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_witness_review_returns" },
+    { "name": "Workflow.RoundObligation.witness_running_keeps", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_witness_running_keeps" },
+    { "name": "Workflow.RoundObligation.rejoin_moots_episode", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_rejoin_moots_episode" },
+    { "name": "Workflow.RoundObligation.settle_moots_episode", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_settle_moots_episode" },
+    { "name": "Workflow.RoundObligation.witness_asked_then_rejoined", "module": "Cores.Workflow.RoundObligation", "test": "TestLean_RoundObligation_witness_asked_then_rejoined" },
+    { "name": "Workflow.Faults.RoundObligation.AsksWhileWaiting.fires_a", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_AsksWhileWaiting_fires_a" },
+    { "name": "Workflow.Faults.RoundObligation.AsksWhileWaiting.control_a_here", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_AsksWhileWaiting_control_a_here" },
+    { "name": "Workflow.Faults.RoundObligation.AsksWhileWaiting.fires_completion", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_AsksWhileWaiting_fires_completion" },
+    { "name": "Workflow.Faults.RoundObligation.AsksWhileWaiting.control_completion_here", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_AsksWhileWaiting_control_completion_here" },
+    { "name": "Workflow.Faults.RoundObligation.KeptWhileWaiting.fires_b", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptWhileWaiting_fires_b" },
+    { "name": "Workflow.Faults.RoundObligation.KeptWhileWaiting.control_b_here", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptWhileWaiting_control_b_here" },
+    { "name": "Workflow.Faults.RoundObligation.KeptWhileWaiting.fires_pull", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptWhileWaiting_fires_pull" },
+    { "name": "Workflow.Faults.RoundObligation.KeptWhileWaiting.control_pull_here", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptWhileWaiting_control_pull_here" },
+    { "name": "Workflow.Faults.RoundObligation.KeptAfterDecision.fires_b", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_fires_b" },
+    { "name": "Workflow.Faults.RoundObligation.KeptAfterDecision.control_b_here", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_control_b_here" },
+    { "name": "Workflow.Faults.RoundObligation.KeptAfterDecision.fires_pull", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_fires_pull" },
+    { "name": "Workflow.Faults.RoundObligation.KeptAfterDecision.control_pull_here", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_control_pull_here" },
+    { "name": "Workflow.Faults.RoundObligation.KeptAfterDecision.control_running_here", "module": "Cores.Workflow.Faults.RoundObligation", "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_control_running_here" }
   ],
   "faults": [
     {
@@ -8988,6 +9027,13 @@
     { "id": "approval-merge-of-main-resets", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.MergeOfMainKeeps", "witness": "Workflow.Faults.ApprovalBool.refutes_mainMerge", "test": "TestLean_Faults_ApprovalBool_refutes_mainMerge", "valid": "Workflow.Faults.ApprovalBool.control_mainMerge", "valid_test": "TestLean_Faults_ApprovalBool_control_mainMerge" },
     { "id": "approval-base-change-resets", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.BaseChangeKeeps", "witness": "Workflow.Faults.ApprovalBool.refutes_base", "test": "TestLean_Faults_ApprovalBool_refutes_base", "valid": "Workflow.Faults.ApprovalBool.control_base", "valid_test": "TestLean_Faults_ApprovalBool_control_base" },
     { "id": "approval-merge-on-no", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.MergesOnlyOnYes", "witness": "Workflow.Faults.ApprovalBool.refutes_merge", "test": "TestLean_Faults_ApprovalBool_refutes_merge", "valid": "Workflow.Faults.ApprovalBool.control_merge", "valid_test": "TestLean_Faults_ApprovalBool_control_merge" },
-    { "id": "approval-earlier-approval-read", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.MergeOfMainKeeps", "witness": "Workflow.Faults.ApprovalBool.refutes_earlier", "test": "TestLean_Faults_ApprovalBool_refutes_earlier", "valid": "Workflow.Faults.ApprovalBool.control_mainMerge", "valid_test": "TestLean_Faults_ApprovalBool_control_mainMerge" }
+    { "id": "approval-earlier-approval-read", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.MergeOfMainKeeps", "witness": "Workflow.Faults.ApprovalBool.refutes_earlier", "test": "TestLean_Faults_ApprovalBool_refutes_earlier", "valid": "Workflow.Faults.ApprovalBool.control_mainMerge", "valid_test": "TestLean_Faults_ApprovalBool_control_mainMerge" },
+    { "id": "rerun-report-refused", "kind": "lean", "module": "Cores.Workflow.Faults.RerunReportRefused", "refutes": "Workflow.ValidReportAdvancesRuleSettle", "witness": "Workflow.Faults.RerunReportRefused.refutes", "test": "TestLean_Faults_RerunReportRefused_refutes", "valid": "Workflow.Faults.RerunReportRefused.control", "valid_test": "TestLean_Faults_RerunReportRefused_control" },
+    { "id": "round-asked-while-waiting", "kind": "lean", "module": "Cores.Workflow.Faults.RoundObligation", "refutes": "Workflow.Faults.RoundObligation.AsksNoWaitingRound", "witness": "Workflow.Faults.RoundObligation.AsksWhileWaiting.refutes_a", "test": "TestLean_Faults_RoundObligation_AsksWhileWaiting_refutes_a", "valid": "Workflow.Faults.RoundObligation.control_a", "valid_test": "TestLean_Faults_RoundObligation_control_a" },
+    { "id": "round-asked-while-waiting-completion", "kind": "lean", "module": "Cores.Workflow.Faults.RoundObligation", "refutes": "Workflow.Faults.RoundObligation.CompletionOK", "witness": "Workflow.Faults.RoundObligation.AsksWhileWaiting.refutes_completion", "test": "TestLean_Faults_RoundObligation_AsksWhileWaiting_refutes_completion", "valid": "Workflow.Faults.RoundObligation.control_completion", "valid_test": "TestLean_Faults_RoundObligation_control_completion" },
+    { "id": "round-kept-while-waiting", "kind": "lean", "module": "Cores.Workflow.Faults.RoundObligation", "refutes": "Workflow.Faults.RoundObligation.EndsWaitingRound", "witness": "Workflow.Faults.RoundObligation.KeptWhileWaiting.refutes_b", "test": "TestLean_Faults_RoundObligation_KeptWhileWaiting_refutes_b", "valid": "Workflow.Faults.RoundObligation.control_b", "valid_test": "TestLean_Faults_RoundObligation_control_b" },
+    { "id": "round-kept-while-waiting-pull", "kind": "lean", "module": "Cores.Workflow.Faults.RoundObligation", "refutes": "Workflow.Faults.RoundObligation.PullRequestOK", "witness": "Workflow.Faults.RoundObligation.KeptWhileWaiting.refutes_pull", "test": "TestLean_Faults_RoundObligation_KeptWhileWaiting_refutes_pull", "valid": "Workflow.Faults.RoundObligation.control_pull", "valid_test": "TestLean_Faults_RoundObligation_control_pull" },
+    { "id": "round-kept-after-decision", "kind": "lean", "module": "Cores.Workflow.Faults.RoundObligation", "refutes": "Workflow.Faults.RoundObligation.EndsWaitingRound", "witness": "Workflow.Faults.RoundObligation.KeptAfterDecision.refutes_b", "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_refutes_b", "valid": "Workflow.Faults.RoundObligation.control_b", "valid_test": "TestLean_Faults_RoundObligation_control_b" },
+    { "id": "round-kept-after-decision-pull", "kind": "lean", "module": "Cores.Workflow.Faults.RoundObligation", "refutes": "Workflow.Faults.RoundObligation.PullRequestOK", "witness": "Workflow.Faults.RoundObligation.KeptAfterDecision.refutes_pull", "test": "TestLean_Faults_RoundObligation_KeptAfterDecision_refutes_pull", "valid": "Workflow.Faults.RoundObligation.control_pull", "valid_test": "TestLean_Faults_RoundObligation_control_pull" }
   ]
 }

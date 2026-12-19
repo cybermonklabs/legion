@@ -40,10 +40,12 @@ def RerunsFrom (s : State) (original t : Task) : Prop :=
   ∀ p ∈ t.reruns, p ∈ original.reruns ∨ StaleIn s original.id p
 
 /-- A task's identity and line come from the input, unless it is the empty task a lookup that finds nothing
-answers (`List.getD _ _ default`): empty line, empty id. Since S3 its reruns come from the input task's too
-(`RerunsFrom`). -/
+answers (`List.getD _ _ default`): empty line, empty id, and no round (INFRA-6532 spec R7 revised 2026-12-19; only
+`openRound` writes a round other than the task's own or 0, and only to a task whose round stands, so with a line). Since
+S3 its reruns come from the input task's too (`RerunsFrom`). -/
 def Linked (s : State) (t : Task) : Prop :=
-  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧ RerunsFrom s original t
+  t.line = [] ∧ t.id = "" ∧ t.round = 0 ∨
+    ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧ RerunsFrom s original t
 
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
@@ -57,7 +59,7 @@ theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i :
   by_cases hi : i < tasks.length
   · simpa [List.getD_eq_getElem?_getD, hi] using h tasks[i] (List.getElem_mem hi)
   · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
-    exact Or.inl ⟨rfl, rfl⟩
+    exact Or.inl ⟨rfl, rfl, rfl⟩
 
 theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
     (h : LinesFrom s tasks) (ht : Linked s t) : LinesFrom s (putTask tasks i t) := by
@@ -132,12 +134,16 @@ theorem staleIn_getD {s : State} {ti : Nat} {p : Int64} (h : p ∈ stalePlaces s
     rw [hd, stalePlaces_default] at h
     exact absurd h List.not_mem_nil
 
-/-- A task written from a linked one, with its id and line, and its reruns among the linked one's or stale steps of an
-input task of its id. -/
+/-- A task written from a linked one, with its id and line, its reruns among the linked one's or stale steps of an
+input task of its id, and its round as it was or cleared. -/
 theorem linked_reruns {s : State} {t u : Task} (h : Linked s t) (hid : u.id = t.id) (hline : u.line = t.line)
-    (hr : ∀ p ∈ u.reruns, p ∈ t.reruns ∨ StaleIn s t.id p) : Linked s u := by
-  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl, hrr⟩
-  · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
+    (hr : ∀ p ∈ u.reruns, p ∈ t.reruns ∨ StaleIn s t.id p)
+    (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl) : Linked s u := by
+  rcases h with ⟨h, h', h''⟩ | ⟨original, hm, hi, hl, hrr⟩
+  · refine Or.inl ⟨hline.trans h, hid.trans h', ?_⟩
+    rcases hround with hround | hround
+    · exact hround.trans h''
+    · exact hround
   · refine Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, fun p hp => ?_⟩
     rcases hr p hp with hp | hp
     · exact hrr p hp
@@ -147,11 +153,12 @@ theorem linked_reruns {s : State} {t u : Task} (h : Linked s t) (hid : u.id = t.
 merge, Q2). -/
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
     (hid : u.id = t.id) (hline : u.line = t.line)
-    (hrr : u.reruns = t.reruns ∨ u.reruns = [] := by first | exact Or.inl rfl | exact Or.inr rfl) : Linked s u :=
-  linked_reruns h hid hline fun p hp => by
+    (hrr : u.reruns = t.reruns ∨ u.reruns = [] := by first | exact Or.inl rfl | exact Or.inr rfl)
+    (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl) : Linked s u :=
+  linked_reruns h hid hline (fun p hp => by
     rcases hrr with hrr | hrr
     · exact Or.inl (hrr ▸ hp)
-    · rw [hrr] at hp; simp at hp
+    · rw [hrr] at hp; simp at hp) hround
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
     (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
@@ -166,7 +173,7 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
-  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, -⟩
+  rcases h with ⟨hl, -, -⟩ | ⟨original, ho, hi, hl, -⟩
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
@@ -188,7 +195,7 @@ theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodu
 theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
     RoleNamed s t.id place (stepAt t place).1.role := by
   intro hn T hT hid _
-  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl, -⟩
+  rcases h with ⟨-, h0, -⟩ | ⟨original, ho, hi, hl, -⟩
   · exact absurd (hid.trans h0) (hn.2 T hT)
   · have hTo : T = original := eq_of_ids_nodup hn.1 hT ho (hid.trans hi.symm)
     subst hTo

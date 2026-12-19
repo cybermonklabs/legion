@@ -57,12 +57,14 @@ def give (l : Limits) (st : WorkflowRouting) (e : TableEvent) : WorkflowRouting 
   let r := stepTable l st.s.table e
   { s := { st.s with table := r.1 }, effects := st.effects ++ r.2.map ofTable }
 
-/-- `coreEffect`. -/
+/-- `coreEffect`. A Moot of kind `round` (the core's end of a round obligation, `Workflow.endRound`; INFRA-6532 spec
+R7, revised 2026-12-19) is passed on as the round effect is: the composed route keeps the round obligation outside the
+table, which never holds it. -/
 def coreEffect (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting) (f : Workflow.Effect) :
     WorkflowRouting :=
   if f.kind = Workflow.EffectOpen then give l st (openEvent at_ f.open)
   else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
-  else if f.kind = Workflow.EffectMoot then give l st (mootEvent at_ f.moot)
+  else if f.kind = Workflow.EffectMoot ∧ f.moot.kind ≠ "round" then give l st (mootEvent at_ f.moot)
   else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }
 
 /-- Go's `slices.BinarySearchFunc` of the issues for the key `issue`. -/

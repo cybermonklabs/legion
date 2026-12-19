@@ -542,14 +542,32 @@ theorem Stays.queueAttestationRead {x : Stepping} {s' : State} {t : Task} (h : S
 theorem Stays.tellMerger {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (tellMerger x ti) :=
   Stays.tasks h (SettleFrame.same_tellMerger x ti).1
 
-theorem Stays.waitOnGitHub {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (waitOnGitHub x ti) :=
-  Stays.tasks h (C5Reach.waitOnGitHub_tasks x ti)
+/-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
+task's `round`. -/
+theorem Stays.clearRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (clearRound x ti) :=
+  Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
 
-theorem Stays.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : Stays id x) : Stays id (openRound x ti w) :=
-  Stays.tasks h (openRound_tasks x ti w)
+/-- The end of the round obligation emits its moot and writes only the task's `round`. -/
+theorem Stays.endRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (endRound x ti) := by
+  ok_unfold [Workflow.endRound]
+  repeat' ms_step
+
+theorem Stays.waitOnGitHub {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (waitOnGitHub x ti) := by
+  ok_unfold [Workflow.waitOnGitHub]
+  repeat' ms_step
+
+/-- The round's effect writes only the task's `round` (its episode). -/
+theorem Stays.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : Stays id x) :
+    Stays id (openRound x ti w) := by
+  ok_unfold [Workflow.openRound]
+  repeat' ms_step
 
 theorem Stays.roundOpens {x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Stays id x) :
-    Stays id (roundOpens x ti by_ w) := Stays.tasks h (C5Reach.roundOpens_tasks x ti by_ w)
+    Stays id (roundOpens x ti by_ w) := by
+  unfold Workflow.roundOpens
+  split
+  · exact Stays.openRound h
+  · exact h
 
 theorem Stays.tellStuckMergeState {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
     (h : Stays id x) : Stays id (tellStuckMergeState x t row r by_) :=
@@ -931,7 +949,8 @@ def LoopInv (id : String) (L : List Task) (j : Nat) (y : Stepping) : Prop :=
     ∀ k, j ≤ k → (L.getD k default).id = id →
       SettleFrame.DoneOrSame (L.getD k default) (y.s.tasks.getD k default)
 
-/-- A rejoin writes the task at `j` alone, with its id. -/
+/-- A rejoin writes the task at `j` alone, with its id (since INFRA-6532 spec R7 revised 2026-12-19 it first moots the
+task's open round, an effect). -/
 theorem rejoin_frame (y : Stepping) (j : Nat) :
     (rejoinAttester y j).s.tasks.map (·.id) = y.s.tasks.map (·.id) ∧
       ∀ k, k ≠ j → (rejoinAttester y j).s.tasks.getD k default = y.s.tasks.getD k default := by
@@ -939,8 +958,8 @@ theorem rejoin_frame (y : Stepping) (j : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · exact ⟨rfl, fun _ _ => rfl⟩
-  · simp only [C5Reach.emit_tasks, C5Reach.mootOwed_tasks, putTask]
-    exact ⟨SettleFrame.map_id_set rfl, fun k hk => SettleFrame.getD_set_ne hk⟩
+  · split <;> simp only [C5Reach.emit_tasks, C5Reach.mootOwed_tasks, putTask] <;>
+      exact ⟨SettleFrame.map_id_set rfl, fun k hk => SettleFrame.getD_set_ne hk⟩
 
 theorem loop_same {L : List Task} {j : Nat} {y : Stepping} (h : LoopInv id L j y) : LoopInv id L (j + 1) y :=
   ⟨h.1, h.2.1, fun k hk => h.2.2 k (by omega)⟩

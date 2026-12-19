@@ -290,10 +290,11 @@ instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; 
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. Since LEGION's answer (a) of 2026-12-18 16:54Z the rejoin is a return out of wherever `t` stood, so it leaves its
-owed reruns behind (`reruns := []`, LEGION's Q2). -/
+owed reruns behind (`reruns := []`, LEGION's Q2). Since INFRA-6532 spec R7, revised 2026-12-19, it leaves its round too:
+an open round obligation ends with the rejoin (`round := 0`; the copy moots that episode, `rejoinAttester`). -/
 def Rejoined (t : Task) : Task :=
   { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-           joinAttempt := t.joinAttempt + 1, reruns := [] }
+           joinAttempt := t.joinAttempt + 1, reruns := [], round := 0 }
 
 /-- The join asked for `t` at its first attesting place, its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=

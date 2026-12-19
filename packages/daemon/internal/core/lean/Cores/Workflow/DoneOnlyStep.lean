@@ -227,8 +227,11 @@ theorem reachAt_doneSince {s : State} {t : Core.Time} {r : Report} {st : Steppin
     have hP := pre_noNew hN hp
     exact hP.keeps (KeepsDone.returnWork hP.toKeeps (by rw [length_of_shape hP.2.2.1]; exact hti))
   | settleRound row by_ at' c n w hp =>
+    rename_i X
     have hP := pre_noNew hN hp
-    exact settleRound_doneSince hP (by rw [length_of_shape hP.2.2.1]; exact hti)
+    have hC : NoNew s (clearRound X (Case.index s r)) := NoNew.put hP rfl rfl rfl rfl
+    exact settleRound_doneSince hC
+      (by simp only [Workflow.clearRound, putTask, List.length_set]; rw [length_of_shape hP.2.2.1]; exact hti)
   | rerunPassed place w hp =>
     have hP := pre_noNew hN hp
     exact hP.keeps (KeepsDone.rerunPassed hP.toKeeps)

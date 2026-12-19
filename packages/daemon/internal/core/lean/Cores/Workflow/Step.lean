@@ -984,12 +984,36 @@ def changeOn (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Stepping := Id.
     { pr with decision := takenBack pr.decision } else pr
   return { st with s.linked := st.s.linked.set li pr }
 
+/-- The round obligation of the task at `ti` ends where it is open (`round ≠ 0`) and the round no longer runs
+unanswered (INFRA-6532 spec R7, revised 2026-12-19), the negation of `openRound`'s guard: the round comes to wait on
+GitHub's merge state (`roundWaits`; "A round that waits on GitHub's merge-state answer holds no obligation: it is on the
+controller's hourly list", INFRA-3570 ask d5dc55fd), the task left its round (`roundStands` false: a decision at the
+head moved or returned it, R7's "the round is answered by a decision at the head"), or the task no longer runs free at
+it (`roundDue` false: a decision whose failed inputs return keeps it at its review waiting for their attestation). The
+core moots that episode (kind `round`, `roundSubject`, the task's `round`) by `NoLongerWanted`, since the shared leaf has
+no Close outcome for kind `round` (`Core.validOutcome`) and no closer withdrawal word, and clears the task's `round`. -/
+def endRound (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.round != 0 && !(roundDue st ti && roundStands t && !roundWaits st.s t) then
+    let st := (emit st { (default : Effect) with
+      kind := EffectMoot
+      moot := { kind := "round", subject := roundSubject st.s.issue t.id, episode := t.round,
+                by_ := Core.NoLongerWanted } }).2
+    { st with s.tasks := putTask st.s.tasks ti { t with round := 0 } }
+  else st
+
+/-- The task at `ti` holds no round obligation: the composed route closes the open episode on the reviewer's report it
+takes (`core/workflow/doc.go:305-306`), so the completion clears the task's `round` before its round settles. -/
+def clearRound (st : Stepping) (ti : Nat) : Stepping :=
+  { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } }
+
 /-- The round's wait on GitHub (INFRA-3570 spec v109, R27, "A report at a conflicting head" and "The wait on GitHub";
-N1 and N11): where the round of the task at `ti` waits on GitHub's merge state (`roundWaits`), the core asks the read
-of its pull request's merge state (`read_merge_state`, which the daemon's ladder carries). It opens no obligation of its
-own: the round's own obligation (site ii's round effect, `openRound`) bounds the wait, with the 30 minutes of R7's row
-"a review round waits on GitHub's merge state" where the round waits on GitHub (LEGION 2026-12-18 07:39Z). -/
+N1 and N11): the round obligation of the task at `ti` ends first where the round no longer runs unanswered
+(`endRound`); then, where its round waits on GitHub's merge state (`roundWaits`), the core asks the read of its pull
+request's merge state (`read_merge_state`, which the daemon's ladder carries). A round waiting on GitHub holds no
+obligation (the owner's ask d5dc55fd; spec R7 revised 2026-12-19): its next move is GitHub's answer. -/
 def waitOnGitHub (st : Stepping) (ti : Nat) : Stepping :=
+  let st := endRound st ti
   if roundWaits st.s (st.s.tasks.getD ti default) then
     (emit st { (default : Effect) with
       kind := EffectReadMergeState
@@ -1226,6 +1250,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
+    st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := waitOnGitHub st ti
   if stands == Retro && r.rating != 0 then

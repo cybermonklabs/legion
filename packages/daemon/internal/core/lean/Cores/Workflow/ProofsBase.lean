@@ -635,6 +635,68 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
       simp only [Current] at hc
       simp [hc, hs] at hx
 
+/-! ## The task's round (INFRA-6532 spec R7, revised 2026-12-19)
+
+`openRound`, `endRound` and `clearRound` write one field of one task, its `round` (the episode of its open round
+obligation), which no other rule reads: `RoundSet` says so of a list of tasks, and gives every other field. -/
+
+/-- `b` is `a` with at most the round of its task at `ti` written. -/
+def RoundSet (a b : List Task) (ti : Nat) : Prop := ∃ x, b = putTask a ti { a.getD ti default with round := x }
+
+theorem tasks_set_getD_self (l : List Task) (i : Nat) : l.set i (l.getD i default) = l := by
+  by_cases h : i < l.length
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some, List.set_getElem_self]
+  · exact List.set_eq_of_length_le (Nat.le_of_not_lt h)
+
+theorem RoundSet.refl (a : List Task) (ti : Nat) : RoundSet a a ti := by
+  refine ⟨(a.getD ti default).round, ?_⟩
+  show a = a.set ti (a.getD ti default)
+  exact (tasks_set_getD_self a ti).symm
+
+/-- Each task of `b` is `a`'s at the same index but for its round. -/
+theorem RoundSet.getD {a b : List Task} {ti : Nat} (h : RoundSet a b ti) (i : Nat) :
+    ∃ y, b.getD i default = { a.getD i default with round := y } := by
+  obtain ⟨x, rfl⟩ := h
+  by_cases hi : i = ti
+  · subst hi
+    by_cases hl : i < a.length
+    · exact ⟨x, by simp [putTask, List.getD_eq_getElem?_getD, hl]⟩
+    · refine ⟨(a.getD i default).round, ?_⟩
+      show (a.set i _).getD i default = a.getD i default
+      rw [List.set_eq_of_length_le (Nat.le_of_not_lt hl)]
+  · refine ⟨(a.getD i default).round, ?_⟩
+    show (a.set ti _).getD i default = a.getD i default
+    simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hi)]
+
+theorem RoundSet.length {a b : List Task} {ti : Nat} (h : RoundSet a b ti) : b.length = a.length := by
+  obtain ⟨x, rfl⟩ := h
+  simp [putTask]
+
+theorem RoundSet.ids {a b : List Task} {ti : Nat} (h : RoundSet a b ti) : b.map (·.id) = a.map (·.id) := by
+  obtain ⟨x, rfl⟩ := h
+  show (a.set ti { a.getD ti default with round := x }).map (·.id) = a.map (·.id)
+  conv => rhs; rw [← tasks_set_getD_self a ti]
+  rw [List.map_set, List.map_set]
+
+theorem RoundSet.trans {a b c : List Task} {ti : Nat} (h1 : RoundSet a b ti) (h2 : RoundSet b c ti) :
+    RoundSet a c ti := by
+  obtain ⟨x, rfl⟩ := h1
+  obtain ⟨y, rfl⟩ := h2
+  refine ⟨y, ?_⟩
+  unfold putTask
+  by_cases h : ti < a.length
+  · rw [List.set_set]
+    simp [List.getD_eq_getElem?_getD, h]
+  · simp only [List.set_eq_of_length_le (Nat.le_of_not_lt h)]
+
+theorem clearRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (clearRound st ti).s.tasks ti := ⟨0, rfl⟩
+
+theorem endRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (endRound st ti).s.tasks ti := by
+  unfold endRound
+  dsimp only
+  split
+  · exact ⟨0, rfl⟩
+  · exact RoundSet.refl _ _
 
 /-! ## A taken report -/
 
@@ -673,6 +735,7 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | rerunPassed {st : Stepping} (ti : Nat) (place : Int64) (w : StepRecord) : Reach s t r st →
       Reach s t r (rerunPassed st ti place w)
   | clearReruns {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearReruns st ti)
+  | clearRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearRound st ti)
   | waitOnGitHub {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (waitOnGitHub st ti)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
@@ -757,6 +820,7 @@ elab "reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.rerunPassed => `(tactic| apply Reach.rerunPassed)
     | some ``Workflow.clearReruns => `(tactic| apply Reach.clearReruns)
+    | some ``Workflow.clearRound => `(tactic| apply Reach.clearRound)
     | some ``Workflow.waitOnGitHub => `(tactic| apply Reach.waitOnGitHub)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)

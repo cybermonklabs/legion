@@ -704,11 +704,19 @@ theorem KeepsDone.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : Ste
   · exact KeepsDone.openRound h
   · exact h
 
+/-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
+task's `round`. -/
+theorem KeepsDone.clearRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (clearRound x ti) :=
+  KeepsDone.put (i := ti) h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl)
+
+/-- The end of the round obligation emits its moot and writes only the task's `round`. -/
+theorem KeepsDone.endRound {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (endRound x ti) := by
+  ok_unfold [Workflow.endRound]
+  repeat' kd_step
+
 theorem KeepsDone.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (waitOnGitHub x ti) := by
-  unfold Workflow.waitOnGitHub
-  split
-  · exact KeepsDone.emit h
-  · exact h
+  ok_unfold [Workflow.waitOnGitHub]
+  repeat' kd_step
 
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (enter x t movedBack carried reason ended) := by

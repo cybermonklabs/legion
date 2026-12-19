@@ -99,13 +99,15 @@ theorem rejoin_keeps (st : Stepping) (ti : Nat) (t : Task) (ht : st.s.tasks.getD
   dsimp only [Id.run, pure, bind]
   split
   · exact Or.inl ht
-  · simp only [emit_tasks, mootOwed_tasks, putTask]
-    rcases Nat.lt_or_ge ti st.s.tasks.length with hi | hi
-    · right
-      rw [List.getD_eq_getElem?_getD, List.getElem?_set_self (by simpa using hi), Option.getD_some]
-    · left
-      rw [List.set_eq_of_length_le (by simpa using hi)]
-      exact ht
+  · split
+    all_goals
+      simp only [emit_tasks, mootOwed_tasks, putTask]
+      rcases Nat.lt_or_ge ti st.s.tasks.length with hi | hi
+      · right
+        rw [List.getD_eq_getElem?_getD, List.getElem?_set_self (by simpa using hi), Option.getD_some]
+      · left
+        rw [List.set_eq_of_length_le (by simpa using hi)]
+        exact ht
 
 /-- The copy's loop body keeps a task at its merge while a rerun is owed (Step.lean:659-660). -/
 theorem settleStep_keeps_merge : BodyKeepsMerge SettleAttest.settleStep := by
@@ -136,7 +138,7 @@ theorem control_here : (SettleAttest.settleStep waitingAtMerge.s T waitingAtMerg
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.RoundSettleSkips.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RoundSettleSkips.rejoin_keeps' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.Faults.RoundSettleSkips.rejoin_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejoin_keeps
 /-- info: 'Workflow.Faults.RoundSettleSkips.settleStep_keeps_merge' depends on axioms: [propext, Classical.choice,
 Quot.sound] -/
