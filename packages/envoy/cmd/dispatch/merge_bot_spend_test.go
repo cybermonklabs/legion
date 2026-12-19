@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -258,51 +259,109 @@ var spendUnheaded = fmt.Sprintf("%040d", 99)
 
 // The merge bot stops at its budget of GitHub calls, and nothing else does. With the bot's budget
 // on the installation spent, a step whose reads would call GitHub sends none of those calls,
-// records no group and keeps the judgement for a later step; an agent's read through the GitHub
-// proxy under the same installation still reaches GitHub. The control, the same step with budget
-// left, calls GitHub and records its judgement.
+// records no group and keeps the judgement; an agent's read through the GitHub proxy under the
+// same installation still reaches GitHub. Once the budget refills, the next step records the kept
+// judgement with the members the control recorded: the held read left no failed mark behind. The
+// control, the same step with budget left, calls GitHub and records members.
 func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 	t.Parallel()
 	rig := newSpendRig(t)
 	records := mergebotstore.New(rig.database.Pool)
-	judged := func(repo string) int64 {
+	judged := func(repo string) (int64, []int) {
 		t.Helper()
 		latest, err := records.LatestJudgement(t.Context(), repo)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return latest
+		group, held, err := records.LastGroup(t.Context(), repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var members []int
+		if held {
+			for _, m := range group.Members {
+				members = append(members, m.Number)
+			}
+		}
+		return latest, members
 	}
-	stepIn := func(repo string) (charged int64, recorded bool, judgement int64) {
+	stack := func(repo string) (mergewindow.Snapshot, mergewindow.Evaluation) {
 		t.Helper()
 		issue, document := rig.issue(t, repo, spendBranchRead)
 		rig.pass(t, issue, document, "c2", spendUnheaded)
-		s, e := rig.stack(t, repo, issue, 6)
-		charged, _ = rig.step(t, rig.bot(repo), s, e)
-		return charged, judged(repo) == e.Judgement, e.Judgement
+		return rig.stack(t, repo, issue, 6)
 	}
 
-	if charged, recorded, _ := stepIn("acme/spent-control"); charged == 0 || !recorded {
-		t.Fatalf("the control step made %d calls charged to the installation and recorded its judgement: %t; "+
-			"want calls, so that a spent budget has a call to hold, and the judgement recorded", charged, recorded)
+	const control = "acme/spent-control"
+	cs, ce := stack(control)
+	charged, _ := rig.step(t, rig.bot(control), cs, ce)
+	latest, want := judged(control)
+	if charged == 0 || latest != ce.Judgement || len(want) == 0 {
+		t.Fatalf("the control step made %d calls charged to the installation and recorded judgement %d (want %d) with members %v; "+
+			"want calls, so that a spent budget has a call to hold, and members, so that a group built on a held read differs",
+			charged, latest, ce.Judgement, want)
 	}
 
 	// Spent: no call left, and none refilled for the next hour.
-	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into github_caller_budgets (caller, scope, calls, at) values ($1, 'installation:1', 0, now() + interval '1 hour')
-		on conflict (caller, scope) do update set calls = 0, at = excluded.at`, mergebot.GitHubCaller); err != nil {
-		t.Fatalf("spend the merge bot's budget: %v", err)
+	spend := func(calls int) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into github_caller_budgets (caller, scope, calls, at) values ($1, 'installation:1', $2, now() + interval '1 hour')
+			on conflict (caller, scope) do update set calls = excluded.calls, at = excluded.at`, mergebot.GitHubCaller, calls); err != nil {
+			t.Fatalf("set the merge bot's budget to %d calls: %v", calls, err)
+		}
 	}
-	charged, recorded, judgement := stepIn("acme/spent")
+	spend(0)
+	const repo = "acme/spent"
+	s, e := stack(repo)
+	bot := rig.bot(repo)
+	charged, _ = rig.step(t, bot, s, e)
 	if charged != 0 {
 		t.Errorf("the step with the bot's budget spent made %d calls charged to the installation; want none", charged)
 	}
-	if recorded {
-		t.Errorf("the step with the bot's budget spent recorded judgement %d; want none recorded, the judgement kept for a later step", judgement)
+	if latest, _ := judged(repo); latest == e.Judgement {
+		t.Errorf("the step with the bot's budget spent recorded judgement %d; want none recorded, the judgement kept for a later step", latest)
 	}
 	proxied := rig.proxied.Load()
 	rig.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 	if rig.proxied.Load() == proxied {
 		t.Error("an agent's read through the GitHub proxy did not reach GitHub while the merge bot's budget was spent")
+	}
+
+	spend(75)
+	bot.OnPass(t.Context(), repo)
+	bot.Step(t.Context())
+	if latest, members := judged(repo); latest != e.Judgement || !slices.Equal(members, want) {
+		t.Errorf("once the budget refilled, the next step recorded judgement %d (want %d) with members %v; want the control's %v",
+			latest, e.Judgement, members, want)
+	}
+}
+
+// spendBranchCI is a Verification document whose check CI proves is due at every open head, beside
+// a check that names a branch no pull request is on, so each results read at a head also makes the
+// read that names no commit, which lists the check runs of every open head of the issue.
+func spendBranchCI(key string) string {
+	return spendCIOnly(key) + "\n:::check{#c2 surface=\"cli\" run=\"go test ./...\" branches=\"legion/elsewhere\"}\nThe part passes at its own head.\n:::\n"
+}
+
+// A step reads the issue's checks that names no commit once for all of a stack's pull requests, so
+// for an issue whose checks name a branch it lists each open head once, not once for each pull
+// request: about n calls a step for a stack of n, where reading it for each pull request is n².
+func TestABranchReadStepListsEachOpenHeadOnce(t *testing.T) {
+	t.Parallel()
+	rig := newSpendRig(t)
+	var got []string
+	failed := false
+	for _, n := range []int{1, 3, 6} {
+		repo := fmt.Sprintf("acme/branch-stack-%d", n)
+		issue, _ := rig.issue(t, repo, spendBranchCI)
+		s, e := rig.stack(t, repo, issue, n)
+		charged, listings := rig.step(t, rig.bot(repo), s, e)
+		got = append(got, fmt.Sprintf("n=%d: %d calls, %d listings", n, charged, listings))
+		failed = failed || listings > int64(n) || charged > int64(2*n+2)
+	}
+	t.Logf("calls charged to the installation by one step: %s", strings.Join(got, "; "))
+	if failed {
+		t.Fatalf("a step's calls grow faster than the stack (%s); want at most one listing of each open head", strings.Join(got, "; "))
 	}
 }

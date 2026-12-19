@@ -57,7 +57,25 @@ func TestTwoProcessesShareOneCallersBudgetAndHoldNoOtherCall(t *testing.T) {
 	if _, err := b.ListInstallations(bot); err != nil {
 		t.Fatalf("the App's own call on the merge bot's context: %v; want GitHub's answer", err)
 	}
-	if _, quiet := WatchCallerBudget(githubrate.WithCaller(ctx, "api")); quiet() {
-		t.Fatal("a watch on a context with no held call saw a hold")
+}
+
+// spentBudget is a caller budget with no call left.
+type spentBudget struct{}
+
+func (spentBudget) Take(context.Context, string) (bool, error) { return false, nil }
+
+// A cached lookup serves every caller waiting on it, so it spends no caller's budget: one the
+// merge bot starts under an installation's token, with the bot's budget spent, still asks GitHub
+// and answers, and so never hands the bot's hold to an agent's or a route's call waiting on it.
+func TestASharedLookupTheBotStartsSpendsNoBudget(t *testing.T) {
+	fake := startLimitGitHub(t)
+	_, a, _ := twoProcesses(t, fake)
+	WithCallerBudget("merge_bot", spentBudget{})(a)
+	bot := githubrate.WithCaller(context.Background(), "merge_bot")
+	if _, err := a.ListInstallationRepositoriesByID(bot, 7); err != nil {
+		t.Fatalf("the installation's repositories, a shared lookup the bot started with its budget spent: %v; want GitHub's answer", err)
+	}
+	if got := fake.count("GET /installation/repositories"); got != 1 {
+		t.Fatalf("GitHub got the shared lookup %d times, want once", got)
 	}
 }
