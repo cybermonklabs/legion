@@ -469,14 +469,15 @@ func (r *outbox) publishTo(ctx context.Context, topic, message string, payload a
 	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
 }
 
-// publishKept is publish with keep for Envoy's keep (notify.Publisher.PublishKept, noticeKeep),
-// the publish the notice core's every publish makes, held as publish is: a topic heldBack refuses
-// is not published, kept or not, and answers the gate's notify.ErrNoHolder.
-func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Delivery, error) {
+// publishKept is publish asking Envoy to keep the message for keep (notify.Publisher.PublishKept),
+// the part of Envoy's keep left at the notice's target that the notice core's publish asks for (its
+// KeepFor, noticeKeepFor), held as publish is: a topic heldBack refuses is not published, kept or
+// not, and answers the gate's notify.ErrNoHolder.
+func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string, keep time.Duration) (notify.Delivery, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return notify.Delivery{}, err
 	}
-	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey, noticeKeep)
+	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey, keep)
 }
 
 // heldBack is the gate publish and publishKept share: nil when topic may be published to, and
@@ -2849,7 +2850,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		// Envoy's keep.
 		held := wait.Errorf("the %s notice of %s is no longer owed: it is not published, and reaches the controller at the end of Envoy's keep",
 			payload.Kind, row.Issue)
-		job.deliver = func(context.Context, string) (deliveryAnswer, error) { return deliveryAnswer{}, held }
+		job.deliver = func(context.Context, string, time.Duration) (deliveryAnswer, error) { return deliveryAnswer{}, held }
 		job.startHold = func(context.Context) error { return held }
 	}
 	return r.runNotice(ctx, row, job)
@@ -2937,7 +2938,7 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 		target: target,
 		kind:   noticeKindOf(payload.Kind),
 		what:   fmt.Sprintf("the %s notice of %s", payload.Kind, row.Issue),
-		deliver: func(ctx context.Context, role string) (deliveryAnswer, error) {
+		deliver: func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error) {
 			composed, err := sent(ctx)
 			if err != nil {
 				return deliveryAnswer{}, err
@@ -2954,7 +2955,7 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 			if payload.OwnerStep != nil {
 				told = r.supervisedClaim(claim.Token(role)).Claim
 			}
-			delivery, err := r.publishKept(ctx, notify.RoleTopicPrefix+role, noticeSummary(payload.Kind, row.Issue), published, key)
+			delivery, err := r.publishKept(ctx, notify.RoleTopicPrefix+role, noticeSummary(payload.Kind, row.Issue), published, key, keep)
 			return deliveryAnswer{delivery: delivery, published: err}, nil
 		},
 		taken: func(ctx context.Context, role string, delivery notify.Delivery) error {
@@ -3223,7 +3224,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: payload.Role,
 		what: "the ask of round " + payload.Round + " for " + row.Issue, message: message,
 		key: record.UpdateAskKey(token, row.ID), fields: []any{"round", payload.Round, "pod", payload.Pod},
-		publish: func(ctx context.Context, _ string) (deliveryAnswer, error) {
+		publish: func(ctx context.Context, _ string, keep time.Duration) (deliveryAnswer, error) {
 			machine, found := r.supervisor.Machine(token)
 			if !found {
 				return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s waits for a machine of its %s, which this daemon no longer supervises",
@@ -3231,7 +3232,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 			}
 			var answer deliveryAnswer
 			outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
-				answer.delivery, answer.published = r.publishKept(ctx, topic, message, message, record.UpdateAskKey(token, row.ID))
+				answer.delivery, answer.published = r.publishKept(ctx, topic, message, message, record.UpdateAskKey(token, row.ID), keep)
 				return answer.published == nil && !answer.delivery.Kept, nil
 			})
 			switch {
