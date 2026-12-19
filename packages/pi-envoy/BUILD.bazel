@@ -225,7 +225,10 @@ bun_script_test(
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
     ],
-    data = _STALL_DATA + ["//packages/claude-envoy:channel_server"],
+    data = _STALL_DATA + [
+        "//.github/scripts:ci-log-guard.sh",
+        "//packages/claude-envoy:channel_server",
+    ],
     deadline = 900,
     directory = "",
     env = {

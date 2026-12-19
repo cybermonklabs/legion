@@ -15,6 +15,7 @@ def browser_targets():
         name = "dispatch_browser_run_reads_test",
         src = "dispatch-browser-run-reads.test.sh",
         data = [
+            "ci-log-guard.sh",
             "dispatch-browser-run-reads.sh",
             "gh-read.sh",
             "test-lib.sh",
@@ -42,6 +43,7 @@ def browser_targets():
         name = "dispatch_e2e_prepare_test",
         src = "dispatch-e2e-prepare.test.sh",
         data = [
+            "ci-log-guard.sh",
             "dispatch-e2e-prepare.sh",
             "test-lib.sh",
         ],
@@ -63,6 +65,7 @@ def browser_targets():
         name = "dispatch_browser_reading_rows_test",
         src = "dispatch-browser-reading-rows.test.sh",
         data = [
+            "ci-log-guard.sh",
             "dispatch-browser-reading-leg-exits.sh",
             "dispatch-browser-reading-leg-exits.test.sh",
             "dispatch-browser-reading-rows.sh",

@@ -3,6 +3,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 preflight=0
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -103,8 +105,8 @@ run_preflight() {
   CGO_ENABLED=0 go -C "$root/packages/daemon" test \
     -overlay "$work/$arm-preflight-overlay.json" -count=1 -parallel=1 -timeout=2m -json \
     -run '^TestEveryWayACachesTokenChangesReachesEveryLivePod$/^the_cache_is_made_again$' \
-    ./internal/runtime/sandbox 2>"$evidence/$arm-preflight.stderr.log" | tee "$evidence/$arm-preflight.jsonl" || status=$?
-  cat "$evidence/$arm-preflight.stderr.log" >&2
+    ./internal/runtime/sandbox 2>"$evidence/$arm-preflight.stderr.log" | ci_log_guard tee "$evidence/$arm-preflight.jsonl" || status=$?
+  ci_log_guard cat "$evidence/$arm-preflight.stderr.log"
   python3 - "$evidence/$arm-preflight.jsonl" "$status" "$expectation" "$evidence/$arm-preflight-mode" <<'PY' ||
 import collections
 import json
@@ -313,10 +315,10 @@ note "all live arms use worker image $image and the same checkout driver and two
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
 if [ "$base_mode" = positive ]; then
-  CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$work/cache-refresh-disabled-overlay.json" \
+  CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -overlay "$work/cache-refresh-disabled-overlay.json" \
     -o "$work/cache-refresh-disabled.test" ./internal/daemon
 fi
 pass

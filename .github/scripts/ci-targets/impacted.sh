@@ -32,6 +32,8 @@ out=$2
 root=$(pwd)
 bazel=${BAZEL:-$(command -v bazel)}
 tool=${BAZEL_DIFF:-bazel-diff}
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../ci-log-guard.sh"
 
 git cat-file -e "$base^{commit}" 2>/dev/null || {
   echo "::error::impacted.sh: the base $base is not a commit the checkout holds; the targets job's step \"Fetch HEAD's and main's history, without their files\" (.github/scripts/fetch-main-history.sh) fetches the history it is in" >&2
@@ -57,10 +59,10 @@ cleanup() {
 trap cleanup EXIT
 
 git -C "$root" worktree add --quiet --detach "$worktree" "$base" >&2
-"$tool" generate-hashes --workspacePath "$worktree" --bazelPath "$bazel" --partialGraph "$scratch/base.json" >&2
-"$tool" generate-hashes --workspacePath "$root" --bazelPath "$bazel" --partialGraph --baseHashes "$scratch/base.json" \
+ci_log_guard "$tool" generate-hashes --workspacePath "$worktree" --bazelPath "$bazel" --partialGraph "$scratch/base.json"
+ci_log_guard "$tool" generate-hashes --workspacePath "$root" --bazelPath "$bazel" --partialGraph --baseHashes "$scratch/base.json" \
   --partialGraphRebuildPattern go.mod --partialGraphRebuildPattern go.sum --partialGraphRebuildPattern go.work.sum \
-  "$scratch/head.json" >&2
+  "$scratch/head.json"
 "$tool" get-impacted-targets --startingHashes "$scratch/base.json" --finalHashes "$scratch/head.json" \
   --output "$scratch/impacted.txt" >&2
 tr -s ' \t' '\n\n' < "$scratch/impacted.txt" | sed '/^$/d' > "$out"

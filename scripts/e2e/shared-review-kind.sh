@@ -25,6 +25,8 @@ evidence=$(cd "$evidence" && pwd)
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
 . "$root/scripts/e2e/lib/role-namespaces.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
@@ -87,8 +89,8 @@ note "source $source; worker image $image; kind $("$kind_bin" version); $(tmux -
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-review.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/review-launcher.test" ./internal/launcher
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-review.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/review-launcher.test" ./internal/launcher
 pass
 
 begin tmux-driver
@@ -96,7 +98,7 @@ begin tmux-driver
 # panes (testbin.OMP reads it as LEGION_TEST_OMP).
 if ! LEGION_E2E_REVIEW_SOURCE=$source LEGION_E2E_REVIEW_EVIDENCE=$evidence/tmux LEGION_TEST_OMP=$LEGION_OMP_PATH \
   go -C "$root/packages/daemon" test -tags e2e -count=1 -timeout 20m -v \
-    -run '^TestSharedReviewerInTmuxLive$' ./internal/runtime/tmux/ 2>&1 | tee "$evidence/tmux-driver.log"; then
+    -run '^TestSharedReviewerInTmuxLive$' ./internal/runtime/tmux/ 2>&1 | ci_log_guard tee "$evidence/tmux-driver.log"; then
   fail "tmux driver or an intended-diagnostic control failed; see $evidence/tmux-driver.log"
 fi
 missing=$(go_tests_passed "$evidence/tmux-driver.log" TestSharedReviewerInTmuxLive) ||

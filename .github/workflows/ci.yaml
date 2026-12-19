@@ -233,7 +233,8 @@ jobs:
             .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
           fi
-          bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard_stderr bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
       # A re-run of targets uploads the selection again in the same run, where an artifact of
       # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
@@ -354,7 +355,9 @@ jobs:
         id: quality-dependencies
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard bun install --frozen-lockfile --ignore-scripts
 
       # Started only where its base, its Go and its dependencies are in place: with no base the
       # report would choose one of its own. quality-report-post.yaml posts its check.
@@ -366,7 +369,8 @@ jobs:
           QUALITY_REPORT: ${{ vars.QUALITY_REPORT }}
         run: |
           if [ "$QUALITY_REPORT" = off ]; then echo "The repository variable QUALITY_REPORT is off: no report"; exit 0; fi
-          go -C tools/quality/cmd/quality build .
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard go -C tools/quality/cmd/quality build .
           git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
           BASE=$(cat "$RUNNER_TEMP/base.txt")
           export BASE
@@ -619,7 +623,9 @@ jobs:
       - &docker-canary
         name: Check the test Docker's contract
         if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
-        run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
       - &postgres-settings
         name: Read the service's settings back
         if: steps.restores.outputs.empty != 'true'

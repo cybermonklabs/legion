@@ -225,6 +225,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$script_dir/ci-log-guard.sh"
 usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
@@ -457,9 +459,9 @@ cmd_prepare() {
     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
   fi
   if [ "$bun_checkout" = true ]; then
-    bazel run --config=ci //bazel/tools:publish_bun_checkout
+    ci_log_guard bazel run --config=ci //bazel/tools:publish_bun_checkout
   else
-    bun install --frozen-lockfile --ignore-scripts
+    ci_log_guard bun install --frozen-lockfile --ignore-scripts
   fi
   # The listener image, which is also the base of the held-port image: built here, in the one leg
   # whose part holds its readers, and only here. A cached result of its image target would load
@@ -542,7 +544,7 @@ part_set() {
 query_part() {
   local file="$RUNNER_TEMP/ci-leg-part.query"
   printf '%s\n' "$2" > "$file"
-  bazel query --query_file="$file" --output=label || fail "the query of $1 failed"
+  ci_log_guard_stderr bazel query --query_file="$file" --output=label || fail "the query of $1 failed"
 }
 
 # inheritors <variable>: the labels of the part whose env_inherit names the variable, one a line.
@@ -558,7 +560,7 @@ inheritors() {
 go_tests() {
   local file="$RUNNER_TEMP/ci-leg-part.query" rules
   printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
-  rules=$(bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
+  rules=$(ci_log_guard_stderr bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
     --noproto:locations --proto:output_rule_attrs=data,tags) || fail "the query of the part's Go tests failed"
   jq -rn '
     def listed($name): [.attribute[]? | select(.name == $name) | .stringListValue[]?];
@@ -600,7 +602,7 @@ build_image() {
   echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target), for:"
   sed 's/^/  /' <<<"$readers"
   export "$variable=$tag"
-  bazel test --config=ci "$@" ||
+  ci_log_guard bazel test --config=ci "$@" ||
     fail "building the image $variable=$tag ($target) failed, so the tests that read it cannot run: $named"
   identity=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag") ||
     fail "$target built, but Docker holds no image $tag, so the tests that read $variable cannot run: $named"
@@ -618,7 +620,7 @@ build_envoy_stack() {
   named=$(paste -sd ' ' - <<<"$readers")
   echo "ci-leg: $job leg $leg: preparing the Bazel-built Envoy stack in $dir for:"
   sed 's/^/  /' <<<"$readers"
-  bazel build --config=ci //packages/envoy:envoy_stack_binaries ||
+  ci_log_guard bazel build --config=ci //packages/envoy:envoy_stack_binaries ||
     fail "building //packages/envoy:envoy_stack_binaries failed, so the tests that start them cannot run: $named"
   bin=$(bazel info --config=ci bazel-bin) || fail "reading bazel-bin for //packages/envoy:envoy_stack_binaries failed"
   mkdir -p "$dir"
@@ -642,11 +644,11 @@ inherits() {
 prepare_omp() {
   local why="the part's env_inherit holds LEGION_TEST_OMP" base files binary row digest dir
   echo "ci-leg: $job leg $leg: laying out Oh My Pi from //bazel/tools:omp, since $why"
-  bazel build --config=ci //bazel/tools:omp //bazel/tools:omp_row ||
+  ci_log_guard bazel build --config=ci //bazel/tools:omp //bazel/tools:omp_row ||
     fail "building //bazel/tools:omp failed, so the tests that run Oh My Pi cannot run ($why)"
   base=$(bazel info --config=ci output_base) || fail "reading Bazel's output base for //bazel/tools:omp failed ($why)"
   # One query expression: cquery reads its arguments as one expression, which two bare labels are not.
-  files=$(bazel cquery --config=ci --output=files 'set(//bazel/tools:omp //bazel/tools:omp_row)') ||
+  files=$(ci_log_guard_stderr bazel cquery --config=ci --output=files 'set(//bazel/tools:omp //bazel/tools:omp_row)') ||
     fail "reading the files of //bazel/tools:omp failed ($why)"
   binary=$(sed -n '/\/bin\/omp$/p' <<<"$files")
   row=$(sed -n '/\/ci_tools_row\.txt$/p' <<<"$files")
@@ -688,10 +690,10 @@ browser_identities() {
   local lane=full
   [ "$(field route)" != pull_request ] || lane=pull-request
   local root files program lines
-  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
+  ci_log_guard bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
     fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
   root=$(bazel info --config=ci execution_root) || fail "reading the execution root for runtime-inputs failed"
-  files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
+  files=$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
     fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
   program=$root/$files
   lines=$("$program" browser "$lane") ||
@@ -720,7 +722,7 @@ cmd_service() {
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
     browser_identities
   else
-    bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
+    ci_log_guard bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
       --images-json "$images" --settings-json "$settings" --bazelrc "$rc"
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
@@ -886,7 +888,14 @@ cmd_ordinary() {
       machine_line || true
     done
   ) &
-  local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer
+  local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer token
+  # The client runs in the background, where ci_log_guard cannot hold it and keep forward_cut's
+  # signals reaching it, so the group below sends its stdout to stderr, and the client's output and
+  # this step's lines while it runs sit inside one block of their own (ci-log-guard.sh). The group's
+  # lines keep this function's indent, which the broken copies of ci-leg.test.sh match.
+  token=$(ci_log_token) || fail "no stop-commands token could be made for the ordinary run's output"
+  ci_log_block_open "$token"
+  {
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
@@ -920,7 +929,9 @@ cmd_ordinary() {
   done
   last=0
   wait "$pid" || last=$?
+  } >&2
   status=$last
+  ci_log_block_close "$token"
   # The client has ended, so a SIGUSR1 still on its way is no cut: the trap goes first, then the
   # timer and the watch are ended and reaped. A kill of this shell ends them with it.
   trap '' USR1
@@ -974,7 +985,7 @@ cmd_daily() {
   go_ledger fresh "$legdir/daily/set.txt"
   echo "ci-leg: $job leg $leg: running ${#daily[@]} target(s) from nothing in $fresh_base (${#labels[@]} in the part; the rest are tagged external or withheld)"
   local status=0
-  bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
+  ci_log_guard bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/fresh/status"
@@ -987,7 +998,7 @@ cmd_daily() {
     targets+=(--target "$label")
   done
   status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
+  ci_log_guard_stderr bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
     --cached-bep "$legdir/ordinary/bep.json" --fresh-bep "$legdir/fresh/bep.json" \
     --suite "$job-$leg" "${targets[@]}" --artifacts "$legdir/daily" > "$legdir/daily/comparison.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/daily/status"
@@ -1026,7 +1037,7 @@ judge() {
     return 0
   fi
   local status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
+  ci_log_guard_stderr bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
     --requested "$requested" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"

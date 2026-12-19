@@ -13,7 +13,7 @@ source "$script_dir/test-lib.sh"
 
 repo=$work/repo
 mkdir -p "$repo/.github/scripts"
-cp "$script_dir/ci-ok-untouched.sh" "$script_dir/gh-read.sh" "$repo/.github/scripts/"
+cp "$script_dir/ci-ok-untouched.sh" "$script_dir/gh-read.sh" "$script_dir/ci-log-guard.sh" "$repo/.github/scripts/"
 git -C "$repo" init -q
 git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m base
 base=$(git -C "$repo" rev-parse HEAD)

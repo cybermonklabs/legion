@@ -162,10 +162,22 @@ jobs:
             echo "stamp=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
+          # Inline ci-log-guard.sh: a caller can build a commit older than this workflow, whose
+          # checkout may lack the library.
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
+          ci_log_guard git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")
           if [ -z "$stamp" ]; then
-            echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"
+            echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one" >&2
             exit 1
           fi
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"

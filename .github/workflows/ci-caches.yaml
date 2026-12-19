@@ -92,7 +92,9 @@ jobs:
 
       # Both legs: the test-arm64 legs of ci.yaml read the arm64 entry. The darwin vet is left out.
       - name: Build the daemon module's vet behind the e2e tag
-        run: go vet -tags e2e ./...
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go vet -tags e2e ./...
         working-directory: packages/daemon
 
       # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
@@ -101,8 +103,9 @@ jobs:
       - name: Build the daemon module's test binaries and race build
         if: runner.arch == 'X64'
         run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go test -c -o /dev/null ./...
+          ci_log_guard go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
         working-directory: packages/daemon
 
       # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
@@ -168,7 +171,9 @@ jobs:
 
       # The three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # x64 only: the darwin vet's tagged-test module sources; this step's GOCACHE is saved nowhere.
@@ -177,9 +182,10 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-build-hydration
         run: |
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+          . ../../.github/scripts/ci-log-guard.sh
+          flags=$(ci_log_guard_stderr python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
-            GOOS=darwin GOARCH=arm64 go list -deps -test "$flag" ./... >/dev/null
+            GOOS=darwin GOARCH=arm64 ci_log_guard_stderr go list -deps -test "$flag" ./... >/dev/null
           done <<< "$flags"
         working-directory: packages/envoy
 
@@ -248,7 +254,9 @@ jobs:
 
       # The envoy job's build of the same name, so this entry holds those objects too.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
@@ -257,7 +265,9 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         if: runner.arch == 'X64'
-        run: go test -count=1 -run '^$' ./...
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
       # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'
@@ -265,7 +275,9 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#why-the-arm64-go-envoy-test-fill-builds-no-test-binary
       - name: Build every package of the envoy module
         if: runner.arch == 'ARM64'
-        run: go build -o /dev/null ./...
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o /dev/null ./...
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips
@@ -401,11 +413,12 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: |
+          . ../../.github/scripts/ci-log-guard.sh
           tool=$(go env GOTOOLDIR)/vet
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+          flags=$(ci_log_guard_stderr python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
             echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" ci_log_guard go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
           done <<< "$flags"
         working-directory: packages/envoy
 
@@ -848,7 +861,9 @@ jobs:
       # the test legs will find rather than elan alone.
       - name: Build the airlock Lean model
         if: steps.elan-cache.outputs.cache-hit != 'true'
-        run: lake build
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard lake build
         working-directory: packages/envoy/internal/cipher/proxyrules/lean
 
       # Under the key the lookup computed, as every hashed key of this workflow is saved.

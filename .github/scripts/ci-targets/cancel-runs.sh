@@ -27,6 +27,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/../gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/../ci-log-guard.sh"
 
 if [ "$#" -ne 2 ]; then
   echo "usage: $0 <pr-state.sh's directory> <gate.json>" >&2
@@ -84,7 +86,7 @@ for target in "${targets[@]}"; do
   elif grep -q 'HTTP 403' "$err"; then
     echo "::notice::cancel-runs.sh: this run's token may not cancel run $id of $sha (a fork's run holds a read-only token)"
   else
-    echo "::warning::cancel-runs.sh: run $id of $sha was not cancelled: $(head -n 1 "$err")"
+    echo "::warning::cancel-runs.sh: run $id of $sha was not cancelled: $(ci_log_first_line "$err")"
   fi
   rm -f "$err"
 done

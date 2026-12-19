@@ -44,6 +44,7 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-legion-release-paths.sh"
   ln -s "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
   ln -s "$script_dir/release-build-legion.sh" "$root/.github/scripts/release-build-legion.sh"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   printf 'module github.com/example/daemon\n\ngo 1.22\n\nrequire github.com/example/envoy v0.0.0\n\nreplace github.com/example/envoy => ../envoy\n' \
     > "$root/packages/daemon/go.mod"
   printf 'module github.com/example/envoy\n\ngo 1.22\n' > "$root/packages/envoy/go.mod"

@@ -6,6 +6,8 @@
 # package that imports nats-server compile in each run; hooktest's tests are odatrace files alone,
 # so it has no test binary here); then the connection sizing program pg-connection-ceiling.sh runs.
 set -e
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
-go test -count=1 -race -run '^$' ./internal/bus/ ./consumernames/ ./cmd/listener/ ./internal/dispatch/legion/ ./internal/topology/
-go run ./internal/dispatch/store/cmd/connections
+ci_log_guard go test -count=1 -race -run '^$' ./internal/bus/ ./consumernames/ ./cmd/listener/ ./internal/dispatch/legion/ ./internal/topology/
+ci_log_guard go run ./internal/dispatch/store/cmd/connections

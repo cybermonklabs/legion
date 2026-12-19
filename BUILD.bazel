@@ -477,6 +477,7 @@ filegroup(
         ".github/docker/browser.Dockerfile",
         "//.github/actions/setup-bazel:non_build_files",
         "//.github/actions/setup-bun:non_build_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-tools.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],

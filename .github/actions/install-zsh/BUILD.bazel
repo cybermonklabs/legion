@@ -8,6 +8,7 @@ harness_test(
     data = [
         "install.sh",
         "packages.txt",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-tools.sh",
         "//.github/scripts:test-lib.sh",
     ],

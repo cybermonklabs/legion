@@ -24,7 +24,9 @@ set -euo pipefail
 container=${1:?the service container id}
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-server=$(cd -- "$repo_root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$repo_root/.github/scripts/ci-log-guard.sh"
+server=$(cd -- "$repo_root/packages/envoy" && ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
 reserved=$(docker exec "$container" psql -U postgres -Atc "select current_setting('superuser_reserved_connections')")
 want=$((server + reserved))
 allowed=$(docker exec "$container" psql -U postgres -Atc "show max_connections")

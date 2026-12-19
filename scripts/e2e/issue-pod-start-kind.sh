@@ -78,6 +78,8 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
 . "$root/scripts/e2e/lib/role-namespaces.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
@@ -110,7 +112,7 @@ void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 # busybox container removes it.
 remove_arm_volumes() {
   [ -n "$arm_volumes" ] || return 0
-  docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
+  ci_log_guard_stderr docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
     echo "could not remove $arm_volumes, which the arm's volumes are in; remove it by hand" >&2
   arm_volumes=
 }
@@ -139,7 +141,7 @@ worker_image() {
 # own stderr, a refusal's reason among it, goes to the transcript.
 github_tip() {
   local answer
-  answer=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$repository" "refs/heads/$default_branch") ||
+  answer=$(GIT_TERMINAL_PROMPT=0 ci_log_guard_stderr git ls-remote "https://github.com/$repository" "refs/heads/$default_branch") ||
     fail "git ls-remote https://github.com/$repository refs/heads/$default_branch failed"
   answer=${answer%%[[:space:]]*}
   [[ $answer =~ ^[0-9a-f]{40}$ ]] || fail "git ls-remote names no $default_branch of https://github.com/$repository: $answer"
@@ -265,7 +267,10 @@ run_arm() {
   log=$(kind_k -n legion logs "$pod" -c workspace-init) || fail "kubectl logs $pod -c workspace-init: $log"
   printf '%s\n' "$log" >"$arm_evidence/workspace-init.log"
   workspace=$(sed -n 's|^workspace-init: \(/[^ ]*\) on [^ ]* from [^ ]*$|\1|p' <<<"$log" | tail -n 1)
-  [ -n "$workspace" ] || fail "pod $pod's workspace-init log ends with no workspace line: $(tail -n 3 <<<"$log")"
+  [ -n "$workspace" ] || {
+    ci_log_guard tail -n 3 <<<"$log"
+    fail "pod $pod's workspace-init log ends with no workspace line (its last lines are above)"
+  }
   if [ "$arm" = head ]; then
     local steps bad sum total
     steps=$(grep '^workspace-init: step ' <<<"$log") || fail "pod $pod's workspace-init log has no step line"
@@ -280,7 +285,7 @@ run_arm() {
   else
     local summary
     summary=$(grep -E '^workspace-init: [0-9,]+ bytes from the repository cache .+ in [^ ]+, its history verified in [^;]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$' <<<"$log" | tail -n 1) ||
-      fail "pod $pod's workspace-init log has no summary line of the repository cache: $(tail -n 3 <<<"$log")"
+      { ci_log_guard tail -n 3 <<<"$log"; fail "pod $pod's workspace-init log has no summary line of the repository cache (its last lines are above)"; }
     note "the summary line's durations: the transfer $(sed -E 's/.* in ([^ ]+), its history verified in .*/\1/' <<<"$summary"), the history check $(sed -E 's/.*, its history verified in ([^;]+);.*/\1/' <<<"$summary")"
     note "$summary"
   fi
@@ -329,7 +334,7 @@ run_arm() {
     scratch=$arm_work/tips.git
     git init -q --bare "$scratch"
     git -C "$scratch" remote add origin "https://github.com/$repository"
-    GIT_TERMINAL_PROMPT=0 git -C "$scratch" fetch -q --no-tags --filter=tree:0 origin "$tip_t1" ||
+    GIT_TERMINAL_PROMPT=0 ci_log_guard git -C "$scratch" fetch -q --no-tags --filter=tree:0 origin "$tip_t1" ||
       fail "git fetch --filter=tree:0 of $tip_t1 from https://github.com/$repository"
     git -C "$scratch" merge-base --is-ancestor "$tip_t0" "$parent" ||
       fail "GitHub's tip before the second launch, $tip_t0 (T0), is no ancestor of @- $parent"
@@ -401,7 +406,7 @@ note "base $base, the merge base of main and the head, runs $base_image"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
 pass
 
 run_arm base "$base" "$base_image"

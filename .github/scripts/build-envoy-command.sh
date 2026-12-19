@@ -28,6 +28,8 @@ absolute() {
 binary_directory=$(absolute "$1") module_cache=$(absolute "$2") build_cache=$(absolute "$3")
 shift 3
 module="$(dirname "${BASH_SOURCE[0]}")/../../packages/envoy"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 mkdir -p "$module_cache" "$build_cache" "$binary_directory"
 cd "$module"
@@ -42,7 +44,7 @@ cd "$module"
 #   cannot run.
 # - GOMODCACHE and GOCACHE: the stores the caller names. Standalone actions each use their own
 #   stores; the paired CI build and its fill use go-envoy's restored stores.
-env -u GOOS -u GOARCH \
+ci_log_guard env -u GOOS -u GOARCH \
   GOWORK=off GOTOOLCHAIN=local GOFLAGS= GOENV=off \
   GOMODCACHE="$module_cache" GOCACHE="$build_cache" \
   go build -buildvcs=false -o "$binary_directory/" "$@"

@@ -680,6 +680,7 @@ quint_fixture() {
   local root
   root=$(fixture "$1")
   ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   quint_row "$root" quint "${5-0.35.0}" "$TOOL"
   printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: %s\n' "${4-0.62.4}" >> "$root/.github/ci-tools.yaml"
   quint_row "$root" quint-aarch64 "${2:-0.35.0}" "$QUINT_AARCH64"

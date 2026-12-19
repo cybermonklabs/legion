@@ -9,6 +9,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$here/../../scripts/ci-log-guard.sh"
 if [[ $# != 1 || -z $1 ]]; then
   printf '::error::launchpad-check: usage: launchpad-check.sh <directory>\n' >&2
   exit 1
@@ -35,7 +37,7 @@ install() {
     > "$work/$name.out" 2> "$work/$name.err"
   status=$?
   set -e
-  sed "s/^/  $name: /" "$work/$name.err" >&2
+  ci_log_guard sed "s/^/  $name: /" "$work/$name.err"
 }
 
 install served "$dir"

@@ -54,6 +54,8 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
 . "$root/scripts/e2e/lib/role-namespaces.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
@@ -117,7 +119,7 @@ note "worker image $image, for $(git -C "$root" rev-parse HEAD)"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-clone.test" ./internal/daemon
+CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-clone.test" ./internal/daemon
 pass
 
 begin cluster
@@ -354,28 +356,34 @@ note "jj log -r master@origin → $jj_log"
 pass
 
 begin plain-fetch
-git_fetch=$(role_exec git -C "$clone" fetch 2>&1) ||
-  fail "plain git fetch as role $role: $git_fetch"
-jj_fetch=$(role_exec sh -c "cd \"$clone\" && jj git fetch" 2>&1) ||
-  fail "plain jj git fetch as role $role: $jj_fetch"
+git_fetch=$(role_exec git -C "$clone" fetch 2>&1) || {
+  ci_log_guard printf '%s\n' "$git_fetch"
+  fail "plain git fetch as role $role failed (its words are above)"
+}
+jj_fetch=$(role_exec sh -c "cd \"$clone\" && jj git fetch" 2>&1) || {
+  ci_log_guard printf '%s\n' "$jj_fetch"
+  fail "plain jj git fetch as role $role failed (its words are above)"
+}
 plain_refs=$(refs_in_clone)
 want=$(expected_refs "$pod")
 [ "$plain_refs" = "$want" ] || fail "the clone refs after plain fetch are $(printf %q "$plain_refs"), want $(printf %q "$want")"
-note "plain git fetch: $(tr '\n' ' ' <<<"$git_fetch")"
-note "plain jj git fetch: $(tr '\n' ' ' <<<"$jj_fetch")"
+ci_log_guard note "plain git fetch: $(tr '\n' ' ' <<<"$git_fetch")"
+ci_log_guard note "plain jj git fetch: $(tr '\n' ' ' <<<"$jj_fetch")"
 note "refs after plain fetch: $(tr '\n' ' ' <<<"$plain_refs")"
 pass
 
 begin named-fetch
-other_branch=$(role_exec git -C "$clone" ls-remote --heads origin |
+other_branch=$(ci_log_guard_stderr role_exec git -C "$clone" ls-remote --heads origin |
   awk '$2 != "refs/heads/master" { sub("^refs/heads/", "", $2); print $2; exit }')
 [ -n "$other_branch" ] || fail "tmux/tmux names no branch other than master"
-named_fetch=$(role_exec jj -R "$clone" git fetch --branch "$other_branch" 2>&1) ||
-  fail "jj git fetch --branch $other_branch as role $role: $named_fetch"
+named_fetch=$(role_exec jj -R "$clone" git fetch --branch "$other_branch" 2>&1) || {
+  ci_log_guard printf '%s\n' "$named_fetch"
+  fail "jj git fetch --branch $other_branch as role $role failed (its words are above)"
+}
 # shellcheck disable=SC2016 # a jj template, not the shell's
 other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --color=never -r "$other_branch@origin" -T 'commit_id ++ "\n"' 2>&1) ||
   fail "jj has no $other_branch@origin after its named fetch: $other_row"
-note "jj git fetch --branch $other_branch: $(tr '\n' ' ' <<<"$named_fetch")"
+ci_log_guard note "jj git fetch --branch $other_branch: $(tr '\n' ' ' <<<"$named_fetch")"
 note "jj log -r $other_branch@origin: $(tr '\n' ' ' <<<"$other_row")"
 pass
 

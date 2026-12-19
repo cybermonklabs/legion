@@ -49,7 +49,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - &publish_install
         name: Publish the declared Bun checkout install
-        run: bazel run --config=ci //bazel/tools:publish_bun_checkout
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel run --config=ci //bazel/tools:publish_bun_checkout
       # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
       # The job's sum counts it at its measured maximum, 2 s.
       - name: Generate Dispatch API types
@@ -66,8 +66,9 @@ jobs:
           BROWSER_IMAGE: *browser_image
           BROWSER_CONTAINER_OPTIONS: *browser_options
         run: |
-          bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-          runtime_inputs="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+          runtime_inputs="$(bazel info --config=ci execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
           "$runtime_inputs" browser full >> "$GITHUB_ENV"
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
@@ -127,7 +128,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -138,7 +139,8 @@ jobs:
         env:
           PROJECT: ${{ matrix.project }}
         run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel test --config=ci --test_env=GITHUB_WORKSPACE
           --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
           "//packages/dispatch:e2e_${PROJECT//-/_}"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
@@ -225,11 +227,11 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
       - name: Find this tree's web dist, which the build above downloaded
         id: web-dist
-        run: echo "dir=$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //packages/dispatch:web_dist)" >> "$GITHUB_OUTPUT"
+        run: . .github/scripts/ci-log-guard.sh && echo "dir=$(bazel info --config=ci execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //packages/dispatch:web_dist)" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#retention-pair
       - name: Find the retention pair the roll rows need
         id: retention
@@ -249,11 +251,11 @@ jobs:
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: . ../../.github/scripts/ci-log-guard.sh && ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the multiprocess stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         timeout-minutes: 10
@@ -262,7 +264,8 @@ jobs:
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
         run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=DISPATCH_E2E_PG_STALL_DIR
           --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG
@@ -294,15 +297,15 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#chromium-install
       - name: Install Playwright Chromium
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: . ../../.github/scripts/ci-log-guard.sh && ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       # why: .github/ci-notes/dispatch-browser.md#postgres-image
       - name: Pull the verified GitHub stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
       # why: .github/ci-notes/dispatch-browser.md#verified-github-environment
       - name: Browser-test verified GitHub snippets, accounts and shared cache
@@ -310,7 +313,8 @@ jobs:
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           //packages/dispatch:e2e_verified_github
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -340,21 +344,22 @@ jobs:
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: . ../../.github/scripts/ci-log-guard.sh && ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the two-process witness stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
       - name: Browser-test the two-process witness rows against two server processes
         timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess_witness
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
@@ -384,21 +389,22 @@ jobs:
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: . ../../.github/scripts/ci-log-guard.sh && ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
         timeout-minutes: 3
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
       # why: .github/ci-notes/dispatch-browser.md#embedder
@@ -432,18 +438,19 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#visual-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#visual-postgres
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
         timeout-minutes: 4
         run: >-
-          bazel test --config=ci --test_env=HOME
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel test --config=ci --test_env=HOME
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_visual
       # why: .github/ci-notes/dispatch-browser.md#visual-uploads

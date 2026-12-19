@@ -47,7 +47,8 @@
 # global and system config left out. A bare repository at server/cybermonklabs/legion stands for
 # GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: it serves any commit
 # reachable from a ref by its sha, and a filtered fetch, as GitHub does. Its main holds commit A,
-# whose .github/scripts/postgres-service-settings.sh is the file beside this one verbatim, and
+# whose .github/scripts/postgres-service-settings.sh and ci-log-guard.sh, which a failed fetch's
+# words are printed through, are the files beside this one verbatim, and
 # then B, whose copy of the script adds log_error_verbosity=verbose to the settings array; C, an
 # empty commit on A, is on another branch, and each revision whose list the read-back cannot read
 # is a commit on A on a branch of its own, its copy of the script deleted or replaced by one that
@@ -311,7 +312,8 @@ copy_in_source=$source_repo/.github/scripts/postgres-service-settings.sh
 mkdir -p "$source_repo/.github/scripts"
 fixture_git init -q "$source_repo"
 cp "$script" "$copy_in_source"
-fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh
+cp "$script_dir/ci-log-guard.sh" "$source_repo/.github/scripts/ci-log-guard.sh"
+fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh .github/scripts/ci-log-guard.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
 sed 's/^settings=(\(.*\))$/settings=(\1 log_error_verbosity=verbose)/' "$script" > "$copy_in_source"

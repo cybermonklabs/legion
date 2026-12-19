@@ -158,6 +158,8 @@ readyz_200() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 # A devbox's first tmux can be a wrapper script or a mise shim. mise runs it from the daemon's
 # working directory, under this run's own HOME (pane_home, below) and its own XDG_STATE_HOME
 # (below), where mise holds no trust record of the operator's configs. From a working
@@ -195,7 +197,7 @@ project="E2E$(( ($$ + $(date +%s)) % 1000000 ))"
 # names that port, and each start serves on a copy of the socket (LEGION_LISTEN_FD), so the restart
 # serves the same port and nothing else can take it in between.
 keep_port daemon_keeper port
-go build -o "$work/legion" ./cmd/legion
+ci_log_guard go build -o "$work/legion" ./cmd/legion
 bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" | sed 's/^/   /'
 
 # CI passes its service's DSN; the devbox brings its own container on an ephemeral port.
@@ -203,7 +205,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   docker ps >/dev/null # a broken docker is a failure of this run, not of the daemon
   # ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 18 (.github/ci-images.yaml), the major
   # version CI's service and Cloud SQL run
-  docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
+  ci_log_guard_stderr docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
     -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
     -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
   # Over TCP, not the container's unix socket: the entrypoint's bootstrap phase answers on the

@@ -8,6 +8,8 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 started=$SECONDS
 stage=prerequisites
 work=''
@@ -98,13 +100,13 @@ fi
 stage=build
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  ci_log_guard go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
 fi
 if [ -z "$issuer_bin" ]; then
   issuer_bin=$work/bin/dev-oidc-issuer
-  go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer || fail './cmd/dev-oidc-issuer did not build'
+  ci_log_guard go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer || fail './cmd/dev-oidc-issuer did not build'
 else
   issuer_bin=$(absolute_bin "$issuer_bin")
 fi
@@ -112,7 +114,7 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
-  go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+  ci_log_guard go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
 else
   base_bin=$(absolute_bin "$base_bin")
 fi
@@ -125,7 +127,7 @@ log=$work/go-test.log
     SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
     SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
     TMPDIR="$work/tmp" \
-    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -run '^TestOpenAPIDocumentLive$' ./cmd/dispatch 2>&1 | tee "$log"
+    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -run '^TestOpenAPIDocumentLive$' ./cmd/dispatch 2>&1 | ci_log_guard tee "$log"
 ) || fail "go test or its log writer exited $?"
 missing=$(go_tests_passed "$log" TestOpenAPIDocumentLive) || fail "$missing printed no --- PASS line"
 run_end

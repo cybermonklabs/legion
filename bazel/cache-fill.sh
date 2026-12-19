@@ -124,6 +124,8 @@ case "${1:-}" in
     ;;
   repository)
     [ "$#" -eq 3 ] || { echo "usage: bazel/cache-fill.sh repository <os> <arch>" >&2; exit 2; }
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    . .github/scripts/ci-log-guard.sh
     os=$2
     arch=$3
     : "${REPOSITORY_CACHE:?REPOSITORY_CACHE names the repository cache setup-bazel restored}"
@@ -142,7 +144,7 @@ case "${1:-}" in
       local name=$1
       shift
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*"
-      if ! "$bazel" build --config=ci --keep_going --nobuild "$@"; then
+      if ! ci_log_guard "$bazel" build --config=ci --keep_going --nobuild "$@"; then
         echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed"
         failed=1
       fi
@@ -155,7 +157,7 @@ case "${1:-}" in
     # selection downloads them from GitHub and fails while GitHub's release downloads do.
     if [ "$(jobs_of selector "$os" "$arch")" = true ]; then
       echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json"
-      if ! "$bazel" mod graph --output=json > /dev/null; then
+      if ! ci_log_guard_stderr "$bazel" mod graph --output=json > /dev/null; then
         echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed"
         failed=1
       fi
@@ -177,7 +179,7 @@ case "${1:-}" in
       expression="let t = tests(//...) except attr(tags, \"\\bci-inner\\b\", //...) in $union"
       name="classes ${classes[*]}"
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel query $expression"
-      if "$bazel" query --output=label "$expression" > "$work/population.txt"; then
+      if ci_log_guard_stderr "$bazel" query --output=label "$expression" > "$work/population.txt"; then
         echo "::endgroup::"
         if [ -s "$work/population.txt" ]; then
           fetch_batch "$name ($(wc -l < "$work/population.txt" | tr -d ' ') tests)" --target_pattern_file="$work/population.txt"

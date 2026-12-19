@@ -10,7 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/root
 mkdir -p "$root/.github/scripts" "$root/packages/contracts" "$root/packages/dispatch" "$root/docs/site" "$work/bin" "$root/node_modules"
-cp "$script_dir/dispatch-e2e-prepare.sh" "$root/.github/scripts/"
+cp "$script_dir/dispatch-e2e-prepare.sh" "$script_dir/ci-log-guard.sh" "$root/.github/scripts/"
 # Each stand-in logs its name, its arguments and the directory it runs in.
 for name in bun bunx docker go weed; do
   cat > "$work/bin/$name" <<'STUB'

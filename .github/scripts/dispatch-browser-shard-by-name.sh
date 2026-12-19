@@ -16,6 +16,8 @@
 # --nobuild_event_json_file_path_conversion keeps each output's file:// URI in the BEP file, which
 # dispatch-browser-shard-outputs.sh reads; with a remote cache Bazel would write bytestream:// URIs.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 if [ "$#" -ne 3 ]; then
   echo "::error::dispatch-browser-shard-by-name.sh takes <job> <leg> full" >&2
@@ -29,13 +31,13 @@ lane=$3
 suite="//packages/dispatch:e2e_full_leg_${leg}"
 out="$RUNNER_TEMP/bazel-test/$job-shard-$leg"
 mkdir -p "$out"
-bazel query "tests($suite)" --output=label > "$out/targets.txt"
+ci_log_guard_stderr bazel query "tests($suite)" --output=label > "$out/targets.txt"
 mapfile -t labels < "$out/targets.txt"
 if [ "${#labels[@]}" -eq 0 ]; then
   echo "::error::tests($suite) names no test target, so leg $leg of the $lane lane would run nothing" >&2
   exit 1
 fi
-bazel test --config=ci \
+ci_log_guard bazel test --config=ci \
   --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
   --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \
   --build_event_json_file="$out/bep.json" \

@@ -73,6 +73,7 @@ def tree_checks_targets():
             "check-pr-text.sh",
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
+            "ci-log-guard.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "find-pr-payload.sh",
@@ -91,6 +92,7 @@ def tree_checks_targets():
             "check-pr-text.sh",
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
+            "ci-log-guard.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],
@@ -179,6 +181,7 @@ def tree_checks_targets():
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
+            "ci-log-guard.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
         ],
@@ -221,6 +224,7 @@ def tree_checks_targets():
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
         data = [
+            "ci-log-guard.sh",
             "dispatch-modules-mode.sh",
             "fetch-main-history.sh",
             "test-lib.sh",

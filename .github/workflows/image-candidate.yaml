@@ -64,7 +64,17 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ARTIFACT: ${{ matrix.artifact }}
         run: |
-          names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].name')
+          # Inline ci-log-guard.sh: this job holds a credential and checks nothing out.
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          names=$(ci_log_guard_stderr gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].name')
           if [[ $'\n'$names == *$'\n'"$ARTIFACT"-* ]]; then
             exit 0
           fi
@@ -89,6 +99,17 @@ jobs:
       - name: Push the candidate
         if: steps.archives.outputs.absent != 'true'
         run: |
+          # Inline ci-log-guard.sh: this job holds a credential and checks nothing out.
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           if [[ ! $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::the run's head_sha '$HEAD_SHA' is not a full commit sha"
             exit 1
@@ -107,7 +128,7 @@ jobs:
               exit 1
             fi
             for attempt in 1 2 3; do
-              if skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$IMAGE@$digest"; then
+              if ci_log_guard skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$IMAGE@$digest"; then
                 break
               fi
               if [ "$attempt" -eq 3 ]; then
@@ -116,7 +137,7 @@ jobs:
               sleep "$attempt"
             done
             for attempt in 1 2 3; do
-              if skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json"; then
+              if ci_log_guard_stderr skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json"; then
                 break
               fi
               if [ "$attempt" -eq 3 ]; then
@@ -126,16 +147,16 @@ jobs:
             done
             pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
             if [ "sha256:${pushed%% *}" != "$digest" ]; then
-              echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@$digest"
+              echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@$digest" >&2
               exit 1
             fi
             sources+=("$IMAGE@$digest")
           done
-          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+          ci_log_guard docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
             --tag "$IMAGE:$HEAD_SHA" "${sources[@]}"
           index=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
           if [[ ! $index =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE"
+            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE" >&2
             exit 1
           fi
           echo "$IMAGE:$HEAD_SHA is $IMAGE@$index" | tee -a "$GITHUB_STEP_SUMMARY"

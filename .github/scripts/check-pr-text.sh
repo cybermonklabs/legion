@@ -76,6 +76,8 @@ repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as ow
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 text=$(mktemp -d)
 work=$(mktemp -d)
 trap 'rm -rf "$text" "$work"' EXIT
@@ -183,7 +185,7 @@ graphql() {
   if ! gh_wait_reset --stderr "$work/gh-error" gh api graphql --input "$work/request.json" \
     > "$answer"; then
     echo "::error::GitHub's GraphQL API did not answer the $operation read of #$number" \
-      "($(head -n 1 "$work/gh-error")), so its text cannot be checked" >&2
+      "($(ci_log_first_line "$work/gh-error")), so its text cannot be checked" >&2
     exit 1
   fi
 }
@@ -293,7 +295,7 @@ fi
 
 # git_unknown <what>: a git read the commit list needs did not come back whole.
 git_unknown() {
-  echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the pull" \
+  echo "::error::UNKNOWN: git could not read $1 ($(ci_log_first_line "$work/git-error")), so the pull" \
     "request's commits cannot all be checked; it is refused, not passed" >&2
   exit 2
 }

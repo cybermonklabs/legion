@@ -133,6 +133,7 @@ import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -307,10 +308,19 @@ def error_lines(stderr):
     return kept
 
 
+def guarded(text):
+    """Writes text to stderr inside a stop-commands block of its own, with the markers
+    .github/scripts/ci-log-guard.sh writes, and nothing where text is empty: Bazel's stderr can quote
+    a server's text, and no line of it may become a workflow command."""
+    if text:
+        token = secrets.token_hex(16)
+        sys.stderr.write(f"\n::stop-commands::{token}\n{text}\n::{token}::\n")
+
+
 def query_failure(result, expression, what="bazel query"):
     """The refusal of a failed query: Bazel's whole stderr to the log, and Bazel's ERROR lines, which
     --keep_going makes name every missing label and broken package of the query, in the message."""
-    sys.stderr.write(result.stderr)
+    guarded(result.stderr)
     lines = error_lines(result.stderr)
     shown = lines or [line.strip() for line in result.stderr.splitlines() if line.startswith("ERROR:")]
     partial = "; Bazel's result is partial, so it is refused" if result.returncode == 3 else ""
@@ -885,7 +895,9 @@ def main(argv):
     try:
         args.run(args)
     except Refusal as refusal:
-        print(f"::error::{refusal}", file=sys.stderr)
+        # A refusal can quote Bazel's lines, and a line break in it would start a log line the runner
+        # reads on its own, so each is written as a space, as ci_log_first_line does.
+        print("::error::" + re.sub(r"[\r\n]", " ", str(refusal)), file=sys.stderr)
         return 1
     return 0
 

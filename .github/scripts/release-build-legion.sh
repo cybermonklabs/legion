@@ -50,6 +50,8 @@
 # link with a recording go that builds nothing (//.github/scripts:go_release_notices), to hold
 # Bazel's legion build to this script's command.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | link <os>/<arch>]'
 
@@ -66,7 +68,7 @@ release_ldflags() {
 }
 
 go_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+  for_target "$1" ci_log_guard go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
 }
 
 build() {
@@ -84,7 +86,7 @@ build() {
     mkdir -p "out/$dir"
     go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
     (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
+      ci_log_guard ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }
@@ -104,12 +106,12 @@ case $1 in
     mode=$1 target=$2
     shift 2
     if [ "$mode" = list ]; then
-      for_target "$target" go -C packages/daemon list "$@" ./cmd/legion
+      for_target "$target" ci_log_guard_stderr go -C packages/daemon list "$@" ./cmd/legion
     elif [ "$mode" = env ]; then
       for_target "$target" go -C packages/daemon env "$@"
     elif [ "$mode" = modules ]; then
       [ $# -eq 0 ] || refuse "modules takes a target alone"
-      for_target "$target" go -C packages/daemon list -m -f '{{.GoMod}}'
+      for_target "$target" ci_log_guard_stderr go -C packages/daemon list -m -f '{{.GoMod}}'
     else
       [ $# -eq 0 ] || refuse "link takes a target alone"
       flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)

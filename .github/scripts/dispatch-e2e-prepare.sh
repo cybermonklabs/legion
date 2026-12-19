@@ -43,6 +43,8 @@ facts=$(jq -r '[.playwright, .dispatch_host, .docs_chromium] | if all(type == "b
 read -r playwright dispatch_host docs_chromium <<<"$facts"
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 readonly root
 readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 
@@ -56,7 +58,7 @@ cd "$root"
 if [[ -d node_modules ]]; then
   echo "dispatch-e2e-prepare: the leg's node_modules is in place, so the script installs nothing"
 else
-  bun install --frozen-lockfile --ignore-scripts
+  ci_log_guard bun install --frozen-lockfile --ignore-scripts
 fi
 # The Dispatch Playwright targets' Node runner reads the generated OpenAPI documents and the
 # contracts bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
@@ -66,9 +68,9 @@ if [[ $playwright == true || $dispatch_host == true ]]; then
 fi
 
 if [[ $dispatch_host == true ]]; then
-  (cd packages/dispatch && bunx playwright install chromium)
+  (cd packages/dispatch && ci_log_guard bunx playwright install chromium)
   # By its literal reference, which .github/scripts/check-ci-images.sh reads.
-  docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+  ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
   export DISPATCH_E2E_PG_IMAGE=$pg_image
   echo "dispatch-e2e-prepare: DISPATCH_E2E_PG_IMAGE=$DISPATCH_E2E_PG_IMAGE"
   if [[ -n "${GITHUB_ENV:-}" ]]; then
@@ -80,6 +82,6 @@ fi
 # docs-site.yaml installs it for the Pages publish. `bunx playwright install chromium` is
 # idempotent, so a leg that also holds a Dispatch host target installs it once.
 if [[ $docs_chromium == true ]]; then
-  (cd docs/site && bunx playwright install chromium)
+  (cd docs/site && ci_log_guard bunx playwright install chromium)
 fi
 echo "dispatch-e2e-prepare: done"

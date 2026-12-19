@@ -1,9 +1,11 @@
 """The machinery of a ci.yaml run: its routes, the targets job's selection, the legs and their
-evidence, the graph checks, the change base and fetches, and the Go and Bun records a leg keeps.
+evidence, the graph checks, the change base and fetches, the Go and Bun records a leg keeps, and
+the log guard every step's network commands run under.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def ci_run_targets():
     """Declares the targets."""
@@ -24,6 +26,7 @@ def ci_run_targets():
         src = "ci-leg.test.sh",
         data = [
             "ci-leg.sh",
+            "ci-log-guard.sh",
             "fetch-main-history.sh",
             "leg-evidence.sh",
             "leg-failed-targets.sh",
@@ -92,6 +95,7 @@ def ci_run_targets():
         name = "postgres_service_settings_test",
         src = "postgres-service-settings.test.sh",
         data = [
+            "ci-log-guard.sh",
             "fetch-main-history.sh",
             "postgres-service-settings.sh",
             "test-lib.sh",
@@ -149,6 +153,7 @@ def ci_run_targets():
         name = "edited_migrations_base_test",
         src = "edited-migrations-base.test.sh",
         data = [
+            "ci-log-guard.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
@@ -174,6 +179,7 @@ def ci_run_targets():
         name = "fetch_main_history_test",
         src = "fetch-main-history.test.sh",
         data = [
+            "ci-log-guard.sh",
             "fetch-main-history.sh",
             "test-lib.sh",
         ],
@@ -235,6 +241,7 @@ def ci_run_targets():
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
         data = [
+            "ci-log-guard.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "workflow_expression_unit_cases.py",
@@ -252,6 +259,7 @@ def ci_run_targets():
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-ok-judge.sh",
             "ci-route.sh",
             "ci-targets/cancel-runs.sh",
@@ -276,6 +284,7 @@ def ci_run_targets():
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-targets/impacted.sh",
             "ci-targets/targets.py",
             "//:.bazelrc",
@@ -291,6 +300,7 @@ def ci_run_targets():
         name = "ci_gate_test",
         src = "ci-targets/gate.test.sh",
         data = [
+            "ci-log-guard.sh",
             "ci-targets/cancel-runs.sh",
             "ci-targets/fake-gh.py",
             "ci-targets/gate.py",
@@ -309,6 +319,7 @@ def ci_run_targets():
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
         data = [
+            "ci-log-guard.sh",
             "graph-checks.sh",
             "test-lib.sh",
         ],
@@ -325,4 +336,20 @@ def ci_run_targets():
             "//bazel:bazel_patterns.py",
             "//bazel:tree_aggregates.py",
         ],
+    )
+
+    # Job test-arm64: ci-log-guard.sh under bash and dash, over a stand-in client that plants each
+    # workflow command form on both streams, read in the runner's four stream orders; and each
+    # inline copy of the guard that a workflow or action step defines, found with the declared
+    # PyYAML in every workflow and action file, driven the same way, each npm publish step whole.
+    tool_harness_test(
+        name = "ci_log_guard_test",
+        src = "ci-log-guard.test.sh",
+        data = [
+            "ci-log-guard.sh",
+            "test-lib.sh",
+            "//:github_workflows",
+            "//.github/actions:tree",
+        ],
+        tools = ["pyyaml"],
     )

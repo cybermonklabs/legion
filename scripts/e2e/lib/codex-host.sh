@@ -14,6 +14,9 @@
 # refuse, note, wait_for, isolated, close_held_fifos, register_session, told, withholds and
 # clients.sh's client_fifo, client_ready and send.
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 declare -A codex_transcript=()
 
 # codex_pack: release.yaml's claude_envoy_build, scripts/build.ts --codex-out then `bun pm pack`
@@ -104,8 +107,10 @@ codex_start_standins() {
   # server's environment is kept first, while the server waits for that record: a server that then
   # fails to dial exits, and its environment with it.
   for label in "${codex_labels[@]}"; do
-    wait_for 120 client_ready "$label" ||
-      refuse "the $label Codex client did not start: $(tail -n 10 "$work/logs/$label.err") $(tail -n 10 "$work/logs/$label-server.err" 2>/dev/null)"
+    wait_for 120 client_ready "$label" || {
+      ci_log_guard tail -n 10 "$work/logs/$label.err" "$work/logs/$label-server.err" || :
+      refuse "the $label Codex client did not start (the last lines of its logs are above)"
+    }
     codex_keep_server_env "$label"
     send "$label" "$(jq -cn --arg s "${codex_session[$label]}" '{op: "start", session: $s}')"
   done
