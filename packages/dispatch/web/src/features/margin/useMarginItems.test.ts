@@ -995,7 +995,10 @@ function BlocksWatched() {
 function renderRejectButtons({
   blocks = shownBlocks,
   watchBlocks = false,
-}: { blocks?: ArtifactBlock[]; watchBlocks?: boolean } = {}) {
+}: {
+  blocks?: ArtifactBlock[];
+  watchBlocks?: boolean;
+} = {}) {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
