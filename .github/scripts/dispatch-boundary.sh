@@ -5,11 +5,11 @@
 # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
 # package imports only what its module note allows: golangci-lint, at the version
 # `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
-# packages/envoy/.golangci-boundaries.yml, over the packages of
-# packages/envoy/internal/dispatch/tables/lint-packages.txt, refuses a new import of a package
+# packages/envoy/.golangci-boundaries.yml, over the packages whose patterns the markers of
+# packages/envoy/internal/dispatch/tables/lint-packages hold, refuses a new import of a package
 # under packages/envoy/internal, a new use of the bus client's raw NATS handles and a new import
-# that the module order refuses. Before that lint, dispatch-modules holds the committed rules, list
-# and baseline to the module notes (`check`, or `check --exact` where
+# that the module order refuses. Before that lint, dispatch-modules holds the committed rules,
+# markers and baseline to the module notes (`check`, or `check --exact` where
 # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
 # same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
 # when any failed; the version read, the build and the mode script fail it at once.

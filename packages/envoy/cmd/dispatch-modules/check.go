@@ -23,14 +23,14 @@ import (
 // remedy is check's advice where write's model holds an entry that a committed rule lacks, as for a
 // package added or renamed since write last ran, and check --exact's where a byte of an output
 // differs from write's.
-var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it changed (" +
-	lintFile + ", " + lintPackagesFile + " and " + baselineFile + ")"
+var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it wrote or removed (" +
+	lintFile + ", the markers of " + lintPackagesDir + " and " + baselineFile + ")"
 
 // runCheck is check and check --exact. check writes nothing: it compares what the committed
 // outputs decide with what write makes, prints each warning on stdout on a line that starts
 // "warning:", and fails, naming each failure with its cause, where any is found. check --exact also
-// compares the bytes of each generated section, of the list and of the sorted baseline with
-// write's.
+// compares the bytes of each generated section, of each marker and of the sorted baseline with
+// write's, and fails on a marker that write does not write.
 func runCheck(dir string, args []string, stdout io.Writer) error {
 	exact := false
 	switch {
@@ -114,12 +114,11 @@ func (c *checker) run(exact bool) {
 		c.fail("walk %s: %v", tables.EnvoyTree, err)
 		return
 	}
-	listData, err := os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(lintPackagesFile)))
+	committedList, err := tables.ReadLintPackages(c.fsys)
 	if err != nil {
 		c.fail("%v", err)
 		return
 	}
-	committedList := listPatterns(listData)
 
 	// 2. The files, and their imports.
 	files, imports := c.files(set, pol, committedList)
@@ -140,7 +139,7 @@ func (c *checker) run(exact bool) {
 	c.baseline(m, written, files, imports)
 
 	if exact {
-		c.bytes(m, lintData, listData)
+		c.bytes(m, lintData)
 	}
 }
 
@@ -172,26 +171,26 @@ func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]stri
 	return files, imports
 }
 
-// lists compares the committed lint-packages.txt with write's list by the packages that the lint
+// lists compares the committed markers' patterns with write's list by the packages that the lint
 // must load that each covers (tables.SameCoverage), and warns of each committed pattern that covers
 // none of them.
 func (c *checker) lists(committed, written []string) {
 	differences, err := tables.SameCoverage(c.repo.root, committed, written)
 	if err != nil {
-		c.fail("%s: %v", lintPackagesFile, err)
+		c.fail("%s: %v", lintPackagesDir, err)
 		return
 	}
 	for _, difference := range differences {
-		c.fail("%s: %s, the first list being the committed one and the second write's", lintPackagesFile, difference)
+		c.fail("%s: %s, the first list being the committed one and the second write's", lintPackagesDir, difference)
 	}
 	coverage, err := tables.CoverageOf(c.repo.root, committed)
 	if err != nil {
-		c.fail("%s: %v", lintPackagesFile, err)
+		c.fail("%s: %v", lintPackagesDir, err)
 		return
 	}
 	for _, pattern := range coverage {
 		if !pattern.Lints {
-			c.warn("pattern of no package", "%s holds %s, which covers no package that the lint must load", lintPackagesFile, pattern.Pattern)
+			c.warn("pattern of no package", "%s holds %s, which covers no package that the lint must load", lintPackagesDir, pattern.Pattern)
 		}
 	}
 }
@@ -469,23 +468,28 @@ func (c *checker) baseline(m *model, rules []*decided, files []string, imports m
 	}
 }
 
-// bytes is check --exact's comparison of each output's bytes with write's.
-func (c *checker) bytes(m *model, lintData, listData []byte) {
+// bytes is check --exact's comparison of each output's bytes with write's, and its refusal of each
+// marker that write does not write.
+func (c *checker) bytes(m *model, lintData []byte) {
 	outputs, err := outputsOf(c.repo, m)
 	if err != nil {
 		c.fail("%v", err)
 		return
 	}
 	for _, out := range outputs {
-		committed := listData
-		switch out.name {
-		case lintFile:
-			committed = lintData
-		case baselineFile:
-			if committed, err = os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(baselineFile))); err != nil {
+		committed := lintData
+		if out.name != lintFile {
+			data, err := os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(out.name)))
+			if errors.Is(err, os.ErrNotExist) && out.name != baselineFile {
+				c.differs = true
+				c.fail("%s, the marker of %s that write writes, is absent", out.name, bytes.TrimSpace(out.data))
+				continue
+			}
+			if err != nil {
 				c.fail("%v", err)
 				continue
 			}
+			committed = data
 		}
 		if bytes.Equal(committed, out.data) {
 			continue
@@ -507,8 +511,17 @@ func (c *checker) bytes(m *model, lintData, listData []byte) {
 		case baselineFile:
 			c.fail("%s differs from its lines sorted, as write writes it", baselineFile)
 		default:
-			c.fail("%s differs from the list that write writes", out.name)
+			c.fail("%s differs from the marker that write writes, which holds %s", out.name, bytes.TrimSpace(out.data))
 		}
+	}
+	stale, err := staleMarkers(c.repo, outputs)
+	if err != nil {
+		c.fail("%v", err)
+		return
+	}
+	for _, name := range stale {
+		c.differs = true
+		c.fail("%s is a marker that write does not write", name)
 	}
 }
 
@@ -598,17 +611,6 @@ func patternRoots(patterns []string) []string {
 		}
 	}
 	return roots
-}
-
-// listPatterns reads the patterns of a lint list, one on each line.
-func listPatterns(data []byte) []string {
-	var patterns []string
-	for line := range strings.Lines(string(data)) {
-		if line = strings.TrimSpace(line); line != "" {
-			patterns = append(patterns, line)
-		}
-	}
-	return patterns
 }
 
 // dispatchFile says whether file is under internal/dispatch, a cmd/dispatch* or dispatchwire, where

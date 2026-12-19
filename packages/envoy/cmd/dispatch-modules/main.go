@@ -8,20 +8,22 @@
 //
 // write prints the depguard rules that the module notes and the source tree make, and an exclusion
 // for each line of cmd/dispatch-modules/baseline.txt, between the marker comments of
-// .golangci-boundaries.yml; writes internal/dispatch/tables/lint-packages.txt whole; and rewrites
-// baseline.txt with its lines sorted. It changes no byte of .golangci-boundaries.yml outside the
-// markers.
+// .golangci-boundaries.yml; writes a marker for each lint pattern in
+// internal/dispatch/tables/lint-packages, which holds the pattern, and removes each other file
+// there; and rewrites baseline.txt with its lines sorted. It changes no byte of
+// .golangci-boundaries.yml outside its marker comments.
 //
 // check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
 // on a Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module holds; where
-// the committed list and write's cover different packages that the lint must load; where the
-// committed sections decide a file otherwise than write's rules and exclusions; and on a refused
-// import that no line of the baseline holds. It prints a warning, which leaves its status as it
-// is, for what a move leaves and the next write drops. check --exact also fails where a byte of a
-// generated section, of the list or of the sorted baseline differs from write's.
+// the committed markers' patterns and write's cover different packages that the lint must load;
+// where the committed sections decide a file otherwise than write's rules and exclusions; and on a
+// refused import that no line of the baseline holds. It prints a warning, which leaves its status
+// as it is, for what a move leaves and the next write drops. check --exact also fails where a byte
+// of a generated section, of a marker or of the sorted baseline differs from write's, and on a
+// marker that write does not write.
 //
-// patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
-// ... wildcard loads, in the list's order: the lint's input.
+// patterns prints each pattern of the committed markers that covers a package that go's ...
+// wildcard loads, sorted: the lint's input.
 //
 // prove plants the proof's rows in two scratch trees, each a copy of the notes and of the tracked
 // files of packages/envoy, makes each tree's rules with write's code, and gives each row its
@@ -49,10 +51,12 @@ const usage = `usage: go run ./cmd/dispatch-modules <command>, from packages/env
 
 commands:
   write           print the module rules and the baseline's exclusions into .golangci-boundaries.yml,
-                  write internal/dispatch/tables/lint-packages.txt, and sort cmd/dispatch-modules/baseline.txt
+                  write a marker for each lint pattern in internal/dispatch/tables/lint-packages, and
+                  sort cmd/dispatch-modules/baseline.txt
   check [--exact] compare what the committed outputs decide with what write makes, writing nothing;
                   --exact also compares their bytes
-  patterns        print the patterns of internal/dispatch/tables/lint-packages.txt that cover a package
+  patterns        print the patterns of the markers in internal/dispatch/tables/lint-packages that
+                  cover a package
   prove           plant the proof's rows in two scratch trees, check that each loads, run golangci-lint's
                   depguard over them and hold its report to each row's expected refusals; --golangci-lint
                   <path> names the executable (else golangci-lint on PATH), and --rows only prints the rows

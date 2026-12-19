@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -197,10 +198,8 @@ func writePastRefusal(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, out := range outputs {
-		if err := os.WriteFile(filepath.Join(repo.envoy, filepath.FromSlash(out.name)), out.data, 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if err := putOutputs(repo, outputs, io.Discard); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -310,7 +309,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			want: []string{`the rule dispatch-module-order-lib holds the files entry "internal/dispatch/text/*.go", of no form that write prints`}},
 		{name: "a list without the pattern of a package that no other line covers",
 			after: func(t *testing.T, root string) {
-				editText(t, root, fixtureList, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
+				editList(t, root, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
 			},
 			want: []string{tables.EnvoyTree + "/internal/cistore: the second list covers it and the first does not"}},
 		{name: "a file that no module holds", after: put(map[string]string{dispatchDir + "/zzorphan/orphan.go": "package zzorphan\n"}),
@@ -486,9 +485,9 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 					})
 				}, 1},
 			{"a committed pattern that covers no package",
-				"warning: pattern of no package: " + lintPackagesFile + " holds ./internal/dispatch/zzgone/..., which covers no package that the lint must load",
+				"warning: pattern of no package: " + lintPackagesDir + " holds ./internal/dispatch/zzgone/..., which covers no package that the lint must load",
 				func(t *testing.T, root string) {
-					editText(t, root, fixtureList, func(text string) string { return text + "./internal/dispatch/zzgone/...\n" })
+					editList(t, root, func(text string) string { return text + "./internal/dispatch/zzgone/...\n" })
 				}, 1},
 			{"a literal claim of an absent file", "warning: claim of no file: dispatch-asks.md claims " + dispatchDir + "/asks/zz_{key}.go, which names no file",
 				func(t *testing.T, root string) {
@@ -521,11 +520,11 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 					return rules, exclusions
 				})
 			}},
-			{"a list with two lines swapped", lintPackagesFile + " differs from the list that write writes", func(t *testing.T, root string) {
-				editText(t, root, fixtureList, swapLines)
+			{"a list with two lines swapped", lintPackagesDir + "/cmd--dispatch differs from the marker that write writes, which holds ./cmd/dispatch/...", func(t *testing.T, root string) {
+				swapMarkers(t, root)
 			}},
-			{"a list without a pattern that another line covers", lintPackagesFile + " differs from the list that write writes", func(t *testing.T, root string) {
-				editText(t, root, fixtureList, func(text string) string {
+			{"a list without a pattern that another line covers", lintPackagesDir + "/internal--dispatch--asks, the marker of ./internal/dispatch/asks/... that write writes, is absent", func(t *testing.T, root string) {
+				editList(t, root, func(text string) string {
 					if !strings.Contains(text, "./internal/dispatch/asks/...\n") || !strings.Contains(text, "./internal/dispatch/...\n") {
 						t.Fatalf("the list %q holds no ./internal/dispatch/asks/... under ./internal/dispatch/...", text)
 					}

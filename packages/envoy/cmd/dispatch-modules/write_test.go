@@ -534,6 +534,52 @@ func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
 	}
 }
 
+func TestWriteKeepsOneMarkerForEachLintPattern(t *testing.T) {
+	t.Parallel()
+	root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
+	mustWrite(t, root)
+	markers := func(t *testing.T) map[string]string {
+		t.Helper()
+		got := outputs(t, root)
+		delete(got, fixtureLint)
+		delete(got, fixtureBase)
+		return got
+	}
+	written, err := tables.LintPackages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := markerFiles(t, written...)
+	if got := markers(t); len(want) < 4 || !maps.Equal(got, want) {
+		t.Fatalf("write's markers are %v, want one for each pattern of LintPackages, named by the pattern: %v", got, want)
+	}
+
+	gone, asks := lintPackagesDir+"/internal--dispatch--zzgone", lintPackagesDir+"/internal--dispatch--asks"
+	putFiles(t, root, map[string]string{
+		tables.EnvoyTree + "/" + gone: "./internal/dispatch/zzgone/...\n",
+		tables.EnvoyTree + "/" + asks: "./internal/dispatch/zzother/...\n",
+	})
+	_, exact := checkBoth(t, root)
+	requireFailure(t, exact, gone+" is a marker that write does not write",
+		asks+" differs from the marker that write writes, which holds ./internal/dispatch/asks/...", "the remedy: "+remedy)
+	status, stdout, stderr := runCommandOutput(t, root, "write")
+	if w := "wrote " + asks + "\nremoved " + gone + "\n"; status != 0 || stdout != w {
+		t.Errorf("write exits %d, says %q, %q; want 0 and %q", status, stdout, stderr, w)
+	}
+	if got := markers(t); !maps.Equal(got, want) {
+		t.Errorf("the markers after write are %v, want %v", got, want)
+	}
+	_, exact = checkBoth(t, root)
+	requirePasses(t, exact)
+
+	t.Run("two patterns whose markers have one name", func(t *testing.T) {
+		t.Parallel()
+		if markers, err := lintMarkers([]string{"./internal/a--b/...", "./internal/a/b/..."}); err == nil || !strings.Contains(err.Error(), lintPackagesDir+"/internal--a--b") {
+			t.Errorf("lintMarkers = %v, %v; want an error that names the marker %s/internal--a--b", markers, err, lintPackagesDir)
+		}
+	})
+}
+
 func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 	t.Parallel()
 	root := writeRepo(t, fixture(nil))

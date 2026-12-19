@@ -55,8 +55,8 @@ go_test(
     data = glob(["testdata/**"]) + [
         # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
         # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
-        # baseline.txt, internal/dispatch/tables/lint-packages.txt, .golangci-boundaries.yml and
-        # each Go file's name, build constraint and imports.
+        # baseline.txt, the markers of internal/dispatch/tables/lint-packages,
+        # .golangci-boundaries.yml and each Go file's name, build constraint and imports.
         "//:dispatch_architecture",  # keep
         "//packages/envoy:tree",  # keep
     ],

@@ -3,14 +3,15 @@
 # packages" (//.github/scripts:dispatch_boundary) runs first, `check --exact` or `check`, for each
 # event and each kind of change.
 #
-# The fixture origin's main: a root that holds the two outputs (packages/envoy/.golangci-boundaries.yml,
-# with two generated rules between its markers, and packages/envoy/internal/dispatch/tables/lint-packages.txt)
-# and a Go package; a commit that edits the list, as main moves on under an open pull request; one
-# that adds tools/moves/registry/registry_test.go; and a pushed commit that edits the list again.
+# The fixture origin's main: a root that holds the outputs (packages/envoy/.golangci-boundaries.yml,
+# with two generated rules between its markers, and two lint package markers in
+# packages/envoy/internal/dispatch/tables/lint-packages) and a Go package; a commit that adds a
+# marker, as main moves on under an open pull request; one that adds
+# tools/moves/registry/registry_test.go; and a pushed commit that adds another marker.
 # Each pull request's branch forks at the root, and the commit a run checks out for it is a merge
 # commit onto main, its first parent main and its second the branch, as GitHub makes
 # refs/pull/<n>/merge: so the diff from the second parent, or from the merge base, holds main's own
-# edits of the list, and only the diff from the first parent is the change. A merge-group entry is
+# edits of the markers, and only the diff from the first parent is the change. A merge-group entry is
 # a commit on main, and a push's or a schedule's commit is main's tip. Each case makes the
 # checkout CI makes: a clone of its ref one commit deep, as actions/checkout leaves a run's tree
 # (over file://, so git honours --depth), and then .github/scripts/fetch-main-history.sh in it,
@@ -53,7 +54,7 @@ export GIT_CEILING_DIRECTORIES=$work
 git_fixture() { git -c user.name='CI test' -c user.email=ci-test@example.com "$@"; }
 
 config=packages/envoy/.golangci-boundaries.yml
-list=packages/envoy/internal/dispatch/tables/lint-packages.txt
+markers=packages/envoy/internal/dispatch/tables/lint-packages
 registry_test=tools/moves/registry/registry_test.go
 asks=packages/envoy/internal/dispatch/asks/asks.go
 
@@ -95,7 +96,7 @@ commit() {
 }
 
 # The changes, each made on the seed's tree as it stands.
-add_to_list() { printf '%s\n' ./going/... >> "$seed/$list"; }
+add_to_list() { put "$markers/going" ./going/...; }
 edit_go() { printf '%s\n' '' 'func Asked() {}' >> "$seed/$asks"; }
 # rename_in <path>: a rename map's substitution of the package's path in one file.
 rename_in() {
@@ -108,7 +109,7 @@ move_asks() {
   mkdir -p "$seed/packages/envoy/internal/dispatch/questions"
   mv "$seed/$asks" "$seed/packages/envoy/internal/dispatch/questions/asks.go"
   rename_in "$config"
-  rename_in "$list"
+  rename_in "$markers/internal--dispatch--asks"
 }
 swap_rules() {
   put tools/moves/registry/swapped/manifest.json '{"moves": []}'
@@ -116,16 +117,17 @@ swap_rules() {
 }
 
 boundaries asks issues
-put "$list" ./internal/dispatch/asks/... ./internal/dispatch/issues/...
+put "$markers/internal--dispatch--asks" ./internal/dispatch/asks/...
+put "$markers/internal--dispatch--issues" ./internal/dispatch/issues/...
 put "$asks" 'package asks'
 put packages/envoy/internal/dispatch/issues/issues.go 'package issues'
 root=$(commit 'the root: the outputs and two packages')
-printf '%s\n' ./internal/dispatch/notes/... >> "$seed/$list"
-listed=$(commit 'main edits the list under the open pull requests')
+put "$markers/internal--dispatch--notes" ./internal/dispatch/notes/...
+listed=$(commit 'main adds a marker under the open pull requests')
 put "$registry_test" 'package registry_test'
 registry=$(commit 'main merges the move registry and its test')
 add_to_list
-pushed=$(commit 'main edits the list again: the push')
+pushed=$(commit 'main adds another marker: the push')
 git_fixture -C "$seed" push -q "$origin" "$pushed:refs/heads/main" "$root:refs/heads/root"
 
 # pull_request <name> <main commit> <change>: a pull request's branch forked at the root, whose
@@ -217,14 +219,14 @@ holds() { git -C "$1" cat-file -e "$2^{commit}" 2> /dev/null && echo true || ech
 changed() { git_fixture -C "$origin" diff --name-only --no-renames "$1" "$2"; }
 
 echo "fixture: only the diff from a merge's first parent is its change"
-check "pr-neither's diff from its second parent changes the list, which main edited" \
-  "$(contains "$(changed "$neither_merge^2" "$neither_merge")" "^$list\$")"
+check "pr-neither's diff from its second parent changes a marker, which main added" \
+  "$(contains "$(changed "$neither_merge^2" "$neither_merge")" "^$markers/")"
 check "and so does its diff from its merge base with that parent" \
-  "$(contains "$(changed "$(git_fixture -C "$origin" merge-base "$neither_merge^1" "$neither_merge^2")" "$neither_merge")" "^$list\$")"
+  "$(contains "$(changed "$(git_fixture -C "$origin" merge-base "$neither_merge^1" "$neither_merge^2")" "$neither_merge")" "^$markers/")"
 check "its diff from its first parent changes the Go file alone" \
   "$(is "$(changed "$neither_merge^1" "$neither_merge")" "$asks")"
 
-echo "case: a pull_request whose change edits lint-packages.txt runs check --exact"
+echo "case: a pull_request whose change adds a lint package marker runs check --exact"
 dir=$(checkout pr-list)
 check "the history step left the merge's first parent in the checkout" "$(holds "$dir" "$registry")"
 check "and left the checkout whole" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
@@ -232,7 +234,7 @@ choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check --exact" "$(is "$out" 'check --exact')"
 check "it names the change and why" \
-  "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $list_merge, changes $list, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
+  "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $list_merge, changes $markers/going, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
 check "it leaves the checkout whole: a fetch with a depth here would cut the history of every worktree of a clone" \
   "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
@@ -255,7 +257,7 @@ check "it names why" "$(contains "$err" "^dispatch-modules mode: check: this pus
 echo "case: a pull_request that adds a move map and edits both outputs, at a head that holds $registry_test, runs check"
 dir=$(checkout pr-move)
 check "the change edits both outputs" \
-  "$(is "$(changed "$move_merge^1" "$move_merge" | grep -cxF -e "$config" -e "$list")" 2)"
+  "$(is "$(changed "$move_merge^1" "$move_merge" | grep -cxF -e "$config" -e "$markers/internal--dispatch--asks")" 2)"
 # The step runs the script from packages/envoy; from the checkout's root (other cases) or there it reads the same paths.
 choose "$dir/packages/envoy" pull_request
 check "it answers" "$(is "$status" 0)"
@@ -278,7 +280,7 @@ choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes neither $config nor $list\$")"
+  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes neither $config nor a marker of $markers\$")"
 
 echo "case: a workflow_dispatch and a schedule run check, in a checkout one commit deep: no event but a pull request reads history"
 dir=$(shallow_checkout main)
@@ -297,7 +299,7 @@ choose "$dir" pull_request
 check "it exits 2" "$(is "$status" 2)"
 check "it prints no check" "$(is "$out" "")"
 check "it names the commit whose first parent it cannot read, what is unknown, and the step that fetches the history" \
-  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$list_merge, the commit this pull_request run checked out, has no first parent this checkout can read, so whether the change is a move, or changes $config or $list, is unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history\$")"
+  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$list_merge, the commit this pull_request run checked out, has no first parent this checkout can read, so whether the change is a move, or changes $config or a marker of $markers, is unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history\$")"
 check "it fetches nothing to settle it: the first parent is still not in the checkout" \
   "$(is "$(holds "$dir" "$registry")" false)"
 check "and leaves the checkout one commit deep" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"

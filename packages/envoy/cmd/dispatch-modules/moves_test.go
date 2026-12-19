@@ -22,10 +22,12 @@ import (
 // renameMap applies to the fixture at root a file_rename map of the package directory
 // packages/envoy/<from>, and everything under it, to packages/envoy/<to>: it moves each file, and
 // substitutes from with to, matched at path boundaries, in each Go file (its imports), each note
-// and the three outputs, as the map's non_go_targets with from as its symbol. The map's other
-// matches, the source path and the old import path, each end in from, so the one substitution
-// renames every form that the notes, the two outputs and the baseline hold. It runs no write.
-// check reads no package clause, which the map also renames where the last element changes.
+// and each of write's outputs (the lint file, each marker and the baseline), as the map's
+// non_go_targets with from as its symbol. A marker keeps its name, as the map renames no file
+// outside the package. The map's other matches, the source path and the old import path, each end
+// in from, so the one substitution renames every form that the notes and the outputs hold. It runs
+// no write. check reads no package clause, which the map also renames where the last element
+// changes.
 func renameMap(t *testing.T, root, from, to string) {
 	t.Helper()
 	source, dest := tables.EnvoyTree+"/"+from, tables.EnvoyTree+"/"+to
@@ -50,7 +52,7 @@ func renameMap(t *testing.T, root, from, to string) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, tables.ArchitectureDir+"/") || name == fixtureLint || name == fixtureList || name == fixtureBase {
+		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, tables.ArchitectureDir+"/") || name == fixtureLint || strings.HasPrefix(name, fixtureMarkers+"/") || name == fixtureBase {
 			text = substitutePath(text, from, to)
 		}
 		target := name
@@ -389,7 +391,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		renameMap(t, root, specgraph, "internal/specgraph")
-		if list := outputs(t, root)[fixtureList]; !strings.Contains(list, "./internal/specgraph/...\n") {
+		if list := listText(t, root); !strings.Contains(list, "./internal/specgraph/...\n") {
 			t.Errorf("the list after the rename is %q; want the package's pattern moved with it", list)
 		}
 		check, _ := checkBoth(t, root)
@@ -409,14 +411,14 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 	t.Run("row 7, row 5 with a list whose covered patterns are dropped", func(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
-		editText(t, root, fixtureList, coveredDropped)
-		if list := outputs(t, root)[fixtureList]; strings.Contains(list, "./internal/dispatch/specgraph/...") {
+		editList(t, root, coveredDropped)
+		if list := listText(t, root); strings.Contains(list, "./internal/dispatch/specgraph/...") {
 			t.Fatalf("the list with covered patterns dropped is %q; want ./internal/dispatch/specgraph/... dropped as covered", list)
 		}
 		renameMap(t, root, specgraph, "internal/specgraph")
 		check, exact := checkBoth(t, root)
 		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, lintPackagesFile+": "+tables.EnvoyTree+"/internal/specgraph: the second list covers it and the first does not")
+			requireFailure(t, r, lintPackagesDir+": "+tables.EnvoyTree+"/internal/specgraph: the second list covers it and the first does not")
 		}
 	})
 
@@ -439,7 +441,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, list := range [][]string{listPatterns([]byte(outputs(t, root)[fixtureList])), written} {
+		for _, list := range [][]string{listPatterns([]byte(listText(t, root))), written} {
 			if slices.ContainsFunc(list, func(p string) bool {
 				return p == "./..." || p == "./internal/..." || strings.HasPrefix(p, "./internal/legionmetrics")
 			}) {
@@ -469,7 +471,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 
 		_, exact := checkBoth(t, root)
 		requireFailure(t, exact, baselineFile+" differs from its lines sorted", lintFile+": the rules section differs", lintFile+": the exclusions section differs")
-		if strings.Contains(exact.stderr, lintPackagesFile+" differs") {
+		if strings.Contains(exact.stderr, lintPackagesDir+"/") {
 			t.Errorf("%s; want the list unnamed: the moved package has no pattern of its own", exact)
 		}
 		status, stdout, stderr := runCommandOutput(t, root, "write")
@@ -496,12 +498,12 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		prepareClaim(t, root, "checks", claimPath("evals/independent"))
 		renameMap(t, root, "internal/dispatch/evals/independent", "internal/evalsindependent")
 		check, _ := checkBoth(t, root)
-		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesFile+" holds ./internal/dispatch/evals/..., which covers no package that the lint must load")
+		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesDir+" holds ./internal/dispatch/evals/..., which covers no package that the lint must load")
 		written, err := tables.LintPackages(root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		differences, err := tables.SameCoverage(root, listPatterns([]byte(outputs(t, root)[fixtureList])), written)
+		differences, err := tables.SameCoverage(root, listPatterns([]byte(listText(t, root))), written)
 		if err != nil || len(differences) > 0 {
 			t.Errorf("SameCoverage of the committed list and write's = %v, %v; want no difference", differences, err)
 		}
@@ -511,7 +513,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		renameMap(t, root, "internal/dispatch/api/apitest", "internal/dispatch/app/apitest")
-		committed := listPatterns([]byte(outputs(t, root)[fixtureList]))
+		committed := listPatterns([]byte(listText(t, root)))
 		written, err := tables.LintPackages(root)
 		if err != nil {
 			t.Fatal(err)
@@ -966,7 +968,7 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		entry := own + "access$"
 		// Each committed exact entry of the source, read from the preparation's outputs.
 		want := []string{
-			"warning: pattern of no package: " + lintPackagesFile + " holds ./internal/dispatch/access/..., which covers no package that the lint must load",
+			"warning: pattern of no package: " + lintPackagesDir + " holds ./internal/dispatch/access/..., which covers no package that the lint must load",
 			"warning: unused rule: " + section + "the committed rule dispatch-module-order-projects, which write does not make, matches no file",
 			unused(accessLine, "write makes no rule dispatch-module-order-projects"),
 		}
@@ -1055,15 +1057,15 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := sharedPieceCarryHead(t)
 		check, _ := checkBoth(t, root)
-		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesFile+" holds ./internal/sharedpiece/..., which covers no package that the lint must load")
+		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesDir+" holds ./internal/sharedpiece/..., which covers no package that the lint must load")
 	})
 
 	t.Run("that carry's head with no pattern of a package that still holds a claimed file", func(t *testing.T) {
 		t.Parallel()
 		root := sharedPieceCarryHead(t)
-		editText(t, root, fixtureList, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
+		editList(t, root, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
 		check, _ := checkBoth(t, root)
-		requireFailure(t, check, lintPackagesFile+": "+tables.EnvoyTree+"/internal/cistore: the second list covers it and the first does not")
+		requireFailure(t, check, lintPackagesDir+": "+tables.EnvoyTree+"/internal/cistore: the second list covers it and the first does not")
 	})
 
 	// The extraction that keeps aliases, from model into graph's family, a module outside model's

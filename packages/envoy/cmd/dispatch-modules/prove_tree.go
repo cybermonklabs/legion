@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -108,12 +109,7 @@ func (p *proof) plant(run *proofRun) error {
 	if err != nil {
 		return fmt.Errorf("write over the scratch tree: %w", err)
 	}
-	for _, out := range outputs {
-		if err := os.WriteFile(filepath.Join(treeRepo.envoy, filepath.FromSlash(out.name)), out.data, 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
+	return putOutputs(treeRepo, outputs, io.Discard)
 }
 
 // plantRuleFiles writes, for each dispatch-usecase-<op> name of Rules over the run's tree, a file

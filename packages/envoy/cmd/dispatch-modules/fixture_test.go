@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -20,8 +21,8 @@ const (
 	fixtureMod  = "example.com/fixture"
 )
 
-// fixtureList is the fixture's lint-packages.txt, from its root.
-var fixtureList = tables.EnvoyTree + "/" + lintPackagesFile
+// fixtureMarkers is the fixture's directory of lint package markers, from its root.
+var fixtureMarkers = tables.EnvoyTree + "/" + lintPackagesDir
 
 // handLintFile is a lint file with rules and exclusions written by hand before and after each pair
 // of markers.
@@ -58,14 +59,13 @@ issues:
 `
 
 // fixture is a repository with dispatch-server.md, packages/envoy/go.mod of the module
-// example.com/fixture, the lint file, an empty baseline and lint list, and files added.
+// example.com/fixture, the lint file, an empty baseline, no lint package marker, and files added.
 func fixture(files map[string]string) map[string]string {
 	repo := map[string]string{
 		tables.ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
 		tables.EnvoyTree + "/go.mod":                   "module " + fixtureMod + "\n\ngo 1.26\n",
 		fixtureLint:                                    handLintFile,
 		fixtureBase:                                    "",
-		fixtureList:                                    "",
 	}
 	for name, data := range files {
 		repo[name] = data
@@ -173,11 +173,20 @@ func readFixtureLint(t *testing.T, root string) (map[string]rule, []exclusion) {
 	return rules, exclusions
 }
 
-// outputs returns the bytes of write's three outputs in the fixture.
+// outputs returns the bytes of write's outputs in the fixture, by their names from its root: the
+// lint file, the baseline and each file of the marker directory.
 func outputs(t *testing.T, root string) map[string]string {
 	t.Helper()
+	names := []string{fixtureLint, fixtureBase}
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(fixtureMarkers)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		names = append(names, fixtureMarkers+"/"+entry.Name())
+	}
 	read := map[string]string{}
-	for _, name := range []string{fixtureLint, fixtureList, fixtureBase} {
+	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
@@ -185,6 +194,79 @@ func outputs(t *testing.T, root string) map[string]string {
 		read[name] = string(data)
 	}
 	return read
+}
+
+// listText is the patterns that the fixture's markers hold, sorted, one on each line: the list
+// that the markers make.
+func listText(t *testing.T, root string) string {
+	t.Helper()
+	patterns, err := tables.ReadLintPackages(os.DirFS(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(patterns) == 0 {
+		return ""
+	}
+	return strings.Join(patterns, "\n") + "\n"
+}
+
+// markerFiles are the fixture's marker files for patterns, by their names from its root, each named
+// as write names it.
+func markerFiles(t *testing.T, patterns ...string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	for _, pattern := range patterns {
+		name, err := tables.LintMarker(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[fixtureMarkers+"/"+name] = pattern + "\n"
+	}
+	return files
+}
+
+// editList replaces the fixture's markers with a marker for each line of edit applied to the list
+// that they make (listText).
+func editList(t *testing.T, root string, edit func(string) string) {
+	t.Helper()
+	text := edit(listText(t, root))
+	if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(fixtureMarkers))); err != nil {
+		t.Fatal(err)
+	}
+	putFiles(t, root, markerFiles(t, listPatterns([]byte(text))...))
+}
+
+// swapMarkers swaps the bytes of the fixture's first two markers, in their names' order, so that
+// each holds the other's pattern.
+func swapMarkers(t *testing.T, root string) {
+	t.Helper()
+	dir := filepath.Join(root, filepath.FromSlash(fixtureMarkers))
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) < 2 {
+		t.Fatalf("the fixture's markers are %v, %v; want two at least", entries, err)
+	}
+	first, second := filepath.Join(dir, entries[0].Name()), filepath.Join(dir, entries[1].Name())
+	a, errA := os.ReadFile(first)
+	b, errB := os.ReadFile(second)
+	if err := errors.Join(errA, errB); err != nil {
+		t.Fatal(err)
+	}
+	putFiles(t, root, map[string]string{
+		fixtureMarkers + "/" + entries[0].Name(): string(b),
+		fixtureMarkers + "/" + entries[1].Name(): string(a),
+	})
+}
+
+// listPatterns reads the lines of a text that hold anything, each trimmed: the patterns of a list,
+// or a baseline's lines.
+func listPatterns(data []byte) []string {
+	var patterns []string
+	for line := range strings.Lines(string(data)) {
+		if line = strings.TrimSpace(line); line != "" {
+			patterns = append(patterns, line)
+		}
+	}
+	return patterns
 }
 
 // compiled compiles a rule as depguard reads it.

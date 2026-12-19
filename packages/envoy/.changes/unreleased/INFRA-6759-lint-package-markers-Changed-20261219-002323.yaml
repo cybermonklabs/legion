@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    The packages that the lint "Dispatch reaches Envoy through public packages" loads are one marker file each in `internal/dispatch/tables/lint-packages/`, which holds the package's pattern, in place of the list `internal/dispatch/tables/lint-packages.txt`: two pull requests that each add a package each add a file, and no longer collide.
+    `go run ./cmd/dispatch-modules write` writes a marker for each pattern and removes each other file there, and `check --exact` fails on a marker that differs from write's, is absent or is one that write does not write.
+time: 2026-12-19T00:23:23Z
+custom:
+    Issue: INFRA-6759
