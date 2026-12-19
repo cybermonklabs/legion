@@ -19,6 +19,10 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 	}
 	type refusedTwin = struct{ Holder string }
 	type deniedTwin = struct{ Message string }
+	type messageRefusedTwin = struct {
+		Status  int
+		Message string
+	}
 	type deletedTwin = struct {
 		Deleted bool
 		Reason  string
@@ -90,6 +94,13 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Boxed:    ErrPublishDenied{Message: said},
 			Same:     deniedTwin{Message: oauth2calltest.Words},
 			Exported: deniedTwin{Message: oauth2calltest.Words},
+		},
+		{
+			Name:     "notify.ErrMessageRefused",
+			Kind:     "fields",
+			Boxed:    ErrMessageRefused{Status: 400, Message: said},
+			Same:     messageRefusedTwin{Status: 400, Message: oauth2calltest.Words},
+			Exported: messageRefusedTwin{Status: 400, Message: oauth2calltest.Words},
 		},
 		{
 			Name:     "notify.SessionDeleted",

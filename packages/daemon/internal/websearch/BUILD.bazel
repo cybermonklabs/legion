@@ -10,6 +10,7 @@ go_library(
         "//packages/daemon/internal/ghtool",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/store",
+        "//packages/envoy/oauth2call",
     ],
 )
 

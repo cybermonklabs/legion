@@ -78,6 +78,20 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 		Place    string `json:"place"`
 		Model    string `json:"model"`
 	}
+	type openDocsVersionTwin = struct {
+		Number    int    `json:"number"`
+		CreatedAt string `json:"created_at"`
+		Size      int64  `json:"size"`
+	}
+	type openDocsResponseTwin = struct {
+		ID       string                `json:"id"`
+		Versions []openDocsVersionTwin `json:"versions"`
+	}
+	written := writeRec{Marker: 1, Kind: "comment", Issue: "INFRA-1", Status: 409, Code: code}
+	writes := newCollector[writeRec](1)
+	writes.items = append(writes.items, written)
+	version := openDocsArtifactVersion{Number: 1, CreatedAt: code, Size: 10}
+	versionT := openDocsVersionTwin{Number: 1, CreatedAt: redacttest.Code, Size: 10}
 	for _, h := range []redacttest.Holder{
 		{
 			Name:     "loadtest.seedError",
@@ -142,6 +156,21 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Same:     &collectorTwin{items: []reqRecTwin{{"issues.list", 409, redacttest.Code}}},
 			Exported: &collectorExported{Items: []reqRecExported{{"issues.list", 409, redacttest.Code}}},
 		},
+		{Name: "loadtest.openDocsArtifactVersion", Kind: "fields", Boxed: version, Same: versionT, Exported: versionT},
+		{
+			Name:     "loadtest.openDocsArtifactResponse",
+			Kind:     "fields",
+			Boxed:    openDocsArtifactResponse{ID: "artifact-1", Versions: []openDocsArtifactVersion{version}},
+			Same:     openDocsResponseTwin{ID: "artifact-1", Versions: []openDocsVersionTwin{versionT}},
+			Exported: openDocsResponseTwin{ID: "artifact-1", Versions: []openDocsVersionTwin{versionT}},
+		},
+		// These hold the probe beside fields a twin would only copy, behind a pointer or behind a
+		// lock, so their rows use their kind's own twins.
+		{Name: "loadtest.writeRec", Kind: "fields", Boxed: written},
+		{Name: "loadtest.callResult", Kind: "struct", Boxed: callResult{status: 409, code: code}},
+		{Name: "loadtest.deliveryJoin", Kind: "struct", Boxed: deliveryJoin{writes: []writeRec{written}}},
+		{Name: "loadtest.primaryWrite", Kind: "struct", Boxed: primaryWrite{w: &written, commit: 1}},
+		{Name: "loadtest.collector.writeRec", Kind: "pointer", Boxed: writes},
 	} {
 		t.Run(h.Name, func(t *testing.T) { redacttest.PrintTest(t, h) })
 	}

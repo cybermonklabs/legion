@@ -25,6 +25,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Timeout bounds each request to GitHub, the whole of its answer's body included.
@@ -276,12 +278,12 @@ func (c *Client) do(request *http.Request) (int, []byte, error) {
 		return 0, nil, fmt.Errorf("GitHub did not answer %s %s: %w", request.Method, request.URL.Path, err)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer+1))
+	body, err := io.ReadAll(redact.StreamAnswer(response, maxAnswer))
+	if errors.Is(err, redact.ErrAnswerTooLarge) {
+		return response.StatusCode, nil, fmt.Errorf("GitHub's answer to %s %s passes %d bytes", request.Method, request.URL.Path, maxAnswer)
+	}
 	if err != nil {
 		return response.StatusCode, nil, fmt.Errorf("GitHub's answer to %s %s was cut off: %w", request.Method, request.URL.Path, err)
-	}
-	if len(body) > maxAnswer {
-		return response.StatusCode, nil, fmt.Errorf("GitHub's answer to %s %s passes %d bytes", request.Method, request.URL.Path, maxAnswer)
 	}
 	return response.StatusCode, body, nil
 }

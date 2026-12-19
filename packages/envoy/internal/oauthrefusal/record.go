@@ -14,7 +14,7 @@ import (
 // one ctx carries (oauth2.HTTPClient), else http.DefaultClient - wrapped as Client wraps it.
 func Record(ctx context.Context, answered *Recorder) context.Context {
 	base, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
-	return context.WithValue(ctx, oauth2.HTTPClient, Client(base, answered))
+	return context.WithValue(ctx, oauth2.HTTPClient, redact.RefusalClient(recording(base, answered)))
 }
 
 // Client is a copy of base (nil is http.DefaultClient), timeout and all, with its transport wrapped
@@ -23,6 +23,12 @@ func Record(ctx context.Context, answered *Recorder) context.Context {
 // option rather than from ctx. A reader whose library error drops an answer's status, or quotes
 // its body, reads the answer from answered instead.
 func Client(base *http.Client, answered *Recorder) *http.Client {
+	return redact.RefusalClient(recording(base, answered))
+}
+
+// recording is Client's copy of base before its RefusalClient: base (nil is http.DefaultClient),
+// timeout and all, with its transport wrapped so answered records what became of each request.
+func recording(base *http.Client, answered *Recorder) *http.Client {
 	if base == nil {
 		base = http.DefaultClient
 	}
@@ -32,7 +38,7 @@ func Client(base *http.Client, answered *Recorder) *http.Client {
 		answered.base = http.DefaultTransport
 	}
 	wrapped.Transport = answered
-	return redact.RefusalClient(&wrapped)
+	return &wrapped
 }
 
 // Recorder is a transport that records what became of the last request it carried: the host it

@@ -5,7 +5,10 @@ go_library(
     srcs = ["cipherappops.go"],
     importpath = "github.com/sjawhar/envoy/cipherappops",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/cipher/wire"],
+    deps = [
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/redact",
+    ],
 )
 
 go_test(

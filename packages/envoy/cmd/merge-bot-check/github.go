@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const inputLimit = 64 << 20
@@ -64,11 +66,11 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 		var answer struct {
 			Message string `json:"message"`
 		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
+		_ = json.NewDecoder(redact.StreamAnswer(resp, 1<<16)).Decode(&answer)
 		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
+	b, err := io.ReadAll(redact.StreamAnswer(resp, inputLimit))
+	if err != nil {
 		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
 	}
 	return b, resp.Header, nil

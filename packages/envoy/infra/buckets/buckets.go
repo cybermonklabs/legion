@@ -56,6 +56,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -70,6 +71,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Runner runs a program with args and returns its standard output; an error carries what it wrote
@@ -857,7 +859,7 @@ func (f fence) census(ctx context.Context, out io.Writer, monitor string) []stri
 		response, err := f.http.Do(request)
 		var page connzPage
 		if err == nil {
-			err = json.NewDecoder(response.Body).Decode(&page)
+			err = json.NewDecoder(redact.StreamAnswer(response, math.MaxInt64)).Decode(&page)
 			_ = response.Body.Close()
 		}
 		cancel()

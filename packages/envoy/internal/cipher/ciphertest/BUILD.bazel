@@ -56,6 +56,7 @@ go_test(
     srcs = [
         "answertext_error_json_test.go",
         "answertext_test.go",
+        "holders_print_test.go",
         "rig_test.go",
         "store_check_test.go",
     ],

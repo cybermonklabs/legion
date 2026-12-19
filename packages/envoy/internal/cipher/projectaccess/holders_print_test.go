@@ -32,6 +32,7 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 		Until time.Time
 		At    time.Time
 	}
+	person := cachedPerson{kind: redact.NewRemoteText(redacttest.Words)}
 	for _, h := range []redacttest.Holder{
 		{
 			Name: "projectaccess.Client.readPerson.answer",
@@ -48,10 +49,16 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 		{
 			Name:     "projectaccess.cachedPerson",
 			Kind:     "struct",
-			Boxed:    cachedPerson{kind: redact.NewRemoteText(redacttest.Words)},
+			Boxed:    person,
 			Same:     cachedPersonTwin{kind: redacttest.Words},
 			Exported: cachedPersonExported{Kind: redacttest.Words},
 		},
+		// These hold a person's answer only in a map, behind a pointer or beside a channel below
+		// their top level, so each row prints one through a pointer and uses the pointer kind's own
+		// twins.
+		{Name: "projectaccess.personFlight", Kind: "pointer", Boxed: &personFlight{answer: person}},
+		{Name: "projectaccess.keeping", Kind: "pointer", Boxed: &keeping{unkeptHeld: map[string]cachedPerson{"person-1": person}}},
+		{Name: "projectaccess.Client", Kind: "pointer", Boxed: &Client{Commit: "0123456789abcdef0123456789abcdef01234567"}},
 	} {
 		t.Run(h.Name, func(t *testing.T) { redacttest.PrintTest(t, h) })
 	}

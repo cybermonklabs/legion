@@ -36,6 +36,7 @@ go_test(
         "cache_test.go",
         "convert_test.go",
         "decide_test.go",
+        "holders_print_test.go",
         "kinds_test.go",
         "live_test.go",
         "partial_test.go",

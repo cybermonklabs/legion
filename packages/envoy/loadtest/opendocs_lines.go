@@ -272,7 +272,8 @@ func openDocsGoogleBaseAndToken(ctx context.Context, api, defaultAPI string) (st
 	if base := strings.TrimRight(api, "/"); base != "" {
 		return base, nil, nil
 	}
-	ts, err := redact.OAuth2(google.DefaultTokenSource(ctx, openDocsCloudScope))
+	s := redact.Scope[oauth2.TokenSource](ctx)
+	ts, err := redact.OAuth2(s.Read(google.DefaultTokenSource(s.Context(), openDocsCloudScope)))
 	if err != nil {
 		return "", nil, fmt.Errorf("google default token source: %w", err)
 	}

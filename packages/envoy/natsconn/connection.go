@@ -133,12 +133,12 @@ var serverRefusals = []string{
 // ErrPermissionViolation, …)), wrapping that error alone. Nothing else of the client's is
 // relayed: an allowlist, not the "nats: " prefix, which the client's parser errors share.
 func relayed(err error) bool {
-	switch e := err.(type) {
+	switch err.(type) {
 	case interface{ Unwrap() []error }:
 		return false
 	case interface{ Unwrap() error }:
 		server, ok := strings.CutPrefix(err.Error(), nats.ErrPermissionViolation.Error()+": ")
-		return e.Unwrap() == nats.ErrPermissionViolation && ok && strings.HasPrefix(strings.ToLower(server), nats.PERMISSIONS_ERR)
+		return errors.Unwrap(err) == nats.ErrPermissionViolation && ok && strings.HasPrefix(strings.ToLower(server), nats.PERMISSIONS_ERR)
 	}
 	words, ok := strings.CutPrefix(err.Error(), "nats: ")
 	if !ok {

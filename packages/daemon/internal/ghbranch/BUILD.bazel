@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "answer_words_test.go",
         "ghbranch_test.go",
+        "holders_print_test.go",
         "main_test.go",
         "merge_test.go",
         "pull_test.go",
@@ -41,6 +42,7 @@ go_test(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testport",
+        "//packages/envoy/oauth2call",
         "//packages/envoy/oauth2call/oauth2calltest",
     ],
 )

@@ -54,7 +54,10 @@ func TestTheListenersRefusalPrintsItsWordsAsTheRuleReadsThem(t *testing.T) {
 
 			refuse(http.StatusBadRequest, "bad_request")
 			_, listed := client.Sessions(context.Background())
-			_, sent := client.Send(context.Background(), SendInput{TargetSession: "session-1", Message: "hello"})
+			// A send is made on Dispatch's identity alone (Send refuses a client that presents
+			// none), so the send's client presents one.
+			path, _ := identityTokenFile(t)
+			_, sent := New(srv.URL, WithAccountTokenFile(path)).Send(context.Background(), SendInput{TargetSession: "session-1", Message: "hello"})
 			for what, err := range map[string]error{"envoy.listFailure": listed, "envoy.listenerRefusal": sent} {
 				if err == nil {
 					t.Fatalf("%s answered no error", what)
@@ -86,7 +89,8 @@ func TestAListenerCallNamesNoCredentialTheConfiguredURLCarries(t *testing.T) {
 			client := New(row.base)
 			_, sessionsErr := client.Sessions(context.Background())
 			_, unsubscribeErr := client.Unsubscribe(context.Background(), "session-1", []string{"agent.session-1"})
-			_, sendErr := client.Send(context.Background(), SendInput{TargetSession: "session-1", Message: "hello"})
+			path, _ := identityTokenFile(t)
+			_, sendErr := New(row.base, WithAccountTokenFile(path)).Send(context.Background(), SendInput{TargetSession: "session-1", Message: "hello"})
 			for what, call := range map[string]struct {
 				err  error
 				want string
@@ -112,10 +116,12 @@ func TestAListenerCallNamesNoCredentialTheConfiguredURLCarries(t *testing.T) {
 // and net/url's error quotes the URL whole; each call's error names its route and the failure's
 // class, and none of the credentials.
 func TestARequestTheClientCannotBuildNamesNoCredentialTheConfiguredURLCarries(t *testing.T) {
-	client := New("http://" + redacttest.User + ":" + redacttest.Password + "@127.0.0.1:1/%zz")
+	base := "http://" + redacttest.User + ":" + redacttest.Password + "@127.0.0.1:1/%zz"
+	client := New(base)
 	_, sessionsErr := client.Sessions(context.Background())
 	_, unsubscribeErr := client.Unsubscribe(context.Background(), "session-1", []string{"agent.session-1"})
-	_, sendErr := client.Send(context.Background(), SendInput{TargetSession: "session-1", Message: "hello"})
+	path, _ := identityTokenFile(t)
+	_, sendErr := New(base, WithAccountTokenFile(path)).Send(context.Background(), SendInput{TargetSession: "session-1", Message: "hello"})
 	for capture, err := range map[string]error{"envoy.build-get": sessionsErr, "envoy.build-unsubscribe": unsubscribeErr, "envoy.build-send": sendErr} {
 		t.Run(capture, func(t *testing.T) {
 			if err == nil || !errors.Is(err, ErrUnavailable) {

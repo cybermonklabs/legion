@@ -19,6 +19,7 @@ package testenvoy
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -231,7 +233,7 @@ func (l *Listener) waitHealthy() error {
 		var health struct {
 			Status string `json:"status"`
 		}
-		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+		if err := json.NewDecoder(oauth2call.StreamAnswer(response, math.MaxInt64)).Decode(&health); err != nil {
 			last = err.Error()
 			return false
 		}

@@ -21,11 +21,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -228,7 +230,7 @@ func (a *Answer) search(ctx context.Context, query string) Result {
 		return a.failed(withoutKey("Anthropic could not be reached: "+redact.RequestError(providerServer, route, err).Error(), key))
 	}
 	defer func() { _ = response.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxReplyBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(oauth2call.StreamAnswer(response, math.MaxInt64), maxReplyBytes+1))
 	switch {
 	case err != nil:
 		return a.failed(withoutKey("its reply could not be read: "+redact.RequestError(providerServer, route, err).Error(), key))

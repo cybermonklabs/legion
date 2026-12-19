@@ -399,13 +399,15 @@ func controlAlias(words string) string {
 		plant: func(c *controlRun) error {
 			return c.edit("packages/envoy/internal/redact/oauth2.go", "Status: StatusLine(r.StatusCode)", "Status: r.Status")
 		}},
-	{id: "22", what: "planted library calls through a repository interface, through a type parameter, through the HTTP client Config.Client builds, and a TypeScript library function handed out of callLibrary and called outside it", stage: 2,
+	{id: "22", what: "planted library calls through a repository interface, through a type parameter, through the HTTP client Config.Client builds, and on the library's own *oauth2.Transport, and a TypeScript library function handed out of callLibrary and called outside it, beside a generic transport wrapper calling what it wraps through net/http.RoundTripper, which the census passes", stage: 2,
 		each: [][]string{
 			{"boundary census", plantDir + "control_dispatch.go:13", "controlTokener"},
 			{"boundary census", plantDir + "control_dispatch.go:17", "type parameter"},
 			{"boundary census", plantDir + "control_dispatch.go:23", "Config).Client"},
+			{"boundary census", plantDir + "control_round_trip.go:17", "oauth2.Transport).RoundTrip"},
 			{"boundary census", plantTSDir + "control-handed-out.ts:6", "handed out"},
 		},
+		absent: []string{plantDir + "control_round_trip.go:13"},
 		plant: func(c *controlRun) error {
 			if err := c.write(plantDir+"control_dispatch.go", `package cipherclient
 
@@ -431,6 +433,27 @@ func controlTypeParam[T interface{ Token() (*oauth2.Token, error) }](t T) error 
 func controlClient(c *oauth2.Config) error {
 	_, err := c.Client(context.Background(), nil).Get("https://example.com/")
 	return err
+}
+`); err != nil {
+				return err
+			}
+			if err := c.write(plantDir+"control_round_trip.go", `package cipherclient
+
+import (
+	"net/http"
+
+	"golang.org/x/oauth2"
+)
+
+// controlWrapper is control (22)'s planted generic transport wrapper, which calls the transport
+// it wraps through net/http.RoundTripper: the census passes it.
+type controlWrapper struct{ next http.RoundTripper }
+
+func (w controlWrapper) RoundTrip(req *http.Request) (*http.Response, error) { return w.next.RoundTrip(req) }
+
+// controlTransport calls the library's own transport, which the census still rejects.
+func controlTransport(t *oauth2.Transport, req *http.Request) (*http.Response, error) {
+	return t.RoundTrip(req)
 }
 `); err != nil {
 				return err

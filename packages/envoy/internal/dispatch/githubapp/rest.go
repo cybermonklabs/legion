@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,9 +60,7 @@ type restAnswer struct {
 	limited *RateLimitError
 }
 
-// Bytes gives the rate counter the bounded body without copying or consuming it.
-func (a *restAnswer) Bytes() []byte { return a.body }
-func (*restAnswer) Close() error    { return nil }
+func (*restAnswer) Close() error { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
 // The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
@@ -99,8 +98,8 @@ func (c *Client) buildREST() error {
 
 	// From the network out: the request observer and the native receipts, which each record an
 	// answer when its headers arrive, before any body read; the limit classifier and the body
-	// bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
-	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
+	// bound (readRESTAnswer); the rate counter, which peeks at the bounded answer they leave and
+	// puts it back; then, in shared, the attempt record, the shared hold and the App's mark
 	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
 	// observer, the receipts and the counter, and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
@@ -224,10 +223,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	if req.Method == http.MethodPost && isMintPath(path) {
 		limit = mintResponseLimit
 	}
-	if response.Body == nil {
-		response.Body = http.NoBody
-	}
-	response.Body = &restBody{ReadCloser: response.Body, method: req.Method, path: path, limit: limit, left: limit}
+	response.Body = &restBody{ReadCloser: redact.StreamAnswer(response, math.MaxInt64), method: req.Method, path: path, limit: limit, left: limit}
 	status := response.StatusCode
 	if !call.oneTrip && c.http.CheckRedirect == nil && followsRedirect(response) {
 		return // net/http follows the redirect; the intermediate body is not an API answer.
@@ -237,7 +233,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	// RateLimitError, StatusText). So every answer, a successful one too, is read here through
 	// redact.ReadAnswer, whose words print with every credential its request carried redacted, and
 	// is what the call answers (restCall.read). go-github decodes a successful body into its
-	// destination from the bytes read here, and the rate counter reads them (restAnswer.Bytes).
+	// destination from the bytes read here, and the rate counter peeks at them.
 	read, err := redact.ReadAnswer(response, limit)
 	_ = response.Body.Close()
 	var data bytes.Buffer

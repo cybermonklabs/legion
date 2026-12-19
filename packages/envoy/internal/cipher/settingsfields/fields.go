@@ -10,8 +10,9 @@ import (
 )
 
 // Of is v's string fields by JSON name, each field whose value is "" left out, as omitempty leaves
-// it out of the JSON body. v is a struct or a pointer to one; a field with no JSON name, or named
-// "-", is not a settings field. A field of any type but string panics: a settings field is text.
+// it out of the JSON body. v is a struct or a pointer to one; an unexported field, or one with no
+// JSON name or named "-", is not a settings field. A field of any type but string panics: a
+// settings field is text.
 func Of(v any) map[string]string {
 	rv := reflect.Indirect(reflect.ValueOf(v))
 	if rv.Kind() != reflect.Struct {
@@ -27,8 +28,8 @@ func Of(v any) map[string]string {
 		if field.Type.Kind() != reflect.String {
 			panic(fmt.Sprintf("settingsfields.Of: %s.%s (%s) is no string", rv.Type(), field.Name, field.Type))
 		}
-		if value := rv.Field(i).String(); value != "" {
-			fields[name] = value
+		if rv.Type().Field(i).IsExported() && rv.Field(i).String() != "" {
+			fields[name] = rv.Field(i).String()
 		}
 	}
 	return fields

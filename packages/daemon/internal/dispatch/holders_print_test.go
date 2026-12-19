@@ -34,6 +34,13 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Same:     answeredEventTwin{CreatedAt: oauth2calltest.Words},
 			Exported: answeredEventTwin{CreatedAt: oauth2calltest.Words},
 		},
+		// A StaleDocument holds its refusal behind a pointer, which no printer follows below the
+		// top, so its row uses the error kind's own twins.
+		{
+			Name:  "dispatch.StaleDocument",
+			Kind:  "error",
+			Boxed: &StaleDocument{Current: "doc-1", Err: &Error{Code: oauth2calltest.Said(oauth2calltest.Words), Said: oauth2calltest.Said(oauth2calltest.Words)}},
+		},
 	} {
 		t.Run(h.Name, func(t *testing.T) { oauth2calltest.PrintTest(t, h) })
 	}

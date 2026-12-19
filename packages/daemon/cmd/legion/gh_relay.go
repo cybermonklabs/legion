@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -291,8 +292,9 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 	buffer := make([]byte, 32<<10)
+	body := oauth2call.StreamAnswer(response, math.MaxInt64)
 	for {
-		n, readErr := response.Body.Read(buffer)
+		n, readErr := body.Read(buffer)
 		if n > 0 {
 			written, writeErr := w.Write(buffer[:n])
 			if writeErr != nil || written != n {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -489,6 +490,63 @@ func TestAGuardedReadReadsAnotherPackagesEmbeddedStructFromItsExportData(t *test
 			got := exportedGuardedCensus(t, c.innerType, c.embed)
 			if got.OK != c.ok || !strings.Contains(got.Why, c.why) {
 				t.Fatalf("the census answered ok=%t %q at %s:%d; want ok=%t and %q in its reason", got.OK, got.Why, got.File, got.Line, c.ok, c.why)
+			}
+		})
+	}
+}
+
+// TestAValueOfReadOnlyByPointerIsNoOperand: a reflect.ValueOf whose value is only the receiver of
+// Pointer, which answers a uintptr and reaches no field, gives the package's reflections no
+// operand, so its interface argument leaves the operands readable; the same call whose value
+// another method reads too is an operand still, and its interface argument leaves them unread.
+func TestAValueOfReadOnlyByPointerIsNoOperand(t *testing.T) {
+	for _, c := range []struct {
+		name, use string
+		want      []string
+	}{
+		{"read only by Pointer", "_ = reflect.ValueOf(writer).Pointer()", []string{"example.com/pkg.held"}},
+		{"read by Pointer and Interface", "v := reflect.ValueOf(writer)\n\t\t_ = v.Pointer()\n\t\t_ = v.Interface()", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			source := fmt.Sprintf(`package pkg
+
+import "reflect"
+
+type held struct{ n int }
+
+func read() any { return reflect.ValueOf(held{}).Interface() }
+
+func init() {
+	for _, writer := range []any{read} {
+		%s
+	}
+}
+`, c.use)
+			fset := token.NewFileSet()
+			stub, err := parser.ParseFile(fset, "reflect.go", reflectStub, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reflectPkg, err := (&types.Config{}).Check("reflect", fset, []*ast.File{stub}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := parser.ParseFile(fset, "/repo/pkg/writers.go", source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}, Types: map[ast.Expr]types.TypeAndValue{}}
+			if _, err := (&types.Config{Importer: stubImporter{"reflect": reflectPkg}}).Check("example.com/pkg", fset, []*ast.File{f}, info); err != nil {
+				t.Fatalf("the case does not type-check: %v", err)
+			}
+			g := &gate{}
+			g.collectValueOf("example.com/pkg", []*ast.File{f}, info)
+			var got []string
+			for _, operand := range g.valueOfOperands("example.com/pkg") {
+				got = append(got, typeString(operand))
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("the package's operands are %q, want %q", got, c.want)
 			}
 		})
 	}

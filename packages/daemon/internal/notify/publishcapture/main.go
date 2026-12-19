@@ -23,11 +23,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -205,7 +207,7 @@ func (r *recorder) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := r.next.RoundTrip(passed)
 	if err == nil {
 		var answered []byte
-		answered, err = io.ReadAll(response.Body)
+		answered, err = io.ReadAll(oauth2call.StreamAnswer(response, math.MaxInt64))
 		response.Body.Close()
 		response.Body = io.NopCloser(bytes.NewReader(answered))
 		seen.answered = publishfixture.Response{Status: response.StatusCode, Headers: flatten(response.Header, "Date"), Body: string(answered)}

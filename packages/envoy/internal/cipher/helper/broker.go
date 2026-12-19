@@ -455,16 +455,16 @@ func (t contextTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // transport and timeout, with a DPoP proof of key on every request, as the broker's token endpoint
 // requires, and with redirects refused, as httpClient's are. x/oauth2 reads it from tokenContext's
 // context (golang.org/x/oauth2 v0.38.0, internal/transport.go: ContextClient), and pollLogin sends
-// its polls with it directly.
+// its polls with it directly, each under redact.RefusalClient.
 func (b *Broker) tokenClient(key *ecdsa.PrivateKey) *http.Client {
 	client := b.httpClient()
 	client.Transport = cipherclient.NewDPoPTransport(key, b.baseTransport())
-	return redact.RefusalClient(client)
+	return client
 }
 
 // tokenContext is ctx carrying tokenClient's client, the one x/oauth2 sends token requests with.
 func (b *Broker) tokenContext(ctx context.Context, key *ecdsa.PrivateKey) context.Context {
-	return context.WithValue(ctx, oauth2.HTTPClient, b.tokenClient(key))
+	return context.WithValue(ctx, oauth2.HTTPClient, redact.RefusalClient(b.tokenClient(key)))
 }
 
 // oauthBrokerError is err, from an OAuth call to the broker at addr, as a message may print it
@@ -889,7 +889,7 @@ func (b *Broker) installCredential(cred *machineCredential, issued *loginState) 
 //     an interval less than two milliseconds shorter than its code, as 5 s against 5.0005 s or
 //     4.9997 s against 5 s, where this helper reads only whole seconds.
 func (b *Broker) pollLogin(key *ecdsa.PrivateKey, cfg *oauth2.Config, da *oauth2.DeviceAuthResponse, operator string) {
-	client := b.tokenClient(key)
+	client := redact.RefusalClient(b.tokenClient(key))
 	ctx, cancel := context.WithDeadline(context.Background(), da.Expiry)
 	defer cancel()
 	settle := func(state, reason string) {
@@ -960,10 +960,11 @@ func (b *Broker) loginWait(ctx context.Context, d time.Duration, da *oauth2.Devi
 // read as x/oauth2 reads a token endpoint's answer (golang.org/x/oauth2 v0.38.0,
 // internal/token.go:258-333): a 2xx whose JSON, form or text body holds an access_token and names
 // no error is the token, its extras kept (Token.Extra). Any other status, and a 2xx naming an
-// error, is an *oauth2.RetrieveError carrying the response and the error its body names, which
-// oauthrefusal reads. A 2xx whose body does not parse, or holds no access_token, is a plain error,
-// no token endpoint's answer, which pollLogin counts as an outage, as it counts no answer, or one
-// cut off before its body was read whole (the transport's error). It reads expires_in apart from
+// error, is an *oauth2.RetrieveError carrying the response and the rule's reading of the error its
+// body names (redact.NewRetrieveError), handed on through redact.OAuth2, which oauthrefusal reads.
+// A 2xx whose body does not parse, or holds no access_token, is a plain error, no token endpoint's
+// answer, which pollLogin counts as an outage, as it counts no answer, or one cut off before its
+// body was read whole (the transport's error). It reads expires_in apart from
 // x/oauth2: here a fraction, or a count that is not positive, leaves the token no expiry, which
 // nothing in a login reads (machineFileFrom), and a large count is not held. x/oauth2 dates a
 // negative count in the past, holds a count in a JSON body to an int32, and refuses a JSON body
@@ -989,9 +990,8 @@ func devicePoll(ctx context.Context, client *http.Client, cfg *oauth2.Config, da
 	}
 	defer resp.Body.Close()
 	// The body is read through redact.ReadAnswer, with the record of the poll's request, and parsed
-	// from its bytes as x/oauth2 parses them; pollLogin hands what this answers on through
-	// redact.OAuth2, so a refusal's words print only as the rule reads them. A body past the limit is
-	// read as its first megabyte.
+	// from its bytes as x/oauth2 parses them; a refusal goes on through redact.OAuth2, so its words
+	// print only as the rule reads them. A body past the limit is read as its first megabyte.
 	read, err := redact.ReadAnswer(resp, 1<<20)
 	if err != nil && !errors.Is(err, redact.ErrAnswerTooLarge) {
 		return nil, fmt.Errorf("read the device code poll's answer: %w", err)
@@ -999,12 +999,13 @@ func devicePoll(ctx context.Context, client *http.Client, cfg *oauth2.Config, da
 	var held bytes.Buffer
 	_, _ = read.StreamTo(&held)
 	body := held.Bytes()
-	answer := &oauth2.RetrieveError{Response: resp, Body: body}
-	// tok stays nil where the body does not parse.
+	// code and description are the error the body names; tok stays nil where the body does not
+	// parse.
+	var code, description string
 	var tok *oauth2.Token
 	if content, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); content == "application/x-www-form-urlencoded" || content == "text/plain" {
 		if vals, err := url.ParseQuery(string(body)); err == nil {
-			answer.ErrorCode, answer.ErrorDescription, answer.ErrorURI = vals.Get("error"), vals.Get("error_description"), vals.Get("error_uri")
+			code, description = vals.Get("error"), vals.Get("error_description")
 			tok = (&oauth2.Token{AccessToken: vals.Get("access_token"), TokenType: vals.Get("token_type"), RefreshToken: vals.Get("refresh_token")}).WithExtra(vals)
 			if seconds, _ := strconv.Atoi(vals.Get("expires_in")); seconds > 0 {
 				tok.Expiry = time.Now().Add(time.Duration(seconds) * time.Second)
@@ -1018,19 +1019,20 @@ func devicePoll(ctx context.Context, client *http.Client, cfg *oauth2.Config, da
 			ExpiresIn    json.Number `json:"expires_in"`
 			Error        string      `json:"error"`
 			Description  string      `json:"error_description"`
-			URI          string      `json:"error_uri"`
 		}
 		raw := map[string]any{}
 		if json.Unmarshal(body, &fields) == nil && json.Unmarshal(body, &raw) == nil {
-			answer.ErrorCode, answer.ErrorDescription, answer.ErrorURI = fields.Error, fields.Description, fields.URI
+			code, description = fields.Error, fields.Description
 			tok = (&oauth2.Token{AccessToken: fields.AccessToken, TokenType: fields.TokenType, RefreshToken: fields.RefreshToken}).WithExtra(raw)
 			if seconds, _ := fields.ExpiresIn.Int64(); seconds > 0 {
 				tok.Expiry, tok.ExpiresIn = time.Now().Add(time.Duration(seconds)*time.Second), seconds
 			}
 		}
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 || answer.ErrorCode != "" {
-		return nil, answer
+	if resp.StatusCode < 200 || resp.StatusCode > 299 || code != "" {
+		answer := redact.NewRetrieveError(resp.StatusCode, read.Said(code), read.Said(description))
+		answer.Response = resp
+		return redact.OAuth2((*oauth2.Token)(nil), answer)
 	}
 	if tok == nil || tok.AccessToken == "" {
 		return nil, errors.New("the broker's 2xx answer to a device code poll holds no access_token")

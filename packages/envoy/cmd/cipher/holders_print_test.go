@@ -151,6 +151,13 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 	type userinfoTwin = struct {
 		Email string `json:"email"`
 	}
+	type containerStoredTwin = struct {
+		Name    string `json:"name"`
+		Created bool   `json:"created"`
+		Tier    string `json:"tier"`
+		Served  bool   `json:"served"`
+		Reason  string `json:"reason"`
+	}
 	probe := redacttest.Words
 	at := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
 	decision := requestDecision{By: words, At: at}
@@ -280,6 +287,18 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Same:     credentialTwin{probe},
 			Exported: credentialTwin{probe},
 		},
+		{
+			Name:     "agent-secrets.containerStored",
+			Kind:     "fields",
+			Boxed:    containerStored{Name: "token", Created: true, Tier: words, Reason: words},
+			Same:     containerStoredTwin{Name: "token", Created: true, Tier: probe, Reason: probe},
+			Exported: containerStoredTwin{Name: "token", Created: true, Tier: probe, Reason: probe},
+		},
+		// These hold the broker's words in unexported fields beside a status, or behind a pointer
+		// below their top level, so their rows use their kind's own twins.
+		{Name: "agent-secrets.pendingRequest", Kind: "struct", Boxed: pendingRequest{id: "request-1", said: words, status: RequestStatus{State: words}}},
+		{Name: "agent-secrets.waited", Kind: "struct", Boxed: waited{requestID: words, state: words, shownID: "request-1", grantID: &words, detail: &words}},
+		{Name: "agent-secrets.podOutage", Kind: "error", Boxed: &podOutage{answer: newAPIError(503, code, words, answerID, false), tried: time.Minute}},
 	} {
 		t.Run(h.Name, func(t *testing.T) { redacttest.PrintTest(t, h) })
 	}

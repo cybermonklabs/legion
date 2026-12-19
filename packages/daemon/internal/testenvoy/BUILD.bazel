@@ -12,6 +12,7 @@ go_library(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/oauth2call",
     ],
 )
 

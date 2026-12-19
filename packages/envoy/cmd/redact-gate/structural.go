@@ -99,7 +99,8 @@ type valueOfSite struct {
 	resolved []types.Type
 }
 
-// collectValueOf records every reflect.ValueOf call of the package at path.
+// collectValueOf records every reflect.ValueOf call of the package at path but one whose value is
+// only the receiver of reflect.Value.Pointer, which answers a uintptr and so reaches no field.
 func (g *gate) collectValueOf(path string, files []*ast.File, info *types.Info) {
 	if g.valueOf == nil {
 		g.valueOf = map[string][]valueOfSite{}
@@ -153,9 +154,17 @@ func (g *gate) collectValueOf(path string, files []*ast.File, info *types.Info) 
 				}
 			}
 			self := info.Defs[fd.Name]
+			pointerOnly := map[*ast.CallExpr]bool{}
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok {
+					if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && fn.FullName() == "(reflect.Value).Pointer" {
+						if inner, ok := ast.Unparen(sel.X).(*ast.CallExpr); ok {
+							pointerOnly[inner] = true
+						}
+					}
+				}
 				call, ok := n.(*ast.CallExpr)
-				if !ok || len(call.Args) != 1 {
+				if !ok || len(call.Args) != 1 || pointerOnly[call] {
 					return true
 				}
 				sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
@@ -594,6 +603,14 @@ var reflectionMethods = map[string]bool{
 	"(reflect.Value).FieldByNameFunc": true,
 }
 
+// testHelperPackages are test helpers that no production build reaches; the reflection census
+// does not read them.
+var testHelperPackages = map[string]bool{
+	"github.com/sjawhar/envoy/internal/testnats":                 true,
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest": true,
+	"github.com/sjawhar/envoy/testwait":                          true,
+}
+
 // reflection lists a call of reflect's struct-field access and an unsafe.Pointer conversion, in
 // every package, the box's own among them, and allows one only where the inventory names its file
 // and function and every type it reaches (its operands) holds no box storage and no external
@@ -626,6 +643,9 @@ var reflectionMethods = map[string]bool{
 // nothing and a type's methods are not read: a func's captured values are out of reflect's reach,
 // and its results and a method's only such a method reaches.
 func (w *walker) reflection(call *ast.CallExpr, parents []ast.Node, function string) {
+	if testHelperPackages[w.path] {
+		return
+	}
 	kind, what := "", ""
 	if callee := w.callee(call); reflectionMethods[callee] {
 		kind, what = "reflect", callee

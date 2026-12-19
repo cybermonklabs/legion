@@ -6,7 +6,10 @@
 // that has one, the *url.Error, so a rule written that way reads the second shape as no timeout.
 package nettimeout
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
 
 // InChain is whether any error in err's chain, through both forms of Unwrap, has a Timeout method
 // that answers true: a net.Error that timed out, at any depth and in either shape net/http gives
@@ -19,7 +22,7 @@ func InChain(err error) bool {
 		}
 		switch wrapper := err.(type) {
 		case interface{ Unwrap() error }:
-			err = wrapper.Unwrap()
+			err = errors.Unwrap(err)
 		case interface{ Unwrap() []error }:
 			return slices.ContainsFunc(wrapper.Unwrap(), InChain)
 		default:

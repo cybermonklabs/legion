@@ -195,7 +195,7 @@
         "test": "print-loadtest.seedError"
       },
       {
-        "holder": "(github.com/sjawhar/envoy/loadtest.callResult).errorCode struct{Code redact.RemoteText \"json:\\\"code\\\"\"}",
+        "holder": "(github.com/sjawhar/envoy/loadtest.callResult).bodyCode struct{Code redact.RemoteText \"json:\\\"code\\\"\"}",
         "test": "print-loadtest.errorCode.refusal"
       },
       {
@@ -315,12 +315,12 @@
         "test": "print-loadtest.dispatchCoverage.readCoverage.embedder"
       },
       {
-        "holder": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.graphQLError",
-        "test": "print-cireconcile.graphQLError"
+        "holder": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.rollupError",
+        "test": "print-cireconcile.rollupError"
       },
       {
-        "holder": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.graphQLAnswer",
-        "test": "print-cireconcile.graphQLAnswer"
+        "holder": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.rollupAnswer",
+        "test": "print-cireconcile.rollupAnswer"
       },
       {
         "holder": "github.com/sjawhar/envoy/oauth2call.CodedRefusal",
@@ -433,6 +433,258 @@
       {
         "holder": "github.com/sjawhar/envoy/internal/dispatch/githubapp.failedAnswer",
         "test": "print-githubapp.failedAnswer"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/dispatch.StaleDocument",
+        "test": "print-dispatch.StaleDocument"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/notify.ErrMessageRefused",
+        "test": "print-notify.ErrMessageRefused"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/ghbranch.pullRefusal struct{Errors []struct{Message oauth2call.RemoteText \"json:\\\"message\\\"\"} \"json:\\\"errors\\\"\"}",
+        "test": "print-ghbranch.pullRefusal.refused"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/ghbranch.pullRefusal struct{Message oauth2call.RemoteText \"json:\\\"message\\\"\"}",
+        "test": "print-ghbranch.pullRefusal.refused.error"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/claudebridge.decodeTurnOutcome struct{Code oauth2call.RemoteText \"json:\\\"code\\\"\"; Error oauth2call.RemoteText \"json:\\\"error\\\"\"}",
+        "test": "print-claudebridge.decodeTurnOutcome.refusal"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/cipher.Client",
+        "test": "print-cipher.Client"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/cipher.routeGate",
+        "test": "print-cipher.routeGate"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/cipher.notBeforeError",
+        "test": "print-cipher.notBeforeError"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/cipher.podSessionKeeper",
+        "test": "print-cipher.podSessionKeeper"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.plan",
+        "test": "print-daemon.plan"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.source",
+        "test": "print-daemon.source"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.supervision",
+        "test": "print-daemon.supervision"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.brokerEnroller",
+        "test": "print-daemon.brokerEnroller"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.graphQLPull",
+        "test": "print-daemon.graphQLPull"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.chunkAnswer",
+        "test": "print-daemon.chunkAnswer"
+      },
+      {
+        "holder": "(*github.com/sjawhar/legion/daemon/internal/daemon.workflowRuntime).queryChunk struct{Repository map[string]*daemon.graphQLPull \"json:\\\"repository\\\"\"}",
+        "test": "print-daemon.workflowRuntime.queryChunk.answer"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.mergeReadAnswer",
+        "test": "print-daemon.mergeReadAnswer"
+      },
+      {
+        "holder": "github.com/sjawhar/legion/daemon/internal/daemon.brokerRegistrar",
+        "test": "print-daemon.brokerRegistrar"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/agentloop.modelTransport",
+        "test": "print-agentloop.modelTransport"
+      },
+      {
+        "holder": "sync/atomic.Pointer[github.com/sjawhar/envoy/internal/redact.RemoteText]",
+        "test": "print-agentloop.atomic.Pointer.RemoteText"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipherclient.approveRequestAnswer",
+        "test": "print-cipherclient.approveRequestAnswer"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipherclient.placeholderAnswer",
+        "test": "print-cipherclient.placeholderAnswer"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/projectaccess.keeping",
+        "test": "print-projectaccess.keeping"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/projectaccess.cachedPerson",
+        "test": "print-projectaccess.cachedPerson"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/projectaccess.personFlight",
+        "test": "print-projectaccess.personFlight"
+      },
+      {
+        "holder": "(*github.com/sjawhar/envoy/internal/cipher/projectaccess.Client).readPerson struct{MemberKind redact.RemoteText \"json:\\\"member_kind\\\"\"; Held *bool \"json:\\\"held\\\"\"; AsOf time.Time \"json:\\\"as_of\\\"\"; NotHeldUntil time.Time \"json:\\\"not_held_until\\\"\"}",
+        "test": "print-projectaccess.Client.readPerson.answer"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/projectaccess.Client",
+        "test": "print-projectaccess.Client"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/hold.Config",
+        "test": "print-hold.Config"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/hold.Gate",
+        "test": "print-hold.Gate"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/oauth.ExchangeConfig",
+        "test": "print-oauth.ExchangeConfig"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/oauth.exchangeTypes",
+        "test": "print-oauth.exchangeTypes"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/oauth.Config",
+        "test": "print-oauth.Config"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/oauth.Provider",
+        "test": "print-oauth.Provider"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/machine.Service",
+        "test": "print-machine.Service"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/requests.Sweeper",
+        "test": "print-requests.Sweeper"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/approval.Config",
+        "test": "print-approval.Config"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/approval.Page",
+        "test": "print-approval.Page"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/api.Deps",
+        "test": "print-api.Deps"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/api.server",
+        "test": "print-api.server"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/ciphertest.Rig",
+        "test": "print-ciphertest.Rig"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/ciphertest.rigConfig",
+        "test": "print-ciphertest.rigConfig"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/ciphertest.providerConfig",
+        "test": "print-ciphertest.providerConfig"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/secretstore/gcp.googleUserinfo",
+        "test": "print-gcp.googleUserinfo"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/cmd/cipher.containerStored",
+        "test": "print-agent-secrets.containerStored"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/cmd/cipher.pendingRequest",
+        "test": "print-agent-secrets.pendingRequest"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/cmd/cipher.waited",
+        "test": "print-agent-secrets.waited"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/cmd/cipher.podOutage",
+        "test": "print-agent-secrets.podOutage"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/proxy.Options",
+        "test": "print-proxy.Options"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/cipher/proxy.Server",
+        "test": "print-proxy.Server"
+      },
+      {
+        "holder": "sync/atomic.Pointer[github.com/sjawhar/envoy/internal/cipher/proxy.Server]",
+        "test": "print-cipherd.atomic.Pointer.proxy.Server"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/dispatch/githubapp.ActionsPageStatusError",
+        "test": "print-githubapp.ActionsPageStatusError"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/dispatch/githubapp.restCall",
+        "test": "print-githubapp.restCall"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/dispatch/githubapp.restAnswer",
+        "test": "print-githubapp.restAnswer"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/dispatch/delivery.windowGraphQLError",
+        "test": "print-delivery.windowGraphQLError"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/dispatch/delivery.windowGraphQLAnswer",
+        "test": "print-delivery.windowGraphQLAnswer"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest.Broker",
+        "test": "print-holdrecordtest.Broker"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/loadtest.callResult",
+        "test": "print-loadtest.callResult"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/loadtest.writeRec",
+        "test": "print-loadtest.writeRec"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/loadtest.deliveryJoin",
+        "test": "print-loadtest.deliveryJoin"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/loadtest.primaryWrite",
+        "test": "print-loadtest.primaryWrite"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/loadtest.openDocsArtifactResponse",
+        "test": "print-loadtest.openDocsArtifactResponse"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/loadtest.openDocsArtifactVersion",
+        "test": "print-loadtest.openDocsArtifactVersion"
+      },
+      {
+        "holder": "github.com/sjawhar/envoy/loadtest.collector[github.com/sjawhar/envoy/loadtest.writeRec]",
+        "test": "print-loadtest.collector.writeRec"
       }
     ],
     "reflection": [
@@ -462,11 +714,15 @@
       },
       {
         "file": "packages/envoy/infra/aws/seeds.go",
-        "function": "github.com/sjawhar/envoy/infra/aws.refuseSeedInputs",
+        "function": "github.com/sjawhar/envoy/infra/aws.refuseSeedFields",
         "operands": [
+          "*github.com/sjawhar/envoy/infra/aws.DispatchArgs",
           "*github.com/sjawhar/envoy/infra/aws.NatsServiceArgs",
+          "*github.com/sjawhar/envoy/infra/aws.SecretsBrokerArgs",
           "*github.com/sjawhar/envoy/infra/aws.WebhookListenerArgs",
+          "github.com/sjawhar/envoy/infra/aws.DispatchArgs",
           "github.com/sjawhar/envoy/infra/aws.NatsServiceArgs",
+          "github.com/sjawhar/envoy/infra/aws.SecretsBrokerArgs",
           "github.com/sjawhar/envoy/infra/aws.WebhookListenerArgs",
           "[]github.com/pulumi/pulumi/sdk/v3/go/pulumi.StringInput",
           "github.com/pulumi/pulumi/sdk/v3/go/pulumi.StringArrayOutput",
@@ -479,9 +735,13 @@
         "file": "packages/envoy/infra/aws/seeds.go",
         "function": "github.com/sjawhar/envoy/infra/aws.seedPath",
         "operands": [
+          "*github.com/sjawhar/envoy/infra/aws.DispatchArgs",
           "*github.com/sjawhar/envoy/infra/aws.NatsServiceArgs",
+          "*github.com/sjawhar/envoy/infra/aws.SecretsBrokerArgs",
           "*github.com/sjawhar/envoy/infra/aws.WebhookListenerArgs",
+          "github.com/sjawhar/envoy/infra/aws.DispatchArgs",
           "github.com/sjawhar/envoy/infra/aws.NatsServiceArgs",
+          "github.com/sjawhar/envoy/infra/aws.SecretsBrokerArgs",
           "github.com/sjawhar/envoy/infra/aws.WebhookListenerArgs",
           "[]github.com/pulumi/pulumi/sdk/v3/go/pulumi.StringInput",
           "github.com/pulumi/pulumi/sdk/v3/go/pulumi.StringArrayOutput",
@@ -528,12 +788,6 @@
         "why": "Strings' copy of a value the daemon stores with the store's text rule applied to its strings: it copies strings into the store and prints none, and reads exported fields alone, so no box's storage; an external error type's exported fields stay reachable to what the store keeps"
       },
       {
-        "file": "packages/envoy/internal/testnats/connlock.go",
-        "function": "github.com/sjawhar/envoy/internal/testnats.connLock",
-        "operands": ["*github.com/nats-io/nats.go.Conn", "uintptr"],
-        "why": "a NATS test helper's read of nats.go's connection lock (Conn.mu), a sync.RWMutex a test takes by address to hold a publish: it prints nothing and reaches no answer"
-      },
-      {
         "file": "packages/envoy/internal/dispatch/store/storetest/xidwindow_softirq_linux.go",
         "function": "github.com/sjawhar/envoy/internal/dispatch/store/storetest.xidCurrentCPU",
         "operands": ["*uint32", "unsafe.Pointer"],
@@ -570,11 +824,42 @@
         "why": "the listener's read of a stored message's envelope field by field: it sets each field of a contracts.Envelope from that field's JSON, and every field is a string, an integer, a map of strings or a sender of strings and string lists, so none can hold a box; it reads no field's value back and prints nothing"
       },
       {
-        "file": "packages/envoy/internal/bus/kv.go",
+        "file": "packages/envoy/internal/bus/kv_refusals.go",
         "function": "github.com/sjawhar/envoy/internal/bus.readsDirect",
         "operands": [],
         "guarded_package": "github.com/nats-io/nats.go",
         "why": "nats.go keeps whether its legacy KV handle reads by direct get in the handle's unexported useDirect and reports it through no method; readsDirect reads that bool once its guard holds the handle's type to nats.go, and prints nothing"
+      },
+      {
+        "file": "packages/envoy/internal/cipher/settingsfields/fields.go",
+        "function": "github.com/sjawhar/envoy/internal/cipher/settingsfields.Of",
+        "operands": [],
+        "exported_fields_only": true,
+        "why": "a secret store's settings fields read by JSON name for GET /v1/settings: it copies each exported string field's value into the map and prints none, and reads exported fields alone, so no box's storage"
+      },
+      {
+        "file": "packages/envoy/internal/dispatch/api/decode_v2.go",
+        "function": "(*github.com/sjawhar/envoy/internal/dispatch/api.v2Decoder).readQuery",
+        "operands": ["*T", "github.com/sjawhar/envoy/internal/dispatch/api.querySort", "time.Time"],
+        "why": "the /api/v2 decoder's read of a query into its route's query struct, field by field at each field's index: it sets each field from the query's own values and prints none of them"
+      },
+      {
+        "file": "packages/envoy/internal/dispatch/api/decode_v2.go",
+        "function": "(github.com/sjawhar/envoy/internal/dispatch/api.v2QuerySchema).holdIncludedPage",
+        "operands": ["*T", "github.com/sjawhar/envoy/internal/dispatch/api.querySort", "time.Time"],
+        "why": "the /api/v2 decoder's read and default of a decoded query's limit field, at its index: an integer it compares and sets, and prints nowhere"
+      },
+      {
+        "file": "packages/envoy/internal/dispatch/api/put_unchanged_v2.go",
+        "function": "github.com/sjawhar/envoy/internal/dispatch/api.sameMembers",
+        "operands": ["*T", "github.com/sjawhar/envoy/internal/dispatch/api.querySort", "time.Time"],
+        "why": "an /api/v2 PUT's comparison of its body with the object's present state, member by member: it answers a bool and prints nothing"
+      },
+      {
+        "file": "tools/bazelci/cmd/ci-test-results/measurement.go",
+        "function": "github.com/sjawhar/legion/tools/bazelci/cmd/ci-test-results.fileComments",
+        "operands": ["*github.com/bazelbuild/buildtools/build.File"],
+        "why": "the CI results tool's walk of a parsed BUILD file for its comments: a buildtools syntax tree of positions, tokens and comments, which holds no box and no external error, and whose comments it copies into a list it sorts, printing nothing"
       }
     ],
     "external_errors": ["golang.org/x/oauth2.RetrieveError"],
@@ -2446,36 +2731,6 @@
     },
     "boundary_exempt": [
       {
-        "file": "packages/daemon/internal/modeltoken/modeltoken.go",
-        "callee": "(net/http.RoundTripper).RoundTrip",
-        "why": "an http.RoundTripper calling the transport it wraps: the one library type that implements http.RoundTripper is *oauth2.Transport, whose RoundTrip answers the error its Source answers, and this census fails every token source handed to x/oauth2 that the boundary did not make and every library HTTP client built without one (Config.Client), so no transport here answers a library's refusal raw"
-      },
-      {
-        "file": "packages/envoy/agentloop/transport.go",
-        "callee": "(net/http.RoundTripper).RoundTrip",
-        "why": "an http.RoundTripper calling the transport it wraps: the one library type that implements http.RoundTripper is *oauth2.Transport, whose RoundTrip answers the error its Source answers, and this census fails every token source handed to x/oauth2 that the boundary did not make and every library HTTP client built without one (Config.Client), so no transport here answers a library's refusal raw"
-      },
-      {
-        "file": "packages/envoy/internal/cipher/helper/broker.go",
-        "callee": "(net/http.RoundTripper).RoundTrip",
-        "why": "an http.RoundTripper calling the transport it wraps: the one library type that implements http.RoundTripper is *oauth2.Transport, whose RoundTrip answers the error its Source answers, and this census fails every token source handed to x/oauth2 that the boundary did not make and every library HTTP client built without one (Config.Client), so no transport here answers a library's refusal raw"
-      },
-      {
-        "file": "packages/envoy/internal/cipherclient/dpop.go",
-        "callee": "(net/http.RoundTripper).RoundTrip",
-        "why": "an http.RoundTripper calling the transport it wraps: the one library type that implements http.RoundTripper is *oauth2.Transport, whose RoundTrip answers the error its Source answers, and this census fails every token source handed to x/oauth2 that the boundary did not make and every library HTTP client built without one (Config.Client), so no transport here answers a library's refusal raw"
-      },
-      {
-        "file": "packages/envoy/internal/oauthrefusal/record.go",
-        "callee": "(net/http.RoundTripper).RoundTrip",
-        "why": "an http.RoundTripper calling the transport it wraps: the one library type that implements http.RoundTripper is *oauth2.Transport, whose RoundTrip answers the error its Source answers, and this census fails every token source handed to x/oauth2 that the boundary did not make and every library HTTP client built without one (Config.Client), so no transport here answers a library's refusal raw"
-      },
-      {
-        "file": "packages/envoy/internal/redact/record.go",
-        "callee": "(net/http.RoundTripper).RoundTrip",
-        "why": "an http.RoundTripper calling the transport it wraps: the one library type that implements http.RoundTripper is *oauth2.Transport, whose RoundTrip answers the error its Source answers, and this census fails every token source handed to x/oauth2 that the boundary did not make and every library HTTP client built without one (Config.Client), so no transport here answers a library's refusal raw"
-      },
-      {
         "file": "packages/envoy/internal/redact/oauthcode.go",
         "callee": "(interface).Unwrap",
         "why": "the rule's own walk down an error's chain, which reads each error's type and prints none of them: it decides an error's closed code (refusalCode) or its class (tlsFailure)"
@@ -2501,17 +2756,12 @@
         "why": "BoundTokenSource's own call of the source it holds: Token immediately reads its error with the fresh scope record, and prints no error text itself"
       },
       {
-        "file": "packages/envoy/internal/tlsalert/tlsalert.go",
+        "file": "packages/envoy/tlsalert/tlsalert.go",
         "callee": "(interface).Unwrap",
         "why": "In's walk down an error's chain, which reads each error's type and a *net.OpError's Op and prints none of them: it answers whether the chain holds a TLS alert"
       },
       {
-        "file": "packages/daemon/internal/tlsalert/tlsalert.go",
-        "callee": "(interface).Unwrap",
-        "why": "In's walk down an error's chain, which reads each error's type and a *net.OpError's Op and prints none of them: it answers whether the chain holds a TLS alert"
-      },
-      {
-        "file": "packages/envoy/cmd/cipher/secret_aws_failure.go",
+        "file": "packages/envoy/internal/cipher/secretstore/aws/failure.go",
         "callee": "(interface).Unwrap",
         "why": "errorChain, the AWS failure's walk down an error's chain, which prints no link's text: its callers read each link's type, print only an AWS error code of the closed sets ssoSessionCodes and awsCodes (awsSSOWords), and compare a link's whole text with words of the SDK's own (sdkSaid)"
       }
@@ -2966,12 +3216,12 @@
       "package": "./internal/dispatch/envoy",
       "test": "TestARequestTheClientCannotBuildNamesNoCredentialTheConfiguredURLCarries",
       "production": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).Send",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).Send",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).post",
       "capture": "envoy.build-send",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/envoy/client.go",
-        "preimage": "send request: %v\", ErrUnavailable, redact.Cause(err, c.baseURL)",
-        "replacement": "send request: %v\", ErrUnavailable, err"
+        "preimage": "\"%w: build POST %s request: %v\", ErrUnavailable, route, redact.Cause(err, c.baseURL)",
+        "replacement": "\"%w: build POST %s request: %v\", ErrUnavailable, route, err"
       }
     },
     {
@@ -2980,12 +3230,12 @@
       "package": "./internal/dispatch/envoy",
       "test": "TestAListenerCallNamesNoCredentialTheConfiguredURLCarries",
       "production": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).Send",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).Send",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/envoy.Client).transportCause",
       "capture": "envoy.Client.Send",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/envoy/client.go",
-        "preimage": "sendTransportError(redact.Cause(err, c.baseURL), written.Load())",
-        "replacement": "sendTransportError(err, written.Load())"
+        "preimage": "return redact.Cause(err, c.baseURL)",
+        "replacement": "return err"
       }
     },
     {
@@ -4237,8 +4487,8 @@
       "capture": "brokerclient.proxy-echo-impersonation",
       "mutation": {
         "file": "packages/envoy/internal/cipherclient/detect.go",
-        "preimage": "\tcreds, err := redact.OAuth2(s.Read(google.CredentialsFromJSONWithType(s.Context(), e.CredentialsJSON, google.ExternalAccount, poolScope)))\n\tif err != nil {\n\t\treturn \"\", \"\", fmt.Errorf(\"the external_account credential %s names is not one this client reads\", credentialsFileVar)\n\t}\n\taccess, err := redact.OAuth2(creds.TokenSource.Token())\n\tif err != nil {\n\t\treturn \"\", \"\", fmt.Errorf(\"mint an access token as %s with the external_account credential %s names: %s\", e.account(), credentialsFileVar, externalAccountFailure(e.CredentialsJSON, answered, err))",
-        "replacement": "\tcreds, err := google.CredentialsFromJSONWithType(s.Context(), e.CredentialsJSON, google.ExternalAccount, poolScope)\n\tif err != nil {\n\t\treturn \"\", \"\", fmt.Errorf(\"the external_account credential %s names is not one this client reads\", credentialsFileVar)\n\t}\n\taccess, err := creds.TokenSource.Token()\n\tif err != nil {\n\t\treturn \"\", \"\", fmt.Errorf(\"mint an access token as %s with the external_account credential %s names: %s\", e.account(), credentialsFileVar, err)"
+        "preimage": "e.mintFailure(certified, externalAccountFailure(fields, answered, err))",
+        "replacement": "e.mintFailure(certified, err.Error())"
       }
     },
     {
@@ -4807,7 +5057,7 @@
       "package": "./internal/cipherclient",
       "test": "TestATradeRefusalPrintsNoSubjectTokenItEchoes",
       "production": "cipherclient Client.post, redact.Carried, RemoteText.WithoutTokens",
-      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).post",
+      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send",
       "capture": "brokerclient.trade-echo/run",
       "mutation": {
         "file": "packages/envoy/internal/cipherclient/brokerclient.go",
@@ -4821,7 +5071,7 @@
       "package": "./internal/cipherclient",
       "test": "TestATradeAnswerPrintsNoSubjectTokenItEchoes/302-words",
       "production": "cipherclient Client.post: a 3xx's words, through the record taken once before the status switch (redact.Carried)",
-      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).post",
+      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send",
       "capture": "brokerclient.answer-echo/302-words",
       "mutation": {
         "file": "packages/envoy/internal/cipherclient/brokerclient.go",
@@ -4835,7 +5085,7 @@
       "package": "./internal/cipherclient",
       "test": "TestATradeAnswerPrintsNoSubjectTokenItEchoes/502-words",
       "production": "cipherclient Client.post: a 5xx's words, through the record taken once before the status switch (redact.Carried)",
-      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).post",
+      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send",
       "capture": "brokerclient.answer-echo/502-words",
       "mutation": {
         "file": "packages/envoy/internal/cipherclient/brokerclient.go",
@@ -4854,7 +5104,7 @@
       "mutation": {
         "file": "packages/envoy/internal/cipherclient/brokerclient.go",
         "preimage": "return c.read(shown, answer)",
-        "replacement": "return c.read(fmt.Sprintf(\"%s: %s\", shown, func() string { var b strings.Builder; _, _ = read.StreamTo(&b); return b.String() }()), answer)"
+        "replacement": "return c.read(fmt.Sprintf(\"%s: %s\", shown, func() string { var b strings.Builder; _, _ = answered.StreamTo(&b); return b.String() }()), answer)"
       }
     },
     {
@@ -4868,7 +5118,7 @@
       "mutation": {
         "file": "packages/envoy/internal/cipherclient/brokerclient.go",
         "preimage": "return c.read(shown, answer)",
-        "replacement": "return c.read(fmt.Sprintf(\"%s: %s\", shown, func() string { var b strings.Builder; _, _ = read.StreamTo(&b); return b.String() }()), answer)"
+        "replacement": "return c.read(fmt.Sprintf(\"%s: %s\", shown, func() string { var b strings.Builder; _, _ = answered.StreamTo(&b); return b.String() }()), answer)"
       }
     },
     {
@@ -4876,13 +5126,55 @@
       "requirement": "r4-unchanged",
       "package": "./internal/cipherclient",
       "test": "TestARefusalBesideACredentialedAddressPrintsNoneOfItsWords",
-      "production": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).post: the refusal through the address's Error (cipheraddr.Address.Error), which withholds its words beside an address that is not clean",
-      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).post",
+      "production": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send: the refusal through the address's Error (cipheraddr.Address.Error), which withholds its words beside an address that is not clean",
+      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send",
       "capture": "brokerclient.refusal-beside-credential",
       "mutation": {
         "file": "packages/envoy/internal/cipherclient/brokerclient.go",
         "preimage": "c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, said, described))",
         "replacement": "newRefusedError(refusedIdentity(c.subject), resp.StatusCode, said, described)"
+      }
+    },
+    {
+      "id": "brokerclient-send-unbuilt",
+      "requirement": "r3-each-site",
+      "package": "./internal/cipherclient",
+      "test": "TestATradeThatFailsBeforeAnAnswerPrintsNoPartOfTheBrokerAddress/unbuilt",
+      "production": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send: a request it cannot build from the configured address fails through the address's Error (cipheraddr.Address.Error), never net/http's parse error naming the address whole",
+      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send",
+      "capture": "brokerclient.send/unbuilt",
+      "mutation": {
+        "file": "packages/envoy/internal/cipherclient/brokerclient.go",
+        "preimage": "return redact.Answer{}, shown, c.brokerURL.Error(err)",
+        "replacement": "return redact.Answer{}, shown, err"
+      }
+    },
+    {
+      "id": "brokerclient-send-unanswered",
+      "requirement": "r3-each-site",
+      "package": "./internal/cipherclient",
+      "test": "TestATradeThatFailsBeforeAnAnswerPrintsNoPartOfTheBrokerAddress/unanswered",
+      "production": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send: a trade nothing answers fails through the address's Error (cipheraddr.Address.Error), never net/http's error naming the request's URL",
+      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send",
+      "capture": "brokerclient.send/unanswered",
+      "mutation": {
+        "file": "packages/envoy/internal/cipherclient/brokerclient.go",
+        "preimage": "c.subject.Describe(), shown, c.brokerURL.Error(err)",
+        "replacement": "c.subject.Describe(), shown, err"
+      }
+    },
+    {
+      "id": "brokerclient-send-unread",
+      "requirement": "r3-each-site",
+      "package": "./internal/cipherclient",
+      "test": "TestATradeThatFailsBeforeAnAnswerPrintsNoPartOfTheBrokerAddress/unread",
+      "production": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send: an answer whose body cannot be read fails through the address's Error (cipheraddr.Address.Error), never the read error's own text",
+      "function": "(*github.com/sjawhar/envoy/internal/cipherclient.Client).send",
+      "capture": "brokerclient.send/unread",
+      "mutation": {
+        "file": "packages/envoy/internal/cipherclient/brokerclient.go",
+        "preimage": "\"read the broker's answer from %s: %w\", shown, c.brokerURL.Error(err)",
+        "replacement": "\"read the broker's answer from %s: %w\", shown, err"
       }
     },
     {
@@ -5108,7 +5400,7 @@
       "package": "github.com/sjawhar/legion/daemon/internal/githubrest",
       "test": "TestANextPageGitHubNamesPrintsNoTokenItEchoes/unanswered",
       "production": "githubrest call and getPages: a later page's read that got no answer names the page by its number after the read's name (redact.Unanswered), never the URL GitHub's Link header wrote",
-      "function": "(github.com/sjawhar/legion/daemon/internal/githubrest.Client).call",
+      "function": "(github.com/sjawhar/legion/daemon/internal/githubrest.Client).exchange",
       "capture": "githubrest.answer-words/next-page-unanswered",
       "mutation": {
         "file": "packages/daemon/internal/githubrest/githubrest.go",
@@ -5831,6 +6123,447 @@
       "production": "github.com/sjawhar/envoy/internal/dispatch/githubapp.failedAnswer: every printer at every placement"
     },
     {
+      "id": "print-dispatch.StaleDocument",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/dispatch",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/dispatch.StaleDocument",
+      "production": "github.com/sjawhar/legion/daemon/internal/dispatch.StaleDocument: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-notify.ErrMessageRefused",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/notify",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/notify.ErrMessageRefused",
+      "production": "github.com/sjawhar/legion/daemon/internal/notify.ErrMessageRefused: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-ghbranch.pullRefusal.refused",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/ghbranch",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/ghbranch.pullRefusal.refused",
+      "production": "github.com/sjawhar/legion/daemon/internal/ghbranch.pullRefusal struct{Errors []struct{Message oauth2call.RemoteText \"json:\\\"message\\\"\"} \"json:\\\"errors\\\"\"}: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-ghbranch.pullRefusal.refused.error",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/ghbranch",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/ghbranch.pullRefusal.refused.error",
+      "production": "github.com/sjawhar/legion/daemon/internal/ghbranch.pullRefusal struct{Message oauth2call.RemoteText \"json:\\\"message\\\"\"}: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-claudebridge.decodeTurnOutcome.refusal",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/claudebridge",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/claudebridge.decodeTurnOutcome.refusal",
+      "production": "github.com/sjawhar/legion/daemon/internal/claudebridge.decodeTurnOutcome struct{Code oauth2call.RemoteText \"json:\\\"code\\\"\"; Error oauth2call.RemoteText \"json:\\\"error\\\"\"}: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-cipher.Client",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipher.Client",
+      "production": "github.com/sjawhar/legion/daemon/internal/cipher.Client: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-cipher.routeGate",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipher.routeGate",
+      "production": "github.com/sjawhar/legion/daemon/internal/cipher.routeGate: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-cipher.notBeforeError",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipher.notBeforeError",
+      "production": "github.com/sjawhar/legion/daemon/internal/cipher.notBeforeError: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-cipher.podSessionKeeper",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipher.podSessionKeeper",
+      "production": "github.com/sjawhar/legion/daemon/internal/cipher.podSessionKeeper: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.plan",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.plan",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.plan: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.source",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.source",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.source: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.supervision",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.supervision",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.supervision: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.brokerEnroller",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.brokerEnroller",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.brokerEnroller: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.graphQLPull",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.graphQLPull",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.graphQLPull: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.chunkAnswer",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.chunkAnswer",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.chunkAnswer: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.workflowRuntime.queryChunk.answer",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.workflowRuntime.queryChunk.answer",
+      "production": "(*github.com/sjawhar/legion/daemon/internal/daemon.workflowRuntime).queryChunk struct{Repository map[string]*daemon.graphQLPull \"json:\\\"repository\\\"\"}: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.mergeReadAnswer",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.mergeReadAnswer",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.mergeReadAnswer: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-daemon.brokerRegistrar",
+      "requirement": "r2-held",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/daemon.brokerRegistrar",
+      "production": "github.com/sjawhar/legion/daemon/internal/daemon.brokerRegistrar: every printer at every placement (oauth2calltest.PrintTest)"
+    },
+    {
+      "id": "print-agentloop.modelTransport",
+      "requirement": "r2-held",
+      "package": "./agentloop",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/agentloop.modelTransport",
+      "production": "github.com/sjawhar/envoy/agentloop.modelTransport: every printer at every placement"
+    },
+    {
+      "id": "print-agentloop.atomic.Pointer.RemoteText",
+      "requirement": "r2-held",
+      "package": "./agentloop",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/agentloop.atomic.Pointer.RemoteText",
+      "production": "sync/atomic.Pointer[github.com/sjawhar/envoy/internal/redact.RemoteText]: every printer at every placement"
+    },
+    {
+      "id": "print-cipherclient.approveRequestAnswer",
+      "requirement": "r2-held",
+      "package": "./internal/cipherclient",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipherclient.approveRequestAnswer",
+      "production": "github.com/sjawhar/envoy/internal/cipherclient.approveRequestAnswer: every printer at every placement"
+    },
+    {
+      "id": "print-cipherclient.placeholderAnswer",
+      "requirement": "r2-held",
+      "package": "./internal/cipherclient",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipherclient.placeholderAnswer",
+      "production": "github.com/sjawhar/envoy/internal/cipherclient.placeholderAnswer: every printer at every placement"
+    },
+    {
+      "id": "print-projectaccess.keeping",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/projectaccess",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/projectaccess.keeping",
+      "production": "github.com/sjawhar/envoy/internal/cipher/projectaccess.keeping: every printer at every placement"
+    },
+    {
+      "id": "print-projectaccess.cachedPerson",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/projectaccess",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/projectaccess.cachedPerson",
+      "production": "github.com/sjawhar/envoy/internal/cipher/projectaccess.cachedPerson: every printer at every placement"
+    },
+    {
+      "id": "print-projectaccess.personFlight",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/projectaccess",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/projectaccess.personFlight",
+      "production": "github.com/sjawhar/envoy/internal/cipher/projectaccess.personFlight: every printer at every placement"
+    },
+    {
+      "id": "print-projectaccess.Client.readPerson.answer",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/projectaccess",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/projectaccess.Client.readPerson.answer",
+      "production": "(*github.com/sjawhar/envoy/internal/cipher/projectaccess.Client).readPerson struct{MemberKind redact.RemoteText \"json:\\\"member_kind\\\"\"; Held *bool \"json:\\\"held\\\"\"; AsOf time.Time \"json:\\\"as_of\\\"\"; NotHeldUntil time.Time \"json:\\\"not_held_until\\\"\"}: every printer at every placement"
+    },
+    {
+      "id": "print-projectaccess.Client",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/projectaccess",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/projectaccess.Client",
+      "production": "github.com/sjawhar/envoy/internal/cipher/projectaccess.Client: every printer at every placement"
+    },
+    {
+      "id": "print-hold.Config",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/hold",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/hold.Config",
+      "production": "github.com/sjawhar/envoy/internal/cipher/hold.Config: every printer at every placement"
+    },
+    {
+      "id": "print-hold.Gate",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/hold",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/hold.Gate",
+      "production": "github.com/sjawhar/envoy/internal/cipher/hold.Gate: every printer at every placement"
+    },
+    {
+      "id": "print-oauth.ExchangeConfig",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/oauth",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/oauth.ExchangeConfig",
+      "production": "github.com/sjawhar/envoy/internal/cipher/oauth.ExchangeConfig: every printer at every placement"
+    },
+    {
+      "id": "print-oauth.exchangeTypes",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/oauth",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/oauth.exchangeTypes",
+      "production": "github.com/sjawhar/envoy/internal/cipher/oauth.exchangeTypes: every printer at every placement"
+    },
+    {
+      "id": "print-oauth.Config",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/oauth",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/oauth.Config",
+      "production": "github.com/sjawhar/envoy/internal/cipher/oauth.Config: every printer at every placement"
+    },
+    {
+      "id": "print-oauth.Provider",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/oauth",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/oauth.Provider",
+      "production": "github.com/sjawhar/envoy/internal/cipher/oauth.Provider: every printer at every placement"
+    },
+    {
+      "id": "print-machine.Service",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/machine",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/machine.Service",
+      "production": "github.com/sjawhar/envoy/internal/cipher/machine.Service: every printer at every placement"
+    },
+    {
+      "id": "print-requests.Sweeper",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/requests",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/requests.Sweeper",
+      "production": "github.com/sjawhar/envoy/internal/cipher/requests.Sweeper: every printer at every placement"
+    },
+    {
+      "id": "print-approval.Config",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/approval",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/approval.Config",
+      "production": "github.com/sjawhar/envoy/internal/cipher/approval.Config: every printer at every placement"
+    },
+    {
+      "id": "print-approval.Page",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/approval",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/approval.Page",
+      "production": "github.com/sjawhar/envoy/internal/cipher/approval.Page: every printer at every placement"
+    },
+    {
+      "id": "print-api.Deps",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/api",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/api.Deps",
+      "production": "github.com/sjawhar/envoy/internal/cipher/api.Deps: every printer at every placement"
+    },
+    {
+      "id": "print-api.server",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/api",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/api.server",
+      "production": "github.com/sjawhar/envoy/internal/cipher/api.server: every printer at every placement"
+    },
+    {
+      "id": "print-ciphertest.Rig",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/ciphertest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/ciphertest.Rig",
+      "production": "github.com/sjawhar/envoy/internal/cipher/ciphertest.Rig: every printer at every placement"
+    },
+    {
+      "id": "print-ciphertest.rigConfig",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/ciphertest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/ciphertest.rigConfig",
+      "production": "github.com/sjawhar/envoy/internal/cipher/ciphertest.rigConfig: every printer at every placement"
+    },
+    {
+      "id": "print-ciphertest.providerConfig",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/ciphertest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/ciphertest.providerConfig",
+      "production": "github.com/sjawhar/envoy/internal/cipher/ciphertest.providerConfig: every printer at every placement"
+    },
+    {
+      "id": "print-gcp.googleUserinfo",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/secretstore/gcp",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/gcp.googleUserinfo",
+      "production": "github.com/sjawhar/envoy/internal/cipher/secretstore/gcp.googleUserinfo: every printer at every placement"
+    },
+    {
+      "id": "print-agent-secrets.containerStored",
+      "requirement": "r2-held",
+      "package": "./cmd/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/agent-secrets.containerStored",
+      "production": "github.com/sjawhar/envoy/cmd/cipher.containerStored: every printer at every placement"
+    },
+    {
+      "id": "print-agent-secrets.pendingRequest",
+      "requirement": "r2-held",
+      "package": "./cmd/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/agent-secrets.pendingRequest",
+      "production": "github.com/sjawhar/envoy/cmd/cipher.pendingRequest: every printer at every placement"
+    },
+    {
+      "id": "print-agent-secrets.waited",
+      "requirement": "r2-held",
+      "package": "./cmd/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/agent-secrets.waited",
+      "production": "github.com/sjawhar/envoy/cmd/cipher.waited: every printer at every placement"
+    },
+    {
+      "id": "print-agent-secrets.podOutage",
+      "requirement": "r2-held",
+      "package": "./cmd/cipher",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/agent-secrets.podOutage",
+      "production": "github.com/sjawhar/envoy/cmd/cipher.podOutage: every printer at every placement"
+    },
+    {
+      "id": "print-proxy.Options",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/proxy",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/proxy.Options",
+      "production": "github.com/sjawhar/envoy/internal/cipher/proxy.Options: every printer at every placement"
+    },
+    {
+      "id": "print-proxy.Server",
+      "requirement": "r2-held",
+      "package": "./internal/cipher/proxy",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/proxy.Server",
+      "production": "github.com/sjawhar/envoy/internal/cipher/proxy.Server: every printer at every placement"
+    },
+    {
+      "id": "print-cipherd.atomic.Pointer.proxy.Server",
+      "requirement": "r2-held",
+      "package": "./cmd/cipherd",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipherd.atomic.Pointer.proxy.Server",
+      "production": "sync/atomic.Pointer[github.com/sjawhar/envoy/internal/cipher/proxy.Server]: every printer at every placement"
+    },
+    {
+      "id": "print-githubapp.ActionsPageStatusError",
+      "requirement": "r2-held",
+      "package": "./internal/dispatch/githubapp",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/githubapp.ActionsPageStatusError",
+      "production": "github.com/sjawhar/envoy/internal/dispatch/githubapp.ActionsPageStatusError: every printer at every placement"
+    },
+    {
+      "id": "print-githubapp.restCall",
+      "requirement": "r2-held",
+      "package": "./internal/dispatch/githubapp",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/githubapp.restCall",
+      "production": "github.com/sjawhar/envoy/internal/dispatch/githubapp.restCall: every printer at every placement"
+    },
+    {
+      "id": "print-githubapp.restAnswer",
+      "requirement": "r2-held",
+      "package": "./internal/dispatch/githubapp",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/githubapp.restAnswer",
+      "production": "github.com/sjawhar/envoy/internal/dispatch/githubapp.restAnswer: every printer at every placement"
+    },
+    {
+      "id": "print-delivery.windowGraphQLError",
+      "requirement": "r2-held",
+      "package": "./internal/dispatch/delivery",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/delivery.windowGraphQLError",
+      "production": "github.com/sjawhar/envoy/internal/dispatch/delivery.windowGraphQLError: every printer at every placement"
+    },
+    {
+      "id": "print-delivery.windowGraphQLAnswer",
+      "requirement": "r2-held",
+      "package": "./internal/dispatch/delivery",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/delivery.windowGraphQLAnswer",
+      "production": "github.com/sjawhar/envoy/internal/dispatch/delivery.windowGraphQLAnswer: every printer at every placement"
+    },
+    {
+      "id": "print-holdrecordtest.Broker",
+      "requirement": "r2-held",
+      "package": "./internal/holdrecord/holdrecordtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/holdrecordtest.Broker",
+      "production": "github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest.Broker: every printer at every placement"
+    },
+    {
+      "id": "print-loadtest.callResult",
+      "requirement": "r2-held",
+      "package": "./loadtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.callResult",
+      "production": "github.com/sjawhar/envoy/loadtest.callResult: every printer at every placement"
+    },
+    {
+      "id": "print-loadtest.writeRec",
+      "requirement": "r2-held",
+      "package": "./loadtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.writeRec",
+      "production": "github.com/sjawhar/envoy/loadtest.writeRec: every printer at every placement"
+    },
+    {
+      "id": "print-loadtest.deliveryJoin",
+      "requirement": "r2-held",
+      "package": "./loadtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.deliveryJoin",
+      "production": "github.com/sjawhar/envoy/loadtest.deliveryJoin: every printer at every placement"
+    },
+    {
+      "id": "print-loadtest.primaryWrite",
+      "requirement": "r2-held",
+      "package": "./loadtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.primaryWrite",
+      "production": "github.com/sjawhar/envoy/loadtest.primaryWrite: every printer at every placement"
+    },
+    {
+      "id": "print-loadtest.openDocsArtifactResponse",
+      "requirement": "r2-held",
+      "package": "./loadtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.openDocsArtifactResponse",
+      "production": "github.com/sjawhar/envoy/loadtest.openDocsArtifactResponse: every printer at every placement"
+    },
+    {
+      "id": "print-loadtest.openDocsArtifactVersion",
+      "requirement": "r2-held",
+      "package": "./loadtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.openDocsArtifactVersion",
+      "production": "github.com/sjawhar/envoy/loadtest.openDocsArtifactVersion: every printer at every placement"
+    },
+    {
+      "id": "print-loadtest.collector.writeRec",
+      "requirement": "r2-held",
+      "package": "./loadtest",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.collector.writeRec",
+      "production": "github.com/sjawhar/envoy/loadtest.collector[github.com/sjawhar/envoy/loadtest.writeRec]: every printer at every placement"
+    },
+    {
       "id": "print-delivery.searchPullRequestsResponse",
       "requirement": "r2-held",
       "package": "./internal/dispatch/delivery",
@@ -5919,7 +6652,7 @@
       "requirement": "r2-held",
       "package": "./loadtest",
       "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/loadtest.errorCode.refusal",
-      "production": "(github.com/sjawhar/envoy/loadtest.callResult).errorCode struct{Code redact.RemoteText \"json:\\\"code\\\"\"}: every printer at every placement"
+      "production": "(github.com/sjawhar/envoy/loadtest.callResult).bodyCode struct{Code redact.RemoteText \"json:\\\"code\\\"\"}: every printer at every placement"
     },
     {
       "id": "print-loadtest.reqRec",
@@ -5975,8 +6708,8 @@
       "requirement": "r3-each-site",
       "package": "./internal/dispatch/cipher",
       "test": "TestARelayedRefusalCarriesNoTokenItsAnswerEchoes",
-      "production": "(*github.com/sjawhar/envoy/internal/dispatch/cipher.Client).do",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/cipher.Client).do",
+      "production": "(*github.com/sjawhar/envoy/internal/dispatch/cipher.Client).send",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/cipher.Client).send",
       "capture": "dispatch-agentsecrets.answer-echo",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/cipher/client.go",
@@ -6186,12 +6919,12 @@
       "package": "github.com/sjawhar/legion/daemon/internal/dispatch",
       "test": "TestARefusalWithNoWordsNamesItsStatusWithNoPhraseItWrote",
       "production": "daemon dispatch HTTPClient.answer: a refusal with no words names the status by its code and standard phrase (oauth2call.StatusLine)",
-      "function": "(*github.com/sjawhar/legion/daemon/internal/dispatch.HTTPClient).answer",
+      "function": "(*github.com/sjawhar/legion/daemon/internal/dispatch.HTTPClient).callThrough",
       "capture": "dispatch.status-line/no-words",
       "mutation": {
         "file": "packages/daemon/internal/dispatch/client.go",
-        "preimage": "oauth2call.StatusLine(response.StatusCode)",
-        "replacement": "response.Status"
+        "preimage": "dispatchError(response.StatusCode, oauth2call.StatusLine(response.StatusCode), answer)",
+        "replacement": "dispatchError(response.StatusCode, response.Status, answer)"
       }
     },
     {
@@ -6260,8 +6993,8 @@
       "capture": "notify.status-line/role-holder-unread-404",
       "mutation": {
         "file": "packages/daemon/internal/notify/notify.go",
-        "preimage": "case http.StatusNotFound:\n\t\tif readErr != nil {\n\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, oauth2call.StatusLine(response.StatusCode)",
-        "replacement": "case http.StatusNotFound:\n\t\tif readErr != nil {\n\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, response.Status"
+        "preimage": "if response.StatusCode == http.StatusNotFound {\n\t\tif readErr != nil {\n\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, oauth2call.StatusLine(response.StatusCode)",
+        "replacement": "if response.StatusCode == http.StatusNotFound {\n\t\tif readErr != nil {\n\t\t\treturn holder, \"\", unreadAnswer(\"look up the holder of role \"+role, response.Status"
       }
     },
     {
@@ -6274,8 +7007,8 @@
       "capture": "notify.status-line/role-holder-busy",
       "mutation": {
         "file": "packages/daemon/internal/notify/notify.go",
-        "preimage": "role, oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut))",
-        "replacement": "role, response.Status, excerpt(answer, cut))"
+        "preimage": "Answer: oauth2call.StatusLine(response.StatusCode) + \": \" + excerpt(answer, cut)",
+        "replacement": "Answer: response.Status + \": \" + excerpt(answer, cut)"
       }
     },
     {
@@ -6344,8 +7077,8 @@
       "capture": "workspace.status-line/token-refused",
       "mutation": {
         "file": "packages/daemon/internal/workspace/fetch.go",
-        "preimage": "whose token this pod holds\", request.CacheURL, cache, path, oauth2call.StatusLine(response.StatusCode)",
-        "replacement": "whose token this pod holds\", request.CacheURL, cache, path, response.Status"
+        "preimage": "whose token this pod holds\", request.URL, cache, path, oauth2call.StatusLine(response.StatusCode)",
+        "replacement": "whose token this pod holds\", request.URL, cache, path, response.Status"
       }
     },
     {
@@ -6368,12 +7101,12 @@
       "package": "github.com/sjawhar/legion/daemon/internal/workspace",
       "test": "TestACacheAnswerNamesItsStatusAndRepositoryAsTheRuleReadsThem/tar-refused",
       "production": "workspace unpackCache: a refused tar names the URL it asked and the status by its code and standard phrase (oauth2call.StatusLine)",
-      "function": "github.com/sjawhar/legion/daemon/internal/workspace.unpackCache",
+      "function": "github.com/sjawhar/legion/daemon/internal/workspace.unpackCacheInto",
       "capture": "workspace.status-line/tar-refused",
       "mutation": {
         "file": "packages/daemon/internal/workspace/fetch.go",
-        "preimage": "strings.TrimSuffix(request.CacheURL, \"/\"), oauth2call.StatusLine(response.StatusCode)",
-        "replacement": "strings.TrimSuffix(request.CacheURL, \"/\"), response.Status"
+        "preimage": "strings.TrimSuffix(request.URL, \"/\"), oauth2call.StatusLine(response.StatusCode)",
+        "replacement": "strings.TrimSuffix(request.URL, \"/\"), response.Status"
       }
     },
     {
@@ -6386,8 +7119,8 @@
       "capture": "workspace.status-line/tar-redirected",
       "mutation": {
         "file": "packages/daemon/internal/workspace/fetch.go",
-        "preimage": "which this pod never follows\", request.CacheURL, cache, path, oauth2call.StatusLine(response.StatusCode)",
-        "replacement": "which this pod never follows\", request.CacheURL, cache, path, response.Status"
+        "preimage": "which this pod never follows\", request.URL, cache, path, oauth2call.StatusLine(response.StatusCode)",
+        "replacement": "which this pod never follows\", request.URL, cache, path, response.Status"
       }
     },
     {
@@ -6533,8 +7266,8 @@
       "capture": "workspace.cache-echo/outside",
       "mutation": {
         "file": "packages/daemon/internal/workspace/fetch.go",
-        "preimage": "which is not a path inside the feed\", oauth2call.StreamedWords(response, name)",
-        "replacement": "which is not a path inside the feed\", name"
+        "preimage": "which is not a path inside the clone's git directory\", oauth2call.StreamedWords(response, name)",
+        "replacement": "which is not a path inside the clone's git directory\", name"
       }
     },
     {
@@ -6596,22 +7329,8 @@
       "capture": "workspace.cache-echo/fsck",
       "mutation": {
         "file": "packages/daemon/internal/workspace/fetch.go",
-        "preimage": "oauth2call.Tokens(result.Stderr, -1, request.CacheToken)",
+        "preimage": "oauth2call.Tokens(result.Stderr, -1, token)",
         "replacement": "result.Stderr"
-      }
-    },
-    {
-      "id": "workspace-cache-echo-log",
-      "requirement": "r3-each-site",
-      "package": "github.com/sjawhar/legion/daemon/internal/workspace",
-      "test": "TestACacheThatEchoesItsTokenIntoWhatItStreamsPrintsNoneOfIt/log",
-      "production": "github.com/sjawhar/legion/daemon/internal/workspace.Fetch: every line it logs with a cache has each run of the cache token redacted, a ref the feed drops among them (pruneToGitHub)",
-      "function": "github.com/sjawhar/legion/daemon/internal/workspace.Fetch",
-      "capture": "workspace.cache-echo/log",
-      "mutation": {
-        "file": "packages/daemon/internal/workspace/fetch.go",
-        "preimage": "log(oauth2call.Tokens(line, -1, request.CacheToken))",
-        "replacement": "log(line)"
       }
     },
     {
@@ -6949,12 +7668,12 @@
       "package": "./internal/dispatch/githubapp",
       "test": "TestABlobInAnotherEncodingNamesNoEncodingItWrote",
       "production": "githubapp Client.blob: a blob in another encoding is named as one, its encoding printed nowhere",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/githubapp.Client).blob",
+      "function": "github.com/sjawhar/envoy/internal/dispatch/githubapp.decodeContent",
       "capture": "githubapp.answer-words/blob-encoding",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/githubapp/client.go",
-        "preimage": "is in an encoding that is not base64\", ShownBody(sha), ShownBody(path))",
-        "replacement": "has encoding %q, want base64\", ShownBody(sha), ShownBody(path), payload.Encoding)"
+        "preimage": "\"%s is in an encoding that is not base64\", what)",
+        "replacement": "\"%s has encoding %q, want base64\", what, encoding)"
       }
     },
     {
@@ -7162,7 +7881,7 @@
       "function": "github.com/sjawhar/legion/daemon/internal/daemon.appLoginsAtBoot",
       "capture": "daemon.answer-words/app-logins",
       "mutation": {
-        "file": "packages/daemon/internal/daemon/workflow.go",
+        "file": "packages/daemon/internal/daemon/workflow_app_start.go",
         "preimage": "return githubrest.ShownLogin(login)",
         "replacement": "return login"
       }
@@ -7537,12 +8256,12 @@
       "package": "github.com/sjawhar/legion/daemon/internal/ghbranch",
       "test": "TestACreateNamesTheBasesCommitOnlyInItsShape/echo",
       "production": "ghbranch Create: the base's commit GitHub names, in a refused create's error, only as a commit's sha",
-      "function": "github.com/sjawhar/legion/daemon/internal/ghbranch.Create",
+      "function": "github.com/sjawhar/legion/daemon/internal/ghbranch.createRef",
       "capture": "ghbranch.answer-words/create-echo",
       "mutation": {
         "file": "packages/daemon/internal/ghbranch/ghbranch.go",
-        "preimage": "githubrest.ShownSHA(head), err)",
-        "replacement": "head, err)"
+        "preimage": "githubrest.ShownSHA(commit), err)",
+        "replacement": "commit, err)"
       }
     },
     {
@@ -7625,8 +8344,8 @@
       "capture": "ghbranch.answer-words/base-refused",
       "mutation": {
         "file": "packages/daemon/internal/ghbranch/ghbranch.go",
-        "preimage": "\"/git/ref/heads/\"+RefPath(base), \"/git/ref/heads/\"+shown,",
-        "replacement": "\"/git/ref/heads/\"+RefPath(base), \"\","
+        "preimage": "\"/git/ref/heads/\"+githubrest.RefPath(base), \"/git/ref/heads/\"+shown,",
+        "replacement": "\"/git/ref/heads/\"+githubrest.RefPath(base), \"\","
       }
     },
     {
@@ -7653,8 +8372,8 @@
       "capture": "ghbranch.answer-words/base-unanswered",
       "mutation": {
         "file": "packages/daemon/internal/ghbranch/ghbranch.go",
-        "preimage": "\"/git/ref/heads/\"+RefPath(base), \"/git/ref/heads/\"+shown,",
-        "replacement": "\"/git/ref/heads/\"+RefPath(base), \"\","
+        "preimage": "\"/git/ref/heads/\"+githubrest.RefPath(base), \"/git/ref/heads/\"+shown,",
+        "replacement": "\"/git/ref/heads/\"+githubrest.RefPath(base), \"\","
       }
     },
     {
@@ -8323,18 +9042,18 @@
       "production": "github.com/sjawhar/envoy/loadtest.checkNATSServerName's varz: every printer at every placement"
     },
     {
-      "id": "print-cireconcile.graphQLError",
+      "id": "print-cireconcile.rollupError",
       "requirement": "r2-held",
       "package": "./internal/dispatch/cireconcile",
-      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cireconcile.graphQLError",
-      "production": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.graphQLError: every printer at every placement"
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cireconcile.rollupError",
+      "production": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.rollupError: every printer at every placement"
     },
     {
-      "id": "print-cireconcile.graphQLAnswer",
+      "id": "print-cireconcile.rollupAnswer",
       "requirement": "r2-held",
       "package": "./internal/dispatch/cireconcile",
-      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cireconcile.graphQLAnswer",
-      "production": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.graphQLAnswer: every printer at every placement"
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cireconcile.rollupAnswer",
+      "production": "github.com/sjawhar/envoy/internal/dispatch/cireconcile.rollupAnswer: every printer at every placement"
     },
     {
       "id": "check-prints-probe-markers",
@@ -8405,7 +9124,7 @@
       "package": "github.com/sjawhar/legion/daemon/internal/githubrest",
       "test": "TestARedirectIsGitHubsAnswerAndNoLocationReachesTheError/unparsed",
       "production": "githubrest Client.call: a redirect whose Location does not parse, which net/http's error quotes whatever the client's redirect policy, names the read shown and the failure by its class (redact.Unanswered)",
-      "function": "(github.com/sjawhar/legion/daemon/internal/githubrest.Client).call",
+      "function": "(github.com/sjawhar/legion/daemon/internal/githubrest.Client).exchange",
       "capture": "githubrest.redirect/unparsed",
       "mutation": {
         "file": "packages/daemon/internal/githubrest/githubrest.go",
@@ -8461,7 +9180,7 @@
       "package": "github.com/sjawhar/legion/daemon/internal/dispatch",
       "test": "TestARedirectIsDispatchsRefusalAndNoLocationReachesTheError/unparsed",
       "production": "daemon dispatch HTTPClient.answer: a redirect whose Location does not parse names the call's URL through the URL rule and the failure by its class (redact.Unanswered), never net/http's text, which quotes the Location",
-      "function": "(*github.com/sjawhar/legion/daemon/internal/dispatch.HTTPClient).answer",
+      "function": "(*github.com/sjawhar/legion/daemon/internal/dispatch.HTTPClient).callThrough",
       "capture": "dispatch.redirect/unparsed",
       "mutation": {
         "file": "packages/daemon/internal/dispatch/client.go",
@@ -8605,7 +9324,7 @@
       "capture": "legion.redirect/operator-unparsed",
       "mutation": {
         "file": "packages/daemon/cmd/legion/operator.go",
-        "preimage": "redact.Unanswered(err, request, \"\")",
+        "preimage": "daemonUnanswered(err, request, route)",
         "replacement": "err"
       }
     },
@@ -8626,7 +9345,7 @@
       "capture": "legion.redirect/state-unparsed",
       "mutation": {
         "file": "packages/daemon/cmd/legion/main.go",
-        "preimage": "refuse(redact.Unanswered(err, request, \"\"))",
+        "preimage": "refuse(daemonUnanswered(err, request, route))",
         "replacement": "refuse(err)"
       }
     },
@@ -8727,7 +9446,7 @@
       "package": "github.com/sjawhar/legion/daemon/internal/cipher",
       "test": "TestABrokerRedirectNamesNoRunOfTheDaemonsBearer/unparsed",
       "production": "daemon cipher Client.do: a redirect whose Location does not parse names the call's URL through the URL rule and the failure by its class (redact.Unanswered), never net/http's text, which quotes the Location",
-      "function": "(*github.com/sjawhar/legion/daemon/internal/cipher.Client).do",
+      "function": "(*github.com/sjawhar/legion/daemon/internal/cipher.Client).send",
       "capture": "cipher.redirect/unparsed",
       "mutation": {
         "file": "packages/daemon/internal/cipher/client.go",
@@ -8755,11 +9474,11 @@
       "package": "github.com/sjawhar/legion/daemon/internal/controller",
       "test": "TestALivenessRedirectIsUnknownAndItsLogNamesNoRunOfTheBearer/unparsed",
       "production": "controller Prober.Probe: a lookup whose redirect's Location does not parse logs the URL through the URL rule and the failure by its class (redact.Unanswered), never net/http's text, which quotes the Location",
-      "function": "(*github.com/sjawhar/legion/daemon/internal/controller.Prober).Probe",
+      "function": "(*github.com/sjawhar/legion/daemon/internal/controller.Prober).errorShown",
       "capture": "controller.redirect/unparsed",
       "mutation": {
         "file": "packages/daemon/internal/controller/liveness.go",
-        "preimage": "redact.Unanswered(err, request, \"\")",
+        "preimage": "redact.Unanswered(err, request, p.shown)",
         "replacement": "err"
       }
     },
@@ -8796,8 +9515,8 @@
       "requirement": "r3-each-site",
       "package": "./internal/dispatch/cipher",
       "test": "TestABrokerRedirectPrintsNoLocationOfIt/unparsed",
-      "production": "Dispatch agent-secrets Client.do: a call whose Location does not parse prints its failure as the broker's address allows (redact.Cause)",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/cipher.Client).do",
+      "production": "Dispatch agent-secrets Client.send: a call whose Location does not parse prints its failure as the broker's address allows (redact.Cause)",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/cipher.Client).send",
       "capture": "dispatch-agentsecrets.redirect/unparsed",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/cipher/client.go",
@@ -8909,11 +9628,11 @@
       "package": "./internal/dispatch/embed",
       "test": "TestAnEmbeddingRedirectPrintsNoLocationOfIt/azure",
       "production": "embed AzureClient.Embed: a call whose Location does not parse is named by its class (redact.Class), never net/http's text, which quotes the api-key a stand-in echoed",
-      "function": "(*github.com/sjawhar/envoy/internal/dispatch/embed.AzureClient).Embed",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/embed.AzureClient).embed",
       "capture": "embed.redirect/azure",
       "mutation": {
         "file": "packages/envoy/internal/dispatch/embed/azure.go",
-        "preimage": "\"embed: azure embeddings: %w\", redact.Class(err)",
+        "preimage": "\"embed: azure embeddings: %w\", redact.CauseAt(err, c.endpoint, c.url)",
         "replacement": "\"embed: azure embeddings: %w\", err"
       }
     },

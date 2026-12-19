@@ -603,7 +603,7 @@ func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
 		cancel()
 		return nil, err
 	}
-	response.Body = windowedBody{ReadCloser: response.Body, client: c, ctx: ctx, parent: parent, cancel: cancel}
+	response.Body = windowedBody{ReadCloser: redact.StreamAnswer(response, math.MaxInt64), client: c, ctx: ctx, parent: parent, cancel: cancel}
 	return response, nil
 }
 
@@ -731,7 +731,7 @@ func identityUnchecked(response *http.Response, err error) (time.Duration, bool)
 	if parseErr != nil || seconds < 1 {
 		return 0, false
 	}
-	read, readErr := io.ReadAll(io.LimitReader(response.Body, identityUncheckedBodyLimit))
+	read, readErr := io.ReadAll(io.LimitReader(redact.StreamAnswer(response, math.MaxInt64), identityUncheckedBodyLimit))
 	_ = response.Body.Close()
 	if readErr != nil {
 		response.Body = io.NopCloser(io.MultiReader(bytes.NewReader(read), failedRead{err: readErr}))

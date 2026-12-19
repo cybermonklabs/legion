@@ -58,6 +58,7 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 		Message string      `json:"message"`
 		Errors  []entryTwin `json:"errors"`
 	}
+	limit := &RateLimitError{Status: 429, Wait: time.Minute, Body: redact.NewRemoteText(body).String(), message: words}
 	for _, h := range []redacttest.Holder{
 		{
 			Name:     "githubapp.StatusError",
@@ -104,6 +105,15 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Kind:  "error",
 			Boxed: limitNoted("GET", "https://api.github.com/repos/o/r/pulls", &RateLimitError{Status: 429, Wait: time.Minute, Body: redact.NewRemoteText(body).String(), message: words}),
 		},
+		// These hold GitHub's words only behind a pointer below their top level, which no printer
+		// follows, so their rows use their kind's own twins.
+		{
+			Name:  "githubapp.ActionsPageStatusError",
+			Kind:  "error",
+			Boxed: &ActionsPageStatusError{StatusError: &StatusError{Status: 422, body: redact.NewRemoteText(body), message: words}},
+		},
+		{Name: "githubapp.restAnswer", Kind: "pointer", Boxed: &restAnswer{status: 429, limited: limit}},
+		{Name: "githubapp.restCall", Kind: "pointer", Boxed: &restCall{answer: &restAnswer{status: 429, limited: limit}}},
 	} {
 		t.Run(h.Name, func(t *testing.T) { redacttest.PrintTest(t, h) })
 	}

@@ -7,11 +7,12 @@
 // that is not the function of a call that is itself the only argument of redact.OAuth2 or of
 // oauth2call.Call, or the second argument of redact.OAuth2 beside a value for a call that answers
 // an error alone, naming the line. A call through an interface or a type parameter resolves to a
-// method this repository or the standard library declares, so it counts as well when that method
-// has an error result and an exported type of the libraries implements the receiver's interface or
-// the type parameter's constraint (types.Implements): the value it is called on can be the
-// library's. So does each reference to a function or method of the libraries that answers an HTTP
-// client or transport (*net/http.Client, a net/http.RoundTripper), whose every request calls the
+// method this repository declares, so it counts as well when that method has an error result and
+// an exported type of the libraries implements the receiver's interface or the type parameter's
+// constraint (types.Implements): the value it is called on can be the library's. One the standard
+// library declares (net/http.RoundTripper's RoundTrip) does not count that way. Each reference to
+// a function or method of the libraries that answers an HTTP client or transport counts too
+// (*net/http.Client, a net/http.RoundTripper), whose every request calls the
 // library and answers its error through net/http: it passes only where a token source the
 // boundary made is among its arguments (oauth2.NewClient(ctx, redact.TokenSource(source))), and
 // fails where it builds a token source of its own (Config.Client). It fails too on each value
@@ -83,6 +84,13 @@ func textOnly(path string) bool {
 // an unrelated io.Closer into a library call; its direct methods are already in the closed API.
 func dispatchLibrary(path string) bool {
 	return path == oauth2Path || strings.HasPrefix(path, oauth2Path+"/") || path == goOIDCPath || strings.HasPrefix(path, goOIDCPath+"/")
+}
+
+// standard reports whether path is a package of the standard library, whose first path element
+// has no dot.
+func standard(path string) bool {
+	first, _, _ := strings.Cut(path, "/")
+	return !strings.Contains(first, ".")
 }
 
 func main() {
@@ -422,10 +430,10 @@ func libraryTypes(pkg *types.Package) []types.Type {
 
 // libraryDispatch answers, for the identifier at the top of stack, the method it names and how a
 // library's code can answer it, where it names the method of a selector whose receiver is an
-// interface or a type parameter, the method has an error result, and an exported type of the
-// libraries - the type itself, or a pointer to it - implements that interface or the type
-// parameter's constraint (types.Implements); otherwise "". implementers caches each interface's
-// first implementing library type ("" for none).
+// interface or a type parameter, the method has an error result and is not one the standard
+// library declares, and an exported type of the libraries - the type itself, or a pointer to it -
+// implements that interface or the type parameter's constraint (types.Implements); otherwise "".
+// implementers caches each interface's first implementing library type ("" for none).
 func libraryDispatch(info *types.Info, stack []ast.Node, libTypes []types.Type, implementers map[*types.Interface]string) (key, via string) {
 	if len(stack) < 2 {
 		return "", ""
@@ -441,6 +449,13 @@ func libraryDispatch(info *types.Info, stack []ast.Node, libTypes []types.Type, 
 	}
 	fn, ok := s.Obj().(*types.Func)
 	if !ok || !errorResult(fn.Type()) {
+		return "", ""
+	}
+	// An interface method the standard library declares, such as net/http.RoundTripper's
+	// RoundTrip, is how a generic wrapper calls what it wraps, and does not count: the one library
+	// transport, *oauth2.Transport, fails where it is built over a token source the boundary did
+	// not make. An interface this repository declares still counts.
+	if fn.Pkg() != nil && standard(fn.Pkg().Path()) {
 		return "", ""
 	}
 	recv := s.Recv()

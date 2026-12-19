@@ -27,6 +27,8 @@ import (
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 
+	"github.com/sjawhar/envoy/oauth2call"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -227,7 +229,7 @@ func openBucketAt(ctx context.Context, name string, repo ghrepo.Repository, at g
 	if email == "" {
 		return nil, errors.New("the metadata server names no Google service account for the cache")
 	}
-	tokens := option.WithTokenSource(oauth2.ReuseTokenSourceWithExpiry(nil, metadataTokens{identity}, tokenEarlyExpiry))
+	tokens := option.WithTokenSource(oauth2call.TokenSource(oauth2.ReuseTokenSourceWithExpiry(nil, oauth2call.TokenSource(metadataTokens{identity}), tokenEarlyExpiry)))
 	// The address's Hostname is set, so that no environment variable moves a production address
 	// elsewhere: storage.SignedURL takes STORAGE_EMULATOR_HOST's host where no Hostname is set.
 	production := bucketAccess{email: email, hostname: workspace.CloudStorageHost, storage: []option.ClientOption{tokens}, iam: []option.ClientOption{tokens}}

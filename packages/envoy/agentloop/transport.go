@@ -317,8 +317,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// A 401 to the first attempt is sent again at once, with the token read again, so a token
 		// file rewritten since the first attempt read it is read. A second 401 is the caller's.
 		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
+			drained := redact.StreamAnswer(resp, answerLimit)
+			_, _ = io.Copy(io.Discard, drained)
+			_ = drained.Close()
 			unauthorized = true
 			continue
 		}
@@ -357,10 +358,10 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 		if t.streamLimit > 0 {
-			resp.Body = &limitedBody{ReadCloser: resp.Body, left: t.streamLimit, over: &t.tooLarge}
+			resp.Body = &limitedBody{ReadCloser: redact.StreamAnswer(resp, math.MaxInt64), left: t.streamLimit, over: &t.tooLarge}
 		}
 		if anthropicKind(t.kind) && resp.StatusCode/100 == 2 && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-			resp.Body = &stopCheckedBody{ReadCloser: resp.Body}
+			resp.Body = &stopCheckedBody{ReadCloser: redact.StreamAnswer(resp, math.MaxInt64)}
 		}
 		return resp, nil
 	}

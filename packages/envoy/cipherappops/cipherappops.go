@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Path is the route the client calls, under the broker's base URL.
@@ -171,8 +173,8 @@ func (c *Client) do(ctx context.Context, body wire.AppOperationRequest) (Answer,
 		return Answer{}, fmt.Errorf("cipherappops: %s: %w", body.Operation, err)
 	}
 	defer response.Body.Close()
-	answered, err := io.ReadAll(io.LimitReader(response.Body, wire.AppOperationAnswerLimit+1))
-	if err != nil {
+	answered, err := io.ReadAll(redact.StreamAnswer(response, wire.AppOperationAnswerLimit+1))
+	if err != nil && !errors.Is(err, redact.ErrAnswerTooLarge) {
 		return Answer{}, fmt.Errorf("cipherappops: read %s's answer: %w", body.Operation, err)
 	}
 	if response.Header.Get(wire.HeaderUpstream) == wire.UpstreamGitHub {

@@ -130,19 +130,22 @@ func pendingDir(signer Signer) (string, bool) {
 }
 
 // pendingRequest is a request already waiting for a decision that the use form waits on instead
-// of asking: its id, its status when the command found it, and whether it asks what the command
-// asks (joined), so that its decision is the command's.
+// of asking: its id, and the id held as the words of the broker's answer to GET /v1/requests/{id}
+// (said), its status when the command found it, and whether it asks what the command asks
+// (joined), so that its decision is the command's.
 type pendingRequest struct {
 	id     string
+	said   redact.RemoteText
 	status RequestStatus
 	joined bool
 }
 
 // result is the request as the use form reads its own request's answer. Its id is the one this
-// machine noted or read in the broker's refusal (pendingRequestOf), text this client holds.
+// machine noted or read in the broker's refusal (pendingRequestOf), held with the record of the
+// status read that found it.
 func (p pendingRequest) result() RequestResult {
 	return RequestResult{
-		RequestID: redact.NewRemoteText(p.id), State: p.status.State, GrantID: p.status.GrantID, RecordID: p.status.RecordID, Approver: p.status.Approver,
+		RequestID: p.said, State: p.status.State, GrantID: p.status.GrantID, RecordID: p.status.RecordID, Approver: p.status.Approver,
 		Detail: p.status.Detail, ApproveURL: p.status.ApproveURL, JudgeDeciding: p.status.JudgeDeciding,
 	}
 }
@@ -177,11 +180,11 @@ func recordedPending(ctx context.Context, c *client, signer Signer, names, locat
 		}
 	}
 	for i, id := range append(serving, blocking...) {
-		status, _, err := c.GetRequest(ctx, signer, id, 0)
+		status, answer, err := c.GetRequest(ctx, signer, id, 0)
 		var refused *apiError
 		switch {
 		case err == nil && status.State.Equal("pending"):
-			return pendingRequest{id: id, status: status, joined: i < len(serving)}, true
+			return pendingRequest{id: id, said: answer.Said(id), status: status, joined: i < len(serving)}, true
 		case err == nil, errors.As(err, &refused) && (refused.Status == http.StatusForbidden || refused.Status == http.StatusNotFound):
 			_ = os.Remove(filepath.Join(dir, id))
 		}
@@ -219,7 +222,7 @@ func pendingRequestOf(err error) (string, bool) {
 // exactly those, and noted as one that ask was refused over where it noted nothing of what it
 // asked there. It answers false where the request cannot be read.
 func refusedOver(ctx context.Context, c *client, signer Signer, id string, names, locations []string, stderr io.Writer) (pendingRequest, bool) {
-	status, _, err := c.GetRequest(ctx, signer, id, 0)
+	status, answer, err := c.GetRequest(ctx, signer, id, 0)
 	if err != nil {
 		return pendingRequest{}, false
 	}
@@ -234,7 +237,7 @@ func refusedOver(ctx context.Context, c *client, signer Signer, id string, names
 	if status.State.Equal("pending") && !joined {
 		keepPending(signer, id, blockedNote(source, names), stderr)
 	}
-	return pendingRequest{id: id, status: status, joined: joined}, true
+	return pendingRequest{id: id, said: answer.Said(id), status: status, joined: joined}, true
 }
 
 // askEnd is how the use form's ask ended: with a request to go on with, or said and over, the
@@ -373,10 +376,10 @@ func waitBehind(ctx context.Context, c *client, signer Signer, blocker pendingRe
 	}
 	if status.State.Equal("pending") {
 		if pollErr != nil {
-			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; nothing was asked and nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.baseURL, redact.NewRemoteText(blocker.id)))
+			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; nothing was asked and nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.baseURL, blocker.said))
 			return askStillWaiting
 		}
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s, which holds one or more of these secrets, is still waiting for approval; nothing was asked and nothing was run. %s\n", shownID, src(), statusHint(c.baseURL, redact.NewRemoteText(blocker.id)))
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s, which holds one or more of these secrets, is still waiting for approval; nothing was asked and nothing was run. %s\n", shownID, src(), statusHint(c.baseURL, blocker.said))
 		return askStillWaiting
 	}
 	fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s; asking for these secrets now\n", shownID, src(), c.baseURL.WordsOf(status.State))

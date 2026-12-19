@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -69,7 +70,7 @@ func (t tokenTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return nil, err
 	}
 	// Keep the timeout active while oauth2 reads the response body.
-	response.Body = &tokenResponseBody{ReadCloser: response.Body, cancel: cancel}
+	response.Body = &tokenResponseBody{ReadCloser: redact.StreamAnswer(response, math.MaxInt64), cancel: cancel}
 	return response, nil
 }
 
@@ -587,7 +588,8 @@ func (f *CodeFlow) session(ctx context.Context, issuer *codeFlowIssuer, token *o
 	var profile struct {
 		Name json.RawMessage `json:"name"`
 	}
-	if err := verified.Claims(&profile); err != nil {
+	s := redact.Scope[struct{}](ctx)
+	if _, err := redact.OAuth2(s.Read(struct{}{}, verified.Claims(&profile))); err != nil {
 		return Session{}, fmt.Errorf("oidc: ID token rejected (malformed): %w", err)
 	}
 	claims.Name = jsonString(profile.Name)

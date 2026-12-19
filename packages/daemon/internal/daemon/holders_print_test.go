@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
+
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 )
 
 // The box print test of this package's holders (oauth2calltest.PrintTest): githubText, and the
@@ -70,6 +72,7 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 	base, baseT := pullRequestBase{Ref: text}, baseTwin{Ref: textT}
 	pull := githubPullRequest{Number: 86, State: "open", Base: base}
 	pullT := pullTwin{Number: 86, State: "open", Base: baseT}
+	graphPull := graphQLPull{Number: 86, State: "OPEN", BaseRefName: text}
 	for _, h := range []oauth2calltest.Holder{
 		{Name: "daemon.githubText", Kind: "fields", Boxed: text, Same: textT, Exported: textT},
 		{Name: "daemon.requiredCheck", Kind: "fields", Boxed: check, Same: checkT, Exported: checkT},
@@ -83,6 +86,20 @@ func TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement(t *testing.T) {
 			Same: branchTwin{Protection: protectionT}, Exported: branchTwin{Protection: protectionT}},
 		{Name: "daemon.pullRequestBase", Kind: "fields", Boxed: base, Same: baseT, Exported: baseT},
 		{Name: "daemon.githubPullRequest", Kind: "fields", Boxed: pull, Same: pullT, Exported: pullT},
+		// These hold the probe where no printer follows it (behind a pointer or in a map below
+		// their top level), or hold it only through the broker's client, or hold it beside fields a
+		// twin would only copy, so their rows use their kind's own twins.
+		{Name: "daemon.graphQLPull", Kind: "fields", Boxed: graphPull},
+		{Name: "daemon.chunkAnswer", Kind: "pointer", Boxed: &chunkAnswer{answers: map[int]graphQLPull{86: graphPull}}},
+		{Name: "daemon.workflowRuntime.queryChunk.answer", Kind: "fields", Boxed: struct {
+			Repository map[string]*graphQLPull `json:"repository"`
+		}{map[string]*graphQLPull{"pr86": &graphPull}}},
+		{Name: "daemon.mergeReadAnswer", Kind: "pointer", Boxed: &mergeReadAnswer{pull: pull}},
+		{Name: "daemon.brokerEnroller", Kind: "struct", Boxed: brokerEnroller{client: &cipher.Client{}}},
+		{Name: "daemon.brokerRegistrar", Kind: "struct", Boxed: brokerRegistrar{client: &cipher.Client{}}},
+		{Name: "daemon.plan", Kind: "pointer", Boxed: &plan{}},
+		{Name: "daemon.source", Kind: "pointer", Boxed: &source{}},
+		{Name: "daemon.supervision", Kind: "pointer", Boxed: &supervision{}},
 	} {
 		t.Run(h.Name, func(t *testing.T) { oauth2calltest.PrintTest(t, h) })
 	}

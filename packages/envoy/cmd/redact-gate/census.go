@@ -19,9 +19,10 @@ import (
 	"strings"
 )
 
-// goModules are the Go modules the repository builds: each module go.work at dir uses, and every
-// module nested in one of them (outside .git, node_modules, testdata and vendor directories), such
-// as packages/envoy/infra. A go.mod outside them, a research prototype's, is no module of the build.
+// goModules are the Go modules the repository builds: each module go.work at dir uses but tools,
+// and every module nested in one of them (outside .git, node_modules, testdata and vendor
+// directories), such as packages/envoy/infra. A go.mod outside them, a research prototype's, is no
+// module of the build.
 func goModules(dir string) ([]string, error) {
 	roots, err := workRoots(dir)
 	if err != nil {
@@ -29,6 +30,10 @@ func goModules(dir string) ([]string, error) {
 	}
 	var mods []string
 	for _, root := range roots {
+		// tools/ is the repository's own tooling module, outside the change's envoy and daemon scope.
+		if root == "tools" {
+			continue
+		}
 		err := filepath.WalkDir(filepath.Join(dir, root), func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err

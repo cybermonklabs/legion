@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -181,6 +183,42 @@ func TestARetriedRefusalLogsItsCodeAsTheAddressLetsItPrint(t *testing.T) {
 			if lines != 2 {
 				t.Errorf("the client logged %d lines of a retried refusal, want Token's and Run's: %s", lines, logged.String())
 			}
+		})
+	}
+}
+
+// TestATradeThatFailsBeforeAnAnswerPrintsNoPartOfTheBrokerAddress: the configured broker address
+// carries a user name and a password, and the trade fails before an answer can be read: its
+// request cannot be built from the address, nothing answers there, or the answer's body cannot
+// be read, each failure's own text naming the address whole. The trade's error prints none of it:
+// send wraps each failure in the address's Error (cipheraddr.Address.Error), which beside an
+// address that is not clean prints the failure's class and none of its text. Captures
+// brokerclient.send/<case>.
+func TestATradeThatFailsBeforeAnAnswerPrintsNoPartOfTheBrokerAddress(t *testing.T) {
+	credentialed := "http://" + redacttest.User + ":" + redacttest.Password + "@127.0.0.1:1"
+	unread := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		cut := errors.New("read " + credentialed + TokenPath + ": connection reset by peer")
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(iotest.ErrReader(cut)), Request: r}, nil
+	})}
+	for _, c := range []struct {
+		name, address string
+		http          *http.Client
+	}{
+		{"unbuilt", credentialed + "/%zz", ownHTTPClient(t)},
+		{"unanswered", credentialed, ownHTTPClient(t)},
+		{"unread", credentialed, unread},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client, err := New(Config{BrokerURL: cipheraddr.New(c.address), Key: testKey(t), HTTP: c.http,
+				Subject: &scriptedSource{token: "probe-subject", tokenType: "urn:envoy:params:oauth:token-type:kubernetes-service-account", describe: "probe subject"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, tradeErr := client.trade(context.Background())
+			if tradeErr == nil {
+				t.Fatal("the trade answered no error")
+			}
+			redacttest.RequireNone(t, "brokerclient.send/"+c.name, tradeErr.Error())
 		})
 	}
 }
