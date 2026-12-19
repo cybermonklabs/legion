@@ -8,8 +8,9 @@ package api
 // limited-token gate, the login and sign-in checks of a write, the route's caller rule, the
 // project check and the sight gate, holdToSight), which keeps the caller from the handler and
 // answers as the base did; or a check of one value of the request that callerValueChecks names,
-// which admits the same caller once that value changes, or answers it the other code the check
-// names; or a check the handler makes of the server's own state that callerHandlerChecks names,
+// which keeps the caller from the handler where a layer of the router makes it, and which admits
+// the same caller once that value changes, or refuses it in the rule's late part with the handler
+// not run; or a check the handler makes of the server's own state that callerHandlerChecks names,
 // which admits the caller once that state does; or the test fails. Pass (c) holds each refusal the
 // router makes before any layer reads the request to that refusal whatever the request's query,
 // body and path ids.
@@ -18,6 +19,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -204,31 +206,55 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 // callerValueCheck is a check a layer or a handler makes of one value of a request, which refuses a
 // caller its route's rule admits with a 401 or a 403: its code, the check by name, the value it
 // reads and why that refusal is no caller rule's. mounts, where it is not nil, is the mounts it
-// gives the code on, for a code a caller rule also refuses with. vary sends the same caller the
-// request with that value changed to one the check admits, and answers what the world's server
-// answered it, which must be a 2xx; or, where ruleAfter, the route's caller rule's own refusal,
-// which its late part gives the caller once the value lets the request on to it and the rule does
-// not admit that caller. Any other answer fails, a 400, a 404 or a 409 the edit itself causes among
+// gives the code on, for a code a caller rule also refuses with. layer, where it is not nil, says
+// for which mounts and callers a layer of the router makes the check, not the handler: there the
+// refused request sent again through the route's own chain must get the same answer with the
+// handler not run. vary sends the same caller the request with that value changed to one the
+// check admits, and answers what the world's server answered it, which must be a 2xx; or, where
+// ruleAfter and the rule's late part judges the caller (callerRule.refusalIsLate), the rule's own
+// refusal, which the varied request sent again through the route's own chain must get with the
+// handler not run. Any other answer fails, a 400, a 404 or a 409 the edit itself causes among
 // them, so a check that refuses whatever the value, a check of the caller alone, cannot pass as one
 // of a value.
 type callerValueCheck struct {
 	code              apicode.Code
 	check, value, why string
 	mounts            []string
+	layer             func(mount callerMount, credential callerCredential) bool
 	ruleAfter         bool
 	vary              func(t *testing.T, v callerVary) callerReply
 }
+
+// callerALayer is the layer of a check the router makes on every mount it gives its code on.
+func callerALayer(callerMount, callerCredential) bool { return true }
 
 // callerValueChecks is each check of a request value that the base refuses a caller with whose
 // credential resolves, past the router's refusals, and how to change that value.
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
-		// With no actor named, the caller writes as the session its credential proved, which the
-		// rule's late part then judges: a session that is no writer of the row is refused there.
+		// The late part of a Legion daemon's rule, for a credential that holds no person, and of
+		// callerOwnSession on a route the decoder does not read (gateCallerRuleLate); the handler
+		// on every other mount.
+		layer: func(mount callerMount, credential callerCredential) bool {
+			switch rule := mount.rule(); rule.Kind {
+			case callerLegionDaemon, callerRoleHolderDaemon:
+				return rule.refusalIsLate(credential.person)
+			case callerOwnSession:
+				return !mount.route.decoded()
+			}
+			return false
+		},
+		// With no actor named, the caller writes as the session its credential proved, which a
+		// Legion daemon's late part then judges: a session that is no writer of the row is refused
+		// there. A reply answers a delivery attempt only from the session it names
+		// (answerCommentDelivery, answerMessageDelivery), so on a reply that is made the caller's.
 		ruleAfter: true,
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
+			if strings.HasSuffix(v.mount.pattern, "/reply") || strings.HasSuffix(v.mount.pattern, "/replies") {
+				v.answersAttempt(t, built)
+			}
 			return v.send(t, callerBodyEdited(t, built.send, func(body map[string]any) { delete(body, "actor") }), built.target)
 		}},
 	{code: apicode.NotAuthor, check: "the author check of an ask's, a comment's or a message's edit",
@@ -278,7 +304,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SessionScope, check: "gateV2Authorities, the sessions a /api/v2 body names (sessionAddressing)",
 		value: "the session of each `agent` item of the body", why: "a broker token of one session writes the agent mark of that session alone, whatever scopes it holds",
-		mounts: []string{"PATCH /api/v2/me/marks"},
+		mounts: []string{"PATCH /api/v2/me/marks"}, layer: callerALayer,
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			var session model.Actor
@@ -349,7 +375,8 @@ var callerValueChecks = []callerValueCheck{
 // implies no scope on these routes.
 func callerAuthority(mount, value string, vary func(t *testing.T, v callerVary) callerReply) callerValueCheck {
 	return callerValueCheck{code: apicode.OAuthScopeRequired, check: "gateV2Authorities, an authority rule of the route", value: value,
-		why: "the route's caller rule implies no scope; the scope is one this value of the request needs", mounts: []string{mount}, vary: vary}
+		why: "the route's caller rule implies no scope; the scope is one this value of the request needs", mounts: []string{mount},
+		layer: callerALayer, vary: vary}
 }
 
 // valueCheck is the check of callerValueChecks that gave reply on the mount.
@@ -362,22 +389,30 @@ func (mount callerMount) valueCheck(reply callerReply) (callerValueCheck, bool) 
 	return callerValueCheck{}, false
 }
 
-// moves is whether moved, the answer to the request whose value vary changed, is one the check
-// allows: a 2xx, or where ruleAfter the caller rule's own refusal; and that answer in words, or the
-// ones it allows where it is neither.
-func (check callerValueCheck) moves(mount callerMount, moved callerReply) (string, bool) {
+// moved judges moved, what the request whose value check's vary changed was answered: a 2xx; or,
+// where check.ruleAfter and the rule's late part judges this caller (callerRule.refusalIsLate), the
+// rule's own refusal, which the varied request sent again through the route's own chain must get
+// with the handler not run. It answers that answer in words, or what it wants where it is neither.
+func (v callerVary) moved(t *testing.T, check callerValueCheck, credential callerCredential, moved callerReply) (string, bool) {
+	t.Helper()
 	if moved.succeeded() {
 		return "a 2xx", true
 	}
-	code := mount.rule().refusalCode()
-	if !check.ruleAfter || code.IsZero() {
+	rule := v.mount.rule()
+	code := rule.refusalCode()
+	if !check.ruleAfter || code.IsZero() || !rule.refusalIsLate(credential.person) {
 		return "a 2xx", false
 	}
-	name := mount.codeName(code)
-	if moved.status == http.StatusForbidden && moved.code == name {
-		return "the caller rule's own " + name, true
+	name := v.mount.codeName(code)
+	wanted := "a 2xx or the caller rule's own 403 " + name + " from its late part, with the handler not run"
+	if moved.status != http.StatusForbidden || moved.code != name {
+		return wanted, false
 	}
-	return "a 2xx or the caller rule's own " + name, false
+	reply, ran := v.w.probe(t, v.mount, v.kind.present(t, v.w, v.sent.send.rekeyed(), v.sent.target))
+	if ran > 0 || reply.status != moved.status || reply.code != name {
+		return fmt.Sprintf("%s, and through the route's own chain it was answered %s and ran the handler %d times", wanted, reply, ran), false
+	}
+	return "the caller rule's own 403 " + name + " from its late part", true
 }
 
 // callerHandlerCheck is a check a handler makes of the server's own state, not of a value of the
@@ -426,12 +461,20 @@ func (reply callerReply) succeeded() bool {
 }
 
 // callerVary is one refused send that a value check's vary or a handler check's admit sends again:
-// the world, the mount, the kind of caller and the request it was refused.
+// the world, the mount, the kind of caller and the request it was refused, and the request send
+// last sent in its place (callerSent).
 type callerVary struct {
 	w     *callerWorld
 	mount callerMount
 	kind  capturedCaller
 	built callerBuilt
+	sent  *callerSent
+}
+
+// callerSent is the request a vary sent, without its credential.
+type callerSent struct {
+	send   callerSend
+	target callerTarget
 }
 
 // callerVaryBuilds is the valid request of every mount (callerRequests), which a vary builds again
@@ -449,10 +492,24 @@ func (v callerVary) fresh(t *testing.T) callerBuilt {
 	return callerVaryBuilds.requests[v.mount.name()](t, v.w, v.mount)(t)
 }
 
-// send sends send to the world's server as the kind of caller, and answers what it answered.
+// send sends send to the world's server as the kind of caller, keeps it as the one sent, and
+// answers what it answered.
 func (v callerVary) send(t *testing.T, send callerSend, target callerTarget) callerReply {
 	t.Helper()
+	*v.sent = callerSent{send: send, target: target}
 	return v.w.send(t, v.mount, v.kind.present(t, v.w, send.rekeyed(), target))
+}
+
+// answersAttempt makes the caller's session the one delivery attempt 1 of the comment or the
+// message built's path names was sent to, as its reply is answered only from that session.
+func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {
+	t.Helper()
+	var session model.Actor
+	if err := json.Unmarshal(v.recorded(t, built), &session); err != nil {
+		t.Fatalf("read the caller's recorded actor: %v", err)
+	}
+	deliveries := map[string][2]string{"comments": {"comment_deliveries", "comment_id"}, "messages": {"message_deliveries", "message_id"}}[v.mount.segmentBefore("{id}")]
+	v.exec(t, `update `+deliveries[0]+` set session_id = $2 where `+deliveries[1]+` = $1::uuid and attempt = 1`, v.mount.pathValue(built.send.target, "{id}"), session.ID)
 }
 
 // recorded is the actor a write of the caller records, as JSON: the actor its credential resolves
@@ -580,10 +637,12 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 // gives that refusal before any layer reads the request, the request is sent again with each of its
 // query, its body and its path ids spoiled (callerSpoils), and each is answered want's status and
 // code and runs no handler (pass (c)). Any other 401 or 403 must be a check of a request value that
-// callerValueChecks names, which the same caller sent the request with that value changed
-// (callerValueCheck.vary) passes, 2xx, or is answered the other code the check names; or a check
-// of the server's own state that callerHandlerChecks names, which the same caller passes, 2xx, on
-// a server whose state it admits (callerHandlerCheck.admit).
+// callerValueChecks names: where a layer of the router makes it (callerValueCheck.layer), the
+// request sent again through the route's own chain gets want with the handler not run; and the
+// same caller sent the request with that value changed (callerValueCheck.vary) passes, 2xx, or is
+// refused by the rule's late part as callerVary.moved allows. Or it must be a check of the
+// server's own state that callerHandlerChecks names, which the same caller passes, 2xx, on a server
+// whose state it admits (callerHandlerCheck.admit).
 func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
 	t.Helper()
 	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||
@@ -597,16 +656,25 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	credential := w.credentialOf(t, kind, built)
 	refusal, early := mount.routerRefusal(want, credential)
 	if refusal == "" {
-		vary := callerVary{w: w, mount: mount, kind: kind, built: built}
+		vary := callerVary{w: w, mount: mount, kind: kind, built: built, sent: &callerSent{}}
 		if check, listed := mount.valueCheck(want); listed {
+			maker := "a handler's"
+			if check.layer != nil && check.layer(mount, credential) {
+				maker = "a router layer's"
+				if reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target)); ran > 0 || reply != want {
+					run.fail(passGate, "%s: the base answered %s, which %s gives in a layer of the router, and the route's own chain answered %s and ran the handler %d times",
+						where, want, check.check, reply, ran)
+					return
+				}
+			}
 			moved := check.vary(t, vary)
-			expected, moves := check.moves(mount, moved)
+			answer, moves := vary.moved(t, check, credential, moved)
 			if !moves {
 				run.fail(passGate, "%s: the base answered %s, which %s gives for %s, and sent with that value changed to one it admits it is answered %s, want %s",
-					where, want, check.check, check.value, moved, expected)
+					where, want, check.check, check.value, moved, answer)
 				return
 			}
-			run.count(passGate, "a check of a request value, answered "+expected+" once its value changes, "+check.check)
+			run.count(passGate, maker+" check of a request value, answered "+answer+" once its value changes, "+check.check)
 			return
 		}
 		if check, listed := mount.handlerCheck(want); listed {
