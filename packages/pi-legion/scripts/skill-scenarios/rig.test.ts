@@ -1205,8 +1205,10 @@ exit 3
       .slice(manifest.indexOf("\nno_second_source:\n"))
       .split(/^ {2}- /m)
       .find((item) => /^ {4}pin: \.omp-pin$/m.test(item));
-    const digest = entry === undefined ? undefined : /^ {4}digest: ([0-9a-f]{64})$/m.exec(entry)?.[1];
-    if (digest === undefined) throw new Error("the judge's checkout must pin the Oh My Pi entry's digest");
+    const digest =
+      entry === undefined ? undefined : /^ {4}digest: ([0-9a-f]{64})$/m.exec(entry)?.[1];
+    if (digest === undefined)
+      throw new Error("the judge's checkout must pin the Oh My Pi entry's digest");
     mkdirSync(path.join(rigWork, "pinned-omp"));
     writeFileSync(path.join(rigWork, "pinned-omp", digest), `${sha256(omp)}\n`);
     if (withBwrap) {

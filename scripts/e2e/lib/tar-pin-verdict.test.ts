@@ -226,7 +226,10 @@ describe("the pin, image.MODULE.bazel's two tar rows", () => {
       stdout: `${file}: it holds 2 http_file rows named tar_source_orig, where a pin holds one; the tar_source_debian row's sha256 is '25D8', which is no SHA-256 of 64 lowercase hex characters; the rows' version is '1:1.35-1', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch\n`,
       stderr: "",
     });
-    writeFileSync(file, row("tar_source_orig", pinned.version, "tar_1.35+dfsg.orig.tar.xz", pinned.orig));
+    writeFileSync(
+      file,
+      row("tar_source_orig", pinned.version, "tar_1.35+dfsg.orig.tar.xz", pinned.orig)
+    );
     expect(call("tar_pin_parse", file)).toEqual({
       code: 1,
       stdout: `${file}: it holds 0 http_file rows named tar_source_debian, where a pin holds one\n`,
@@ -234,7 +237,10 @@ describe("the pin, image.MODULE.bazel's two tar rows", () => {
     });
     writeFileSync(
       file,
-      pinRows(pinned).replace(`"${pinned.version}/tar_${pinned.version}.debian.tar.xz"`, `"${older.version}/tar_${older.version}.debian.tar.xz"`)
+      pinRows(pinned).replace(
+        `"${pinned.version}/tar_${pinned.version}.debian.tar.xz"`,
+        `"${older.version}/tar_${older.version}.debian.tar.xz"`
+      )
     );
     expect(call("tar_pin_parse", file)).toEqual({
       code: 1,
