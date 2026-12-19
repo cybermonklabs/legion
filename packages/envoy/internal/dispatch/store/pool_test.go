@@ -21,8 +21,9 @@ import (
 
 // The purposes this package's tests open purpose pools of: the server's own, which the packages
 // that use them declare (docs.RoomsPurpose, cmd/dispatch's healthPurpose, events.HorizonPurpose
-// and the others) and which store's tests cannot import, since each of those packages imports
-// store. The lease pool's takes duty's name and sizes, which store imports.
+// and the others) and which a test of package store cannot import, since each of those packages
+// imports store, and cmd/dispatch's are unexported in a main package no test imports. The lease
+// pool's takes duty's name and sizes, which store imports.
 var (
 	testRoomsPurpose       = Purpose{Name: "document rooms", Size: 4, MinSize: 1, ApplicationName: "dispatch-rooms"}
 	testRoomAppendsPurpose = Purpose{Name: "document room appends", Size: 8, MinSize: 1, ApplicationName: "dispatch-room-appends"}

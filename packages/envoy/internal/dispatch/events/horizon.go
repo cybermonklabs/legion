@@ -186,13 +186,13 @@ const HorizonPoolSize = 2
 // references read since a cursor - reads only up to what an observation has proven safe. Under load
 // the API's requests queue for the shared pool's connections, and an observation queued behind
 // them holds back every live reader of the event log; on a pool of its own it waits for none of
-// them, and holds no connection a request could use. Like every purpose pool it is outside the
-// nested-acquire guard, because a separate pool cannot close the cycle the guard prevents: none of
-// those statements (each one batch or one row) asks for a second connection while it holds one.
-// cmd/dispatch declares one per process, which the API server's Horizon and the document service's
-// block-index Horizon both observe through, and closes it before the shared pool. A test process's
-// connection budget keeps it at one connection at least, which serves every observation
-// (store.Purpose.MinSize).
+// them, and holds no connection a request could use. Like every purpose pool its user does not
+// wrap in a store.Pool, it is outside the nested-acquire guard, because a separate pool cannot
+// close the cycle the guard prevents: none of those statements (each one batch or one row) asks for
+// a second connection while it holds one. cmd/dispatch opens one per process, which the API
+// server's Horizon and the document service's block-index Horizon both observe through, and closes
+// it before the shared pool. A test process's connection budget keeps it at one connection at
+// least, which serves every observation (store.Purpose.MinSize).
 var HorizonPurpose = store.Purpose{Name: "event horizon", Size: HorizonPoolSize, MinSize: 1}
 
 // horizonBackoff is Await's re-observation backoff, read by the wait it last used (Next):

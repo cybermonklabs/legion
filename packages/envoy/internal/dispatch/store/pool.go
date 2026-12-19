@@ -470,8 +470,9 @@ func NewBudget(budget, fixed int, pools ...Purpose) (Budget, error) {
 // answer. /healthz makes this read through HealthyOnBy on clock.Real, under the end its handler is
 // given (the zero value, healthProbeTimeout, in a deployment), and it must never queue behind a
 // writer: proving the shared pool has a free connection is the wrong question, because during a
-// busy period it legitimately has none. Like every purpose pool the health pool is outside the
-// nested-acquire guard, because a separate pool cannot close the cycle the guard prevents.
+// busy period it legitimately has none. Like every purpose pool its user does not wrap in a Pool,
+// the health pool is outside the nested-acquire guard, because a separate pool cannot close the
+// cycle the guard prevents.
 //
 // The version is read from schema_migrations on every call rather than remembered from this
 // process's own Migrate, so it reports what the database holds: a deploy check compares it with

@@ -149,10 +149,10 @@ func (startup *startupState) openDatabase() {
 	// sizes the budget gives them, the event horizon's (events.HorizonPurpose), which the API's and
 	// the document service's Horizons both observe through, and the lease pool (leasePurpose, over
 	// duty's name and sizes), which is handed out only as reservations (openLeasePool). The
-	// document service declares its own three (docs.RoomsPurpose and the others), the events
-	// outbox's is declared where the outbox is built, and the display tree fill's inside its Run,
-	// which closes it. Shutdown closes the others (closePool): the health pool last, once the
-	// shared pool has closed.
+	// document service opens its own three (docs.RoomsPurpose and the others), the events outbox's
+	// (outbox.PoolPurpose) is opened where the outbox is built, and the display tree fill's
+	// (texttreefill.PoolPurpose) inside its Run, which closes it. Shutdown closes the others
+	// (closePool): the health pool last, once the shared pool has closed.
 	startup.budget = budget
 	startup.health = store.NewPurposePool(database.Pool, healthPurpose)
 	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)
