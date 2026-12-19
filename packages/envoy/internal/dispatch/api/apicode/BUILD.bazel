@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "apicode_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["codes_test.go"],
     embed = [":apicode"],
 )
