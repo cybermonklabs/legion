@@ -325,7 +325,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -372,7 +372,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -414,7 +414,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -461,7 +461,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -508,7 +508,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -550,7 +550,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -591,7 +591,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -638,7 +638,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -685,7 +685,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -732,7 +732,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -779,7 +779,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -826,7 +826,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -868,7 +868,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -915,7 +915,7 @@ begin
     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
   end if;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
   return null;
 end $$;
@@ -929,7 +929,7 @@ language plpgsql as $$
 begin
   insert into public.issue_backlink_marks (relation, op, issues, nodes)
   values (tg_table_name, 'truncate', array(select i.key collate "C" from public.issues i order by 1), '[]');
-  perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+  null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   return null;
 end $$;
 
@@ -943,7 +943,7 @@ begin
   from (select array(select distinct k collate "C" from pg_catalog.unnest(keys) k where k is not null order by 1) as issues) m
   where pg_catalog.cardinality(m.issues) > 0;
   if found then
-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+    null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
   end if;
 end $$;
 
@@ -967,7 +967,7 @@ begin
                             from (select i.key from public.issues i
                                   union select c.issue_key from public.issue_backlink_counts c) k
                             order by 1), '[]');
-  perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+  null; -- c-page accept diagnostic (ii): no pg_notify('dispatch_issue_backlink_marks', '')
 end $$;
 
 -- The catalog's part of a definition, over the build's own lists ("The marks" above says what it
