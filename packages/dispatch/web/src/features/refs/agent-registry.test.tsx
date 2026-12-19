@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
-import { type ReactNode, StrictMode, useMemo } from "react";
+import { memo, type ReactNode, StrictMode, useMemo } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
@@ -1098,6 +1098,42 @@ test("a states reader drawn again after a poll that changed nothing is drawn onc
     await tick(0);
     expect(text("name")).toBe("1:running");
     expect(drawn - before).toBe(1);
+  } finally {
+    view.end();
+  }
+});
+
+// Each card a long Conversation draws brings its agents' names into the page's set, which cuts
+// the set's chunks again: every name already drawn reads its states from the same ledger entry as
+// before, so the cut draws none of them again, only the reads move to the new chunk.
+test("a name joining the page draws no reader of the names already in it", async () => {
+  const listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  const drawn: string[] = [];
+  const Name = memo(function Name({ id }: { readonly id: string }): ReactNode {
+    const registry = useAgentRegistry({ sessions: [id] });
+    drawn.push(`${id}:${registry.state(id)}`);
+    return null;
+  });
+  try {
+    await view.show(
+      <>
+        <Name id="s-1" />
+        {null}
+      </>
+    );
+    expect(drawn.at(-1)).toBe("s-1:running");
+    drawn.length = 0;
+    await view.show(
+      <>
+        <Name id="s-1" />
+        <Name id="s-2" />
+      </>
+    );
+    await tick(0);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1", "s-2"]]);
+    expect(drawn.at(-1)).toBe("s-2:running");
+    expect(drawn.filter((entry) => entry.startsWith("s-1"))).toEqual([]);
   } finally {
     view.end();
   }
