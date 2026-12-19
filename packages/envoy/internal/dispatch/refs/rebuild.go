@@ -930,11 +930,11 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		// the question alone, which is what the ask's own refs are written from. They are read
 		// from the row the owner lock guards, in the read phase, and planned as every other
 		// item's blocks are.
-		ask, _, held, _, err := askForParts(ctx, tx, id)
+		ask, _, held, askFound, err := askForParts(ctx, tx, id)
 		if err != nil {
 			return reindexPlan{}, err
 		}
-		if held {
+		if askFound {
 			index, err := ReadItemIndex(ctx, tx, ItemAsk, id)
 			if err != nil {
 				return reindexPlan{}, fmt.Errorf("index the parts of ask %s: %w", id, err)
