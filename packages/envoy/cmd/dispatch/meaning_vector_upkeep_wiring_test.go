@@ -12,26 +12,37 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// meaningVectorHideFixture seeds a project and a document of store.MeaningVectorRebuildCopies
-// windows, each embedded, makes the project's meaning vector partition and builds its graph. It
-// answers the partition's table name as the index upkeep names it and the document's id.
+// meaningVectorKeptWindows is the windows of the fixture's document that stays. The upkeep starts a
+// partition's cycle once its updates and deletes reach 10% of its population
+// (indexupkeep.DuePartitionWrites); beside these, the hide's store.MeaningVectorRebuildCopies deletes
+// stay under 5% of it, so the want is the only thing that can start a rebuild of the graph.
+const meaningVectorKeptWindows = 2000
+
+// meaningVectorHideFixture seeds a project and two documents, each window embedded: the one a test
+// hides, of store.MeaningVectorRebuildCopies windows, and one of meaningVectorKeptWindows that stays.
+// It makes the project's meaning vector partition and builds its graph, and answers the partition's
+// table name as the index upkeep names it and the hidden document's id.
 func meaningVectorHideFixture(t *testing.T, database *store.Store, project string) (partition, document string) {
 	t.Helper()
 	ctx := context.Background()
 	vector := make([]float32, embed.Dimension)
 	vector[0] = 1
 	document = "7d7d7d7d-7d7d-47d7-87d7-7d7d7d7d7d7d"
+	const kept = "7e7e7e7e-7e7e-47e7-87e7-7e7e7e7e7e7e"
 	for _, statement := range []struct {
 		why, sql  string
 		arguments []any
 	}{
 		{"seed the project", `insert into projects (key, name, default_assignee) values ($1, 'Upkept', 'alice@d.example')`, nil},
-		{"seed the document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
-			values ($2::uuid, $1, 'hidden', 'Hidden', 'doc', '{"kind":"user","id":"alice"}')`, []any{document}},
+		{"seed the documents", `insert into artifacts (id, project_key, slug, name, kind, created_by)
+			values ($2::uuid, $1, 'hidden', 'Hidden', 'doc', '{"kind":"user","id":"alice"}'),
+			       ($3::uuid, $1, 'kept', 'Kept', 'doc', '{"kind":"user","id":"alice"}')`, []any{document, kept}},
 		{"record the project label fill finished", `update embeddings_project_key_backfill set done = true where $1::text <> ''`, nil},
-		{"embed the document's windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-			select 'document_block', $2 || '#b' || g, 'text ' || g, 'h' || g, 'h' || g, $3::vector, 'model', now()
-			  from generate_series(1, $4::int) g where $1::text <> ''`, []any{document, embed.Literal(vector), store.MeaningVectorRebuildCopies}},
+		{"embed the documents' windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			select 'document_block', d.id || '#b' || g, 'text ' || g, 'h' || g, 'h' || g, $3::vector, 'model', now()
+			  from (values ($2::text, $4::int), ($5::text, $6::int)) d(id, windows)
+			 cross join lateral generate_series(1, d.windows) g
+			 where $1::text <> ''`, []any{document, embed.Literal(vector), store.MeaningVectorRebuildCopies, kept, meaningVectorKeptWindows}},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, append([]any{project}, statement.arguments...)...); err != nil {
 			t.Fatalf("%s: %v", statement.why, err)
@@ -61,8 +72,11 @@ func meaningVectorHideFixture(t *testing.T, database *store.Store, project strin
 // server's upkeep, a hide of store.MeaningVectorRebuildCopies copies (the document's delete) writes
 // one want of a rebuild of its graph and counts its copies; the upkeep rebuilds the graph and
 // records the horizon its rebuild read, which passes the hide, so the partition's count of copies
-// hidden since a rebuild (meaning_vectors_hidden_since_rebuild) reads 0 and no want is left. Its
-// controls are in the store: a partition the upkeep does not hold gets no want
+// hidden since a rebuild (meaning_vectors_hidden_since_rebuild) reads 0 and no want is left. The
+// partition's other document keeps the hide's deletes under the upkeep's own 10% rule, so the want
+// alone starts the rebuild: with every write to index_upkeep_wants dropped (R5Build's fault run,
+// 2026-12-19), no rebuild comes and the test fails waiting for it. Its other controls are in the
+// store: a partition the upkeep does not hold gets no want
 // (TestAHideOfTCopiesAsksTheUpkeepForARebuild), and a rebuild whose snapshot predates a hide leaves
 // the hide counted (TestARebuildBegunBeforeAHideCommitsLeavesItCounted).
 func TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears(t *testing.T) {
