@@ -709,8 +709,8 @@ func TestTheLastWriteBatchCarriesTheCommitTail(t *testing.T) {
 			t.Fatal(err)
 		}
 		statements := trace.statements()[from:]
-		want := []string{graphOpenStatement, write, graphHeadsStatement, graphFlushStatement, graphSealStatement, "commit"}
-		if !slices.Equal(statements, want) {
+		want := []string{graphOpenStatement, write, graphHeadsStatement, graphFlushStatement}
+		if len(statements) != 6 || !slices.Equal(statements[:4], want) || !isGraphSeal(statements[4]) || statements[5] != "commit" {
 			t.Fatalf("the last batch and its commit sent %q; want the open, the write, the head update, the flush and the seal in the batch, then COMMIT alone: %q", statements, want)
 		}
 		requireFiredBeforeTheSeal(t, db, "last_batch.last_group")
@@ -735,8 +735,8 @@ func TestTheLastWriteBatchCarriesTheCommitTail(t *testing.T) {
 			t.Fatal(err)
 		}
 		statements := trace.statements()[from:]
-		want := []string{graphLockStatement, "select 1", graphHeadsStatement, graphFlushStatement, graphSealStatement, "commit"}
-		if !slices.Equal(statements, want) {
+		want := []string{graphLockStatement, "select 1", graphHeadsStatement, graphFlushStatement}
+		if len(statements) != 6 || !slices.Equal(statements[:4], want) || !isGraphSeal(statements[4]) || statements[5] != "commit" {
 			t.Fatalf("the later last batch and its commit sent %q; want %q", statements, want)
 		}
 		var heads int64
