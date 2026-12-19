@@ -24,7 +24,7 @@ The script read each release's own `go.mod` with `GOTOOLCHAIN=auto` from a Go 1.
 `f22` captures the newest `legion-envoy-v*` tag in the history of `a190916b99eefe75f670911e83d946daf12c6f83`, the merge base of this tree and `origin/main` when it was captured.
 `f23` captures the newest `legion-envoy-v*` tag in the history of `6cece6d2631cdcae657df24b08c873a9acc6e08d`, the merge base of this tree and `origin/main` when it was captured.
 `f24` captures the newest `legion-envoy-v*` tag in the history of `faa4b347ceba2c01219ec5540f431fc21a39578f`, the merge base of this tree and `origin/main` when it was captured.
-At the base of every fixture's answers, `faa4b347ceba2c01219ec5540f431fc21a39578f`, `packages/envoy/scripts/build-dispatch-build.sh --previous-release` resolves `legion-envoy-v40.22.0`, commit `87437742b5753044612a4bf274bf038b703b8821`, the release `f24` captures, manifest 18 and renderer 10.
+At `faa4b347ceba2c01219ec5540f431fc21a39578f`, the base `f24` was captured at, `packages/envoy/scripts/build-dispatch-build.sh --previous-release` resolves `legion-envoy-v40.22.0`, commit `87437742b5753044612a4bf274bf038b703b8821`, the release `f24` captures, manifest 18 and renderer 10.
 Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer) pair and the command that captured it:
 
 - `f01`: `legion-envoy-v0.41.0`, commit `4ae6136e40965319a0e1cc3a985295a8f8b04b0e`, no pmdoc (markdown stored as sent), no renderer: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f01?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v0.41.0 /scratch/out/stored-formats/f01`
@@ -78,8 +78,8 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 ## The recorded answers
 
 `<fixture>/answers.json` holds the answers of that fixture's base commit to its document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
-Every fixture, `f01` to `f24`, uses main at `faa4b347ceba2c01219ec5540f431fc21a39578f`.
+Every fixture, `f01` to `f24`, uses `6fd40af77614800a0ece0c3d1eeb72f05552b715`, the staged tree of merge-train batch b11 (#10751) that this change merges.
 The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
-The answers are recorded in `git archive faa4b347ceba2c01219ec5540f431fc21a39578f packages/envoy` with every fixture's `rows.jsonl` and three test files of `internal/dispatch/api/` copied in (`stored_formats_test.go`, and `version_text_delta_test.go` and `version_text_routes_test.go`, whose helpers it calls), from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f[0-9]+$' ./internal/dispatch/api/ -update-stored-formats`.
+The answers are recorded in `git archive 6fd40af77614800a0ece0c3d1eeb72f05552b715 packages/envoy` with every fixture's `rows.jsonl` and three test files of `internal/dispatch/api/` copied in (`stored_formats_test.go`, and `version_text_delta_test.go` and `version_text_routes_test.go`, whose helpers it calls), from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f[0-9]+$' ./internal/dispatch/api/ -update-stored-formats`.
 Every `<fixture>/answers.json` from that run is then copied back here.
-They are recorded at that one base, the base of `f24`, because an answer of the base belongs in the base's recorded answers rather than in a list of members the test leaves out.
+They are recorded at that one base, the base this change merges, because an answer of the base belongs in the base's recorded answers rather than in a list of members the test leaves out.
