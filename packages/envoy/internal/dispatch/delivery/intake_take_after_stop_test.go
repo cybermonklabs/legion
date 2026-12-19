@@ -34,6 +34,10 @@ type lateTake struct {
 	landed  chan error
 	// take is the context the take was sent under, set before reached closes.
 	take context.Context
+	// late is closed once a take its caller gave up is on its way to the database on a context of
+	// its own (a take sent as one statement, which the database may run after the caller stopped).
+	late     chan struct{}
+	lateOnce sync.Once
 	// loseAnswer makes the take's commit answer lostAnswer in place of nil: the row is committed
 	// and the caller is told it is not. The row sets it before the intake starts.
 	loseAnswer bool
@@ -45,7 +49,7 @@ type lateTake struct {
 // fails before it calls letGo leaves no goroutine waiting.
 func newLateTake(t *testing.T, leases DurableLeases) *lateTake {
 	t.Helper()
-	l := &lateTake{DurableLeases: leases, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	l := &lateTake{DurableLeases: leases, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1), late: make(chan struct{})}
 	l.letGo = sync.OnceFunc(func() { close(l.release) })
 	t.Cleanup(l.letGo)
 	return l
@@ -97,6 +101,7 @@ func (l *lateTake) Exec(ctx context.Context, sql string, arguments ...any) (pgco
 		}
 		return tag, err
 	case <-ctx.Done():
+		l.lateOnce.Do(func() { close(l.late) })
 		go func() {
 			<-l.release
 			_, err := l.DurableLeases.Exec(context.Background(), sql, arguments...)
@@ -200,8 +205,17 @@ func TestAnIntakeWhoseRunEndsWithItsTakeInFlightLeavesTheHoldFree(t *testing.T) 
 		if !leases.takeEnded() {
 			t.Fatal("control: the run's end did not end the take's context, so the take was never given up")
 		}
-		leases.letGo()
+		// The take reaches the database only once the intake has stopped, after anything its stop
+		// does: a take the database runs after the stop must leave no row.
 		testwait.Receive(t, "the intake's run to return", ran)
+		leases.letGo()
+		select {
+		case <-leases.late:
+			if err := testwait.Receive(t, "the given-up take to reach the database", leases.landed); err != nil {
+				t.Logf("the given-up take answered %v once it reached the database", err)
+			}
+		default:
+		}
 		requireHoldFree(t, pool, "its take")
 	})
 	t.Run("the commit's answer never reaches the intake", func(t *testing.T) {
