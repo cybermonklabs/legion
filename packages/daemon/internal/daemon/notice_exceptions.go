@@ -328,7 +328,7 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 		if err := r.records.Enqueue(ctx, tx, start); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox notice starts the root architect whose session ended", "issue", root.Key, "architect", architect)
 		})
 		return nil

@@ -11,12 +11,12 @@ const claimsOverVersion = 20261218160511
 
 // Each claim stored retired is queued after the upgrade, with no locator and its session kept, and
 // each claim stored launch_uncertain is launching; every other claim is left as it was. The
-// upgraded schema refuses both old states, has no column retired, marks over the claims the upgrade
-// queued of an issue done, in triage or in the icebox, and indexes the claims that are not over
-// (claims_live where not over). The live read then names the claims the desired state can still
-// want: the running ones, and the queued claim of an issue in the workflow; the closed root's queued
-// architect is over, and no live read names it. The ready claim is the control: the upgrade leaves
-// it as it was.
+// upgraded schema refuses both old states and has no column retired: it is over, which marks the
+// claims the upgrade queued of an issue done, in triage or in the icebox, and claims_live, the same
+// index under the same file, reads it (where not over). The live read then names the claims the
+// desired state can still want: the running ones, and the queued claim of an issue in the workflow;
+// the closed root's queued architect is over, and no live read names it. The ready claim is the
+// control: the upgrade leaves it as it was.
 func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,7 +57,7 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 		t.Fatalf("after the upgrade the claims table still has the column %q", left)
 	}
 	if got, want := rowsAsText(t, st, `select pg_get_indexdef('claims_live'::regclass)`),
-		[]string{"CREATE INDEX claims_live ON public.claims USING btree (project, tree) WHERE (NOT over)"}; !reflect.DeepEqual(got, want) {
+		[]string{"CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items='off') WHERE (NOT over)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade claims_live is %q, want %q", got, want)
 	}
 	live, err := st.LiveClaims(ctx, "legion")

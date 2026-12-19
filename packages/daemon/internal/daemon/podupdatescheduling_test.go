@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -253,8 +253,8 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	rig.s.plan.orphanSweep = time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.s.wg.Add(2)
-	go func() { defer rig.s.wg.Done(); rig.s.reconcileOrphans(store.ForConcurrentWorker(ctx)) }()
-	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(store.ForConcurrentWorker(ctx)) }()
+	go func() { defer rig.s.wg.Done(); rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise)) }()
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
 	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
 	testwait.Receive(t, "the orphan reconcile to hold", blocked.orphanEntered)
 	testwait.Receive(t, "issue A's replacement to reach its call beside the held orphan reconcile", blocked.callEntered)

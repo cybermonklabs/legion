@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -345,7 +346,7 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue) (tim
 	go func() {
 		defer s.wg.Done()
 		defer s.endPodReplacement(due.Issue)
-		s.replaceQuietPod(store.ForConcurrentWorker(ctx), due, told, live, through, clock)
+		s.replaceQuietPod(pg.Worker(ctx, pg.ClassSupervise), due, told, live, through, clock)
 	}()
 	return retry()
 }
