@@ -23,10 +23,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -457,21 +460,50 @@ func TestAnEventPayloadsAskCountIsItsReadersOwn(t *testing.T) {
 	}
 }
 
-// TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne: an event names a cited record of a
-// private project only where that project is the event's own (refs.CountedChanges). A comment on
-// the public issue that cites the private project's issue and a key of that project no issue holds
-// names neither in references_changed, whoever writes it - the person the private project's list
-// does not name, and the owner, who reads that project - so that person, reading the public issue's
-// feed, finds the private issue answered as the key no issue holds. The owner's own read of the
-// owner's comment's references still carries the private issue, the control that the edge is
-// stored and that a reader of the project resolves it through its own read; and the owner's
-// comment on another issue of the private project, citing the same issue, names it in that
-// issue's event, the control that an event names a cited issue of its own project.
+// TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne: an event names a cited record only where
+// every reader of it may read that record: of the event's own project, or of a public one
+// (refs.CountedChanges, eventHides). A comment on the public issue cites, of the private project,
+// its issue, a key of it no issue holds, an ask of the issue, the issue's spec, a block of the
+// spec and a comment on the issue - one target for each resolver CountedChanges holds to the event
+// - and a file of an agent's conversation, which belongs to no project. Whoever writes it - the
+// person the private project's list does not name, and the owner, who reads that project - its
+// event names none of them, so that person, reading the public issue's feed, finds each private
+// record answered as a key no row holds. The same comment cites the public project's own
+// document, which each event names, the control that a cited document is named at all. The
+// owner's own read of the owner's comment's references still carries the private issue, the
+// control that the edge is stored and that a reader of the project resolves it through its own
+// read; and the owner's comment on another issue of the private project names each private target
+// in that issue's event, the control that an event names a cited record of its own project - and
+// no file of an agent's conversation there either.
 func TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateReadersRig(t)
 	missing := privateTestProject + "-999"
 	sibling := rig.issue(t, privateTestProject, "Another private issue", nil)
+	privateAsk := createIssueAsk(t, rig.handler, rig.private.issue, "Is the private issue cited?")
+	privateComment := rig.comment(t, rig.private.issue, "A private note.")
+	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.private.issue, nil, brokerTestPerson)
+	requireTaken(t, "read "+rig.private.issue, read, http.StatusOK)
+	spec := decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, read).PrimaryArtifactID
+	block := testwait.Until(t, "a block of "+rig.private.issue+"'s spec to be indexed", func() (string, bool) {
+		var id string
+		err := rig.database.Pool.QueryRow(context.Background(), `select block_id from document_blocks where artifact_id = $1 order by block_id limit 1`, spec).Scan(&id)
+		return id, err == nil
+	})
+	var agentFile string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text
+	`, conversationSession).Scan(&agentFile); err != nil {
+		t.Fatalf("store a conversation's file: %v", err)
+	}
+	specAddress := "dispatch://" + rig.private.issue + "/" + rig.private.issueSlug
+	body := "Cites dispatch://" + rig.private.issue + ", dispatch://" + missing + ", dispatch://" + rig.private.issue + "/ask/" + privateAsk +
+		", " + specAddress + ", " + specAddress + "#" + block + ", dispatch://" + rig.private.issue + "/comment/" + privateComment +
+		", dispatch://agent/" + conversationSession + "/artifact/photo-png and " + rig.public.address() + "."
 	type changesEvent struct {
 		Type    string `json:"type"`
 		Payload struct {
@@ -488,8 +520,7 @@ func TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne(t *testing.T) {
 		{"the owner's comment on the public issue", brokerTestPerson, rig.public.issue, unlistedPerson, false},
 		{"the owner's comment on the private project's own issue", brokerTestPerson, sibling, brokerTestPerson, true},
 	} {
-		answer := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+row.on+"/comments",
-			map[string]any{"body": "Cites dispatch://" + rig.private.issue + " and dispatch://" + missing + "."}, row.writer)
+		answer := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+row.on+"/comments", map[string]any{"body": body}, row.writer)
 		requireTaken(t, row.name, answer, http.StatusCreated)
 		comment := decodeBody[model.Comment](t, answer).ID
 		written[row.name] = comment
@@ -508,16 +539,30 @@ func TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne(t *testing.T) {
 		if at < 0 {
 			t.Fatalf("GET %s as %s holds no comment.created of %s: %s", feed, row.reader, comment, read.Body.String())
 		}
-		named := func(key string) bool {
-			return slices.ContainsFunc(events[at].Payload.ReferencesChanged, func(changed model.ChangedReference) bool {
-				return changed.Kind == "issue" && changed.ID == key
+		changed := events[at].Payload.ReferencesChanged
+		named := func(kind, id string) bool {
+			return slices.ContainsFunc(changed, func(reference model.ChangedReference) bool {
+				if kind == "block" {
+					return reference.Kind == "block" && reference.ArtifactID != nil && *reference.ArtifactID == id
+				}
+				return reference.Kind == kind && reference.ID == id
 			})
 		}
-		if named(missing) {
-			t.Errorf("%s, read by %s: the event names %s, which no issue holds: %+v", row.name, row.reader, missing, events[at].Payload.ReferencesChanged)
-		}
-		if named(rig.private.issue) != row.names {
-			t.Errorf("%s, read by %s: the event names %s %t, want %t: %+v", row.name, row.reader, rig.private.issue, named(rig.private.issue), row.names, events[at].Payload.ReferencesChanged)
+		for _, target := range []struct {
+			what, kind, id string
+			names          bool
+		}{
+			{"the private issue " + rig.private.issue, "issue", rig.private.issue, row.names},
+			{"its ask", "ask", privateAsk, row.names},
+			{"its spec", "artifact", spec, row.names},
+			{"a block of its spec", "block", spec, row.names},
+			{missing + ", which no issue holds", "issue", missing, false},
+			{"the file of an agent's conversation, of no project", "artifact", agentFile, false},
+			{"the public project's document", "artifact", rig.public.document, true},
+		} {
+			if named(target.kind, target.id) != target.names {
+				t.Errorf("%s, read by %s: the event names %s %t, want %t: %+v", row.name, row.reader, target.what, !target.names, target.names, changed)
+			}
 		}
 	}
 	references := "/api/v1/references?from=" + url.QueryEscape("dispatch://"+rig.public.issue+"/comment/"+written["the owner's comment on the public issue"])
@@ -621,11 +666,12 @@ func countIn(t *testing.T, path, counted string, answer *httptest.ResponseRecord
 }
 
 // TestARestrictedMemberReadsNoNodeOfNoProject: a node of no project - a person, a session, a file of
-// an agent's conversation - is read by an open viewer, a full member who sees one project, and by
-// the server, and by no restricted member, as access.OpenClause holds a row of no project
-// (unreadProject); an issue's references closure loses such a row for the restricted member alone
-// (seenClosure). A node of the project the restricted member's list names stays for each, the
-// control that the restricted member reads its own project's nodes.
+// an agent's conversation - is read by a viewer that sees every row - the server, and a full member
+// while no project is private - and by no other: not a restricted member, nor a full member once a
+// project is private (unreadProject, the rule of access.OwnedRowClause and #9626's referenceSeen).
+// An issue's references closure loses such a row for those viewers, and with a link of a document
+// it leaves out, that document's member (seenClosure). A node of the project the viewer sees stays
+// for each, the control that the rule holds a node of no project alone.
 func TestARestrictedMemberReadsNoNodeOfNoProject(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []struct {
@@ -633,9 +679,10 @@ func TestARestrictedMemberReadsNoNodeOfNoProject(t *testing.T) {
 		viewer model.Viewer
 		reads  bool
 	}{
-		{"a full member", model.Viewer{Open: true, Sees: []string{brokerTestProject}}, true},
+		{"a full member while no project is private", model.Viewer{Open: true, Sees: []string{brokerTestProject}}, true},
 		{"the server", *model.ServerViewer, true},
 		{"a restricted member", model.Viewer{Restricted: true, Sees: []string{brokerTestProject}}, false},
+		{"a full member once a project is private", model.Viewer{Open: true, Sees: []string{brokerTestProject}, AnyPrivate: true}, false},
 	} {
 		if unread := unreadProject(reader.viewer, ""); unread == reader.reads {
 			t.Errorf("%s: a node of no project unread %t, want %t", reader.name, unread, !reader.reads)
@@ -643,13 +690,130 @@ func TestARestrictedMemberReadsNoNodeOfNoProject(t *testing.T) {
 		if unreadProject(reader.viewer, brokerTestProject) {
 			t.Errorf("%s: a node of %s, which it sees, is unread", reader.name, brokerTestProject)
 		}
+		file := model.GraphNode{Kind: graphstore.KindArtifact, ID: "file", Ref: "dispatch://agent/s1/artifact/notes-md"}
+		handbook := model.GraphNode{Kind: graphstore.KindArtifact, ID: "handbook", Project: brokerTestProject, Ref: "dispatch://" + brokerTestProject + "/artifact/handbook-md"}
 		closure := seenClosure(reader.viewer, refs.References{
-			Links:      []model.ReferenceLink{{Node: model.GraphNode{ID: "person"}}, {Node: model.GraphNode{ID: "issue", Project: brokerTestProject}}},
-			LinkedFrom: []model.ReferenceLink{{Node: model.GraphNode{ID: "file"}}},
+			Links:      []model.ReferenceLink{{Node: model.GraphNode{ID: "person"}}, {Node: file}, {Node: handbook}},
+			LinkedFrom: []model.ReferenceLink{{Node: model.GraphNode{ID: "session"}}},
+			Members: []refs.Member{
+				{Kind: graphstore.KindArtifact, Address: file.Ref, RefKey: "agent/s1/notes-md"},
+				{Kind: graphstore.KindArtifact, Address: handbook.Ref, RefKey: brokerTestProject + "/handbook-md"},
+			},
 		})
-		want := map[bool]int{true: 3, false: 1}[reader.reads]
+		want := map[bool]int{true: 4, false: 1}[reader.reads]
 		if kept := len(closure.Links) + len(closure.LinkedFrom); kept != want {
 			t.Errorf("%s: the closure keeps %d rows, want %d: %+v", reader.name, kept, want, closure)
 		}
+		wantMembers := map[bool]int{true: 2, false: 1}[reader.reads]
+		if members := len(closure.Members); members != wantMembers {
+			t.Errorf("%s: the closure keeps %d members, want %d: %+v", reader.name, members, wantMembers, closure.Members)
+		}
 	}
+}
+
+// TestAFullMemberReadsNoNodeOfNoProjectOnceAProjectIsPrivate: an edge whose source is a node of no
+// project - a comment on a file of an agent's conversation, which cites the public issue - is
+// listed and counted for a full member while no project is private (R5), and, once the private
+// project is private, neither listed in the public issue's ?to= read nor in its references read's
+// linked_from, nor counted in its referenced_by_count, for a full member off that project's list:
+// such a member does not see every row, and the lists and the count hold the one rule
+// (unreadProject, refs' hiddenRow). The same file, read by its own address, then answers that
+// member, and a restricted member before and after, exactly as a file no row holds answers.
+func TestAFullMemberReadsNoNodeOfNoProjectOnceAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	public := rig.issue(t, brokerTestProject, "The cited public issue", nil)
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	const restricted = "frank@example.com"
+	seedMember(t, rig.database, rig.deps, restricted, "restricted", brokerTestProject)
+	var file string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text
+	`, conversationSession).Scan(&file); err != nil {
+		t.Fatalf("store a conversation's file: %v", err)
+	}
+	// No route writes a comment on a conversation's file (ARTIFACT_AGENT_OWNED); a row an older
+	// binary left is a node of no project that cites what its body cites once indexed.
+	const comment = "00000000-0000-4000-8000-000000000643"
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	project, parties, err := graphstore.ScopeOf(ctx, tx, nil, &file)
+	if err != nil || project != "" {
+		t.Fatalf("the scope of the conversation's file = %q %v, %v; want no project", project, parties, err)
+	}
+	stored, err := commentStored(ctx, tx, comment, model.Actor{Kind: "user", ID: brokerTestPerson}, time.Now().UTC(), graphstore.VisibilityProject, nil, &file, project, parties)
+	if err != nil {
+		t.Fatalf("read what the comment states: %v", err)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, stored.written)
+		return nil
+	}); err != nil {
+		t.Fatalf("write the comment's node: %v", err)
+	}
+	nodeKind, nodeAddress := stored.rowNode()
+	if _, err := tx.Exec(ctx, `
+		insert into comments (id, artifact_id, author, body, node_kind, node_address)
+		values ($1::uuid, $2::uuid, jsonb_build_object('kind', 'user', 'id', $3::text), $4, $5, $6)
+	`, comment, file, brokerTestPerson, "Cites dispatch://"+public+".", nodeKind, nodeAddress); err != nil {
+		t.Fatalf("insert the comment row: %v", err)
+	}
+	if err := graphstore.Caused(ctx, tx, stored.written, graphstore.NoEvent); err != nil {
+		t.Fatalf("state what the comment is: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the comment: %v", err)
+	}
+	if _, err := refs.RebuildAll(ctx, rig.database.Pool, testOrigins); err != nil {
+		t.Fatalf("index the comment's references: %v", err)
+	}
+	to := "/api/v1/references?to=" + url.QueryEscape("dispatch://"+public)
+	linked := "/api/v1/issues/" + public + "/references"
+	read := "/api/v1/issues/" + public
+	shown := func(path string) bool {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, unlistedPerson)
+		requireTaken(t, "GET "+path+" as "+unlistedPerson, answer, http.StatusOK)
+		return strings.Contains(answer.Body.String(), comment)
+	}
+	fileAddress := "dispatch://agent/" + conversationSession + "/artifact/photo-png"
+	missingAddress := "dispatch://agent/" + conversationSession + "/artifact/nothing-png"
+	fileRead := func(reader string, wantParity bool) {
+		t.Helper()
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(fileAddress), nil, reader)
+		absent := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(missingAddress), nil, reader)
+		same := answer.Code == absent.Code && answer.Body.String() == strings.ReplaceAll(absent.Body.String(), "nothing-png", "photo-png")
+		if wantParity && !same {
+			t.Errorf("GET ?to= the conversation's file as %s answers %d %s, and of a file no row holds %d %s, want one answer",
+				reader, answer.Code, answer.Body.String(), absent.Code, absent.Body.String())
+		}
+		if !wantParity && answer.Code != http.StatusOK {
+			t.Errorf("GET ?to= the conversation's file as %s answers %d %s, want 200", reader, answer.Code, answer.Body.String())
+		}
+	}
+	if !shown(to) || !shown(linked) {
+		t.Fatalf("while no project is private, %s is not shown the comment on the conversation's file in GET %s or GET %s", unlistedPerson, to, linked)
+	}
+	if count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, unlistedPerson)); count != 1 {
+		t.Fatalf("while no project is private, GET %s as %s counts %d backlinks of %s, want 1, the comment", read, unlistedPerson, count, public)
+	}
+	fileRead(unlistedPerson, false)
+	fileRead(restricted, true)
+	rig.makePrivate(t)
+	if shown(to) {
+		t.Errorf("once %s is private, GET %s as %s, off its list, shows the comment on the conversation's file", privateTestProject, to, unlistedPerson)
+	}
+	if shown(linked) {
+		t.Errorf("once %s is private, GET %s as %s shows the comment on the conversation's file in linked_from", privateTestProject, linked, unlistedPerson)
+	}
+	if count := countIn(t, read, public, dispatchRequest(t, rig.handler, http.MethodGet, read, nil, unlistedPerson)); count != 0 {
+		t.Errorf("once %s is private, GET %s as %s counts %d backlinks of %s, want 0", privateTestProject, read, unlistedPerson, count, public)
+	}
+	fileRead(unlistedPerson, true)
+	fileRead(restricted, true)
 }

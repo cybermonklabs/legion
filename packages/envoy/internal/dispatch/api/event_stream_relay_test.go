@@ -1094,7 +1094,7 @@ func mustEventFrameID(t *testing.T, frame LiveEventFrame) int64 {
 // (encodeLiveEvent) is what makes the frame a page receives live and the frame it receives when it
 // resumes the same bytes; a hand-rolled live read would hand a page an ask without it, and only a
 // resubscribe would repair it. Every subscriber shares the frame, so it carries no
-// referenced_by_count, which counts for one reader's projects (loadSharedAskDetails): a page reads
+// referenced_by_count, which counts for one reader's projects (queueAskCountsAndParts): a page reads
 // the count through its own read of the ask.
 func TestLiveAskEventFrameCarriesTheReadTimeFields(t *testing.T) {
 	t.Parallel()

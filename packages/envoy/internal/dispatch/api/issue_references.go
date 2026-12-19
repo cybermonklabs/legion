@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -152,14 +153,24 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 }
 
 // seenClosure is closure without what viewer, the projects the request's caller reads now, does
-// not read: each link and each backlink whose node belongs to a project viewer does not read, with
-// its name (unreadProject), as the references reads leave out such an edge. A node of no project
-// keeps its row for an open viewer and is left out for a restricted member, as it is there. A
-// member is a document of Links, held to the project of its document's row where /api/v1 reads that
-// row (issueReferenceMembers); /api/v2 answers its members from Links (issueReferenceRowsV2).
+// not read: each link and each backlink whose node is one viewer does not read, with its name
+// (unreadProject), as the references reads leave out such an edge, and each member that is the
+// document of a link it leaves out, so /api/v1 loads no version of a document it then drops
+// (issueReferenceMembers). A member that is a lens a retired document's address moved to names no
+// link of its own, so /api/v1 holds it to the project of its document's row once that row is read;
+// /api/v2 answers its members from Links (issueReferenceRowsV2).
 func seenClosure(viewer model.Viewer, closure refs.References) refs.References {
 	unread := func(link model.ReferenceLink) bool { return unreadProject(viewer, link.Node.Project) }
+	hidden := map[string]bool{}
+	for _, link := range closure.Links {
+		if link.Node.Kind == graphstore.KindArtifact && unread(link) {
+			hidden[link.Node.Ref] = true
+		}
+	}
 	closure.Links = slices.DeleteFunc(closure.Links, unread)
 	closure.LinkedFrom = slices.DeleteFunc(closure.LinkedFrom, unread)
+	closure.Members = slices.DeleteFunc(closure.Members, func(member refs.Member) bool {
+		return member.Kind == graphstore.KindArtifact && hidden[member.Address]
+	})
 	return closure
 }

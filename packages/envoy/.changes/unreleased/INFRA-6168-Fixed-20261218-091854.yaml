@@ -9,12 +9,15 @@ body: |-
   references read (`GET /api/v1/issues/{key}/references`, `GET /api/v2/issues/{key}/references`)
   leaves out each link, backlink and member of such a project, with its name. The
   `referenced_by_count` of an issue and of an ask that a read answers no longer counts such an edge.
-  The count of an ask in an event's payload is the reader's own: the event feeds and the event log
-  count it as the reader's read of the ask does, and the live stream, which sends one payload to
-  every subscriber, carries no count. The lens read (`GET /api/v1/lenses`, `GET /api/v2/lenses`) of
-  a node of such a project, by `on` or `chain`, answers `404` as the read of a node no row holds.
-  An event's `references_changed` names a record of a private project only in that project's own
-  events, so an event no longer tells its readers that a private key exists.
+  While any project is private, a restricted member and a full member alike see no edge from or to
+  a node of no project, such as a file of an agent's conversation, in these lists and counts; a
+  restricted member never does. The count of an ask in an
+  event's payload is the reader's own: the event feeds and the event log count it as the reader's
+  read of the ask does, and the live stream, which sends one payload to every subscriber, carries
+  no count. The lens read (`GET /api/v1/lenses`, `GET /api/v2/lenses`) of a node of such a project,
+  by `on` or `chain`, answers `404` as the read of a node no row holds. A write's event written
+  from this release on no longer names, in `references_changed`, a cited record of another
+  private project or a file of an agent's conversation.
 time: 2026-12-18T09:18:54Z
 custom:
     Issue: INFRA-6168

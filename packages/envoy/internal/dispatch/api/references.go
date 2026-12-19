@@ -296,22 +296,6 @@ func unreadNodeAnswer(query refs.Query, ref text.Ref) error {
 	return errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
 }
 
-// unreadProject reports whether project, the project a node of the reference graph belongs to,
-// is one viewer does not read (viewerReads): such a node is answered as a node no row holds where
-// it is named itself (unreadNodeAnswer), and an edge to it is no edge of a read of the graph. A
-// node of no project - a file of an agent's conversation, a person, a session - is read by an open
-// viewer alone, as access.OpenClause holds a row of no project, so a restricted member reads none
-// (INFRA-6168; #9626's references reads, which drop every such row for a viewer that does not see
-// every project, leave the lasting rule to INFRA-6168). Every read that holds a node to the
-// caller's projects - the references reads, an issue's references read and the lens read - asks
-// this one rule, and a backlink count leaves out the same edges (refs' hiddenSource).
-func unreadProject(viewer model.Viewer, project string) bool {
-	if project == "" {
-		return !viewer.Open && !viewer.All
-	}
-	return !viewerReads(viewer, project)
-}
-
 // graphNodeText is the key readGraphFootnotes reads the queried node's own text under, in the one
 // call that reads it with each edge's excerpt under the edge's index, which is never negative.
 const graphNodeText = -1

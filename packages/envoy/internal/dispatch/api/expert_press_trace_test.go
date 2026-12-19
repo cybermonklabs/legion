@@ -492,10 +492,11 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)
 	}
 	// The one read of the caller's projects is required once, a statement of its own round trip,
-	// and counted apart (withoutViewerResolve).
+	// and counted apart (withoutViewerResolve), by what that read takes out.
 	if tc.countsForViewer && (rig.wantStatements != nil || rig.wantRoundTrips != nil) {
-		withoutViewerResolve(t, trace.statementCounter.sentSQL())
-		statements, roundTrips = statements-1, roundTrips-1
+		sent := trace.statementCounter.sentSQL()
+		apart := len(sent) - len(withoutViewerResolve(t, sent))
+		statements, roundTrips = statements-apart, roundTrips-apart
 	}
 	if rig.wantStatements != nil {
 		want, ok := rig.wantStatements[tc.name]

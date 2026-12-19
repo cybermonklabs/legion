@@ -957,8 +957,8 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 // The arms of the union inside are written with `union all` on lines of their own: a count's
 // statement is its arms joined by " union all " (backlinkCountSQL), which refstest's
 // WithBlockTupleArmTwice splits on. For a target that hides, the read of each source's node row
-// answers too whether the caller reads the source's project (hiddenLive), and each edge carries
-// that answer from its source's row, so the arm reads no row of graph_nodes more for it.
+// answers too whether the caller reads that row (hiddenRow over it), and each edge carries that
+// answer from its source's row, so the arm reads no row of graph_nodes more for it.
 func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
 	related := `select r.to_id, r.from_id, r.kind from (` +
 		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept
@@ -969,7 +969,7 @@ func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) stri
 			bool_or(bool_or(side.hidden)) over (partition by side.from_id collate "C") as hidden`
 		relatedHidden = `, false as hidden`
 		projectedHidden = `, false`
-		liveHidden = `, ` + target.hiddenLive("live")
+		liveHidden = `, ` + target.hiddenRow("live")
 	}
 	return `select edge.to_id` + edgeHidden + ` from (
 		with related as materialized (` + related + `)

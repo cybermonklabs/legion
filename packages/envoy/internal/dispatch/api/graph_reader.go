@@ -144,6 +144,24 @@ func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
 }
 
+// unreadProject reports whether project, the project a node of the reference graph belongs to
+// ("" for a node of none: a file of an agent's conversation, a person, a session), is one viewer
+// does not read: such a node is answered as a node no row holds where it is named itself
+// (unreadNodeAnswer), and an edge to it is no edge of a read of the graph. It is the rule of
+// access.OwnedRowClause over a row on no conversation file, and #9626's referenceSeen: a viewer
+// that sees every row - the server's (All), or an open one while no project is private - reads
+// every node; every other reads a node of a project it sees (viewerReads) and no node of no
+// project. Every read that holds a node to the caller's projects - the references reads, an
+// issue's references read and the lens read - asks this one rule; a backlink count binds the
+// clause itself (refs' hiddenRow), and whichever of this change and #9626 merges second keeps one
+// copy (referenceSeen). Row security (INFRA-6168's slice 9) replaces both.
+func unreadProject(viewer model.Viewer, project string) bool {
+	if viewer.All || viewer.Open && !viewer.AnyPrivate {
+		return false
+	}
+	return project == "" || !slices.Contains(viewer.Sees, project)
+}
+
 // callerViewer is the projects the caller of a request a gate already admitted may read now
 // (viewerOf), for a helper that writes no refusal of its own. It resolves that caller again on a
 // context its access-log line is masked from (accesslog.Detached), as a socket's heartbeat does

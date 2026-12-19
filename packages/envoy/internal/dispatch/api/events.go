@@ -62,14 +62,14 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //   - referenced_by_count, the edges that point at the ask. An inbound backlink is counted on
 //     the write that makes it, which is another issue's comment, message or document, and that
 //     write moves that issue's sequence and no sequence of this one. It can be stale. The count
-//     is the reader's: it leaves out each edge whose source belongs to a project the reader does
-//     not read, and, for a reader that is not open (a restricted member), each edge whose source
-//     belongs to no project (loadAskPayloadDetails, refs.QueueBacklinkCounts), so the validator
-//     and the key name both (countedProjects, refs.CountKey), and a reader whose projects or
-//     openness change (a project made private, a list that names them, a member made restricted)
-//     is answered a new page. Every node Dispatch writes today is visible to everyone who may
-//     read its project (refs/visibility.go), so those are the whole of what the count is read for;
-//     a node kind reserved for its author would have to be named in this key.
+//     is the reader's: it leaves out each edge whose source is a node the reader does not read -
+//     of a project it does not see, or of no project for a reader that does not see every row
+//     (queueAskCountsAndParts, refs.QueueBacklinkCounts) - so the validator and the key name
+//     everything the count reads of the reader (countedProjects, refs.CountKey), and a reader
+//     whose projects change, or whose deployment gains a private project, is answered a new page.
+//     Every node Dispatch writes today is visible to everyone who may read its project
+//     (refs/visibility.go), so those are the whole of what the count is read for; a node kind
+//     reserved for its author would have to be named in this key.
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
@@ -188,7 +188,7 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 }
 
 // countedProjects is what of who's viewer the ask counts of an event page are read for
-// (loadAskPayloadDetails), as a line of the page's validator: refs.CountKey, the line of
+// (queueAskCountsAndParts), as a line of the page's validator: refs.CountKey, the line of
 // everything the count reads of the viewer, or none for a reader that carries no projects.
 func countedProjects(who model.Actor) string {
 	if who.Viewer == nil {
@@ -628,7 +628,7 @@ type decodedAskEventPayload struct {
 // appended it: the id of the event that opened the ask, its inbound backlink count, the part ids
 // of the options and answer it shows with the ask's part revision, and its anchor document. Each
 // is the ask's fact now, not the write's; the count is who's, and a payload many readers share
-// (withSharedAskPayloads) carries none (loadAskPayloadDetails). Ask payloads are decoded because
+// (withSharedAskPayloads) carries none (queueAskCountsAndParts). Ask payloads are decoded because
 // those fields are added, and an ask.answered payload's selected lists are read as model.AskAnswer
 // reads them (normalizeAnsweredSelected); every other payload passes through as the database
 // returned it.
@@ -667,13 +667,13 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	for index := range asks {
 		askPointers[index] = &asks[index]
 	}
-	if err := s.loadAskPayloadDetails(ctx, who, askPointers); err != nil {
+	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askPointers); err != nil {
 		return err
 	}
 	for index := range payloads {
 		payloads[index].payload["opened_event_id"] = *asks[index].OpenedEventID
-		// A payload many readers share, and a read at a cut, reads no count
-		// (loadAskPayloadDetails): the payload then carries none.
+		// A payload many readers share (withSharedAskPayloads), and a read at a cut, reads no
+		// count (queueAskCountsAndParts, queueAskDetails): the payload then carries none.
 		if count := asks[index].ReferencedByCount; count != nil {
 			payloads[index].payload[model.ReferencedByCountKey] = *count
 		}
@@ -692,33 +692,15 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-// loadAskPayloadDetails is loadAskDetails for the asks of event payloads, read for who. A read one
-// caller is shown - an issue's or a document's event feed and the event log, in both versions -
-// carries that caller's projects (countingReader), and each ask is counted for them, as the
-// caller's own read of the ask counts it, so the payload agrees with that read and shows no edge
-// of a project the caller does not read. The live stream's replay and the relay send one encoding
-// to every subscriber and name no reader: they read under withSharedAskPayloads, and their asks
-// carry no count (loadSharedAskDetails), so a page reads the count through its own read. Every
-// other read counts, and one whose who carries no projects is refused (countReads), not answered
-// as shared. A read at a cut counts nothing (queueAskDetails), and no ask reads nothing.
-func (s *server) loadAskPayloadDetails(ctx context.Context, who model.Actor, asks []*model.Ask) error {
-	if len(asks) == 0 {
-		return nil
-	}
-	if sharedAskPayloads(ctx) {
-		return loadSharedAskDetails(ctx, s.deps.Store.Pool, asks)
-	}
-	return loadAskDetails(ctx, s.deps.Store.Pool, who, asks)
-}
-
 // sharedAskPayloadsKey marks a context whose event reads build payloads that every subscriber
 // shares (withSharedAskPayloads).
 type sharedAskPayloadsKey struct{}
 
 // withSharedAskPayloads is ctx for an event read whose payloads go to every subscriber alike -
 // the live stream's replay and the relay - so its asks carry no backlink count, which is one
-// reader's (loadAskPayloadDetails). It is the one way a read asks for that: a read that names no
-// reader without it is refused, so a feed that forgets its reader fails rather than drop counts.
+// reader's (queueAskCountsAndParts, the one builder of an ask's details). It is the one way a read
+// asks for that: a read that names no reader without it is refused (countReads), so a feed that
+// forgets its reader fails rather than drop counts.
 func withSharedAskPayloads(ctx context.Context) context.Context {
 	return context.WithValue(ctx, sharedAskPayloadsKey{}, true)
 }

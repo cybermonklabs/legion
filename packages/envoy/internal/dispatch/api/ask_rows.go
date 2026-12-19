@@ -373,14 +373,19 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 // queueAskCountsAndParts queues in b each ask's inbound graph-edge count and then the part ids of
 // its options and of its answer with its part revision, and returns the apply that stamps both
 // once the batch is closed, with the count's refusal: the read of one ask (attachAskReadFields)
-// and a list's batch (queueAskDetails) both queue them here. A refused count queues nothing of its
+// and a list's batch (queueAskDetails) both queue them here, and so does an event read, whose
+// payloads carry the asks' details (attachAskEventFields). A refused count queues nothing of its
 // own, and the part ids are queued all the same. No ask counts nothing, so it asks nothing of who
-// (countReads): an issue read that holds no ask reads no projects for one.
+// (countReads): an issue read that holds no ask reads no projects for one. Nor does a read whose
+// payloads every subscriber shares (withSharedAskPayloads, the live stream's replay and the
+// relay): a count is one reader's, so those asks carry none, and their apply stamps none, where
+// the apply of a count stamps every ask, zero included.
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
+	counted := len(askIDs) > 0 && !sharedAskPayloads(ctx)
 	var err error
-	if len(askIDs) > 0 {
+	if counted {
 		var reads model.Viewer
 		if reads, err = countReads(who); err == nil {
 			err = refs.QueueBacklinkCounts(ctx, b, who, reads, "ask", askIDs, refs.AskBacklinkExclusions, counts)
@@ -388,7 +393,9 @@ func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	}
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
-		applyAskBacklinkCounts(asks, counts)
+		if counted {
+			applyAskBacklinkCounts(asks, counts)
+		}
 		applyAskPartIDs(asks, partIDs)
 	}, err
 }
@@ -416,39 +423,12 @@ func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 }
 
 // loadAskDetails sends queueAskDetails's statements as a batch of their own on q, for an ask read
-// that queues nothing else: the ask a /api/v2 write answers, and the asks of the event payloads
-// one reader is shown (attachAskEventFields). The batch holds q's connection until its results
-// close, so nothing else reads the database in between.
+// that queues nothing else: the ask a /api/v2 write answers, and the asks of event payloads
+// (attachAskEventFields), counted for the one reader a feed is shown and for nobody in a payload
+// every subscriber shares (queueAskCountsAndParts). The batch holds q's connection until its
+// results close, so nothing else reads the database in between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	return sendAskDetails(ctx, q, who, asks, queueAskDetails)
-}
-
-// loadSharedAskDetails is loadAskDetails for the asks of payloads that no one reader is shown -
-// the live stream's replay and the relay, which send one encoding to every subscriber
-// (attachAskEventFields): each ask's identity event and, but at a cut, its part ids, and no
-// backlink count, which is one reader's (countReads). Such a payload carries no
-// referenced_by_count; a reader's page reads it from that reader's own read of the ask, the issue
-// or the event feed.
-func loadSharedAskDetails(ctx context.Context, q queryer, asks []*model.Ask) error {
-	return sendAskDetails(ctx, q, model.Actor{}, asks, func(ctx context.Context, b *pgx.Batch, _ model.Actor, asks []*model.Ask) func() error {
-		askIDs := distinctAskIDs(asks)
-		openedEventIDs := make(map[string]int64, len(askIDs))
-		events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
-		_, atCut := asof.CutFrom(ctx)
-		partIDs := make([]refs.AskIDs, len(asks))
-		if !atCut {
-			refs.QueueAskPartIDs(b, asks, partIDs)
-		}
-		return func() error {
-			if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
-				return err
-			}
-			if !atCut {
-				applyAskPartIDs(asks, partIDs)
-			}
-			return nil
-		}
-	})
 }
 
 // loadAskReadDetails is loadAskDetails for a read a person is shown (queueAskReadDetails): an

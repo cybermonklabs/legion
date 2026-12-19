@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -581,26 +580,6 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if len(bareTrips) != 1 {
 		t.Fatalf("the bare issue's read made %d round trips, want 1: %v", len(bareTrips), bareTrips)
 	}
-}
-
-// withoutViewerResolve is statements without the one statement that reads what the caller sees
-// (access.Resolve, which sends access.VisibleProjectsSQL as the whole of one statement), which it
-// requires among them exactly once: the read of the caller's projects that the issue read's
-// backlink counts are held to (readerViewing, countReads), made once for the request. A request
-// that sent none, or a second, fails here, so the read is counted as one known statement and
-// never dropped unseen.
-func withoutViewerResolve(t *testing.T, statements []string) []string {
-	t.Helper()
-	resolves := 0
-	for _, statement := range statements {
-		if statement == access.VisibleProjectsSQL {
-			resolves++
-		}
-	}
-	if resolves != 1 {
-		t.Fatalf("the request read its caller's projects %d times, want once:\n%s", resolves, strings.Join(roundTripLines(statements), "\n"))
-	}
-	return slices.DeleteFunc(slices.Clone(statements), func(statement string) bool { return statement == access.VisibleProjectsSQL })
 }
 
 // issueRowReadPath is the read of one issue's row alone: GET /api/v2/issues/{key} with
