@@ -75,6 +75,7 @@ var classUsers = []string{
 	"internal/dispatch/mergewindow/ready.go checkApproval",
 	"internal/dispatch/delivery/model.go passed",
 	"internal/dispatch/delivery/window_checks.go windowCheckResults",
+	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
 }
 
 // conclusionConstant names a constant of a conclusion: cievidence's, or one a package converts
