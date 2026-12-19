@@ -101,13 +101,13 @@ func requireTheBlockRefBatchLockOrder(t *testing.T) {
 		Statement: "select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id from block_refs r",
 	}, `select 1 from block_refs where artifact_id = $1::uuid and block_id = 'only' for no key update`, document.artifactID)
 	tuple := holdWrite(t, database, &lockstep.Hold{
-		Name: "the reference's mentions tuple", Step: lockstep.StepTuple, Taken: true,
+		Name: "the reference's mentions tuple", Step: lockstep.StepTuple, Taken: true, GraphTransaction: true,
 		Statement: "insert into graph_tuples (",
 	}, nil, []graphstore.Tuple{{
 		FromKind: refs.BlockNodeKind, FromID: block, Kind: "mentions", ToKind: "issue", ToID: "CORE-1",
 		At: time.Now(), Who: backfillActor, SourceEvent: sourceSeq, Asserted: true,
 	}})
-	node := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the block's node row", Step: lockstep.StepNode},
+	node := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the block's node row", Step: lockstep.StepNode, GraphTransaction: true},
 		`select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, refs.BlockNodeKind, block)
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CORE's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "CORE")
@@ -206,7 +206,7 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	// statement, which reads no tuple and touches no comments row.
 	nodeHold := func(name, kind, id string, node graphstore.Node) *lockstep.Hold {
 		return holdWrite(t, database, &lockstep.Hold{
-			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
+			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id, GraphTransaction: true,
 			Statement: "insert into graph_nodes (",
 		}, []graphstore.Node{node}, nil)
 	}
@@ -227,14 +227,14 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	sessionNode := nodeHold("session ses_lock_steps's node row", graphstore.KindSession, session.ID,
 		graphstore.SessionNode(session.ID, backfillActor, now, graphstore.NoEvent))
 	state := holdWrite(t, database, &lockstep.Hold{
-		Name: "comment c1's state tuple", Step: lockstep.StepTuple, Taken: true,
+		Name: "comment c1's state tuple", Step: lockstep.StepTuple, Taken: true, GraphTransaction: true,
 		Statement: "with written as (",
 	}, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindComment, FromID: c1.id, Kind: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
 		At: now, Who: c1.by, SourceEvent: c1.event, Asserted: true,
 	}})
 	amyAuthored := holdWrite(t, database, &lockstep.Hold{
-		Name: "comment c3's authored_by tuple", Step: lockstep.StepTuple, Taken: true,
+		Name: "comment c3's authored_by tuple", Step: lockstep.StepTuple, Taken: true, GraphTransaction: true,
 		Statement: "with written as (",
 	}, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindComment, FromID: c3.id, Kind: graphstore.TupleAuthoredBy, ToKind: graphstore.KindPerson, ToID: "amy",
@@ -305,15 +305,15 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 	// starts, so the tables it holds say nothing about which arm it has run: the order it queues in
 	// is what proves the order of its arms.
 	pageNode := holdWrite(t, database, &lockstep.Hold{
-		Name: "the role's page's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindPage, ID: page,
+		Name: "the role's page's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindPage, ID: page, GraphTransaction: true,
 		Statement: "with graph_nodes_written as (",
 	}, []graphstore.Node{graphstore.PageNode(page, backfillActor, now, graphstore.NoEvent)}, nil)
 	roleNode := holdWrite(t, database, &lockstep.Hold{
-		Name: "the role's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindRole, ID: role,
+		Name: "the role's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindRole, ID: role, GraphTransaction: true,
 		Statement: "with graph_nodes_written as (",
 	}, []graphstore.Node{graphstore.RoleNode(role, backfillActor, now, graphstore.NoEvent)}, nil)
 	partOf := holdWrite(t, database, &lockstep.Hold{
-		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true,
+		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true, GraphTransaction: true,
 		Statement: "with graph_nodes_written as (",
 	}, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,

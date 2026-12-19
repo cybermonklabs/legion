@@ -83,6 +83,12 @@ type Hold struct {
 	// GraphNodes are the complete opening heads expected at this held row.
 	// The caller seeds them and installs the graph transaction probe.
 	GraphNodes []store.GraphNode
+	// GraphTransaction says the writer takes this step inside a graph transaction, so while it
+	// waits here its transaction must already hold the lock the open's insert into
+	// graph_transactions took (INFRA-8072 R1). A driver sets it on the node and tuple holds of a
+	// writer that writes the node and tuple store itself; a writer whose production path enables
+	// elsewhere, and a test that calls one with a transaction of its own, leaves it off.
+	GraphTransaction bool
 	// Tx is the transaction the row is held in.
 	Tx pgx.Tx
 
@@ -143,10 +149,9 @@ func HoldOwner(t testing.TB, database *store.Store, hold *Hold, owner store.Owne
 // at, which has to be the statement that takes hold's step, and the tables its transaction holds a
 // lock on, none of which may be a table of a later step. Postgres keeps every table lock a
 // transaction takes until it ends, so a step the writer has already taken shows as a lock on its
-// table, where the statement alone names only the step the writer is stopped at. A writer stopped
-// at a node row or the tuple append writes the node and tuple store, which it does in one graph
-// transaction (INFRA-8072 R1), whose open took its heads before either: so its transaction holds
-// the lock the open's insert into graph_transactions took. run names the writer for a failure.
+// table, where the statement alone names only the step the writer is stopped at. A hold that says
+// the writer takes its step inside a graph transaction (Hold.GraphTransaction) also requires the
+// lock the open's insert into graph_transactions took. run names the writer for a failure.
 func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, pid uint32, run string, hold *Hold) {
 	t.Helper()
 	running := strings.ToLower(WaitingStatement(t, database, pid))
@@ -168,7 +173,7 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 				run, table, hold.Name, hold.Step, table, hold.Step, locked)
 		}
 	}
-	if (hold.Step == StepNode || hold.Step == StepTuple) && !slices.Contains(locked, "graph_transactions") {
+	if hold.GraphTransaction && !slices.Contains(locked, "graph_transactions") {
 		t.Errorf("%s waits behind %s (%s) outside a graph transaction: it holds no lock on graph_transactions, so no graph transaction's open took its heads before it (it holds locks on %v)",
 			run, hold.Name, hold.Step, locked)
 	}

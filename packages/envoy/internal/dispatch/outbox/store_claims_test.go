@@ -320,12 +320,12 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	tuple := deliveredTo(graphstore.KindComment, comment, graphstore.KindSession, reached, at, created)
 
 	nodeHold := &lockstep.Hold{
-		Name: "the reached session's node row", Step: lockstep.StepNode, Taken: true,
+		Name: "the reached session's node row", Step: lockstep.StepNode, Taken: true, GraphTransaction: true,
 		Kind: node.Kind, ID: node.ID, Statement: "with hold as (",
 	}
 	holdStoreWrite(t, database, nodeHold, []graphstore.Node{node}, nil)
 	tupleHold := &lockstep.Hold{
-		Name: "the comment's delivered_to tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with hold as (",
+		Name: "the comment's delivered_to tuple", Step: lockstep.StepTuple, Taken: true, GraphTransaction: true, Statement: "with hold as (",
 	}
 	holdStoreWrite(t, database, tupleHold, nil, []graphstore.Tuple{tuple})
 

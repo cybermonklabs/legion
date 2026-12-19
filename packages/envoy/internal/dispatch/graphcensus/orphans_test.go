@@ -233,11 +233,11 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 		Unlocked:  []string{"graph_nodes", "graph_tuples"},
 	}, store.IssueOwner(orphanIssue))
 	node := lockstep.HoldRow(t, database, &lockstep.Hold{
-		Name: ref + "'s node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindArtifact, ID: ref,
+		Name: ref + "'s node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindArtifact, ID: ref, GraphTransaction: true,
 		Statement: "select state from graph_nodes where kind = $1 and id = $2 for update",
 		Unlocked:  []string{"graph_tuples"},
 	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindArtifact, ref)
-	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
+	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, GraphTransaction: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
@@ -306,7 +306,7 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	}, store.IssueOwner(orphanIssue))
 	nodeRow := func(name, kind, id string) *lockstep.Hold {
 		return lockstep.HoldRow(t, database, &lockstep.Hold{
-			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
+			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id, GraphTransaction: true,
 			Statement: "insert into graph_nodes (",
 		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, kind, id)
 	}
@@ -314,7 +314,7 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	lensRow := nodeRow("the lens's node row", graphstore.KindLens, lens)
 	riskRow := nodeRow("the risk's node row", graphstore.KindRisk, risk)
 	states := lockstep.Hold{
-		Name: "the writes of graph_tuples, which the state tuples take", Step: lockstep.StepTuple, Taken: true,
+		Name: "the writes of graph_tuples, which the state tuples take", Step: lockstep.StepTuple, Taken: true, GraphTransaction: true,
 		Statement: "with incoming as (",
 	}
 	lockstep.Begin(t, database, &states)
