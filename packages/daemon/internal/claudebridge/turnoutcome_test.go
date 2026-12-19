@@ -21,6 +21,8 @@ type reportClock struct {
 	release chan struct{}
 }
 
+func (reportClock) Now() time.Time { return time.Unix(0, 0) }
+
 func (c reportClock) After(d time.Duration) <-chan time.Time {
 	fires := make(chan time.Time, 1)
 	if d == reportTimeout {
@@ -221,12 +223,13 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	// The second turn's step is refused with a delivery already queued behind it, so the bridge
 	// sends that delivery as the next step of the same turn and the turn ends on a step that ran.
 	// The order is the test's to fix, not a race to be hoped for: the delivery goes in first, the
-	// bridge's own log says it is queued, and only then is the refusal let go.
+	// bridge's own log says it is queued and the transcript's first read has loaded (queued), and
+	// only then is the refusal let go.
 	inbox := r.dialInbox()
 	r.prompt("p2", "fail-when go")
 	r.expect("agent_start", nil)
 	inbox.deliver("ev1", "say the CI is green")
-	r.logged("Envoy delivery ev1 waits for the next step")
+	r.queued("ev1")
 	r.release("go")
 	r.untilTurnEnds()
 
@@ -269,6 +272,50 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 	}
 	if answer := inbox.answer(); !answer.OK || answer.ID != "ev1" {
 		t.Fatalf("the inbox answered %+v, want ev1 taken", answer)
+	}
+}
+
+// A Send queued during a turn before the native transcript's first read has loaded is not yet a
+// step behind the open one: the bridge hands a line over under a native UUID, the one it derives
+// for a line that names none included, only once a read has loaded the transcript's snapshot
+// (sendable). So a refused step that ends while that read waits ends its turn, reported refused,
+// and the Send runs once the read lands, as a turn of its own, reported clean and unprompted. The
+// held read is that wait made as long as the test needs, however fast the machine is.
+func TestASendQueuedBeforeTheFirstReadLoadsRunsOnceAsATurnOfItsOwn(t *testing.T) {
+	r := newReportingRig(t, "-p", "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+
+	r.prompt("p1", "fail-when go")
+	r.expect("agent_start", nil)
+	inbox.deliver("ev1", "say the CI is green")
+	r.logged("Envoy delivery ev1 waits for the next step")
+	read := r.transcriptRead(held)
+	r.release("go")
+	r.untilTurnEnds()
+
+	refused := r.reported()
+	if refused.Outcome != claim.TurnRefused || refused.Sequence != 1 || refused.Unprompted {
+		t.Fatalf("the prompt's turn was reported %+v, want the run's first turn refused: the Send waiting for the read was no step behind it", refused)
+	}
+	if strings.Contains(r.recorded(), "the CI is green") {
+		t.Fatalf("Claude Code read the Send before the transcript's first read loaded:\n%s", r.recorded())
+	}
+
+	finishTranscript(t, read, "")
+	r.expect("agent_start", nil)
+	for r.next()["type"] != "agent_end" {
+	}
+	clean := r.reported()
+	if clean.Outcome != claim.TurnClean || clean.Sequence != 2 || !clean.Unprompted {
+		t.Fatalf("the Send's turn was reported %+v, want the run's second turn clean and unprompted", clean)
+	}
+	if answer := inbox.answer(); !answer.OK || answer.ID != "ev1" {
+		t.Fatalf("the inbox answered %+v, want ev1 taken", answer)
+	}
+	r.quiet()
+	if n := strings.Count(r.recorded(), `"text":"say the CI is green"`); n != 1 {
+		t.Fatalf("Claude Code read the Send %d times, want once:\n%s", n, r.recorded())
 	}
 }
 

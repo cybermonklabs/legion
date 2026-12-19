@@ -1,0 +1,27 @@
+diff --git a/packages/claude-envoy/src/claude-transcript.ts b/packages/claude-envoy/src/claude-transcript.ts
+--- a/packages/claude-envoy/src/claude-transcript.ts
++++ b/packages/claude-envoy/src/claude-transcript.ts
+@@ -1632,7 +1632,7 @@ function nativeUserRow(data: JsonObject): readonly [string, readonly string[]] |
+   ) {
+     return undefined
+   }
+-  return [uuid, mergedSendUuids(data)]
++  return [uuid, []]
+ }
+ 
+ /** A file a row sync reads and fsyncs, opened read-only: `node:fs/promises`' `FileHandle`, or a
+diff --git a/packages/daemon/internal/claudebridge/native_writes.go b/packages/daemon/internal/claudebridge/native_writes.go
+--- a/packages/daemon/internal/claudebridge/native_writes.go
++++ b/packages/daemon/internal/claudebridge/native_writes.go
+@@ -1874,11 +1874,6 @@ func (row transcriptRow) addUserInputs(written map[string]struct{}) {
+ 		return
+ 	}
+ 	written[row.UUID] = struct{}{}
+-	for _, merged := range row.MergedSendUUIDs {
+-		if merged != "" {
+-			written[merged] = struct{}{}
+-		}
+-	}
+ }
+ 
+ // parseLine parses line, one complete line of the transcript, as a row, and answers the row and

@@ -356,6 +356,17 @@ func commentDeliveriesShadow(cut string) string {
 //   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
 //     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
+//   - write_receipt: written once written_at is at or before the cut, else the newest receipt's,
+//     else pending for a receipt-aware accept at or before the cut; written_at: the row's when
+//     it is at or before the cut; write_receipt_due_at: a deadline, null.
+//   - write_receipt_expired_at: the newest receipt's at the cut, as error is, since a later host
+//     failure, reply or receipt correcting the expiry clears the row's; null for an attempt a
+//     reply at the cut answered.
+//   - held_reason, held_at and reply_reason: the newest receipt's at the cut. A reply's reason
+//     that changed appends a receipt, and every later receipt carries the row's.
+//   - taken: the newest receipt's at the cut, null once written_at is at or before it.
+//   - handoff and handed_over_at: recorded, and the row's time, once handed_over_at is at or
+//     before the cut; else pending for a handoff-recording accept at or before the cut.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
@@ -383,7 +394,21 @@ func messageDeliveriesShadow(cut string) string {
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
+		case when d.written_at <= ` + cut + ` then 'written'
+			when r.payload->>'write_receipt' is not null then r.payload->>'write_receipt'
+			when d.accepted_at <= ` + cut + ` and d.write_receipt is not null then 'pending' end as write_receipt,
+		case when d.written_at <= ` + cut + ` then d.written_at end as written_at,
+		null::timestamptz as write_receipt_due_at,
+		case when not y.replied and r.id is not null
+			then (r.payload->>'write_receipt_expired_at')::timestamptz end as write_receipt_expired_at,
+		r.payload->>'held_reason' as held_reason,
+		(r.payload->>'held_at')::timestamptz as held_at,
+		r.payload->>'reply_reason' as reply_reason,
+		case when d.handed_over_at <= ` + cut + ` then 'recorded'
+			when d.accepted_at <= ` + cut + ` and d.handoff is not null then 'pending' end as handoff,
+		case when d.handed_over_at <= ` + cut + ` then d.handed_over_at end as handed_over_at,
+		case when d.written_at <= ` + cut + ` then null else r.payload->'taken' end as taken
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

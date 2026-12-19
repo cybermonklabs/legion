@@ -18,16 +18,94 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
-- As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+- As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through pi-shared's `acceptUserTurn`, for a frame, or `recoverReservations`, for a reservation the session saved, each on the body Dispatch stored, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
+- In a Legion pane, the delivery queue hands each line to the bridge once the line before it is written, never waiting for its answer (`src/envoy-channel-server.ts`).
+  The bridge's own queue keeps the order, holds a line behind one Claude Code has not decided and reports it held, saves it across a restart, lets it pass an undecided line at that line's bound, and a Stop withdraws a queued line there.
+  A queue that waited for each answer would keep a Send behind an undecided line out of the bridge's sight, with no held line for the person.
+  A line still waiting for the bridge's answer when the connection to the bridge ends is offered again with no failure counted toward the relay's give-up, since the bridge read it and may still hand it to Claude Code (`src/legion-inbox.ts`).
+  The inbox pairs each answer with the waiting line it names by that line's id, never by the order the lines were written (`src/legion-inbox.ts`), since several lines wait on one connection at once.
+  A frame handed to Claude Code through the mod (a person's slash command, a BTW, a pick) keeps no order the bridge keeps, so it waits for each earlier frame's first answer, and every frame queued behind it waits with it.
+  While they wait, the queue announces each of these frames to the bridge on a connection of its own, under the id and row ids its line carries or would carry, so the bridge reports it held as it reports a queued line; the announcement is display state alone, and the queue still delivers the frame.
+  A frame of a line ends its announcement only once the bridge has answered that line, so the bridge holds the line before the announcement ends, and a close that raced the line cannot clear the frame's hold.
+  Every line carries the person's wait start, taken as the queue accepts the frame (`wait_start`), since a frame can wait in the queue before its line is written, as behind a card whose cut body is read whole first.
+
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
 
 - The mod's socket lives only in a directory its user alone can create in, never `TMPDIR` or `/tmp`: whoever binds the path first can read the conversation and prompt as the person.
+
+- Every body the mod posts fits Claude Code's own limit, 4,194,304 characters (`MOD_POST_CHARS_MAX`, `hooks/mod-protocol.ts`): Claude Code 2.1.310 and 2.1.311 refuse a longer `$.http.fetch` body before it leaves the process.
+  A step's snapshot holds the step's whole text so far, so a whole snapshot of an answer past the limit would never reach the live view, and the answer would never settle there.
+  Each snapshot carries each text and reasoning part only as far as the live view shows it, the agent stream's own 16,000-character cut (`modStepPartText`), since that cut is all any reader of a snapshot takes.
+  Every other event is read whole, a row by its words and a pane card by the digest of its text, so one too long for a post crosses in pieces, one post each, and the server joins them before any reader sees the event (`src/mod-link.ts`).
+  An answer to a request too long for a post goes as the reason it cannot be posted, which the request's caller rejects with.
+  A post whose `$.http.fetch` throws all the same, as on a socket a plugin restart closed, is told to the server in the next post, since a mod has no surface of its own to say it on, and the server's stderr says the post failed, with its size, what was lost with it and Claude Code's error, and names the limit only where the post was over it.
+  The mod's queue holds at most 2,048 events while it cannot post them and drops the oldest past that, since the live view rebuilds from the session; the next post tells the server how many went, by kind, and the server's stderr says so, so no event is dropped with no word.
+
+- A Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`src/claude-transcript.ts`), since Claude Code never fsyncs its transcript.
+  Each transcript has one syncer, since Linux reports a writeback error once to each file open when it happened: the bridge, where it takes receipts, and otherwise the plugin, which keeps one handle to the file open from its first sync until the session ends.
+  A failed fsync holds unknown for good each Send whose row it may have lost, since a retried fsync can succeed without writing the pages the kernel dropped.
+  The turn state saves each failure before the Send's answer, so a restarted plugin holds the same Sends.
+
+- The plugin asks the Legion bridge for take receipts only where the bridge names its own inbox (`src/legion-inbox.ts`), since a variable inherited from an older bridge's parent advertises nothing.
+  With such a bridge, a held answer holds a delivery rather than refuse it, and only the bridge's settled or refused line decides it: while any delivery is held, the plugin keeps a receipts connection open, and the turn state (`src/user-turn-state.ts`) keeps the held deliveries, so a restarted plugin opens it again.
+  The turn state also keeps since when the bridge has held at least one of the session's held deliveries unanswered without a break, so a restarted plugin's late accept of a Send that waited behind that hold still says so (`handled=behind_bridge_hold`, pi-shared's `acceptUserTurn`); a delivery the bridge answered taken or `transcript_unread`, which the plugin only watches, is held no more.
+  It keeps the reason a reservation's first accept stated for coming late beside the reservation, so the retry of an accept Dispatch failed without committing states it too, also after a restart, and the Send runs as the person's own turn rather than as a card.
+  A Send's write receipt then waits for both its durable row and the bridge's durable take, and the bridge's settled line gives both.
+  Before acknowledging that line, the plugin saves any row id it names, the write-receipt retry and the bridge's take, also where only the line's attempt identity remains and this process holds no hold or reservation, but for an attempt it handled whose reservation it retired: that attempt has no receipt to post, and a reservation made again would have recovery ask Dispatch about it at every heartbeat.
+  A restarted plugin posts that saved retry without another settled line, and clears it once Dispatch confirms the receipt.
+  Dispatch takes a repeated receipt of the same attempt idempotently, so a crash after the post and before its retry is cleared changes no outcome.
+  A Send the bridge answers `transcript_unread` is watched the same way, with no hold of its frame: its write receipt follows the cannot-tell reply, at the bridge's later settled line.
+  A Send the bridge answers taken is watched the same way, with no hold of its frame: the bridge sends a settled line of that take too, and the write receipt posts at the Send's own row or at that line, whichever comes first, since the plugin hears of the row only over Claude Code's mod link, which may be down.
+  A Stop whose bridge answer withdrew a Send watched after a `transcript_unread` answer takes its attempt where it is the message's only candidate, records its withdrawal and names it, and the bridge's refused line of it, which waits for any Stop still waiting for the bridge's answer, then posts nothing more (`src/envoy-channel-server.ts`, `src/user-turn-router.ts`).
+  A message the bridge withdrew that no attempt of this session accounts for is left out of the Stop's answer, which still answers the Stop and names every withdrawal it identified: no record of this session holds that withdrawal, so naming it could show Not run a Send this session could still write, and the bridge's own answer of the line, to the frame this process holds or as its refused line to a watch, posts that withdrawal's reply once.
+  A line that hands a person's Send over is marked `rehand_uuid`, since Claude Code skips a uuid it has read: the bridge may hand it to Claude Code again under a row id of its own after Claude Code dropped it for good, and the plugin saves that id before it acknowledges the bridge's announcement of it, so it reads each row under that id as the Send's own (`src/user-turn-router.ts`).
+  A Send whose write is recorded while its receipt waits for the bridge's take, with no hold of its line, goes to the bridge once more after a restart, and when a frame of it comes back, marked `row_seen` and with no content, which the bridge never hands to Claude Code; only that take posts the receipt, so recovery does not keep asking Dispatch about it.
+
+- A line of a person's Send this session accepted as its user's turn is marked `handoff_record`: when the bridge asks, before it writes the line, the plugin records the Send's handoff in Dispatch and only then acknowledges, so Dispatch's gone deadline can tell a Send that may have arrived from one with no record of a handoff (`src/legion-inbox.ts`, `src/user-turn-router.ts`).
+  Beside a bridge that asks for the record, a Send Dispatch answered with its handoff pending reaches Claude Code only after that record, also across a restart.
+  A Dispatch that serves no handoff route stops no Send (`404 NO_ROUTE` from its own router): its Sends go with no record, and meanwhile no accept asks Dispatch to hold a handoff pending, which no record could then end.
+  The one exception is a Send Dispatch already answered with its handoff pending: that Dispatch served the route, so a `404 NO_ROUTE` for its record can come from an older replica during a rolling deploy, and that Send, and every line behind it, waits for Dispatch to take the record.
+  That wait ends once Dispatch's router has answered handoff records `404 NO_ROUTE` for ten minutes (`HANDOFF_ROUTE_RECHECK_MS`) with no record taken and no Send answered with its handoff pending since, which is longer than a rolling deploy lasts: the Send then goes with no record, and stderr names it.
+  A Dispatch rolled back while a pod keeps this release's image takes no record and shows the person no held line, so a wait with no bound would keep that Send and every later line from Claude Code with no word to the person.
+  The start of those ten minutes is kept in memory, as the fallback's time is, so a restarted plugin waits up to ten minutes again.
+
+- A frame of a person's Send whose attempt this session holds reserved, and has not counted written, is recovery's whatever fails it: it is answered `nak` with no failure counted toward the relay's give-up and no failure notice (`src/envoy-channel-server.ts`).
+  Only the Send's own outcome settles that reservation: its take and write, a refusal with its reply, the cannot-tell reply, a Stop's withdrawal or Dispatch's gone deadline, which a recovery pass or a later frame of it reaches, so a notice that the Send is not coming back would be false.
+  A lasting drop is the Send's own outcome too, and its frame counts toward the give-up, whose error reply settles the attempt failed.
+  The give-up and its notice stay for a frame of which the session holds no reservation, as an agent's message or a card, and for an attempt whose reservation has settled.
+  Of those, a line the bridge may still hold or could not record (`src/legion-inbox.ts`), and a Send a release before write receipts recorded handled of which Dispatch or Claude Code's transcript cannot tell yet whether Claude Code has it (pi-shared's `UserTurnUndecidedError`), which a redelivery's read decides, count toward no give-up either.
+  The failure notice of a person's Send's frame names the Send's Dispatch message and attempt where the Legion bridge reads the frame's event id, since the bridge holds the Send's line by its message id, never the frame's event id, and keeps the notice of a Send it holds from Claude Code.
+
+- Where the bridge's last answer of a person's Send names Claude Code's lasting drop of it and the frame is given up, the channel server posts the Send's error reply on Dispatch, naming the drop, before the failure notice (`src/envoy-channel-server.ts`, `src/user-turn-router.ts`).
+  The reply never goes through the session's inbox, whose hook could drop it too, and the frame is answered `done` only once Dispatch holds the reply.
+  A reply whose post fails is saved owed, and a later recovery pass posts it only while Dispatch shows the attempt accepted and unsettled, so an attempt that something else settled gets none.
+  A Send this session keeps as its card gets that reply only where Dispatch shows the attempt not accepted and unanswered, since a reply would fail the attempt where some process of this session accepted it.
+  A card the bridge never wrote because it cannot tell whether Claude Code has the Send gets the cannot-tell reply where Dispatch shows the attempt unanswered and either not accepted or accepted with no write receipt, as a release before write receipts accepted each Send: that reply's reason fails nothing, and such an acceptance reads delivered while nothing has told whether Claude Code has the Send.
+  It posts too where the attempt's one answer is this session's own moved-Send reply, which says only that the relay closed before Claude Code had the Send: Dispatch puts the cannot-tell reply in that reply's place, and another session's moved-Send reply stays the attempt's answer.
+  Either reply whose read or post fails is saved owed, and each recovery pass tries it again on the same terms.
+
+- A Send that a release before write receipts accepted, which saved no reservation of it, becomes the person's own turn only where no row of Claude Code's transcript holds its words (`HandledSendRecovery.words` in pi-shared, `src/user-turn-router.ts`).
+  Where a row holds them, nothing but the words ties that row to the Send, which may be another input that said the same, so whether Claude Code has the Send cannot be told: its frame hands Claude Code nothing, as a turn or as a card, records no write or take, and the attempt gets the cannot-tell reply on the card's terms above.
+  The same holds where Dispatch already holds the attempt answered with the cannot-tell reason, and where the bridge answers such a Send's line `transcript_unread`, since recovery holds no reservation to answer it from.
+  Where this session recorded a row of the message delivered (`messageDelivered`, `src/user-turn-state.ts`), as once its turn or its card reached Claude Code, more than the words ties that row to the Send: a frame of an attempt Dispatch holds accepted that comes back then hands Claude Code nothing and posts nothing, so the Send runs once and the cannot-tell reply never says of it what is not so.
+  A Send such a release recorded handled and never accepted, as a stop between the two leaves it, goes by the same check, which decides whether pi-shared makes its late accept (`handled=before_receipts`).
+  So does a Send whose first accept Dispatch answers with such a release's acceptance naming a reply, as Dispatch answers a repeat accept: a new pod's turn file died with the old pod's disk, so it holds no record that the release handled the attempt, and this session's own moved-Send reply in that answer settles nothing.
+  The turn state then records the attempt handled by such a release (`recordBeforeReceipts`, `src/user-turn-state.ts`), before the reservation goes, so each later frame of it, after a restart too, goes by the same check and never becomes a card.
+  A recovery pass that Dispatch answers so records the same and leaves the Send to its frame, since no pass hands Claude Code a Send as the person's turn: that frame's accept never decided the Send, so the session never acknowledged it, and the listener delivers it again until the session does.
+  A Send of pictures alone is checked by the links its body gives them, which its own turn and its card both write, and one with neither words nor a link keeps its card.
+  Where Dispatch or the transcript cannot tell whether Claude Code has the Send, since a read of either fails, Dispatch refuses the recovery for a reason that says nothing of the Send, or its answer says nothing of the attempt, such a frame stays unresolved, with no turn and no card, and the session announces it to the bridge on a waiting line with reason `undecided_input` until a redelivery's reads decide it, so the person reads the Send held rather than delivered (`src/user-turn-router.ts`).
+  Where Dispatch shows the Send's outcome already reached the person or lies with another attempt or session, or holds an acceptance with a write receipt, which a release with write receipts made and may have written, the frame hands Claude Code nothing, as a turn or as a card, and posts nothing.
+  Any other such frame no read can decide keeps its card, which shows the Send once.
+
+- A line that hands a person's Send to the Legion bridge gives the time of its frame's envelope (`published_at`, `src/user-turn-router.ts`), so after a run of a bridge that kept no journal, the bridge's first-start rule can weigh a restored row of its words written no earlier than that time, less the difference the listener's clock and Claude Code's may have, and answers the line `transcript_unread`, never writing it, where such a row may be the Send's; an older bridge ignores the member.
+
+- A card's line to the Legion bridge gives the time Envoy's stream stored its frame (`stored_at`, the relay's `Envoy-Stored-At`), the NATS server's clock and never the sending host's (`src/envoy-channel-server.ts`), so after a restart whose read of the restored transcript keeps failing, the bridge lets a card past the delivery that read left owed only where that time proves the card newer than its journal's newest read; an older bridge ignores the member.
 
 ## Decisions
 

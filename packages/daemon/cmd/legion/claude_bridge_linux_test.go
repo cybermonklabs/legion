@@ -180,6 +180,58 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	}
 }
 
+// A microVM pod's shim names itself the parent of the process it starts in the agent's place
+// (shimwire.NotDumpableParentVariable), and the bridge it starts makes itself not dumpable before
+// anything else (becomeNotDumpable), so the launcher's session peer check, which reads that state
+// at each connection, admits the bridge's journal store. The controls stay dumpable: a bridge whose
+// variable names another process, as a `legion claude-bridge` that Claude Code ran would carry it,
+// and a bridge with none, as in a gVisor pod or a tmux pane. Each is read as the check reads it:
+// the owners of /proc/<pid>/status and of /proc/<pid>, which differ only for a process that is not
+// dumpable, whose per-process files the kernel gives to root (task_dump_owner, fs/proc/base.c).
+func TestClaudeBridgeMakesItselfNotDumpableWhereItsShimNamedItsParent(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("the test runs as root, which owns /proc/<pid> as well as the status of a process that is not dumpable, so the owners tell nothing")
+	}
+	for _, tc := range []struct {
+		name     string
+		parent   string
+		dumpable bool
+	}{
+		{"its own parent named", strconv.Itoa(os.Getpid()), false},
+		{"another process named", strconv.Itoa(os.Getppid()), true},
+		{"no parent named", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdout.Close()
+			var env []string
+			if tc.parent != "" {
+				env = append(env, shimwire.NotDumpableParentVariable+"="+tc.parent)
+			}
+			p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, env...)
+			dir := filepath.Join("/proc", strconv.Itoa(p.cmd.Process.Pid))
+			owner := func(path string) uint32 {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info.Sys().(*syscall.Stat_t).Uid
+			}
+			statusOwner, dirOwner := owner(filepath.Join(dir, "status")), owner(dir)
+			if dumpable := statusOwner == dirOwner; dumpable != tc.dumpable {
+				t.Errorf("the bridge, pid %d, has its status owned by uid %d and its /proc directory by uid %d: dumpable %t, want %t:\n%s",
+					p.cmd.Process.Pid, statusOwner, dirOwner, dumpable, tc.dumpable, p.logged())
+			}
+			p.hangUp()
+		})
+	}
+}
+
 // blockOnAPrompt sends the bridge a prompt larger than a pipe holds, for a Claude Code that reads
 // none of its stdin, and waits until the bridge's write of it into Claude Code's stdin is blocked.
 func (p *claudeBridgeProcess) blockOnAPrompt() {

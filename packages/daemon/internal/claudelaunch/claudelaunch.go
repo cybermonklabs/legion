@@ -210,6 +210,27 @@ func Environment(configDir string) []string {
 // transcript (packages/claude-envoy, src/legion-claim.ts).
 const SessionVariable = "LEGION_CLAUDE_SESSION_ID"
 
+// SaveGateVariable, set to "1", tells a Claude launch's bridge that its pod's disk dies with the
+// pod: the Kubernetes runtime sets it for each Claude launch whose pod keeps no volume, never for
+// one that keeps its volume and never under tmux. The bridge then counts a transcript row as
+// durable only once the launcher's committed save covers it too (SavedLengthSuffix), since a
+// restart in a new pod restores the transcript from that save alone.
+const SaveGateVariable = "LEGION_CLAUDE_SAVE_GATE"
+
+// SavedLengthSuffix names the file the launcher writes beside a kept transcript after each save
+// of it that committed, and after its restore, `<transcript>.legion-saved-len`: the JSON
+// {"dev":…,"ino":…,"saved":…}, the file the saved bytes were read from and how many of its first
+// bytes the session table holds. Only the launcher writes it, by a rename, so a reader sees a
+// whole one.
+const SavedLengthSuffix = ".legion-saved-len"
+
+// SavedLength is the content of a SavedLengthSuffix file.
+type SavedLength struct {
+	Dev   uint64 `json:"dev"`
+	Ino   uint64 `json:"ino"`
+	Saved int64  `json:"saved"`
+}
+
 // NewSessionID is a random (version 4) UUID, the form `--session-id` takes.
 func NewSessionID() string {
 	var b [16]byte
@@ -265,4 +286,11 @@ func ResumeSession(configDir, file string) (string, error) {
 		return "", fmt.Errorf("the recorded session %s is not named for a Claude Code session id", file)
 	}
 	return session, nil
+}
+
+// JournalPath is where the Claude Code bridge of sessionID keeps its delivery journal, config
+// being the Claude configuration directory. It is defined here because the bridge, which writes the
+// journal, and the launcher, which restores it on a resume, are separate processes.
+func JournalPath(config, sessionID string) string {
+	return filepath.Join(config, "legion-bridge", sessionID+".jsonl")
 }

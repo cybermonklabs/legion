@@ -1834,12 +1834,13 @@ func writeCredential(path, content string) error {
 //
 // With a writer audience, the proxy impersonates the database's service account with the writer
 // token at <roles-dir>/session-writer/token (SessionWriterDirName), and admits only the launcher and
-// the generation's agent (sessionPeer). The token's path goes to the proxy alone, never into the
-// generation's environment or a file. The generation is refused before anything is written where
-// no process could be known as the agent (newSessionPeer): command names the agent's executable,
-// and env, the generation's environment, says whether the start is a Claude Code one. In a gVisor
-// pod it is refused too where Yama lets a role's process trace the agent (requireTraceScope); a
-// microVM guest has no Yama, and there the check refuses an agent that is still dumpable instead
+// one process of the generation, its agent or a Claude Code generation's bridge (sessionPeer). The
+// token's path goes to the proxy alone, never into the generation's environment or a file. The
+// generation is refused before anything is written where no process could be admitted
+// (newSessionPeer): command names that process's executable, and env, the generation's
+// environment, says whether the start is a Claude Code one. In a gVisor pod it is refused too where
+// Yama lets a role's process trace the admitted one (requireTraceScope); a microVM guest has no
+// Yama, and there the check refuses an admitted process that is still dumpable instead
 // (sessionPeer.requireNotDumpable).
 //
 // ctx bounds the proxy's start, so a start still in progress when the container is told to stop is

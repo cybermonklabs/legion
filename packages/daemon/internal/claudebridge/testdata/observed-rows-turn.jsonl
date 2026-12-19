@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","model":"claude-haiku-4-5","session_id":"s"}
+{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"replay observed-rows-turn.jsonl"}]},"session_id":"s","parent_tool_use_id":null,"timestamp":"2026-12-16T10:00:00.000Z"}
+{"type":"assistant","message":{"id":"msg_observed_1","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"tool_use","id":"toolu_observed_1","name":"Bash","input":{"command":"true"}}]},"parent_tool_use_id":null,"session_id":"s","uuid":"a1000000-0000-4000-8000-000000000001","timestamp":"2026-12-16T10:00:01.000Z"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_observed_1","content":"ok","is_error":false}]},"parent_tool_use_id":null,"session_id":"s","uuid":"b1000000-0000-4000-8000-000000000001","timestamp":"2026-12-16T10:00:02.000Z","tool_use_result":{"stdout":"ok","stderr":""}}
+{"type":"assistant","message":{"type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"done, in an answer that names no message id"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"a2000000-0000-4000-8000-000000000002","timestamp":"2026-12-16T10:00:03.000Z"}
+{"type":"result","subtype":"success","is_error":false}

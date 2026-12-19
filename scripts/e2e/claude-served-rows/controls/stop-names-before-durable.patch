@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index 5317dcb151..0909e8e03d 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -1561,7 +1561,7 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
+ 		b.refused[id] = r
+ 		b.log.Printf("stop %s withdraws Envoy delivery %s, which the bridge refused unrecorded: it is never written", p.requests[0].id, id)
+ 		send := delivery{id: r.attempt.ID, uuid: r.attempt.UUID, message: r.message}
+-		if b.filedSend(r.attempt.ID) {
++		if false && b.filedSend(r.attempt.ID) {
+ 			pending.lines = append(pending.lines, withheldLine{d: send, send: send})
+ 			continue
+ 		}

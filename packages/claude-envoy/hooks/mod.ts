@@ -14,7 +14,7 @@
  * this file gives the host, the event queue, the clock and the session id; what is left here is
  * the transport and the hooks.
  *
- * Four rules hold everywhere below:
+ * Five rules hold everywhere below:
  *
  *   - Hooks pass events through, except the short-lived composer guard, which can refuse a
  *     changed submission. An error from guarded recovery must not send the marker.
@@ -30,6 +30,12 @@
  *     part of it that writes (`./mod-writer`, `WriterHost`), for the same reason.
  *   - A hook whose event carries `agentId` passes it through and does nothing else: that event
  *     is a subagent's loop, not this session's turn (`ofSubagent`).
+ *   - Every body the mod posts fits the most Claude Code's `$.http.fetch` sends
+ *     (`MOD_POST_CHARS_MAX`), which refuses a longer one before it leaves the process. A step's
+ *     snapshot carries each part of its text only as far as the live view shows it, and an
+ *     event too long for a post crosses in pieces the server joins. A post that fails all the
+ *     same, as one does on a socket a plugin restart closed, and the events the queue drops past
+ *     its cap, are told to the server, which says on its stderr what was lost.
  *
  * It imports nothing but `./mod-protocol` and `./mod-writer`, which import nothing else at all:
  * a mod can import neither a `node:` builtin nor an npm package, and `$.http.fetch` is its only
@@ -66,9 +72,11 @@ import {
   isRecoveryMarker,
   MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
@@ -81,6 +89,8 @@ import {
   type ModEffort,
   type ModEvent,
   type ModEventsBody,
+  type ModPostRefusal,
+  type ModQueueDrop,
   type ModRequest,
   type ModResult,
   type ModResultsBody,
@@ -88,6 +98,7 @@ import {
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
+  modStepPartText,
   modVersionAtLeast,
   RECOVERY_MARKER_PREFIX,
   resolveModSocketPath,
@@ -119,8 +130,24 @@ const SESSION_ID_TRIES = 10
 const SESSION_ID_WAIT_MS = 30
 
 /** The most events held while no server is connected. The live view's own frames are a later
- *  task's and are rebuilt from the session, so the oldest of an overflow is the one to drop. */
+ *  task's and are rebuilt from the session, so the oldest of an overflow is the one to drop; the
+ *  next events post reports the drop (`ModQueueDrop`). */
 const EVENT_QUEUE_MAX = 2048
+
+/** The text of an events body around its events: `{"events":[]}`. */
+const EVENTS_BODY_CHARS = JSON.stringify({ events: [] } satisfies ModEventsBody).length
+
+/** The most of an event's text one piece carries (`ModEventPiece`): what a post holds less the
+ *  rest of the piece's body, halved, since the text crosses as a JSON string, in which a quote or
+ *  a backslash takes two characters. */
+const PIECE_CHARS = Math.floor(
+  (MOD_POST_CHARS_MAX -
+    JSON.stringify({
+      events: [],
+      piece: { index: Number.MAX_SAFE_INTEGER, last: false, text: "" },
+    } satisfies ModEventsBody).length) /
+    2,
+)
 
 /**
  * Everything the link does to the session, one closure per call on `$`: the transport's own
@@ -143,6 +170,9 @@ interface ModHost extends WriterHost {
   readonly configDirectory: () => Promise<string | undefined>
   /** `HOME`, whose `.claude` is the third base. */
   readonly homeDirectory: () => Promise<string | undefined>
+  /** `LEGION_CLAUDE_INBOX` (`MOD_INBOX_VARIABLE`), the inbox of the bridge run this Claude Code
+   *  belongs to, which each post names to the server. */
+  readonly inboxPath: () => Promise<string | undefined>
   readonly readPrompt: () => Promise<PromptBox>
   readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>
   readonly runCommand: (args: CommandRunArgs) => Promise<CommandRunResult>
@@ -194,6 +224,40 @@ interface SessionLink {
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.slice(0, 500)
+}
+
+/** Two reports of failed posts as one: their posts and what those carried added up, the longer
+ *  post's size, and the later report's error. */
+function joinedRefusals(
+  earlier: ModPostRefusal | undefined,
+  later: ModPostRefusal | undefined,
+): ModPostRefusal | undefined {
+  if (earlier === undefined || later === undefined) return earlier ?? later
+  return {
+    posts: earlier.posts + later.posts,
+    carried: earlier.carried + later.carried,
+    chars: Math.max(earlier.chars, later.chars),
+    limit: later.limit,
+    error: later.error,
+  }
+}
+
+/** `events`, dropped from the queue, as their report: how many, and how many of each kind. */
+function dropOf(events: readonly ModEvent[]): ModQueueDrop {
+  const kinds: Record<string, number> = {}
+  for (const { kind } of events) kinds[kind] = (kinds[kind] ?? 0) + 1
+  return { events: events.length, kinds, limit: EVENT_QUEUE_MAX }
+}
+
+/** Two reports of dropped events as one: their counts added up, kind by kind. */
+function joinedDrops(
+  earlier: ModQueueDrop | undefined,
+  later: ModQueueDrop | undefined,
+): ModQueueDrop | undefined {
+  if (earlier === undefined || later === undefined) return earlier ?? later
+  const kinds: Record<string, number> = { ...earlier.kinds }
+  for (const [kind, count] of Object.entries(later.kinds)) kinds[kind] = (kinds[kind] ?? 0) + count
+  return { events: earlier.events + later.events, kinds, limit: later.limit }
 }
 
 /** The requests one `POST /requests` answered with. The only writer of this socket is the server
@@ -250,6 +314,8 @@ function createLink(): SessionLink {
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
   let socketPath: string | undefined
+  /** The inbox of the bridge run this Claude Code belongs to, where its environment names one. */
+  let inbox: string | undefined
   /** True while the last probe or post succeeded. */
   let connected = false
   let finished = false
@@ -273,6 +339,10 @@ function createLink(): SessionLink {
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
+  /** The failed posts the server has not been told of yet. */
+  let refusal: ModPostRefusal | undefined
+  /** The events the queue dropped that the server has not been told of yet. */
+  let drop: ModQueueDrop | undefined
 
   const sleep = async (ms: number): Promise<void> => {
     try {
@@ -282,11 +352,29 @@ function createLink(): SessionLink {
     }
   }
 
+  /** Joins a post whose fetch threw, which carried `carried` events or answers, to the report the
+   *  next events post takes to the server, and wakes the worker that makes that post. */
+  const refused = (chars: number, carried: number, error: unknown): void => {
+    refusal = joinedRefusals(refusal, {
+      posts: 1,
+      carried,
+      chars,
+      limit: MOD_POST_CHARS_MAX,
+      error: errorText(error),
+    })
+    wakeEvents?.()
+  }
+
   /** The response body of a request that succeeded, or undefined for any failure at all: a socket
-   *  that has gone, a refused request, a body that never arrived. A post the server refuses
-   *  because another mod holds the link ends this one for good: that server belongs to the
-   *  process that got there first, and there is no second socket to try. */
-  const fetch = async (route: string, body: string | undefined): Promise<string | undefined> => {
+   *  that has gone, a refused request, a body that never arrived. A post that carried events or
+   *  answers (`carried`) and threw is reported (`refused`): what it carried is lost. A post the
+   *  server refuses because another mod holds the link ends this one for good: that server
+   *  belongs to the process that got there first, and there is no second socket to try. */
+  const fetch = async (
+    route: string,
+    body: string | undefined,
+    carried = 0,
+  ): Promise<string | undefined> => {
     if (host === undefined || socketPath === undefined) return undefined
     try {
       const response = await host.fetch(
@@ -295,7 +383,11 @@ function createLink(): SessionLink {
           ? { socketPath }
           : {
               method: "POST",
-              headers: { "content-type": "application/json", [MOD_INSTANCE_HEADER]: instance },
+              headers: {
+                "content-type": "application/json",
+                [MOD_INSTANCE_HEADER]: instance,
+                ...(inbox === undefined ? {} : { [MOD_INBOX_HEADER]: inbox }),
+              },
               body,
               socketPath,
             },
@@ -308,7 +400,8 @@ function createLink(): SessionLink {
         return undefined
       }
       return response.ok ? response.text : undefined
-    } catch {
+    } catch (error) {
+      if (body !== undefined && carried > 0) refused(body.length, carried, error)
       return undefined
     }
   }
@@ -357,13 +450,14 @@ function createLink(): SessionLink {
 
   /** One event worker, started from session.start. Hooks only wake it: calling host.fetch
    *  from a hook would inherit that turn's cancellation context, even through a saved closure.
-   *  Batches stay FIFO. A failed batch is dropped, and reconnect does not wait for the request
-   *  worker's outstanding poll. */
+   *  Events go in the order they were queued, as many to a post as fit (`postFrom`). A failed
+   *  post loses its own events alone: the rest go back to the queue's head, and reconnect does
+   *  not wait for the request worker's outstanding poll. */
   const flush = async (): Promise<void> => {
     while (!finished) {
       if (!connected && !(await connect())) return
       if (finished) return
-      if (queued.length === 0) {
+      if (queued.length === 0 && refusal === undefined && drop === undefined) {
         const waiting = Promise.withResolvers<void>()
         wakeEvents = waiting.resolve
         await waiting.promise
@@ -371,18 +465,93 @@ function createLink(): SessionLink {
         continue
       }
       const events = queued.splice(0, queued.length)
-      const body = { events } satisfies ModEventsBody
-      if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
-        connected = false
+      const texts = events.map((event) => JSON.stringify(event))
+      let next = 0
+      do next = await postFrom(texts, next)
+      while (connected && !finished && next < texts.length)
+      if (!finished && next < events.length) {
+        queued.unshift(...events.slice(next))
+        trimQueue()
       }
     }
+  }
+
+  /** Takes the reports waiting for the next events post (`refusal`, `drop`): the members they add
+   *  to its body, and a function that puts them back to wait for a later post. */
+  const takeReports = (): { readonly members: string; readonly putBack: () => void } => {
+    const refusalTaken = refusal
+    const dropTaken = drop
+    refusal = undefined
+    drop = undefined
+    return {
+      members:
+        (refusalTaken === undefined ? "" : `,"refused":${JSON.stringify(refusalTaken)}`) +
+        (dropTaken === undefined ? "" : `,"dropped":${JSON.stringify(dropTaken)}`),
+      putBack: () => {
+        refusal = joinedRefusals(refusalTaken, refusal)
+        drop = joinedDrops(dropTaken, drop)
+      },
+    }
+  }
+
+  /** Posts the events of `texts` from `first` on that fit one post beside the waiting reports
+   *  (`takeReports`), or the event at `first` alone, in pieces, where it fits no post; answers the
+   *  index of the first event it did not post. The reports go back to wait for the next post where
+   *  this one carried none or failed. */
+  const postFrom = async (texts: readonly string[], first: number): Promise<number> => {
+    const reports = takeReports()
+    const room = MOD_POST_CHARS_MAX - EVENTS_BODY_CHARS - reports.members.length
+    let end = first
+    let chars = 0
+    for (const text of texts.slice(first)) {
+      const more = (end === first ? 0 : 1) + text.length
+      if (chars + more > room) break
+      chars += more
+      end += 1
+    }
+    const long = end === first ? texts[first] : undefined
+    if (long !== undefined) {
+      reports.putBack()
+      await postPieces(long)
+      return first + 1
+    }
+    const body = `{"events":[${texts.slice(first, end).join(",")}]${reports.members}}`
+    if ((await fetch(MOD_ROUTE_EVENTS, body, end - first)) === undefined) {
+      connected = false
+      reports.putBack()
+    }
+    return end
+  }
+
+  /** One event too long for a post, as one post for each of its pieces, which the server joins
+   *  (`ModEventPiece`). A piece that fails ends the event, and `fetch` reports one that threw. */
+  const postPieces = async (text: string): Promise<void> => {
+    for (let start = 0, index = 0; start < text.length; index += 1) {
+      let end = Math.min(start + PIECE_CHARS, text.length)
+      // Each half of a surrogate pair alone would cross as a six-character escape.
+      const code = text.charCodeAt(end - 1)
+      if (end < text.length && code >= 0xd800 && code <= 0xdbff) end -= 1
+      const piece = { index, last: end === text.length, text: text.slice(start, end) }
+      const body = JSON.stringify({ events: [], piece } satisfies ModEventsBody)
+      if ((await fetch(MOD_ROUTE_EVENTS, body, 1)) === undefined) {
+        connected = false
+        return
+      }
+      start = end
+    }
+  }
+
+  /** Drops the queue's oldest events past `EVENT_QUEUE_MAX`, for the next events post to report. */
+  const trimQueue = (): void => {
+    if (queued.length <= EVENT_QUEUE_MAX) return
+    drop = joinedDrops(drop, dropOf(queued.splice(0, queued.length - EVENT_QUEUE_MAX)))
   }
 
   /** Queue one event and wake the session-owned worker. Never makes a host call in a hook. */
   const send = (event: ModEvent): void => {
     if (finished) return
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
+    trimQueue()
     wakeEvents?.()
   }
 
@@ -685,6 +854,8 @@ function createLink(): SessionLink {
     }
   }
 
+  /** Posts the answer to one request. An answer too long for a post goes as the reason it cannot
+   *  be posted, which the server's caller rejects with, rather than wait out its bound. */
   const answer = async (request: ModRequest): Promise<void> => {
     let result: ModResult
     try {
@@ -693,8 +864,14 @@ function createLink(): SessionLink {
     } catch (error) {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
-    const body = { results: [result] } satisfies ModResultsBody
-    await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+    let body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
+    if (body.length > MOD_POST_CHARS_MAX) {
+      const error = `the answer is ${body.length} characters, more than the ${MOD_POST_CHARS_MAX} Claude Code posts`
+      body = JSON.stringify({
+        results: [{ id: request.id, ok: false, error }],
+      } satisfies ModResultsBody)
+    }
+    await fetch(MOD_ROUTE_RESULTS, body, 1)
   }
 
   const pump = async (): Promise<void> => {
@@ -775,6 +952,7 @@ function createLink(): SessionLink {
         return
       }
       socketPath = resolved.path
+      inbox = (await engine.inboxPath()) || undefined
       send({ kind: "hello", sessionId, claudeVersion: version.version, interactive })
       void sendModel(engine).catch(() => undefined)
       void flush().catch(() => undefined)
@@ -914,6 +1092,13 @@ function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   }
 }
 
+/** One part of a step as its snapshot carries it: a text or reasoning part as far as the live view
+ *  shows it (`modStepPartText`), which is all any reader of a snapshot takes, and a tool call
+ *  whole, since its arguments are read as the JSON they make. */
+function snapshotPart(part: ModStepPart): ModStepPart {
+  return part.type === "tool-call" ? part : { ...part, text: modStepPartText(part.text) }
+}
+
 /** This session's link, one per loaded module, so the hook the `session.append` registrations
  *  share can be declared here: the host resolves a named hook only against this file's own
  *  top-level functions. */
@@ -978,6 +1163,7 @@ export function register(on: On): void {
         runtimeDirectory: () => $.env.get("XDG_RUNTIME_DIR"),
         configDirectory: () => $.env.get("CLAUDE_CONFIG_DIR"),
         homeDirectory: () => $.env.get("HOME"),
+        inboxPath: () => $.env.get("LEGION_CLAUDE_INBOX"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
         readPrompt: () => $.prompt.read(),
@@ -1056,7 +1242,7 @@ export function register(on: On): void {
         index: request.index,
         model: request.model,
         ...(request.effort === undefined ? {} : { effort: request.effort }),
-        parts: [...step.parts],
+        parts: step.parts.map(snapshotPart),
         done,
         ...(stopReason === undefined ? {} : { stopReason }),
       })

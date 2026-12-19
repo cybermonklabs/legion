@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Send or Aside that its session accepted as its turn is recorded sent, with no error, when the
+  listener's answer to the send then fails or reports a failure: the acceptance proves the session
+  received it. An accept judges the attempt's one-minute freshness once it holds the message's lock,
+  so an accept that waited for that lock past the minute is refused with 409 ACCEPT_STALE.
+time: 2026-12-05T12:56:26Z
+custom:
+  Issue: pr7226

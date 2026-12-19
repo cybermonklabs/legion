@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -484,7 +484,7 @@ func (b *bridge) pressStop(p *turnStop, cancels []string) {
+ 		return
+ 	}
+ 	p.pressed, p.pressedPending = true, p.targetRecords > 0
+-	for _, uuid := range cancels {
++	for _, uuid := range cancels[:0] {
+ 		if h := b.handed[uuid]; h != nil && h.stop == nil && b.unstarted(h) {
+ 			h.stop = p
+ 			b.writeCancel(p, uuid)

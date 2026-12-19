@@ -144,11 +144,55 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
-export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
+/** What a reply to a delivery reads of it (`postDeliveryReply`): the item and attempt it answers,
+ *  and the fields its reply carries. A caller that holds no delivery, only the attempt it
+ *  answers, builds this and nothing more: a message's with `messageReplyTarget`. */
+export type DeliveryReplyTarget = Pick<
+  DispatchDelivery,
+  "resource" | "id" | "attempt" | "replyFields"
+>;
+
+/** The reply target of attempt `attempt` of the Dispatch message `id`, whose reply carries no
+ *  field beyond the actor and the attempt `postDeliveryReply` sends. */
+export function messageReplyTarget(
+  message: Pick<DispatchDelivery, "id" | "attempt">
+): DeliveryReplyTarget {
+  return { resource: "message", id: message.id, attempt: message.attempt, replyFields: {} };
+}
+
+/** The delivery of attempt `attempt` of the Dispatch message `id`: its reply posts to the
+ *  message's reply route with the reply target of the attempt (`messageReplyTarget`). A frame's
+ *  message delivery and a delivery a recovery rebuilds from Dispatch's answer are both this one. */
+export function messageDelivery(
+  message: Omit<DispatchDelivery, "resource" | "replyPath" | "replyFields">
+): DispatchDelivery {
+  return {
+    ...message,
+    ...messageReplyTarget(message),
+    replyPath: dispatchReplyPath("message", message.id),
+  };
+}
+
+export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome" | "reason">> & {
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
 };
+
+/** What a caller reads of Dispatch's answer to a reply (`postDeliveryReply`): `reply_reason`, the
+ *  reason of an error reply that Dispatch stored, which a Dispatch older than the member never
+ *  answers, and the attempt's own members where the answer is the attempt (an error reply's, or
+ *  any reply to an attempt Dispatch already holds settled): its `state`, `error`, `reply_id`,
+ *  `withdrawn_at` and `write_receipt_expired_at`. An answer that is the reply message that settled
+ *  the attempt carries none of them. */
+export interface DeliveryReplyAnswer {
+  readonly reply_reason?: string;
+  readonly state?: string;
+  readonly error?: string | null;
+  readonly reply_id?: string | null;
+  readonly withdrawn_at?: string | null;
+  readonly write_receipt_expired_at?: string | null;
+}
 
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
@@ -165,22 +209,23 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
  * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
- * for the original session of an accepted direct command. `userAgent` names the host
- * program that answers (`DispatchClient`'s `userAgent`).
+ * for the original session of an accepted direct command. `reason` is why an error reply says
+ * what it does, which Dispatch acknowledges as the answer's `reply_reason`. `userAgent` names the
+ * host program that answers (`DispatchClient`'s `userAgent`).
  */
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
-  delivery: DispatchDelivery,
+  delivery: DeliveryReplyTarget,
   result: DeliveryReplyArgs,
   userAgent?: string
-): Promise<void> {
+): Promise<DeliveryReplyAnswer> {
   const { followUp, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
   });
-  await client.deliveryReply(
+  return client.deliveryReply(
     delivery.resource,
     delivery.id,
     {
@@ -1614,20 +1659,17 @@ export function renderInbound(
           const message = DispatchTargetedMessagePayloadSchema.safeParse(frame.event.payload);
           const requested = frame.delivery;
           if (message.success && requested !== undefined && !isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "message",
+            delivery = messageDelivery({
               id: message.data.id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("message", message.data.id),
-              replyFields: {},
               issueKey: frame.event.issue_key,
               body: message.data.body,
               ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
               ...(typeof message.data.broadcast_id === "string"
                 ? { broadcastId: message.data.broadcast_id }
                 : {}),
-            };
+            });
             // A human's direct message to this session carries no issue key, and
             // `dispatch message` answers it with `--in-reply-to` alone; every other targeted
             // message names the issue the reply posts into.

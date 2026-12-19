@@ -12,7 +12,11 @@ import type { ModEvent } from "../hooks/mod-protocol"
 import type { ClaudeRowIdentity, StreamInput } from "./agent-stream-claude"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ClaudeTranscriptRead } from "./claude-transcript"
-import { type TimelineChain, timelineStep } from "./claude-transcript-events"
+import {
+  type ClaudeTimelineRow,
+  type TimelineChain,
+  timelineStep,
+} from "./claude-transcript-events"
 
 /**
  * The most row ids the live view remembers of each kind: the rows it has read, so a row that
@@ -108,6 +112,10 @@ export class ClaudePlacement {
   /** The place kept for each row the follower read that took none of its own, by its uuid: its
    *  slot, or past the last slot of the millisecond the next whole place (`timelineStep`). */
   readonly #slots = new Map<string, number>()
+  /** The whole place each row the follower read stands at, by its uuid, or for a row that took a
+   *  slot the one the row it rests on stands at: a row the Legion bridge's repair wrote back stands
+   *  no lower than its parent's (`RestoredRow`'s `after`). */
+  readonly #rests = new Map<string, number>()
   /** The streamed steps whose first row the follower has not placed, by their frame's key, in the
    *  order they went out, which is the order of their places. */
   readonly #unplacedSteps = new Map<string, StepAnchor>()
@@ -194,18 +202,13 @@ export class ClaudePlacement {
   }
 
   /**
-   * Places the row `uuid` the follower has read, of time `time`, and publishes what waits for that
-   * place; `takesPlace` says whether the row takes one by itself, and `ownEvent` whether the
-   * follower publishes an event of the row's own, in whose place no held event of the mod's goes
-   * out. Answers its place, or undefined for a row that takes none, whose place is kept for a
-   * report of it.
+   * Places the row `row` the follower has read, and publishes what waits for that place; `ownEvent`
+   * says whether the follower publishes an event of the row's own, in whose place no held event of
+   * the mod's goes out. Answers its place, or undefined for a row that takes none, whose place is
+   * kept for a report of it.
    */
-  place(
-    uuid: string,
-    time: number | undefined,
-    takesPlace: boolean,
-    ownEvent: boolean,
-  ): AgentStreamPosition | undefined {
+  place(row: ClaudeTimelineRow, ownEvent: boolean): AgentStreamPosition | undefined {
+    const { parent, repair, takesPlace, time, uuid } = row
     const reportedAt = this.#reportOrder.get(uuid)
     if (reportedAt !== undefined) this.#releaseReportedBefore(reportedAt)
     const kept = this.#positions.get(uuid)
@@ -217,11 +220,22 @@ export class ClaudePlacement {
     const step = this.#awaitingPosition
       .get(uuid)
       ?.find((target): target is StepAnchor => typeof target !== "string" && !target.placed)
-    const next = timelineStep(this.#timeline, recorded, own, step?.position.at ?? time)
+    const restsOn = parent === undefined ? undefined : this.#rests.get(parent)
+    const next = timelineStep(
+      this.#timeline,
+      recorded,
+      own,
+      step?.position.at ?? time,
+      repair === "restored" ? { after: restsOn } : undefined,
+    )
     this.#timeline = next.chain
     const at = next.place
+    const rest = next.slot ? restsOn : at
+    if (rest !== undefined) {
+      rememberBoundedEntry(this.#rests, uuid, rest, AGENT_STREAM_SEEN_ROWS_MAX)
+    }
     if (!next.slot) this.#took(at, step)
-    if (recorded === undefined && !own) {
+    if (recorded === undefined && !own && next.behind !== true) {
       rememberBoundedEntry(this.#slots, uuid, at, AGENT_STREAM_SEEN_ROWS_MAX)
       return undefined
     }
@@ -327,6 +341,7 @@ export class ClaudePlacement {
     this.#held.clear()
     this.#reportOrder.clear()
     this.#slots.clear()
+    this.#rests.clear()
     this.#unplacedSteps.clear()
     this.#transcriptRows.clear()
     this.#followerEvents.clear()

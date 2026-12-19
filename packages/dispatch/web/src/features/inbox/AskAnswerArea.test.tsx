@@ -24,6 +24,7 @@ import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
 const planner: Agent = {
   capabilities: ["steer"],
   dir: "/workspaces/planner",
+  held_reason: null,
   host: "host-a",
   last_activity: null,
   last_seen: 1_700_000_000_000,

@@ -21,6 +21,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import resumeFixture from "../../contracts/fixtures/claude-resume-leaf.json"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import {
@@ -67,13 +68,51 @@ function user(uuid: string, parentUuid: string | null, value: string, extra: obj
   })
 }
 
-function assistant(uuid: string, parentUuid: string, id: string, index: number, block: object) {
+function assistant(
+  uuid: string,
+  parentUuid: string,
+  id: string | undefined,
+  index: number,
+  block: object,
+) {
   return native(uuid, parentUuid, {
     apiBlockIndex: index,
     message: { content: [block], id, model: MODEL, role: "assistant", type: "message" },
-    requestId: `req_${id}`,
+    ...(id === undefined ? {} : { requestId: `req_${id}` }),
     type: "assistant",
   })
+}
+
+/** A view restored from the transcript as a restarted session restores it, watched by a viewer. */
+async function restoredView(configDir: string): Promise<AgentStreamPublisher> {
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    now: () => AT,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  publisher.attachHistory(SESSION, source)
+  expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+  publisher.noteViewer()
+  return publisher
+}
+
+function answersOf(frames: readonly AgentStreamFrame[]) {
+  return frames.flatMap((frame) =>
+    frame.kind === "message" && frame.message.role === "assistant" ? [frame.message] : [],
+  )
 }
 
 type AppendEvent = Extract<ModEvent, { kind: "append" }>
@@ -357,6 +396,794 @@ test("native response blocks group by message ID, tool results attach, and only 
     toolCallId: "toolu_1",
     toolName: "Read",
   })
+})
+
+test("an assistant answer without message.id remains visible after reload and in history", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("question", null, "the question"),
+    assistant("answer", "question", undefined, 0, text("the id-less answer")),
+  ]
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const shown = answersOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(shown).toHaveLength(1)
+  expect(shown[0]).toMatchObject({ id: "a:native-row:answer", parts: [text("the id-less answer")] })
+  expect(answersOf((await restoredView(configDir)).replay(SESSION).frames)).toEqual(shown)
+
+  // Enough later turns that the replay's tail no longer holds the answer: only a page reaches it.
+  let parent = "answer"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = user(`later-${index}`, parent, `later ${index}`)
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(answersOf(tail.frames)).toEqual([])
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = await reloaded.history(SESSION, tail.earlier)
+  expect(answersOf(page?.frames ?? [])).toEqual(shown)
+})
+
+// The Legion bridge writes a row a lost transcript write took back at the next start, with the
+// time its line carried, at the file's end, labelled as Legion's. An answer it wrote back that names
+// no message.id carries a stable display identity in its label. A row Claude Code wrote after the
+// lost one, on it, stays the end of the active chain, and the view shows each row once by that
+// identity, after reload and in history.
+test("an answer the Legion bridge wrote back shows once by its display identity, under the rows on it", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const at = (seconds: number) => ({ timestamp: new Date(AT + seconds * 1000).toISOString() })
+  const rows = [
+    user("question", null, "the question"),
+    { ...user("next", "answer", "the next question"), ...at(2) },
+    {
+      ...assistant("answer", "question", undefined, 0, text("the answer written back")),
+      ...at(1),
+      legion: { display_id: "display-1", parent: "observed", repair: "lost_row", row: "assistant" },
+    },
+  ]
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const replay = (await restoredView(configDir)).replay(SESSION).frames
+  const shown = answersOf(replay)
+  expect(shown).toHaveLength(1)
+  expect(shown[0]).toMatchObject({
+    id: "a:legion:display-1",
+    parts: [text("the answer written back")],
+  })
+  const people = replay.flatMap((frame) =>
+    frame.kind === "message" && frame.message.role === "user" ? [frame.message.parts] : [],
+  )
+  expect(people).toEqual([[text("the question")], [text("the next question")]])
+  expect(answersOf((await restoredView(configDir)).replay(SESSION).frames)).toEqual(shown)
+
+  let parent = "next"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = { ...user(`later-${index}`, parent, `later ${index}`), ...at(3 + index) }
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(answersOf(tail.frames)).toEqual([])
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = await reloaded.history(SESSION, tail.earlier)
+  expect(answersOf(page?.frames ?? [])).toEqual(shown)
+})
+
+/**
+ * The rows of a transcript a lost write left: the write took a turn's rows and its closing
+ * `stop_hook_summary`, which Claude Code never printed, so the Legion bridge wrote back the lost
+ * Send and its answer, with their own times and labelled as Legion's, after the later Send Claude
+ * Code wrote, which names that missing row as its parent. The later Send comes `laterAfterMs` after
+ * the repaired answer. `checkpoint` is a `last-prompt` row naming `leafUuid`, with `extra` fields,
+ * and `gap` the row the bridge writes where a row Claude Code never printed is missing: on the
+ * row Claude Code's step would take with no time limit, a millisecond before the later Send, with
+ * `shape`'s type and fields.
+ */
+function lostTurnRows(laterAfterMs: number) {
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const lostRow = (row: string) => ({ legion: { parent: "observed", repair: "lost_row", row } })
+  const laterAt = 5_100 + laterAfterMs
+  return {
+    answer: { ...assistant("answer", "question", "msg_1", 0, text("the answer")), ...at(100) },
+    checkpoint: (leafUuid: string, extra: object = {}) => ({
+      lastPrompt: "a prompt",
+      leafUuid,
+      sessionId: SESSION,
+      type: "last-prompt",
+      ...extra,
+    }),
+    gap: (shape: object) =>
+      native("gap", "repaired-answer", {
+        legion: { missing: "closing-row", repair: "gap_row" },
+        ...at(laterAt - 1),
+        ...shape,
+      }),
+    later: { ...user("later-send", "closing-row", "the later Send"), ...at(laterAt) },
+    lost: { ...user("lost-send", "answer", "the lost Send"), ...at(5_000), ...lostRow("echo") },
+    question: user("question", null, "the question"),
+    repaired: {
+      ...assistant("repaired-answer", "lost-send", "msg_2", 0, text("the repaired answer")),
+      ...at(5_100),
+      ...lostRow("assistant"),
+    },
+  }
+}
+
+/** `rows` as a transcript's lines. */
+function linesOf(rows: readonly object[]): string {
+  return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`
+}
+
+/** The transcript of `lostTurnRows`, with Claude Code's `last-prompt` row naming the later Send as
+ *  where it resumes, written before the bridge's rows; `extra` rows follow at the file's end. */
+function lostTurnTranscript(laterAfterMs: number, extra: readonly object[] = []): string {
+  const { answer, checkpoint, later, lost, question, repaired } = lostTurnRows(laterAfterMs)
+  return linesOf([question, answer, later, checkpoint("later-send"), lost, repaired, ...extra])
+}
+
+/** The ids of what `lostTurnTranscript` draws, in the order of the conversation Claude Code
+ *  resumes: the rows the bridge wrote back stand at their own times, before the later Send the
+ *  file holds before them (`timelineStep`). */
+const LOST_TURN = ["u:question", "a:native:msg_1", "u:lost-send", "a:native:msg_2", "u:later-send"]
+
+// Claude Code 2.1.310 and 2.1.311 resume the later Send past the parent the file lacks from the
+// row closest before it in time, here the repaired answer, so the resumed request holds all five
+// once, in the order of their chain. The view draws those five once, in that order, after reload
+// and in history.
+test("a later Send whose parent a lost write took draws every row the resumed request holds once, the rows the Legion bridge wrote back among them, in the request's order, after reload and in history", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  await writeFile(path, lostTurnTranscript(4_800))
+  const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(drawn.map(({ id }) => id)).toEqual(LOST_TURN)
+  expect(messagesOf((await restoredView(configDir)).replay(SESSION).frames)).toEqual(drawn)
+
+  let parent = "later-send"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = {
+      ...user(`later-${index}`, parent, `later ${index}`),
+      timestamp: new Date(AT + 20_000 + index * 1_000).toISOString(),
+    }
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(messagesOf(tail.frames).map(({ id }) => id)).not.toContain("u:question")
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = messagesOf((await reloaded.history(SESSION, tail.earlier))?.frames ?? [])
+  expect(page.slice(0, LOST_TURN.length)).toEqual(drawn)
+})
+
+// Claude Code looks for that row at most 5 s before the row whose parent is missing. With none
+// there, the chain is the later Send alone, and Claude Code resumes it alone too.
+for (const [laterAfterMs, ids] of [
+  [5_000, LOST_TURN],
+  [5_001, ["u:later-send"]],
+  [30_000, ["u:later-send"]],
+] as const) {
+  test(`a row whose parent the transcript lacks goes on from the row closest before it only within 5 s, as Claude Code resumes: ${laterAfterMs} ms`, async () => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    await writeFile(join(project, `${SESSION}.jsonl`), lostTurnTranscript(laterAfterMs))
+    const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+    expect(drawn.map(({ id }) => id)).toEqual([...ids])
+  })
+}
+
+// Of rows Claude Code's step could take, it passes over one of another chain than the row's (a
+// side chain's row is not in the index at all) and one with no time, and of two of one time it
+// takes the earlier in the file. Each extra row here would be the closest otherwise, so the
+// chain still goes on from the repaired answer.
+for (const [what, extra] of [
+  [
+    "a side chain's row 1 ms before it",
+    {
+      ...user("side", "answer", "a side chain's row"),
+      isSidechain: true,
+      timestamp: new Date(AT + 9_899).toISOString(),
+    },
+  ],
+  [
+    "a row with no time, later in the file",
+    { ...user("timeless", "answer", "a row with no time"), timestamp: "not a time" },
+  ],
+  [
+    "a row of the repaired answer's time, later in the file",
+    {
+      ...user("tied", "answer", "a row of one time"),
+      timestamp: new Date(AT + 5_100).toISOString(),
+    },
+  ],
+] as const) {
+  test(`a row whose parent the transcript lacks goes on from the row Claude Code's step takes, past ${what}`, async () => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    await writeFile(join(project, `${SESSION}.jsonl`), lostTurnTranscript(4_800, [extra]))
+    const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+    expect(drawn.map(({ id }) => id)).toEqual(LOST_TURN)
+  })
+}
+
+// Claude Code takes the same step where a row's parent is one the walk already took, as in a
+// loop of parents: the chain goes on from the closest row before it in time, here the answer.
+test("a row whose parent the chain already walked goes on from the closest row before it in time, as Claude Code resumes", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const rows = [
+    user("question", null, "the question"),
+    { ...assistant("answer", "question", "msg_1", 0, text("the answer")), ...at(100) },
+    { ...user("loop-first", "loop-second", "the first row of a loop"), ...at(5_000) },
+    { ...user("loop-second", "loop-first", "the second row of a loop"), ...at(5_100) },
+    { ...user("after-loop", "loop-second", "the row after the loop"), ...at(9_900) },
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(drawn.map(({ id }) => id)).toEqual([
+    "u:question",
+    "a:native:msg_1",
+    "u:loop-first",
+    "u:loop-second",
+    "u:after-loop",
+  ])
+})
+
+/** The ids of what a view restored from the transcript `lines` draws, in order. */
+async function drawnIds(lines: string): Promise<string[]> {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), lines)
+  return messagesOf((await restoredView(configDir)).replay(SESSION).frames).map(({ id }) => id)
+}
+
+const GAP_WORDS =
+  "A row Claude Code never printed is missing here; Legion's repair restored the rows before it."
+
+// Where the later Send comes more than 5 s after the repaired answer, Claude Code's step finds no
+// row, so the Legion bridge writes a gap row on the repaired answer a millisecond before the later
+// Send. Claude Code 2.1.310 and 2.1.311 walk through such a row, of type system and subtype
+// informational, and leave it out of the request they resume. The view goes on through it and
+// draws nothing for it, by its label alone: a gap row of a type the view would otherwise draw is
+// drawn neither.
+for (const [shape, fields] of [
+  [
+    "the system row the bridge writes",
+    { content: GAP_WORDS, level: "info", subtype: "informational", type: "system" },
+  ],
+  [
+    "a local command's output row",
+    { content: GAP_WORDS, subtype: "local_command", type: "system" },
+  ],
+  [
+    "an attachment with words Claude Code rendered",
+    {
+      attachment: { type: "date" },
+      rendered: [{ content: GAP_WORDS }],
+      renderedRole: "system",
+      type: "attachment",
+    },
+  ],
+] as const) {
+  test(`a gap row the Legion bridge wrote draws nothing, and the chain goes on through it to every row the resumed request holds: ${shape}`, async () => {
+    const { gap } = lostTurnRows(30_000)
+    expect(await drawnIds(lostTurnTranscript(30_000, [gap(fields)]))).toEqual(LOST_TURN)
+  })
+}
+
+/** A Send folded into the running turn after the answer, as Claude Code writes one. */
+function foldAfterAnswer() {
+  const words = "words typed mid-turn"
+  const reminder = [
+    "<system-reminder>",
+    "The user sent a new message while you were working:",
+    words,
+    "",
+    "This is how Claude Code surfaces messages the user sends mid-turn, within the running turn.",
+    "</system-reminder>",
+  ].join("\n")
+  return native("fold", "answer", {
+    attachment: {
+      commandMode: "prompt",
+      delivery_id: "delivery",
+      prompt: [text(words)],
+      source_uuid: "line",
+      type: "queued_command",
+    },
+    rendered: [{ content: [text(reminder)] }],
+    timestamp: new Date(AT + 200).toISOString(),
+    type: "attachment",
+  })
+}
+
+// Claude Code 2.1.310 and 2.1.311 resume from the leaf their loader chooses: the row the last
+// `last-prompt` row names, the Legion bridge's own among them, or the file's last row where that
+// row descends from it and it is not explicit; with no such row, the file's last row, or the
+// newest row that descends from it; then the nearest user or assistant row above. They add each
+// row after that leaf that is no user or assistant row. Rows of the lost turn's transcript in other
+// orders, the first four as both versions resumed them, and rows of a rewind and of a fold.
+{
+  const { answer, checkpoint, later, lost, question, repaired } = lostTurnRows(4_800)
+  const far = lostTurnRows(30_000)
+  const withoutLater = LOST_TURN.slice(0, 4)
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const first = user("first-question", null, "the first question")
+  const firstAnswer = {
+    ...assistant("first-answer", "first-question", "msg_1", 0, text("the first answer")),
+    ...at(100),
+  }
+  const second = { ...user("second-question", "first-answer", "the second question"), ...at(200) }
+  const secondAnswer = {
+    ...assistant("second-answer", "second-question", "msg_2", 0, text("the second answer")),
+    ...at(300),
+  }
+  const rewind = checkpoint("first-answer", { explicit: true })
+  const firstTurn = ["u:first-question", "a:native:msg_1"]
+  for (const [what, rows, ids] of [
+    [
+      "no last-prompt row: from the repaired answer, the file's last row, without the later Send",
+      [question, answer, later, lost, repaired],
+      withoutLater,
+    ],
+    [
+      "a stale checkpoint the repaired rows descend from: from the repaired answer",
+      [question, answer, checkpoint("answer"), lost, repaired],
+      withoutLater,
+    ],
+    [
+      "a stale checkpoint and a later Send whose parent is missing: from the repaired answer, without the later Send",
+      [question, answer, checkpoint("answer"), later, lost, repaired],
+      withoutLater,
+    ],
+    [
+      "the Legion bridge's last-prompt row naming the later Send after a stale checkpoint: from the later Send",
+      [
+        question,
+        answer,
+        checkpoint("answer"),
+        later,
+        lost,
+        repaired,
+        checkpoint("later-send", { legion: { repair: "leaf" } }),
+      ],
+      LOST_TURN,
+    ],
+    [
+      "a gap row as the file's last row and no last-prompt row: from the repaired answer it rests on",
+      [
+        far.question,
+        far.answer,
+        far.later,
+        far.lost,
+        far.repaired,
+        far.gap({ content: GAP_WORDS, level: "info", subtype: "informational", type: "system" }),
+      ],
+      withoutLater,
+    ],
+    [
+      "no last-prompt row and a newer row that descends from the file's last row: from that row",
+      [question, answer, { ...later, parentUuid: "repaired-answer" }, lost, repaired],
+      LOST_TURN,
+    ],
+    [
+      "an explicit checkpoint before rows of a later turn: from its row",
+      [first, firstAnswer, second, secondAnswer, rewind],
+      firstTurn,
+    ],
+    [
+      "an explicit checkpoint and a row after it that descends from it: from that row",
+      [
+        first,
+        firstAnswer,
+        second,
+        secondAnswer,
+        rewind,
+        { ...user("after-rewind", "first-answer", "a question after the rewind"), ...at(400) },
+      ],
+      [...firstTurn, "u:after-rewind"],
+    ],
+    [
+      "a checkpoint naming a fold after the answer: from the answer, then the fold",
+      [question, answer, foldAfterAnswer(), checkpoint("fold")],
+      ["u:question", "a:native:msg_1", "e:fold"],
+    ],
+    [
+      "a fold after the answer and no last-prompt row: from the answer, then the fold",
+      [question, answer, foldAfterAnswer()],
+      ["u:question", "a:native:msg_1", "e:fold"],
+    ],
+    [
+      "a checkpoint naming one of two rows after the answer: from the answer, then both",
+      [
+        question,
+        answer,
+        foldAfterAnswer(),
+        { ...dateRow("date-context", "answer"), ...at(300) },
+        checkpoint("fold"),
+      ],
+      ["u:question", "a:native:msg_1", "e:fold", "e:date-context"],
+    ],
+  ] as const) {
+    test(`the view draws the conversation from the leaf Claude Code resumes: ${what}`, async () => {
+      expect(await drawnIds(linesOf(rows))).toEqual([...ids])
+    })
+  }
+}
+
+/** The uuids of the rows a read of the transcript of `rows` draws, in the order of the
+ *  conversation Claude Code resumes: each line takes the session's id, and a user or assistant row
+ *  a message of its own uuid, which the reader needs to draw it. */
+async function resumedRows(rows: readonly Record<string, unknown>[]): Promise<string[]> {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const lines = rows.map((row) => {
+    const words = [text(String(row["uuid"]))]
+    const message =
+      row["type"] === "user"
+        ? { content: words, role: "user" }
+        : row["type"] === "assistant"
+          ? { content: words, model: MODEL, role: "assistant", type: "message" }
+          : undefined
+    return { ...row, sessionId: SESSION, ...(message !== undefined && { message }) }
+  })
+  await writeFile(join(project, `${SESSION}.jsonl`), linesOf(lines))
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => true })
+  const read = await createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  }).read()
+  return [...(read?.messages ?? [])].flatMap((message) =>
+    message.role === "assistant"
+      ? message.group.rows.map(({ row }) => row.uuid)
+      : [message.row.uuid],
+  )
+}
+
+// The daemon's Claude Code bridge copies the leaf rule, the chain walk and the step past a missing
+// parent into Go (claudeResume in packages/daemon/internal/claudebridge/repair.go), and its
+// TestClaudeResumeReadsTheContractsFixture reads the same transcripts: a change to either copy's
+// rules that the other does not follow is red on the side that did not move. The view draws the
+// chain's user and assistant rows, and nothing for a gap row, so what it draws ends at the leaf.
+// It draws nothing where Claude Code resumes no earlier row or exits: only the bridge's repair
+// tells those two apart.
+for (const { chain, leaf, name, outcome, rows } of resumeFixture.cases) {
+  test(`the view draws the conversation Claude Code resumes from contracts' fixtures/claude-resume-leaf.json: ${name}`, async () => {
+    const types = new Map(rows.map((row) => [row.uuid, row.type]))
+    const drawn =
+      outcome === "resumes"
+        ? chain.filter((uuid) => ["user", "assistant"].includes(types.get(uuid) ?? ""))
+        : []
+    expect(drawn.at(-1)).toBe(leaf ?? undefined)
+    expect(await resumedRows(rows)).toEqual(drawn)
+  })
+}
+
+// This module keeps its step past a missing parent (MISSING_PARENT_WINDOW_MS) to itself, so the
+// fixture's step_ms is held to what the view draws: a row whose parent the transcript lacks goes on
+// from a row step_ms before it, and from none a millisecond further.
+test("a row whose parent the transcript lacks goes on from a row at most contracts' fixtures/claude-resume-leaf.json's step_ms before it", async () => {
+  for (const [after, drawn] of [
+    [resumeFixture.step_ms, ["question", "later-send"]],
+    [resumeFixture.step_ms + 1, ["later-send"]],
+  ] as const) {
+    const rows = [
+      { parentUuid: null, timestamp: new Date(AT).toISOString(), type: "user", uuid: "question" },
+      {
+        parentUuid: "closing-row",
+        timestamp: new Date(AT + after).toISOString(),
+        type: "user",
+        uuid: "later-send",
+      },
+    ]
+    expect(await resumedRows(rows)).toEqual([...drawn])
+  }
+})
+
+// The rows the bridge wrote back stand at their own times, and move no row after them: the next
+// row that takes none of its own stands just after the later Send, as it would with no repair.
+test("the rows the Legion bridge wrote back stand at their own times and move no later row", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), lostTurnTranscript(4_800))
+  const view = await restoredView(configDir)
+  expect(messagesOf(view.replay(SESSION).frames).map(({ at, id }) => ({ at, id }))).toEqual([
+    { at: AT, id: "u:question" },
+    { at: AT + 100, id: "a:native:msg_1" },
+    { at: AT + 5_000, id: "u:lost-send" },
+    { at: AT + 5_100, id: "a:native:msg_2" },
+    { at: AT + 9_900, id: "u:later-send" },
+  ])
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => true })
+  const read = await createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  }).read()
+  expect(read?.liveFrom(Number.POSITIVE_INFINITY)).toBe(AT + 9_900 + 1 / SLOTS_PER_MS)
+})
+
+// The bridge writes a stopped turn's rows back after their parent, the file's last row, which
+// stands past its own time where the row before it has the same millisecond. Each row stands after
+// the row it rests on, though its own time is earlier.
+test("rows the Legion bridge wrote back stand after the row they rest on, where that row stands past their own time", async () => {
+  const stopped = (row: string) => ({ legion: { repair: "stopped_turn", row } })
+  const rows = [
+    user("question", null, "the question"),
+    assistant("answer", "question", "msg_1", 0, text("the answer")),
+    { ...user("frame", "answer", "the stopped Send"), ...stopped("frame") },
+    {
+      ...user("interrupt", "frame", "[Request interrupted by user]"),
+      timestamp: new Date(AT + 1).toISOString(),
+      ...stopped("interrupt"),
+    },
+  ]
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), linesOf(rows))
+  const drawn = messagesOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(drawn.map(({ at, id }) => ({ at, id }))).toEqual([
+    { at: AT, id: "u:question" },
+    { at: AT + 1, id: "a:native:msg_1" },
+    { at: AT + 2, id: "u:frame" },
+    { at: AT + 3, id: "u:interrupt" },
+  ])
+})
+
+// A lost turn can hold a Send folded into it and a batch of parallel tool calls, whose first
+// result is on no parent chain, so the view draws the chain in file order, where the bridge's rows
+// come after the later Send. The fold, a row that takes no place of its own, still stands at its
+// own time with the rest of its turn, before the later Send.
+test("a fold the Legion bridge wrote back stands at its own time, in a turn of parallel tool calls drawn in file order", async () => {
+  const at = (ms: number) => ({ timestamp: new Date(AT + ms).toISOString() })
+  const lostRow = (row: string) => ({ legion: { parent: "observed", repair: "lost_row", row } })
+  const call = (uuid: string, parentUuid: string, index: number, id: string, ms: number) => ({
+    ...assistant(uuid, parentUuid, "msg_2", index, {
+      id,
+      input: {},
+      name: "Read",
+      type: "tool_use",
+    }),
+    ...at(ms),
+    ...lostRow("assistant"),
+  })
+  const result = (uuid: string, parentUuid: string, toolUseId: string, ms: number) => ({
+    ...native(uuid, parentUuid, {
+      message: {
+        content: [{ content: "read", tool_use_id: toolUseId, type: "tool_result" }],
+        role: "user",
+      },
+      sourceToolAssistantUUID: parentUuid,
+      type: "user",
+    }),
+    ...at(ms),
+    ...lostRow("tool_result"),
+  })
+  const { answer, checkpoint, later, question } = lostTurnRows(4_800)
+  const rows = [
+    question,
+    answer,
+    later,
+    checkpoint("later-send"),
+    {
+      ...native("lost-fold", "answer", {
+        attachment: { prompt: [text("words typed mid-turn")], type: "queued_command" },
+        type: "attachment",
+      }),
+      ...at(5_000),
+      ...lostRow("fold"),
+    },
+    call("call-a", "lost-fold", 0, "toolu_A", 5_010),
+    call("call-b", "call-a", 1, "toolu_B", 5_020),
+    result("result-a", "call-a", "toolu_A", 5_030),
+    result("result-b", "call-b", "toolu_B", 5_040),
+    {
+      ...assistant("repaired-answer", "result-b", "msg_3", 0, text("the repaired answer")),
+      ...at(5_100),
+      ...lostRow("assistant"),
+    },
+  ]
+  expect(await drawnIds(linesOf(rows))).toEqual([
+    "u:question",
+    "a:native:msg_1",
+    "e:lost-fold",
+    "a:native:msg_2",
+    "a:native:msg_3",
+    "u:later-send",
+  ])
+})
+
+// A Send folded into a running turn is a queued_command attachment, as Claude Code 2.1.310 writes
+// one (`packages/daemon/internal/claudebridge/testdata/fold-attachment.jsonl`): its prompt, source
+// and delivery, the reminder it rendered, and no origin. The Legion bridge writes such a row back
+// after a lost write with the fold's prompt and no rendered entry, labelled as Legion's, and copies
+// an origin only where Claude Code's stdout row had one (`lostrows.go`, observedFold). The view
+// reads the repaired fold as it reads Claude Code's own fold row: one message, of the same id and
+// heading, holding the words, after reload and in history.
+test("a fold the Legion bridge wrote back shows its words once, as Claude Code's own fold row reads, after reload and in history", async () => {
+  const words = "words typed mid-turn"
+  const reminder = [
+    "<system-reminder>",
+    "The user sent a new message while you were working:",
+    words,
+    "",
+    "This is how Claude Code surfaces messages the user sends mid-turn, within the running turn.",
+    "</system-reminder>",
+  ].join("\n")
+  const transcriptOf = async (repaired: boolean) => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    const path = join(project, `${SESSION}.jsonl`)
+    await mkdir(project, { recursive: true })
+    const rows = [
+      user("question", null, "the question"),
+      assistant("answer", "question", "msg_1", 0, text("the first step")),
+      native("fold", "answer", {
+        attachment: {
+          commandMode: "prompt",
+          delivery_id: "delivery",
+          prompt: [text(words)],
+          source_uuid: "line",
+          type: "queued_command",
+        },
+        ...(repaired
+          ? { legion: { parent: "observed", repair: "lost_row", row: "fold" } }
+          : { rendered: [{ content: [text(reminder)] }] }),
+        type: "attachment",
+      }),
+      assistant("after", "fold", "msg_2", 0, text("the next step")),
+    ]
+    await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+    return { configDir, path }
+  }
+  const folds = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id.endsWith(":fold") ? [frame.message] : [],
+    )
+  const ownTranscript = await transcriptOf(false)
+  const own = folds((await restoredView(ownTranscript.configDir)).replay(SESSION).frames)
+  const { configDir, path } = await transcriptOf(true)
+  const shown = folds((await restoredView(configDir)).replay(SESSION).frames)
+  expect(own).toHaveLength(1)
+  expect(shown).toHaveLength(1)
+  expect(shown.map(({ id, parts }) => ({ heading: parts[0], id }))).toEqual(
+    own.map(({ id, parts }) => ({ heading: parts[0], id })),
+  )
+  expect(shown[0]?.parts.at(-1)).toEqual(text(words))
+  expect(folds((await restoredView(configDir)).replay(SESSION).frames)).toEqual(shown)
+
+  let parent = "after"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = user(`later-${index}`, parent, `later ${index}`)
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(folds(tail.frames)).toEqual([])
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = await reloaded.history(SESSION, tail.earlier)
+  expect(folds(page?.frames ?? [])).toEqual(shown)
+})
+
+test.each([
+  ["no", undefined],
+  ["an empty", ""],
+])("two consecutive assistant rows with %s message.id each show once", async (_, id) => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("question", null, "the question"),
+    assistant("first", "question", id, 0, text("the first id-less answer")),
+    assistant("second", "first", id, 0, text("the second id-less answer")),
+    native("synthetic", "second", {
+      message: {
+        content: [text("Claude Code's own answer")],
+        id,
+        model: "<synthetic>",
+        role: "assistant",
+        type: "message",
+      },
+      type: "assistant",
+    }),
+    { ...assistant("meta", "synthetic", id, 0, text("context, not an answer")), isMeta: true },
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const answers = answersOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(answers.map(({ id, parts }) => ({ id, parts }))).toEqual([
+    { id: "a:native-row:first", parts: [text("the first id-less answer")] },
+    { id: "a:native-row:second", parts: [text("the second id-less answer")] },
+  ])
+})
+
+// The mod reports each row of a live step's answer on the response door, here under an origin it
+// could not classify, and the live view draws the step from the socket. A row whose uuid that door
+// carried is part of what the live view drew (`claudeResponseRow`), so after a reload the answer's
+// row, which names no message.id, draws once, as that step, and never as a message of its own.
+test("an id-less answer row a live step's response append carried draws once, as that step, after a reload", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  await writeFile(path, `${JSON.stringify(user("question", null, "the question"))}\n`)
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    noteRow: (identity) => source.noteRow(identity),
+    now: () => AT,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  publisher.attachHistory(SESSION, source)
+  publisher.noteViewer()
+  const subject = agentStreamFramesSubject(SESSION)
+  const turnId = "unclassified-turn"
+  const answer = text("the streamed id-less answer")
+  const step = { index: 0, kind: "step", model: MODEL, turnId } as const
+  stream.record(subject, { kind: "turn-start", turnId })
+  stream.record(subject, { ...step, done: false, parts: [answer] })
+  stream.record(subject, {
+    door: "response",
+    kind: "append",
+    message: { content: [answer], role: "assistant", type: "assistant" },
+    origin: { kind: "unclassified" },
+    uuid: "answer",
+  })
+  stream.record(subject, { ...step, done: true, parts: [answer] })
+  stream.record(subject, { kind: "turn-complete", stopReason: "answer", turnId })
+  const row = assistant("answer", "question", undefined, 0, answer)
+  await appendFile(path, `${JSON.stringify(row)}\n`)
+  // A prompt after the turn, whose identity is written after any the turn's rows took.
+  stream.record(subject, prompt("after", 10, [text("a later prompt")], { kind: "user" }))
+  await identitiesSaved(configDir, ["after"])
+  const answers = answersOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(answers.map(({ id, parts }) => ({ id, parts }))).toEqual([
+    { id: `a:${turnId}:0`, parts: [answer] },
+  ])
 })
 
 // A restore of the transcript that runs after a viewer started watching keeps the transcript's
@@ -866,7 +1693,7 @@ test("a read whose transcript's times keep moving without growth is refused at t
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
   expect(warnings[0]).toBe(
-    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing and stayed changed past the read's 1500 ms wait`,
+    `${TRANSCRIPT_READ_FAILED} — the transcript's times kept moving during indexing while its size did not grow, past the read's 1500 ms wait`,
   )
   expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
   expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
@@ -888,8 +1715,8 @@ test("a read whose transcript is replaced while it indexes is refused at once wi
   expect(await source.read()).toBeUndefined()
   expect(calls).toBe(1)
   expect(warnings).toHaveLength(1)
-  expect(warnings[0]).toStartWith(
-    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  expect(warnings[0]).toBe(
+    `${TRANSCRIPT_READ_FAILED} — the transcript was replaced during indexing: its path names another file`,
   )
   const next = await source.read()
   expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "r1" }, { tag: "r2" }])
@@ -927,8 +1754,8 @@ test("a read whose cached transcript is replaced after it is opened is refused a
   try {
     expect(await source.read()).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the transcript was replaced during indexing: its path names another file`,
     )
     expect(opens).toBe(1)
   } finally {
@@ -982,12 +1809,34 @@ test("a read whose transcript is truncated while it indexes is refused at once w
   expect(await source.read()).toBeUndefined()
   expect(calls).toBe(1)
   expect(warnings).toHaveLength(1)
-  expect(warnings[0]).toStartWith(
-    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  expect(warnings[0]).toBe(
+    `${TRANSCRIPT_READ_FAILED} — the transcript was truncated during indexing: it is shorter than at the last look`,
   )
   const next = await source.read()
   if (next === undefined) throw new Error("Expected the truncated transcript")
   expect([...next.messages]).toEqual([])
+  expect(warnings).toHaveLength(1)
+})
+
+// A rewrite in place that keeps the file's size moves its times and changes its anchored bytes,
+// which no later look can clear, so the read fails at once with a warning that says so, and the
+// next read indexes the rewritten file from its start.
+test("a read whose transcript is rewritten in place while it indexes is refused at once with a warning, and the next read indexes the rewritten file", async () => {
+  const rows = [user("u1", null, "FIRST"), user("u2", "u1", "SECOND")]
+  let calls = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    calls += 1
+    if (calls !== 1) return
+    writeFileSync(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+    moveTimes(path)
+  })
+  expect(await source.read()).toBeUndefined()
+  expect(calls).toBe(1)
+  expect(warnings).toEqual([
+    `${TRANSCRIPT_READ_FAILED} — the transcript was rewritten in place during indexing: its anchored bytes changed`,
+  ])
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }])
   expect(warnings).toHaveLength(1)
 })
 
@@ -1031,8 +1880,8 @@ test("a read whose transcript shrinks between the end check's two stats is refus
   try {
     expect(await source.read()).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the transcript was truncated during indexing: it is shorter than at the last look`,
     )
     expect(opens).toBe(1)
   } finally {
@@ -1072,8 +1921,8 @@ test("a read whose index pass ends short of the size it began with is refused at
   try {
     expect(await source.read()).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the transcript's reads ended during indexing short of the size the pass began with`,
     )
     expect(opens).toBe(1)
   } finally {
@@ -1257,8 +2106,8 @@ test("a read whose row-identity index's times keep moving without growth while i
     const read = await source.read()
     expect(read).toBeUndefined()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toStartWith(
-      `${TRANSCRIPT_READ_FAILED} — the row-identity index changed during indexing`,
+    expect(warnings[0]).toBe(
+      `${TRANSCRIPT_READ_FAILED} — the row-identity index's times kept moving during indexing while its size did not grow, past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
     )
     expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
     expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
@@ -1308,7 +2157,7 @@ test("a read whose row-identity index changes for a second before it settles and
     expect(firstPassAt).toBe(1_000)
     expect(passes).toBe(51)
     expect(warnings).toEqual([
-      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing and stayed changed past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
+      `${TRANSCRIPT_READ_FAILED} — the transcript's times kept moving during indexing while its size did not grow, past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
     ])
     expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
     expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
@@ -1767,7 +2616,9 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
     state,
     taken: async () => undefined,
     warn: () => undefined,
-    ...(isPane ? { inbox: async () => "taken" as const } : {}),
+    ...(isPane
+      ? { inbox: { notification: async () => "taken" as const, rows: "message" as const } }
+      : {}),
   })
   /** The rows the session's records no longer hold (`age`). */
   const aged = new Set<string>()
@@ -2510,6 +3361,122 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
     await writer
   }
 }, 120_000)
+
+// A Send written between turns is a user row; one written while a turn ran is a queued_command
+// attachment, its words in its prompt and in the reminder that wraps them. Each comes with the
+// time Claude Code wrote it, which the router weighs against Dispatch's time of the message.
+test("a session's person words are its user rows' text and each input taken mid-turn, with each row's time", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const wrapped = [
+    "<system-reminder>",
+    "The user sent a new message while you were working:",
+    "wrapped words",
+    "",
+    "This is how Claude Code surfaces messages the user sends mid-turn, within the running turn.",
+    "</system-reminder>",
+  ].join("\n")
+  const rows = [
+    user("u1", null, "between turns"),
+    native("u2", "u1", {
+      message: { content: [text("with a picture"), { source: {}, type: "image" }], role: "user" },
+      type: "user",
+    }),
+    assistant("a1", "u2", "msg_1", 0, text("an answer")),
+    native("q1", "a1", {
+      attachment: { prompt: [text("mid-turn words")], source_uuid: "line", type: "queued_command" },
+      rendered: [{ content: [text(wrapped)] }],
+      type: "attachment",
+    }),
+    { ...user("u3", "q1", "undated"), timestamp: undefined },
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+  )
+
+  expect(await transcript.readClaudeNativeSendTexts(configDir, SESSION)).toEqual([
+    { at: AT, text: "between turns" },
+    { at: AT, text: "with a picture" },
+    { at: AT, text: "mid-turn words" },
+    { at: AT, text: "wrapped words" },
+    { at: undefined, text: "undated" },
+  ])
+  await expect(
+    transcript.readClaudeNativeSendTexts(configDir, "0c3b6f6e-0000-4000-8000-000000000002"),
+  ).rejects.toThrow("could not be found")
+})
+
+/** A transcript of one user row, "before the append", for a read of the person's words. */
+async function oneRowTranscript() {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  await writeFile(path, `${JSON.stringify(user("u1", null, "before the append"))}\n`)
+  return { configDir, path }
+}
+
+const appendedWords = `${JSON.stringify(user("u2", "u1", "the appended row"))}\n`
+
+// Claude Code appends its rows while the plugin reads a Send's words. A stat inside an append
+// finds the file's times moved at the size the pass began with, which the pass cannot tell from a
+// rewrite in place; the read indexes the file once more, and that pass finds the append done.
+test("a read of the person's words whose end check lands inside an append reads the transcript once more and answers the appended row too", async () => {
+  const { configDir, path } = await oneRowTranscript()
+  const realStat = fs.stat
+  let stats = 0
+  const spy = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    if (args[0] === path) {
+      stats += 1
+      // The first pass's end check stats the file as the append starts, and again once it is done.
+      if (stats === 1) moveTimes(path)
+      if (stats === 2) appendFileSync(path, appendedWords)
+    }
+    return realStat(...args)
+  }) as typeof fs.stat)
+  try {
+    expect(await transcript.readClaudeNativeSendTexts(configDir, SESSION)).toEqual([
+      { at: AT, text: "before the append" },
+      { at: AT, text: "the appended row" },
+    ])
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+// A file whose times move without growth at each pass's end check may be rewritten in place, which
+// no look clears: the read fails after its one re-read, and never looks a third time.
+test("a read of the person's words whose transcript keeps changing in place fails after one re-read", async () => {
+  const { configDir, path } = await oneRowTranscript()
+  const realStat = fs.stat
+  const realOpen = fs.open
+  let stats = 0
+  let opens = 0
+  const stated = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    // Each pass's end check stats the file twice, and finds its times moved at the first.
+    if (args[0] === path && ++stats % 2 === 1) moveTimes(path)
+    return realStat(...args)
+  }) as typeof fs.stat)
+  const opened = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path) opens += 1
+    return realOpen(...args)
+  })
+  try {
+    await expect(transcript.readClaudeNativeSendTexts(configDir, SESSION)).rejects.toThrow(
+      "the transcript's times moved during indexing while its size did not grow",
+    )
+    expect(opens).toBe(2)
+  } finally {
+    stated.mockRestore()
+    opened.mockRestore()
+  }
+})
 
 // The one rule the transcript follower and the reader both place a row by, given the chain's last
 // whole place and last slot, the place the row's identity keeps, whether the row takes a place of

@@ -1,0 +1,22 @@
+diff --git a/packages/claude-envoy/src/legion-inbox.ts b/packages/claude-envoy/src/legion-inbox.ts
+index 360e4e7..0ae848d 100644
+--- a/packages/claude-envoy/src/legion-inbox.ts
++++ b/packages/claude-envoy/src/legion-inbox.ts
+@@ -851,13 +851,10 @@ export function createInboxNotifier(
+       return
+     }
+     if (line.kind === "settled") {
+-      acknowledgeAfter(
+-        socket,
+-        line,
+-        hold === undefined
+-          ? settleUnheld(line)
+-          : settle(hold, rehandedRow(line.row_uuid, line.uuid)),
+-      )
++      acknowledge(socket, line)
++      void (
++        hold === undefined ? settleUnheld(line) : settle(hold, rehandedRow(line.row_uuid, line.uuid))
++      ).catch(() => undefined)
+       return
+     }
+     if (line.kind === "transcript_unread") {

@@ -1,0 +1,39 @@
+diff --git a/packages/claude-envoy/hooks/mod.ts b/packages/claude-envoy/hooks/mod.ts
+index 55c1af6..e246274 100644
+--- a/packages/claude-envoy/hooks/mod.ts
++++ b/packages/claude-envoy/hooks/mod.ts
+@@ -457,7 +457,7 @@ function createLink(): SessionLink {
+     while (!finished) {
+       if (!connected && !(await connect())) return
+       if (finished) return
+-      if (queued.length === 0 && refusal === undefined && drop === undefined) {
++      if (queued.length === 0) {
+         const waiting = Promise.withResolvers<void>()
+         wakeEvents = waiting.resolve
+         await waiting.promise
+@@ -465,13 +465,9 @@ function createLink(): SessionLink {
+         continue
+       }
+       const events = queued.splice(0, queued.length)
+-      const texts = events.map((event) => JSON.stringify(event))
+-      let next = 0
+-      do next = await postFrom(texts, next)
+-      while (connected && !finished && next < texts.length)
+-      if (!finished && next < events.length) {
+-        queued.unshift(...events.slice(next))
+-        trimQueue()
++      const body = { events } satisfies ModEventsBody
++      if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
++        connected = false
+       }
+     }
+   }
+@@ -1242,7 +1238,7 @@ export function register(on: On): void {
+         index: request.index,
+         model: request.model,
+         ...(request.effort === undefined ? {} : { effort: request.effort }),
+-        parts: step.parts.map(snapshotPart),
++        parts: [...step.parts],
+         done,
+         ...(stopReason === undefined ? {} : { stopReason }),
+       })

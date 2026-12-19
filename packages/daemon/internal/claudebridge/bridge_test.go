@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -45,42 +47,52 @@ const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 // stopClock is a Config.Clock for a row that reads the bridge's stop against the bounds the bridge
 // states (Run, end), not against the time a loaded machine takes. Until the row raises it, no timer
 // on it fires, so no bound of the bridge's ends a wait of the stand-in's, however slow the machine
-// makes the stand-in. Once raised to ceiling, a timer fires the moment it is asked for when the
-// clock, moved on to that timer's end, stays within ceiling, and never otherwise: each bound the
-// bridge takes runs its full length, one after the other, which is the most its stated bound
-// allows, and a hold of the bridge's on this clock that would pass the ceiling never ends. The
-// bridge has no wall-clock wait of its own to race the clock (TestTheBridgeWaitsOnlyOnItsClock).
+// makes the stand-in. Once raised to ceiling, a timer fires the moment its deadline, the clock's
+// time when it was asked for plus its length, is within ceiling, and never otherwise: each bound the
+// bridge takes runs its full length from the time it was asked for, as on a real clock, so timers
+// that run at the same time end by the later deadline, and a hold of the bridge's on this clock that
+// would pass the ceiling never ends. The bridge has no wall-clock wait of its own to race the clock
+// (TestTheBridgeWaitsOnlyOnItsClock).
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool
-	now     time.Duration // the clock's time since raise
+	now     time.Duration // the clock's time since it started
 	ceiling time.Duration
 	waiting []stopTimer
 }
 
-// stopTimer is a timer of a stopClock that has not fired: its length and the channel it fires on.
+// stopTimer is a timer of a stopClock that has not fired: its length, its deadline and the channel
+// it fires on.
 type stopTimer struct {
-	length time.Duration
-	fires  chan time.Time
+	length, deadline time.Duration
+	fires            chan time.Time
+}
+
+// Now is the clock's start plus how far it has been raised.
+func (c *stopClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Unix(0, 0).Add(c.now)
 }
 
 func (c *stopClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := stopTimer{length: d, fires: make(chan time.Time, 1)}
+	timer := stopTimer{length: d, deadline: c.now + d, fires: make(chan time.Time, 1)}
 	if !c.fire(timer) {
 		c.waiting = append(c.waiting, timer)
 	}
 	return timer.fires
 }
 
-// raise lets the bridge's bounds run up to ceiling on the clock, counted from now; a timer asked
-// for before counts from now too. The caller holds no lock.
+// raise lets the bridge's bounds run up to ceiling on the clock, firing each waiting timer whose
+// deadline is within it, in deadline order. The caller holds no lock.
 func (c *stopClock) raise(ceiling time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.raised, c.ceiling = true, ceiling
 	waiting := c.waiting
+	slices.SortStableFunc(waiting, func(x, y stopTimer) int { return cmp.Compare(x.deadline, y.deadline) })
 	c.waiting = nil
 	for _, timer := range waiting {
 		if !c.fire(timer) {
@@ -89,13 +101,13 @@ func (c *stopClock) raise(ceiling time.Duration) {
 	}
 }
 
-// fire fires timer, moving the clock on to its end, when the clock is raised and that end is
-// within the ceiling. The caller holds c.mu.
+// fire fires timer, moving the clock on to its deadline where that is later, when the clock is
+// raised and the deadline is within the ceiling. The caller holds c.mu.
 func (c *stopClock) fire(timer stopTimer) bool {
-	if !c.raised || c.now+timer.length > c.ceiling {
+	if !c.raised || timer.deadline > c.ceiling {
 		return false
 	}
-	c.now += timer.length
+	c.now = max(c.now, timer.deadline)
 	timer.fires <- time.Unix(0, 0).Add(c.now)
 	return true
 }
@@ -109,8 +121,22 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
+	// A copy that runs a test as Claude Code (e6Run) gets the capture's --settings before the "--"
+	// that ends the testing package's flags, which the testing package does not know.
+	if i := slices.Index(os.Args, "--settings"); os.Getenv(fakeClaudeEnv) == "0" && i > 0 && i+1 < len(os.Args) {
+		os.Args = slices.Delete(os.Args, i, i+2)
+	}
+	var err error
+	if packageTestdata, err = filepath.Abs("testdata"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	os.Exit(m.Run())
 }
+
+// packageTestdata is the package's testdata directory, absolute, read before any test changes
+// its working directory (t.Chdir); every fake the rig starts reads its fixtures there.
+var packageTestdata string
 
 // fakeClaudeCopy is the path of this test binary, which a test runs as the fake Claude Code with
 // fakeClaudeEnv=1 in the copy's environment. It fails t where fakeClaudeCopyRefusal refuses.
@@ -164,9 +190,12 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 }
 
 // fakeClaude answers Claude Code's stream-json the way the probes recorded it: each user message
-// gets a system/init, then the message re-emitted as --replay-user-messages does (the same message,
-// marked isReplay, once the step takes it), then its script's lines, then a result. A user
-// message's text picks its script:
+// gets a system/init, then, once the step takes it, its user row in the transcript and the message
+// re-emitted as --replay-user-messages does (the same message, marked isReplay), then its script's
+// lines, then a result. A user line whose uuid the fake already read in this process runs nothing:
+// it gets its re-emission alone, as Claude Code 2.1.310 and 2.1.311 skip a stdin line whose uuid
+// they already read ("Skipping duplicate user message").
+// A user message's text picks its script:
 //   - "/rename <title>": no init and no re-emission, an assistant line naming the title, a success
 //     result;
 //   - "handoff ok": a `legion` handoff_complete call and its result;
@@ -191,16 +220,30 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //   - "replay <file>": no init of the fake's own — the lines of testdata/<file>, a recorded Claude
 //     Code stream, written as they were recorded, the last held back until the gate opens;
 //   - "stoppable <file>": replays a recorded interrupt, waiting for the control requests at the
-//     recorded boundaries and for the test's "stop-result" release before the result;
+//     recorded boundaries and for the test's "stop-result" release before the result. Words after
+//     the file leave the recorded re-emission without the message, so it re-emits no delivery, and
+//     where they hold "<local-command-stdout>" or "<bash-stdout>" the message is appended to the
+//     transcript first (appendTranscriptRow);
+//   - in either, a recorded re-emission of the input comes after a started row of that input,
+//     which the fake writes where none came since it read the input: Claude Code 2.1.310 and
+//     2.1.311 write it before the echo of each line they run (echoTakes);
 //   - "foreign-result-<queued|started>-<named|unnamed>": the input queued (and started), then,
 //     after the bridge's interrupt and the test's "foreign-result" release, a result of another
 //     turn, naming another input or none; after the "own-result" release, the input's own start,
 //     init, re-emission and result;
-//   - "background-first <success|failure|aborted> <queued|started|runs|runs-529|exit> <final state> [stop]":
+//   - "background-first <success|failure|aborted> <queued|started|runs|runs-529|exit> <final state> [stop [late]]":
 //     the input queued, a background turn's init (and, with stop, the bridge's interrupt answered),
 //     and after the test's "background" release that turn's result: clean, a provider's 529, or
-//     interrupted. After the "own" release, the input's own rows: its final state alone, its start
-//     and final state, a clean or 529-failing turn of its own, or an immediate exit;
+//     interrupted. With late, the input's queued row comes only after the stop's interrupt is
+//     answered, so the bridge presses the stop before it reads any state of the input. After the
+//     "own" release, the input's own rows: its final state alone, its start and final state, a
+//     clean or 529-failing turn of its own, or an immediate exit;
+//   - a message that holds "<local-command-stdout>" or "<bash-stdout>": no re-emission, and the
+//     message appended as a user row of its input's uuid to the session's transcript
+//     (appendTranscriptRow) before the result, as Claude Code 2.1.310 writes and answers such a
+//     message but echoes none of it; then an assistant message "done";
+//   - "dropped <text>": neither the re-emission nor a transcript row, as a message Claude Code
+//     ends its step without taking; then an assistant message "done";
 //   - anything else: an assistant message "done".
 func fakeClaude() int {
 	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
@@ -214,11 +257,25 @@ func fakeClaude() int {
 	}
 	defer record.Close()
 	fmt.Fprintf(record, "argv %s\n", strings.Join(os.Args[1:], " "))
+	recordTranscriptAtStart(record)
 	fmt.Fprintf(record, "inbox %s\n", os.Getenv(InboxVariable))
 	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
+	fmt.Fprintf(record, "inbox-attempt-rows %s\n", os.Getenv("LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"))
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
+	for _, name := range []string{"ANTHROPIC_BASE_URL", "NO_PROXY", "no_proxy"} {
+		fmt.Fprintf(record, "env %s=%s\n", name, os.Getenv(name))
+	}
 	out := json.NewEncoder(os.Stdout)
-	emit := func(v any) { _ = out.Encode(v) }
+	var inputUUID string
+	// inputPending is a user line read whose result the fake has not written yet; inputStarted is a
+	// started row of it written since it was read.
+	var inputPending, inputStarted bool
+	emit := func(v any) {
+		if row, ok := v.(map[string]any); ok && row["type"] == "command_lifecycle" && row["state"] == "started" && row["command_uuid"] == inputUUID {
+			inputStarted = true
+		}
+		_ = out.Encode(v)
+	}
 	// released waits for the test to create name beside the record, and takes it.
 	released := func(name string) {
 		path := filepath.Join(filepath.Dir(os.Getenv("FAKE_CLAUDE_RECORD")), name)
@@ -230,8 +287,6 @@ func fakeClaude() int {
 		emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": blocks}})
 	}
 	text := func(t string) map[string]any { return map[string]any{"type": "text", "text": t} }
-	var inputUUID string
-	var inputPending bool
 	// named names the input a fake result answers, as Claude Code 2.1.310 does for an input with
 	// a uuid (e6Recorded[40]). The seed carries none, so its result names none.
 	named := func(line map[string]any) map[string]any {
@@ -265,19 +320,56 @@ func fakeClaude() int {
 		}
 		emit(line)
 	}
-	reader := bufio.NewReader(os.Stdin)
+	// With FAKE_CLAUDE_READ_AHEAD set, a reader records each line the bridge writes as soon as it
+	// is written, one line ahead of the script, so a test reads what the bridge handed over while
+	// the script still holds its turn.
+	type inputLine struct {
+		line []byte
+		err  error
+	}
+	lines := make(chan inputLine)
+	go func() {
+		reader := bufio.NewReader(os.Stdin)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err == nil && os.Getenv("FAKE_CLAUDE_READ_AHEAD") != "" {
+				fmt.Fprintf(record, "in %s", line)
+			}
+			lines <- inputLine{line: line, err: err}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	// seen is each user line's uuid the fake read: Claude Code keeps the uuids of the stdin lines
+	// it reads for the process's life, whatever became of each line, and checks each later line
+	// against them before it queues it.
+	seen := make(map[string]bool)
 	read := func() (fakeClaudeInput, error) {
-		var input fakeClaudeInput
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
+		for {
+			var input fakeClaudeInput
+			in := <-lines
+			if in.err != nil {
+				return input, in.err
+			}
+			if os.Getenv("FAKE_CLAUDE_READ_AHEAD") == "" {
+				fmt.Fprintf(record, "in %s", in.line)
+			}
+			err := json.Unmarshal(in.line, &input)
+			if err == nil && input.Type == "user" && input.UUID != "" {
+				if seen[input.UUID] {
+					fmt.Fprintf(record, "skipped %s\n", input.UUID)
+					_ = out.Encode(map[string]any{"type": "user", "message": input.Message, "session_id": "s", "parent_tool_use_id": nil,
+						"uuid": input.UUID, "isReplay": true})
+					continue
+				}
+				seen[input.UUID] = true
+			}
+			if input.Type == "user" {
+				inputUUID, inputPending, inputStarted = input.UUID, true, false
+			}
 			return input, err
 		}
-		fmt.Fprintf(record, "in %s", line)
-		err = json.Unmarshal(line, &input)
-		if input.Type == "user" {
-			inputUUID, inputPending = input.UUID, true
-		}
-		return input, err
 	}
 	var recordedCommand string
 	write := func(line []byte) {
@@ -293,13 +385,28 @@ func fakeClaude() int {
 				recordedCommand = ""
 			}
 		}
+		changed := false
 		if recordedCommand == "" && inputPending {
-			if frame["isReplay"] == true {
-				frame["uuid"] = inputUUID
+			// A replay with no message is the recorded line a stoppable script plays unechoed
+			// (playStopFixture): it is no echo of the input.
+			if frame["isReplay"] == true && frame["message"] != nil {
+				frame["uuid"], changed = inputUUID, true
+				// Claude Code writes the started row of each line it runs before that line's echo
+				// (echoTakes), and a recording cut to the turn's own lines holds none of it.
+				if !inputStarted && inputUUID != "" && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == "" {
+					emit(map[string]any{"type": "command_lifecycle", "command_uuid": inputUUID, "state": "started"})
+				}
 			}
 			if frame["type"] == "result" || frame["type"] == "system" && frame["subtype"] == "init" {
 				named(frame)
+				changed = changed || inputUUID != ""
 			}
+		}
+		// A line that names no input goes out as recorded, byte for byte: a test that keeps what
+		// Claude Code wrote compares those bytes.
+		if !changed {
+			fmt.Fprintf(os.Stdout, "%s\n", line)
+			return
 		}
 		emit(frame)
 	}
@@ -376,6 +483,11 @@ func fakeClaude() int {
 				}
 			case "interrupt":
 				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], msg.RequestID)
+			case "cancel_async_message":
+				// Claude Code's answer to a cancel of an input it holds in no queue: the fake reads
+				// one between turns only for a frame its script already took or ran.
+				emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+					"request_id": msg.RequestID, "response": map[string]any{"cancelled": false}}})
 			default:
 				return 3
 			}
@@ -390,14 +502,17 @@ func fakeClaude() int {
 			return 3
 		}
 		body := user.Content[0].Text
-		if msg.UUID != "" {
-			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
-			if !strings.HasPrefix(body, "foreign-result-queued-") && !strings.HasPrefix(body, "background-first ") {
-				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
-			}
+		// claude-envoy 7.3.0's card carries the Send's text after its envelope (releasedCard); a
+		// card whose text is a cancel script plays it, as that Send's own line would.
+		if text, ok := strings.CutPrefix(body[strings.LastIndex(body, "\n")+1:], "      body: "); ok && strings.HasPrefix(body, "envoy:\n") && strings.HasPrefix(text, "cancelscript ") {
+			body = text
 		}
 		if strings.HasPrefix(body, "foreign-result-") {
-			interrupt, err := read()
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			if !strings.HasPrefix(body, "foreign-result-queued-") {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+			interrupt, err := readPastCancels(read, emit)
 			if err != nil || !interrupt.isInterrupt() {
 				return 3
 			}
@@ -424,13 +539,21 @@ func fakeClaude() int {
 			if len(fields) < 3 || msg.UUID == "" {
 				return 3
 			}
+			stop := len(fields) >= 4 && fields[3] == "stop"
+			late := stop && len(fields) == 5 && fields[4] == "late"
+			if !late {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			}
 			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
-			if len(fields) == 4 && fields[3] == "stop" {
-				interrupt, err := read()
+			if stop {
+				interrupt, err := readPastCancels(read, emit)
 				if err != nil || !interrupt.isInterrupt() {
 					return 3
 				}
 				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			}
+			if late {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
 			}
 			released("background")
 			background := map[string]any{"type": "result", "subtype": "success", "num_turns": 1,
@@ -480,8 +603,31 @@ func fakeClaude() int {
 			replay(record, file, write)
 			continue
 		}
-		if file, ok := strings.CutPrefix(body, "stoppable "); ok {
-			if !stoppable(file, msg.Message) {
+		if spec, ok := strings.CutPrefix(body, "script "); ok {
+			if !playScript(spec, msg, emit, released, read) {
+				return 3
+			}
+			continue
+		}
+		if spec, ok := strings.CutPrefix(body, "cancelscript "); ok {
+			if !playCancelScript(spec, msg, emit, released, read) {
+				return 3
+			}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(body, "stoppable "); ok {
+			file, words, unechoed := strings.Cut(rest, " ")
+			message := msg.Message
+			if unechoed {
+				message = nil
+			}
+			if strings.Contains(words, "<local-command-stdout>") || strings.Contains(words, "<bash-stdout>") {
+				if err := appendTranscriptRow(msg.UUID, msg.Message); err != nil {
+					fmt.Fprintln(record, "transcript", err)
+					return 3
+				}
+			}
+			if !stoppable(file, message) {
 				return 3
 			}
 			continue
@@ -495,6 +641,14 @@ func fakeClaude() int {
 			released("stop-result")
 			result("success", false)
 			continue
+		}
+		// Claude Code 2.1.310 wraps a UUID-bearing user input in a command lifecycle too. With
+		// FAKE_CLAUDE_NO_LIFECYCLE set the fake reports none, as a Claude Code that emits no states
+		// does, whose frames the evidence rule leaves to the transcript's reads (evidence.go).
+		lifecycle := msg.UUID != "" && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == ""
+		if lifecycle {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
 		}
 		init := map[string]any{"type": "system", "subtype": "init", "session_id": "s"}
 		if msg.UUID != "" {
@@ -510,8 +664,25 @@ func fakeClaude() int {
 		if body == "die" {
 			return 0
 		}
-		emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
-			"uuid": msg.UUID, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+		uuid := msg.UUID
+		if uuid == "" {
+			uuid = "u"
+		}
+		switch {
+		case strings.Contains(body, "<local-command-stdout>") || strings.Contains(body, "<bash-stdout>"):
+			if err := appendTranscriptRow(uuid, msg.Message); err != nil {
+				fmt.Fprintln(record, "transcript", err)
+				return 3
+			}
+		case strings.HasPrefix(body, "dropped "):
+			// Neither written nor echoed.
+		default:
+			if msg.UUID != "" {
+				appendTakenRow(uuid, msg.Message)
+			}
+			emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
+				"uuid": uuid, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+		}
 		switch {
 		case body == "handoff ok":
 			assistant(map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__legion__legion", "input": map[string]any{"op": "handoff_complete", "summary": "s"}})
@@ -609,7 +780,71 @@ func fakeClaude() int {
 			assistant(text("done"))
 		}
 		result("success", false)
+		if lifecycle {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "completed"})
+		}
 	}
+}
+
+// fakeTranscript is the session's native transcript under the rig's CLAUDE_CONFIG_DIR, in the
+// project directory holdTranscript holds it in too: where Claude Code appends a user row of each
+// user message it takes.
+func fakeTranscript() string {
+	return filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
+}
+
+// recordTranscriptAtStart records each row of fakeTranscript as the fake starts, the rows a resume
+// of Claude Code reads, as "transcript-at-start <uuid> <parentUuid> <the row a Legion label names>",
+// "-" for none. A transcript that is no regular file, as one a test holds as a pipe, records none.
+func recordTranscriptAtStart(record io.Writer) {
+	if info, err := os.Stat(fakeTranscript()); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := os.ReadFile(fakeTranscript())
+	if err != nil {
+		return
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var row struct {
+			UUID       string `json:"uuid"`
+			ParentUUID string `json:"parentUuid"`
+			Legion     struct {
+				Row string `json:"row"`
+			} `json:"legion"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.UUID != "" {
+			fmt.Fprintf(record, "transcript-at-start %s %s %s\n", row.UUID, cmp.Or(row.ParentUUID, "-"), cmp.Or(row.Legion.Row, "-"))
+		}
+	}
+}
+
+// appendTranscriptRow appends message to fakeTranscript as the user row of uuid, in the layout
+// Claude Code writes and nativeWrites reads, as one write of one whole line.
+func appendTranscriptRow(uuid string, message json.RawMessage) error {
+	path := fakeTranscript()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	row, err := json.Marshal(map[string]any{"type": "user", "uuid": uuid, "sessionId": sessionID, "message": message})
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(append(row, '\n'))
+	return errors.Join(err, file.Close())
+}
+
+// appendTakenRow appends the user row of uuid as Claude Code does when it takes an input, unless a
+// test holds the transcript (holdTranscript): then only the rows that test writes reach its pipe.
+// A transcript a test made unwritable fails the append, which Claude Code does not report either.
+func appendTakenRow(uuid string, message json.RawMessage) {
+	if info, err := os.Stat(fakeTranscript()); err == nil && !info.Mode().IsRegular() {
+		return
+	}
+	_ = appendTranscriptRow(uuid, message)
 }
 
 type fakeClaudeInput struct {
@@ -618,7 +853,8 @@ type fakeClaudeInput struct {
 	UUID      string          `json:"uuid"`
 	Message   json.RawMessage `json:"message"`
 	Request   struct {
-		Subtype string `json:"subtype"`
+		Subtype     string `json:"subtype"`
+		MessageUUID string `json:"message_uuid"`
 	} `json:"request"`
 	Response struct {
 		Subtype   string `json:"subtype"`
@@ -630,8 +866,29 @@ func (in fakeClaudeInput) isInterrupt() bool {
 	return in.Type == "control_request" && in.Request.Subtype == "interrupt" && in.RequestID != ""
 }
 
+// readPastCancels reads the fake's next input, first answering each cancel_async_message a stop
+// writes before its interrupt cancelled false, as Claude Code answers one of an input a turn has
+// taken: the fake's script runs the input on.
+func readPastCancels(read func() (fakeClaudeInput, error), emit func(any)) (fakeClaudeInput, error) {
+	input, err := read()
+	for err == nil && input.Type == "control_request" && input.Request.Subtype == "cancel_async_message" {
+		emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+			"request_id": input.RequestID, "response": map[string]any{"cancelled": false}}})
+		input, err = read()
+	}
+	return input, err
+}
+
+// fakeClaudeTestdataEnv names the package's testdata directory, absolute, for a fake whose test
+// changed its working directory (t.Chdir), so the fake's fixtures are found wherever it runs.
+const fakeClaudeTestdataEnv = "FAKE_CLAUDE_TESTDATA"
+
 func stopFixture(name string) [][]byte {
-	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	dir := os.Getenv(fakeClaudeTestdataEnv)
+	if dir == "" {
+		dir = "testdata"
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		panic(err)
 	}
@@ -667,6 +924,19 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 		lines = append(command[1:], lines[1:]...) // the command's answer is the first interrupt's
 	}
 	isControl := func(line []byte) bool { return bytes.Contains(line, []byte(`"type":"control_response"`)) }
+	// A stop cancels a frame Claude Code has reported no state of before its interrupt; the
+	// recordings run the frame's turn, and Claude Code answers a cancel of such a frame false.
+	readInterrupt := func() (fakeClaudeInput, error) {
+		for {
+			msg, err := read()
+			if err != nil || msg.Type != "control_request" || msg.Request.Subtype != "cancel_async_message" {
+				return msg, err
+			}
+			raw, _ := json.Marshal(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+				"request_id": msg.RequestID, "response": map[string]any{"cancelled": false}}})
+			write(raw)
+		}
+	}
 	var requestID string
 	for i, line := range lines {
 		switch {
@@ -675,7 +945,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 				if os.Getenv("FAKE_CLAUDE_STOP_BURST") != "" {
 					burst()
 				}
-				msg, err := read()
+				msg, err := readInterrupt()
 				if err != nil || !msg.isInterrupt() {
 					fmt.Fprintf(record, "expected interrupt, read %+v (%v)\n", msg, err)
 					return false
@@ -693,7 +963,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 			}
 		case bytes.Contains(line, []byte(`"type":"result"`)) && i >= len(lines)-2:
 			if i+1 < len(lines) && isControl(lines[i+1]) {
-				msg, err := read()
+				msg, err := readInterrupt()
 				if err != nil || !msg.isInterrupt() {
 					fmt.Fprintf(record, "expected second interrupt, read %+v (%v)\n", msg, err)
 					return false
@@ -814,15 +1084,27 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 // where clock is nil.
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
+	return startRigWith(t, extra, clock, nil, args...)
+}
+
+// startRigWith is startRig with configure, where set, changing the bridge's Config before Run
+// starts: the journal's store and file seams, among them.
+func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Config), args ...string) *rig {
+	t.Helper()
 	dir := t.TempDir()
 	// Run opens the inbox under the process TMPDIR, so the rig places that directory itself, with
 	// room for the inbox's socket.
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
-	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
+	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate, fakeClaudeTestdataEnv+"="+packageTestdata,
 		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
+	// A provider switch the pod sets would keep the capture from starting (captureBypass); a
+	// test that wants one names it in extra.
+	for _, name := range providerSwitches {
+		env = append(env, name+"=")
+	}
 	env = append(env, extra...)
 	cfg, err := Configure(argv, env)
 	if err != nil {
@@ -832,6 +1114,9 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	outR, outW := io.Pipe()
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
+	if configure != nil {
+		configure(&cfg)
+	}
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -839,13 +1124,36 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	go func() {
 		scanner := bufio.NewScanner(outR)
 		scanner.Buffer(nil, 1<<20)
+		var chunks shimwire.Reassembler
 		for scanner.Scan() {
 			var frame map[string]any
 			if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
 				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
+			if frame["type"] == "rpc_chunk" {
+				var chunk shimwire.RPCChunk
+				if err := json.Unmarshal(scanner.Bytes(), &chunk); err != nil {
+					t.Errorf("decode shim chunk: %v", err)
+					return
+				}
+				whole, err := chunks.Push(chunk)
+				if err != nil {
+					t.Errorf("reassemble shim frame: %v", err)
+					return
+				}
+				if whole == nil {
+					continue
+				}
+				if err := json.Unmarshal(whole, &frame); err != nil {
+					t.Errorf("decode reassembled shim frame: %v", err)
+					return
+				}
+			}
 			r.frames <- frame
+		}
+		if err := scanner.Err(); err != nil {
+			t.Errorf("read shim frames: %v", err)
 		}
 	}()
 	go func() {
@@ -995,6 +1303,19 @@ func (r *rig) waitFor(what string, holds func() bool) {
 func (r *rig) logged(text string) {
 	r.t.Helper()
 	r.waitFor("the log line "+strconv.Quote(text), func() bool { return strings.Contains(r.log.String(), text) })
+}
+
+// queued waits until the delivery id waits for the next step and can be that step. The bridge
+// hands a line over under a native UUID, the one it derives for a line that names none included,
+// only once a read of the native transcript has loaded a snapshot (sendable), and the first read
+// starts when such a delivery arrives. A step that ends before then ends its turn, and the
+// delivery runs as a turn of its own once the read lands, so a test that orders a step's end after
+// a delivery queued mid-turn waits for both (TestASendQueuedBeforeTheFirstReadLoadsRunsOnceAsATurnOfItsOwn
+// pins the other order).
+func (r *rig) queued(id string) {
+	r.t.Helper()
+	r.logged("Envoy delivery " + id + " waits for the next step")
+	r.logged("bytes of the native transcript in")
 }
 
 // release lets the fake's "held <name>" or "wait <name>" go on, once it has taken the release.
@@ -1827,7 +2148,7 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	stdin, daemon := io.Pipe()
 	t.Cleanup(func() { _ = daemon.Close() })
 	logged := &lockedBuffer{}
-	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
+	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: append(os.Environ(), "CLAUDE_CONFIG_DIR="+dir),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
 	done := make(chan int, 1)
 	go func() {
@@ -1941,12 +2262,12 @@ func TestConfigure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Seed || cfg.SessionID != sessionID || cfg.Title != "Legion tester · ACME-2" {
+	if !cfg.Seed || cfg.SessionID != sessionID || cfg.Title != "Legion tester · ACME-2" || cfg.SaveGate {
 		t.Errorf("Configure = %+v", cfg)
 	}
-	cfg, err = Configure([]string{"claude", "--resume", sessionID, "-p"}, nil)
-	if err != nil || cfg.Seed || cfg.SessionID != sessionID {
-		t.Errorf("resume: %+v, %v", cfg, err)
+	cfg, err = Configure([]string{"claude", "--resume", sessionID, "-p"}, []string{claudelaunch.SaveGateVariable + "=1"})
+	if err != nil || cfg.Seed || cfg.SessionID != sessionID || !cfg.SaveGate {
+		t.Errorf("resume in a pod whose disk dies with it: %+v, %v", cfg, err)
 	}
 	for _, tc := range []struct {
 		argv []string

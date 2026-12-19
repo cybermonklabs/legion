@@ -26,7 +26,14 @@ import {
   streamId,
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
-import { withdrawnFromSession } from "../agents/attempts";
+import { latestAttemptTo, withdrawnFromSession } from "../agents/attempts";
+import {
+  type AttemptOutcome,
+  attemptLines,
+  attemptOutcome,
+  deliveryOutcome,
+  heldNotice,
+} from "../conversation/delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -289,6 +296,74 @@ function borrowStreamIds(
   }
 }
 
+/** The outcomes whose words a drawn frame of the Send's turn does not show: the frame shows that
+ *  the turn began, not that its record was saved or that the session can tell it arrived. */
+const STREAMED_ROW_OUTCOMES: Partial<Record<AttemptOutcome, true>> = {
+  "not-yet-known": true,
+  taken: true,
+};
+
+/** What the live view says under a person's stored Send about its latest attempt to this
+ *  session (`latestAttemptTo`), from the most definite fact Dispatch holds (`attemptOutcome`): a
+ *  failure in the host's own words, else the receipt's notice. None for a deleted or withdrawn
+ *  message, one the session answered, or one with no attempt here. A row drawn from a frame of
+ *  the Send's turn (`streamed`) says only what that frame does not: the words of an outcome of
+ *  `STREAMED_ROW_OUTCOMES`, and a held attempt's held line, since the frame does not show that its
+ *  hold ended either, under the waiting line while the session lives and alone past its end. */
+function storedDeliveryNotice(
+  message: Message,
+  sessionId: string,
+  answered: ReadonlySet<string | null>,
+  sessionGone: boolean,
+  streamed: boolean
+): string | undefined {
+  if (postDeletion(message) !== null || answered.has(message.id)) return undefined;
+  const latest = latestAttemptTo(message, sessionId);
+  if (latest === undefined) return undefined;
+  const attempt = { ...deliveryOutcome(latest), sessionGone };
+  const outcome = attemptOutcome(attempt);
+  const lines =
+    outcome === "refused"
+      ? [`Failed: ${latest.error ?? "delivery failed"}`]
+      : attemptLines(outcome, attempt);
+  if (streamed && STREAMED_ROW_OUTCOMES[outcome] !== true) {
+    // A Send its session was handed and left undecided reads the undecided input's held line,
+    // whatever its own hold.
+    const held = [heldNotice(attempt.heldReason ?? null), heldNotice("undecided_input")];
+    const heldLines = lines.filter((line) => held.includes(line));
+    if (heldLines.length === 0) return undefined;
+    // The frame shows that the turn ran, so its row never reads the late-resume words.
+    if (outcome === "unconfirmed") return heldLines.join("\n");
+  }
+  return lines.length === 0 ? undefined : lines.join("\n");
+}
+
+/** `storedDeliveryNotice` of each message against `stored`, the session's stored reads, for a
+ *  stored row and for a streamed one. A read is a new array of messages that never change, so a
+ *  message's notice is kept until the next read or another session, and a streamed frame
+ *  computes none again. */
+function storedDeliveryNotices(
+  stored: readonly AgentConversationMessage[],
+  sessionId: string,
+  sessionGone: boolean
+): (message: Message, streamed: boolean) => string | undefined {
+  // The messages this session answered, whose rows carry no delivery notice.
+  const answered = new Set(
+    stored
+      .filter((message) => message.author.kind === "session" && message.author.id === sessionId)
+      .map((message) => message.in_reply_to)
+  );
+  const storedRows = new Map<Message, string | undefined>();
+  const streamedRows = new Map<Message, string | undefined>();
+  return (message, streamed) => {
+    const notices = streamed ? streamedRows : storedRows;
+    if (notices.has(message)) return notices.get(message);
+    const notice = storedDeliveryNotice(message, sessionId, answered, sessionGone, streamed);
+    notices.set(message, notice);
+    return notice;
+  };
+}
+
 /** Match stored user messages with the streamed turns that reproduce their text or report
  *  their shell output. A tag alone is not enough: any bus client can publish one.
  *
@@ -303,6 +378,7 @@ function mergeTranscript(
   knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
+  deliveryNotice: (message: Message, streamed: boolean) => string | undefined,
   rows: ReconciledRows,
   sessionId: string,
   viewer: string | undefined
@@ -333,7 +409,7 @@ function mergeTranscript(
   }
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
-    const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
+    const withdrawn = withdrawnFromSession(source, sessionId);
     const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
@@ -363,7 +439,10 @@ function mergeTranscript(
   function addStored(message: Message, stream?: StreamPosition): void {
     const storedAt = storedTime(message);
     const id = dispatchId(message.id);
-    const corrected = correctionMarks(message);
+    const corrected: DispatchMarks = {
+      ...correctionMarks(message),
+      deliveryNotice: deliveryNotice(message, false),
+    };
     if (message.author.kind === "session" && message.author.id === sessionId) {
       timeline.push({
         content: [{ text: message.body, type: "text" }],
@@ -525,6 +604,7 @@ function mergeTranscript(
       { ...message, content },
       {
         ...correctionMarks(source),
+        deliveryNotice: deliveryNotice(source, true),
         author: otherAuthor(source, viewer),
         turn: first && slot === undefined ? dispatchId(source.id) : undefined,
       },
@@ -600,6 +680,7 @@ export function AgentRuntimeThread({
   sendAgain,
   sendDisabled,
   sessionId,
+  sessionGone = false,
   stop,
   stored,
   storedPending,
@@ -639,6 +720,7 @@ export function AgentRuntimeThread({
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
   sessionId: string;
+  sessionGone?: boolean;
   stop: StopPresentation;
   stored: readonly AgentConversationRead[] | undefined;
   /** Whether the first stored read is still out (not a refresh of an existing answer). */
@@ -661,6 +743,10 @@ export function AgentRuntimeThread({
     () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
     [rows.storedById, sessionId, storedRows]
   );
+  const deliveryNotice = useMemo(
+    () => storedDeliveryNotices(storedRows, sessionId, sessionGone),
+    [sessionId, sessionGone, storedRows]
+  );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
   const merged = useMemo(
     () =>
@@ -671,11 +757,12 @@ export function AgentRuntimeThread({
         takes.positions,
         previous.current?.transcript.messages,
         shellReports,
+        deliveryNotice,
         rows,
         sessionId,
         viewer
       ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
+    [deliveryNotice, rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(

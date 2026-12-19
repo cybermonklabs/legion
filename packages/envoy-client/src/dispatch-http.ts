@@ -1,6 +1,5 @@
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
-  AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
   ActorInput,
@@ -39,9 +38,11 @@ import type {
   CreateProjectInput,
   CreateVersionInput,
   CredentialPendingResponse,
+  DeliveryHeldReason,
   DeliveryRankDecision,
   DeliveryRankRequest,
   DeliveryRankUnread,
+  DeliveryTake,
   DeployInput,
   DeployResponse,
   DeploysResponse,
@@ -80,6 +81,7 @@ import type {
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
+  MessageDelivery,
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
@@ -104,6 +106,7 @@ import type {
   SearchResponse,
   SearchResultKind,
   SessionAnswersResponse,
+  SessionHeldReason,
   SpecCheckResult,
   SpecCheckResultInput,
   SpecCheckResults,
@@ -167,7 +170,13 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import {
+  type AcceptedDeliveryAnswer,
+  type IssueNeedsAnswer,
+  rowStores,
+  type SessionHeldAnswer,
+  WRITE_ROWS,
+} from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -184,6 +193,7 @@ export type {
   CredentialSession,
   DispatchServiceErrorShape,
 } from "@legion/contracts";
+export type { AcceptedDeliveryAnswer, SessionHeldAnswer } from "./dispatch-write-rows";
 
 /** The owner and the name of a repository written `owner/name`, refused in any other form. */
 function ownerAndName(repo: string): [string, string] {
@@ -1268,6 +1278,24 @@ function parsedJson(response: Response, text: string): ParsedJson {
   } catch {
     return undefined;
   }
+}
+
+/** `read`, a write row's reading of `sent` (the answer's body parsed), with each object's members
+ *  in the order `sent` holds them: zod builds the object it reads with the members the row names
+ *  first, and a command prints the answer as its call hands it on, so Dispatch's order would be
+ *  lost. */
+function inSentOrder(sent: unknown, read: unknown): unknown {
+  if (sent === read) return read;
+  if (Array.isArray(sent) && Array.isArray(read))
+    return read.map((item, index) => inSentOrder(sent[index], item));
+  if (!isJsonObject(sent) || !isJsonObject(read)) return read;
+  const names = Object.keys(sent).filter((name) => Object.hasOwn(read, name));
+  for (const name of Object.keys(read)) if (!Object.hasOwn(sent, name)) names.push(name);
+  return Object.fromEntries(names.map((name) => [name, inSentOrder(sent[name], read[name])]));
+}
+
+function isJsonObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Dispatch's own refusal, as an answer carries it: its code, where it names one, its text, and
@@ -3262,13 +3290,15 @@ export class DispatchClient {
    * a conversation Dispatch keeps without one - and the server settles the delivery attempt
    * with the reply it inserts. `followUp` asks to post more once the attempt is answered
    * (`?follow_up=true`); without it an answered attempt hands back its stored reply and posts
-   * nothing. The result's `duplicate` says the route posted nothing.
+   * nothing. The result's `duplicate` says the route posted nothing. An attempt a Stop withdrew
+   * before the reply takes none: Dispatch stores nothing and answers the attempt as it stands, a
+   * `MessageDelivery` and no message.
    */
   async messageReply(
     id: string,
     input: MessageReplyInput,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<WithWriteRecipients<MessageReplyResult>> {
+  ): Promise<WithWriteRecipients<MessageReplyResult | MessageDelivery>> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "reply"],
@@ -3283,16 +3313,25 @@ export class DispatchClient {
    * reply to that delivery attempt, or why it could not honour it (`postDeliveryReply`, whose
    * body names the session as `actor` and the `attempt`). `followUp` is `messageReply`'s own
    * option: the attempt is settled by the first reply Dispatch takes, so a second answer to it -
-   * the output a waiting reply promised - is posted only when it asks (`?follow_up=true`).
+   * the output a waiting reply promised - is posted only when it asks (`?follow_up=true`). It
+   * answers what its row reads of Dispatch's answer (`WRITE_ROWS.deliveryReply`), the members
+   * `DeliveryReplyAnswer` (`./delivery`) names.
    */
   async deliveryReply(
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<void> {
+  ): Promise<{
+    readonly reply_reason?: string;
+    readonly state?: string;
+    readonly error?: string | null;
+    readonly reply_id?: string | null;
+    readonly withdrawn_at?: string | null;
+    readonly write_receipt_expired_at?: string | null;
+  }> {
     const collection = resource === "message" ? "messages" : "comments";
-    await this.#write(
+    return this.#write(
       "POST",
       ["api", "v1", collection, id, "reply"],
       WRITE_ROWS.deliveryReply,
@@ -3370,25 +3409,132 @@ export class DispatchClient {
    *  message's stored body, which is what it injects. Dispatch allows one acceptance per message,
    *  of a person's own direct Send or Aside to this session (no issue, no broadcast), of its
    *  latest attempt, which a person asked for within the last minute and which did not fail; any
-   *  refusal throws a `DispatchServiceError` naming the check. Optional timing is only for logs.
-   *  If `beforeFirstSend` throws after the credential is ready, no POST is sent. Once the POST
-   *  starts, its keyed retries proceed. */
+   *  refusal throws a `DispatchServiceError` naming the check. `writeReceipt: "required"` requests
+   *  native confirmation; a repeat returns this session's existing acceptance and its settled flag.
+   *  `handled`, with `writeReceipt`, states why this first accept comes late: `"before_receipts"`,
+   *  that this session's earlier plugin, a release before write receipts, recorded the attempt
+   *  handled and never accepted it; `"behind_bridge_hold"`, that the frame waited behind the hold
+   *  of this session's bridge. Dispatch then takes the accept past the minute where nothing
+   *  answered the attempt.
+   *  Optional timing is only for logs. If `beforeFirstSend` throws after the credential is ready,
+   *  no POST is sent. Once the POST starts, its keyed retries proceed. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
     input: { readonly actor: Actor },
-    beforeFirstSend?: () => void,
-    timing?: {
-      readonly envoy_stored_at: string;
-      readonly plugin_receipt_to_accept_ms: number;
-    }
-  ): Promise<AcceptedMessageDelivery> {
+    options: {
+      readonly beforeFirstSend?: (() => void) | undefined;
+      readonly writeReceipt?: "required";
+      /** With `writeReceipt`: the session records its handoff of the Send
+       *  (`recordMessageDeliveryHandoff`) before it happens. */
+      readonly handoff?: "required";
+      /** With `writeReceipt`: why the first accept comes late, which lets Dispatch take it past its
+       *  minute: the session's earlier plugin recorded the attempt handled and never accepted it
+       *  (`"before_receipts"`), or the frame waited behind the session's bridge's hold
+       *  (`"behind_bridge_hold"`). */
+      readonly handled?: "before_receipts" | "behind_bridge_hold";
+      readonly timing?:
+        | {
+            readonly envoy_stored_at: string;
+            readonly plugin_receipt_to_accept_ms: number;
+          }
+        | undefined;
+    } = {}
+  ): Promise<AcceptedDeliveryAnswer> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? input : { ...input, ...timing },
-      { beforeFirstSend }
+      options.timing === undefined ? input : { ...input, ...options.timing },
+      {
+        beforeFirstSend: options.beforeFirstSend,
+        query:
+          options.writeReceipt === undefined
+            ? undefined
+            : {
+                write_receipt: options.writeReceipt,
+                ...(options.handoff === undefined ? {} : { handoff: options.handoff }),
+                ...(options.handled === undefined ? {} : { handled: options.handled }),
+              },
+      }
+    );
+  }
+
+  /** `POST /api/v2/messages/{id}/deliveries/{attempt}/recover`: read only this session's
+   *  existing acceptance. Never falls back to accept: an old server's 404 must not spend a
+   *  previously handled but unaccepted frame. A Dispatch older than the route answers `404
+   *  NO_ROUTE`, which throws as a refusal: the rolling-release retry of a `/api/v1` write's `404
+   *  NOT_FOUND` does not apply to it. The guard runs after credential trade, before POST. */
+  async recoverMessageDelivery(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor },
+    options: { readonly beforeFirstSend?: (() => void) | undefined } = {}
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "recover"],
+      WRITE_ROWS.recoverMessageDelivery,
+      input,
+      options
+    );
+  }
+
+  /** `POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts`: confirm positive native
+   *  transcript evidence, without replacing a stored reply, host failure or withdrawal. A
+   *  Dispatch older than the route answers `404 NO_ROUTE`, which throws as a refusal. */
+  async confirmMessageDeliveryWritten(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor; readonly taken?: DeliveryTake }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "write-receipts"],
+      WRITE_ROWS.confirmMessageDeliveryWritten,
+      input
+    );
+  }
+
+  /** `POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs`: the accepting session records
+   *  that it hands the Send to its host now, before it does, so a gone session's attempt reads as
+   *  handed over and not yet known rather than never handed over. A repeat keeps the first record.
+   *  A Dispatch older than the route answers `404 NO_ROUTE`, which throws as a refusal. */
+  async recordMessageDeliveryHandoff(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "handoffs"],
+      WRITE_ROWS.recordMessageDeliveryHandoff,
+      input
+    );
+  }
+
+  async setMessageDeliveryHeld(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor; readonly held: boolean; readonly reason?: DeliveryHeldReason }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "held-reports"],
+      WRITE_ROWS.setMessageDeliveryHeld,
+      input
+    );
+  }
+
+  async setSessionHeld(
+    sessionId: string,
+    input: { readonly actor: Actor; readonly count: number; readonly reason?: SessionHeldReason }
+  ): Promise<SessionHeldAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "agents", sessionId, "held-reports"],
+      WRITE_ROWS.setSessionHeld,
+      input
     );
   }
 
@@ -4075,9 +4221,11 @@ export class DispatchClient {
    * its answer, or its `409 IDEMPOTENCY_KEY_COMMITTED`, is a `DispatchAnswerMissingError`; its
    * bodiless 204 or 205 the table settled on is its answer, "", as `#payloadOf` reads one, while
    * on a route that stores, such an answer gives no row and is a landing whose answer was lost.
-   * The row is the answer as it came, so a caller reads every member Dispatch sent, the ones the
-   * check names among them. Any other refusal is read as `#payloadOf` reads it, a gateway's page
-   * to a route that stores nothing with a read's advice.
+   * The caller reads the answer as the row reads it: the row keeps every member Dispatch sent, at
+   * every depth and in the order Dispatch sent it (`inSentOrder`), and reads a reason a later
+   * Dispatch adds as `UNKNOWN_REASON` (`readReason`), as the contracts' readers do. Any other
+   * refusal is read as `#payloadOf` reads it, a gateway's page to a route that stores nothing with
+   * a read's advice.
    */
   #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
     const stores = rowStores(write.row);
@@ -4111,7 +4259,7 @@ export class DispatchClient {
         answer.text,
         parsed.error
       );
-    return value as T;
+    return inSentOrder(value, parsed.data) as T;
   }
 
   /**

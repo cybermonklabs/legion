@@ -49,36 +49,48 @@ function holding(id: string, held: OpenApiDocument): Version {
   return { id, document: held, ajv };
 }
 
-/** The /api/v1 document, which every helper here but `answerErrors` writes and checks answers by;
- *  `answerErrors` chooses its document by the route (`versionOf`). */
+/** The /api/v1 document, which every helper here reads a route by unless the route is under
+ *  /api/v2/ (`versionOf`). */
 const V1 = holding("dispatch", document);
 
 let v2: Version | undefined;
 
-/** The document `answerErrors` holds an answer of `route` to: the /api/v2 one for a route under
- *  /api/v2/, read the first time one is asked for, so a test that asks for none never reads it;
- *  the /api/v1 one for every other route. */
+/** The document each object of the /api/v2 document belongs to, so `resolved` follows a `$ref` of
+ *  a /api/v2 schema into that document's components; any other schema is the /api/v1 one's. */
+const ownerOf = new WeakMap<object, OpenApiDocument>();
+
+/** `value` and every object below it, marked as `held`'s. */
+function own(value: unknown, held: OpenApiDocument): void {
+  if (typeof value !== "object" || value === null || ownerOf.has(value)) return;
+  ownerOf.set(value, held);
+  for (const member of Object.values(value)) own(member, held);
+}
+
+/** The document a route is read in: the /api/v2 one for a route under /api/v2/, read the first
+ *  time one is asked for, so a test that asks for none never reads it; the /api/v1 one for every
+ *  other route. */
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
   if (!path.startsWith("/api/v2/")) return V1;
-  v2 ??= holding(
-    "dispatch-v2",
-    JSON.parse(
+  if (v2 === undefined) {
+    const held = JSON.parse(
       readFileSync(
         new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
         "utf8"
       )
-    ) as OpenApiDocument
-  );
+    ) as OpenApiDocument;
+    own(held, held);
+    v2 = holding("dispatch-v2", held);
+  }
   return v2;
 }
 
-/** `schema` with its `$ref` followed into the document's components. */
+/** `schema` with its `$ref` followed into the components of the document it belongs to. */
 function resolved(schema: Schema): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
   const name = ref.replace("#/components/schemas/", "");
-  const target = document.components.schemas[name];
+  const target = (ownerOf.get(schema) ?? document).components.schemas[name];
   if (target === undefined) throw new Error(`the document holds no schema ${ref}`);
   return resolved(target);
 }
@@ -168,17 +180,17 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
 }
 
 /** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it),
- *  in `version`'s document, the /api/v1 one unless named. */
-function operationOf(route: string, version = V1) {
+ *  in `version`'s document, the route's own (`versionOf`) unless named. */
+function operationOf(route: string, version = versionOf(route)) {
   const [method, path] = route.split(" ") as [string, string];
   const operation = version.document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
 
-/** The JSON schema `route` declares for its `status`, in `version`'s document, the /api/v1 one
- *  unless named. */
-function answerSchema(route: string, status: number, version = V1): Schema {
+/** The JSON schema `route` declares for its `status`, in `version`'s document, the route's own
+ *  (`versionOf`) unless named. */
+function answerSchema(route: string, status: number, version = versionOf(route)): Schema {
   const answer = operationOf(route, version).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
@@ -223,7 +235,7 @@ export function onRoute(template: string, path: string): boolean {
 export function routeOf(method: string, path: string): string | undefined {
   const literal = (template: string) =>
     template.split("/").filter((segment) => !segment.startsWith("{")).length;
-  const templates = Object.entries(document.paths)
+  const templates = Object.entries(versionOf(`${method.toUpperCase()} ${path}`).document.paths)
     .filter(
       ([template, operations]) => onRoute(template, path) && method.toLowerCase() in operations
     )

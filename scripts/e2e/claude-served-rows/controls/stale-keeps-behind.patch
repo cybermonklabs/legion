@@ -1,0 +1,9 @@
+diff --git a/packages/daemon/internal/claudebridge/heldwire.go b/packages/daemon/internal/claudebridge/heldwire.go
+--- a/packages/daemon/internal/claudebridge/heldwire.go
++++ b/packages/daemon/internal/claudebridge/heldwire.go
+@@ -479,4 +479,4 @@ func (b *bridge) reportAwaitingTake() {
+ func (b *bridge) endUntakenHolds(taken bool) {
+-	every := taken && !b.untakenAhead()
++	every := false && taken && !b.untakenAhead()
+ 	moved := false
+ 	for key, s := range b.heldSends {

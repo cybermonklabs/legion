@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/capture.go b/packages/daemon/internal/claudebridge/capture.go
+index 7d4c7a9ec6..2a2b1ea6c1 100644
+--- a/packages/daemon/internal/claudebridge/capture.go
++++ b/packages/daemon/internal/claudebridge/capture.go
+@@ -628,6 +628,7 @@ func (c *capture) relay(ctx context.Context, conn net.Conn, reply *captureReply,
+ 	}
+ 	for {
+ 		batch, cut, last, end := hold.take(stream)
++		time.Sleep(1500 * time.Millisecond)
+ 		if ctx.Err() != nil {
+ 			return
+ 		}

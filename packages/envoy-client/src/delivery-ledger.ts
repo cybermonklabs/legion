@@ -125,6 +125,15 @@ export type FailureNoticeEnvelope = Pick<
 >;
 
 /**
+ * The person's Send whose frame a failure notice names: its Dispatch message and attempt. The
+ * Legion bridge reads them, since a Send's line names its message and never the frame's event id.
+ */
+export interface FailureNoticeSend {
+  readonly messageId: string;
+  readonly attempt: number;
+}
+
+/**
  * What the host shows in place of a frame it could not show: enough to find the message again,
  * since the frame itself is not coming back. The host renders it.
  */
@@ -138,6 +147,8 @@ export interface FailureNotice {
   /** How the session reads the message itself: `dispatch read` for a Dispatch event. */
   readonly readWith: "dispatch read" | "envoy_inbox";
   readonly envelope: FailureNoticeEnvelope;
+  /** The person's Send the frame is, where the caller of `liveFailed` named one. */
+  readonly send?: FailureNoticeSend;
 }
 
 /**
@@ -244,7 +255,8 @@ export interface DeliveryLedger {
    * of a message it was never given rather than losing it silently. The notice is the addressed
    * session's: a frame that failed because the host moved on names a session that is no longer
    * open, and nothing is shown or recorded for it then - the conversation the host moved to is
-   * told nothing of a message nobody sent it.
+   * told nothing of a message nobody sent it. `send` names the person's Send the frame is, where
+   * the caller knows it (`FailureNotice.send`).
    *
    * Answers whether the frame was reported: `true` when the notice was written or the host took
    * it on, `false` when nobody was told - that closed session, a host that refused the notice, or
@@ -252,7 +264,12 @@ export interface DeliveryLedger {
    * the stream (`nak`) rather than settle it, since nothing else holds a copy of it. It never
    * rejects.
    */
-  liveFailed(sessionID: string, envelope: FailureNoticeEnvelope, error: unknown): Promise<boolean>;
+  liveFailed(
+    sessionID: string,
+    envelope: FailureNoticeEnvelope,
+    error: unknown,
+    send?: FailureNoticeSend
+  ): Promise<boolean>;
   /**
    * Replaces everything the ledger holds with what a host persisted for the session it is on now.
    * Entries recorded 72 hours ago or more are dropped; the state is kept at any age, so a session
@@ -382,7 +399,11 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     for (const topic of topics) unfollowed.delete(topic);
   };
 
-  const failureNotice = (envelope: FailureNoticeEnvelope, error: string): FailureNotice => ({
+  const failureNotice = (
+    envelope: FailureNoticeEnvelope,
+    error: string,
+    send: FailureNoticeSend | undefined
+  ): FailureNotice => ({
     eventId: envelope.event_id ?? "unknown",
     sender: senderLabel(envelope),
     summary: envelope.payload_summary ?? "unknown",
@@ -390,6 +411,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     error,
     readWith: envelope.source === "dispatch" ? "dispatch read" : "envoy_inbox",
     envelope,
+    ...(send === undefined ? {} : { send }),
   });
 
   // Answers whether the frame was reported, which is what the relay settles it on
@@ -460,7 +482,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       // that session.
       return await flush(alive);
     },
-    async liveFailed(sessionID, envelope, error) {
+    async liveFailed(sessionID, envelope, error, send) {
       // The notice belongs to the session the frame was addressed to, which is often the reason
       // the frame failed: the host moved on, and that session is closed here now. Bound to it,
       // nothing is shown and nothing is recorded, rather than a notice carded in the
@@ -477,7 +499,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       try {
         return await showFailureNotice(
           sessionID,
-          failureNotice(envelope, messageFor(error)),
+          failureNotice(envelope, messageFor(error), send),
           alive
         );
       } catch (thrown) {
@@ -504,7 +526,11 @@ export function storedText(content: string, publishedAt: string): string {
   return `${content}\nPublished at ${publishedAt} ${STORED_WHILE_AWAY_SUFFIX}`;
 }
 
-/** What the notice shown in place of a frame the session could not be shown says, field by field. */
+/**
+ * What the notice shown in place of a frame the session could not be shown says, field by field.
+ * A person's Send's message and attempt follow the event id, before every field a sender sets, so
+ * the Legion bridge reads them where it reads the event id.
+ */
 export function failureNoticeFields(notice: FailureNotice): Readonly<Record<string, string>> {
   const readWith =
     notice.readWith === "dispatch read"
@@ -513,6 +539,9 @@ export function failureNoticeFields(notice: FailureNotice): Readonly<Record<stri
   return {
     notice: "message not shown",
     event_id: notice.eventId,
+    ...(notice.send === undefined
+      ? {}
+      : { message_id: notice.send.messageId, attempt: String(notice.send.attempt) }),
     from: notice.sender,
     summary: notice.summary,
     published_at: notice.publishedAt,

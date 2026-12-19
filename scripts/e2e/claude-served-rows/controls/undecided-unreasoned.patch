@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index e20da2837c..c90ffc9b4f 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -661,7 +661,7 @@ func (b *bridge) holdUndecided(d delivery) {
+ 		b.refuseHeld(d)
+ 		d.answer, d.owned = nil, true
+ 	}
+-	b.hold(d, HeldUndecidedInput)
++	b.hold(d, HeldBehindUndecided)
+ 	b.undecided = append(b.undecided, d)
+ 	if d.uuid == "" {
+ 		undecided()

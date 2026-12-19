@@ -4,7 +4,7 @@ import {
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
 } from "./dispatch-api-constants";
-import { ActorSchema, InboundActorSchema } from "./dispatch-api-core";
+import { ActorSchema, InboundActorSchema, readReason } from "./dispatch-api-core";
 import {
   carriedBodyFields,
   ReplyBlockSchema,
@@ -17,6 +17,50 @@ import {
  * The message: what one session or person sends another, how each send was delivered, the
  * broadcast that groups many sends into one, and the payloads of every `message.*` event.
  */
+
+/** Why an attempt is held. `awaiting_take` is an attempt that waits behind no undecided input and
+ *  no unsaved record, only for its own take or the save of its row, such as one queued behind its
+ *  session's running turn: while its session lives it shows only the waiting line, and it is no
+ *  session's held reason. */
+export const DeliveryHeldReasonSchema = z.enum([
+  "record_unsaved",
+  "behind_undecided",
+  "undecided_input",
+  "awaiting_take",
+]);
+export type DeliveryHeldReason = z.output<typeof DeliveryHeldReasonSchema>;
+
+/** Why a session's error reply says what it does (`reason` on the reply, `reply_reason` on the
+ *  attempt): `transcript_unread`, whether the session has the message cannot be told, which ends
+ *  only the session's wait, so the attempt keeps its state, its expiry and its held report. */
+export const DeliveryReplyReasonSchema = z.enum(["transcript_unread"]);
+export type DeliveryReplyReason = z.output<typeof DeliveryReplyReasonSchema>;
+
+/** Whether the accepting session records its handoff of a Send, and has (`handoff`). */
+export const DeliveryHandoffSchema = z.enum(["pending", "recorded"]);
+export type DeliveryHandoff = z.output<typeof DeliveryHandoffSchema>;
+
+/** Why a session reports a take whose transcript record is missing (`DeliveryTakeSchema`). */
+export const DeliveryTakeReasonSchema = z.enum(["row_unsaved", "turn_incomplete"]);
+
+/** What a take's turn records of its tool requests (`DeliveryTakeSchema`). */
+export const DeliveryTakeToolRecordSchema = z.enum(["named", "none", "unknown"]);
+
+/** A session's report of a take whose transcript record is missing: Claude Code took the Send,
+ *  proved by evidence other than its row. `row_unsaved` is a take whose row is not saved yet;
+ *  `turn_incomplete` a take a restart found with its turn incomplete, with the tool requests its
+ *  output records name (`tools`, `tool_record` `named`), none recorded where a capture that
+ *  started before the handoff recorded no response after it (`none`), or tools it could not
+ *  record (`unknown`); `turn_ended` is a turn that reached its own result with no Stop's
+ *  interrupt aborting it, and `history_lost` one whose rows the restarted session's history
+ *  lacks. A reason or tool record the reader does not know reads as `UNKNOWN_REASON`. */
+export const DeliveryTakeSchema = z.object({
+  reason: readReason(DeliveryTakeReasonSchema),
+  tools: z.array(z.string()).optional(),
+  tool_record: readReason(DeliveryTakeToolRecordSchema).optional(),
+  turn_ended: z.boolean().optional(),
+  history_lost: z.boolean().optional(),
+});
 
 export const messageDeliveryFields = {
   message_id: z.string(),
@@ -52,17 +96,46 @@ export const messageDeliveryFields = {
    */
   requested_by: ActorSchema.nullable().optional(),
   /**
-   * The attempt's session took the message as its user's own turn
-   * (`POST /api/v1/messages/{id}/deliveries/{attempt}/accept`), and when. At most one attempt of
-   * a message is ever accepted; null on every other attempt, absent from a Dispatch older than the
-   * fields. The session said it took the message, so this outranks a `failed` state the send
-   * recorded afterwards.
+   * The session reserved this attempt as its user's turn, and when. At most one attempt of
+   * a message is accepted. Null on other attempts and absent from older servers.
+   * An accept without receipt metadata, which a plugin built before write receipts sends, means
+   * delivered once accepted, unless the session reports the attempt held (`held_reason`) or
+   * answers that it cannot tell (`reply_reason`). A receipt-aware accept needs a native write
+   * receipt or a stored reply before acceptance alone means delivered.
    */
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
+  /** Absent on legacy accepts. Acceptance reserves the attempt; only a native write confirms it.
+   *  Unconfirmed records that the session went away without a write receipt or stored reply.
+   *  Taken is a take whose transcript record is missing (`taken`), which a written receipt
+   *  replaces. A later reply, host failure or withdrawal changes its own outcome fields, not
+   *  this evidence. */
+  write_receipt: z.enum(["pending", "written", "unconfirmed", "taken"]).nullable().optional(),
+  written_at: z.string().nullable().optional(),
+  /** What the session knows of its take where `write_receipt` is `taken`
+   *  (`DeliveryTakeSchema`). Absent otherwise, and from a Dispatch older than the field. */
+  taken: DeliveryTakeSchema.nullable().optional(),
+  /** Whether the accepting session records its handoff of the Send (`pending`) and has
+   *  recorded it (`recorded`, at `handed_over_at`). Absent for a session that records none, and
+   *  from a Dispatch older than the field. A recorded handoff whose session is gone reads as
+   *  handed over and not yet known; a pending one as holding no record of a handoff. */
+  handoff: readReason(DeliveryHandoffSchema).nullable().optional(),
+  handed_over_at: z.string().nullable().optional(),
+  /** When Dispatch itself failed this attempt because its session was gone with neither a native
+   *  write receipt nor a stored reply. A host failure, stored reply or native write receipt stored
+   *  later clears it, so a failed attempt without it is the host's own outcome. Absent when no
+   *  expiry stands, and from older servers. */
+  write_receipt_expired_at: z.string().nullable().optional(),
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`
    *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
+  /** A reason the reader does not know reads as `UNKNOWN_REASON` (`readReason`). */
+  held_reason: readReason(DeliveryHeldReasonSchema).nullable().optional(),
+  held_at: z.string().nullable().optional(),
+  /** The reason of the session's error reply (`DeliveryReplyReasonSchema`), or `UNKNOWN_REASON`
+   *  for one the reader does not know. Absent on every other attempt, and from a Dispatch older
+   *  than the field, which settles that reply failed. */
+  reply_reason: readReason(DeliveryReplyReasonSchema).optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
@@ -173,6 +246,16 @@ export const messageDeliveryEventPayloadFields = {
    *  false. */
   duplicate: z.boolean().optional(),
   error: z.string().optional(),
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  taken: messageDeliveryFields.taken,
+  handoff: DeliveryHandoffSchema.nullable().optional(),
+  handed_over_at: messageDeliveryFields.handed_over_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
+  // What Dispatch writes holds only the known reasons; its readers take any other.
+  held_reason: DeliveryHeldReasonSchema.nullable().optional(),
+  held_at: messageDeliveryFields.held_at,
+  reply_reason: DeliveryReplyReasonSchema.optional(),
 };
 
 export const WrittenMessageDeliveryEventPayloadSchema = z
@@ -194,6 +277,15 @@ export const MessageDeliveryEventPayloadSchema = z.object({
   state: messageDeliveryEventPayloadFields.state.optional(),
   duplicate: messageDeliveryEventPayloadFields.duplicate,
   error: messageDeliveryEventPayloadFields.error,
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  taken: messageDeliveryFields.taken,
+  handoff: messageDeliveryFields.handoff,
+  handed_over_at: messageDeliveryFields.handed_over_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
+  held_reason: messageDeliveryFields.held_reason,
+  held_at: messageDeliveryFields.held_at,
+  reply_reason: messageDeliveryFields.reply_reason,
 });
 
 /** `message.accepted`: the session an attempt went to took the message as its user's own turn.

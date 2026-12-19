@@ -10,15 +10,10 @@ import { Timestamp } from "../refs/Timestamp";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
-import { resendable } from "./delivery";
+import { acceptedAsUserTurn, resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
-import {
-  DeliveryRetry,
-  DeliveryStatus,
-  type TargetedMessageAttempt,
-  takenAsUserTurn,
-} from "./TargetedMessageCard";
+import { DeliveryRetry, DeliveryStatus, type TargetedMessageAttempt } from "./TargetedMessageCard";
 
 /** A turn's action icons - copy-reference, Reply, Pin - beside its body: a row on desktop, a
  *  column on the phone so three 44 px targets do not squeeze the text to a sliver. The column
@@ -118,7 +113,7 @@ export function ReplyTurn({
   const retry =
     delivery !== undefined &&
     delivery.answeredBy === undefined &&
-    !takenAsUserTurn(delivery.attempts) &&
+    !acceptedAsUserTurn(delivery.attempts) &&
     resendable(deleted)
       ? delivery.retry
       : undefined;

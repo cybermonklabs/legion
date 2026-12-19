@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's Send that a release before write receipts accepted and never handed to Claude Code, answered with the session's moved Send's reply or not at all, no longer comes back as a card when the plugin cannot read Claude Code's transcript for its words. Its frame stays unresolved, with no card and no turn, the plugin announces it to the Legion bridge on a waiting line with reason undecided_input, and each redelivery reads again until a read decides it: the Send reaches Claude Code once as the person's own turn, or gets the cannot-tell reply where a row of its words holds them.
+  A read of Claude Code's transcript for a Send's words, or for its user rows, whose check lands inside an append, which moves the file's times before it grows the file, reads the file once more.
+  A read of Claude Code's transcript, or of the plugin's row-identity index, that fails because the file changed says how: the file was replaced, was truncated, was rewritten in place, its reads ended short of the size the read began with, or its times moved while its size did not grow, and kept moving past the read's wait where that wait ran out.
+time: 2026-12-18T15:30:00Z
+custom:
+  Issue: pr7226

@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
 import {
+  AGENT_STREAM_LIMITS,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   legacyAgentSubject,
@@ -24,9 +25,12 @@ import {
 import {
   createDeliveryDedupe,
   type DeliveryClaim,
+  type DeliveryReplyAnswer,
   type DeliveryReplyArgs,
+  type DeliveryReplyTarget,
   type DispatchDelivery,
   inboundTimestamp,
+  messageReplyTarget,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -37,6 +41,7 @@ import {
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
+  type FailureNoticeEnvelope,
   failureNoticeFields,
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
@@ -98,11 +103,17 @@ import {
   type SubscribeResult,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
-import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
+import {
+  actOnAttempt,
+  frameOwnsHandoff,
+  isUserTurnCandidate,
+  stopAnswerOwed,
+  UserTurnUndecidedError,
+} from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
   MOVED_BTW_REFUSAL,
-  MOVED_COMMAND_REFUSAL,
+  parseAttemptKey,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
@@ -120,7 +131,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -142,6 +153,7 @@ import {
   claudeProjectDirectory,
   claudeSessionId,
   configuredValue,
+  findClaudeTranscript,
   pluginDataDirectory,
 } from "./claude-session"
 import {
@@ -150,9 +162,17 @@ import {
   type ClaudeStopHost,
   createClaudeStop,
   type StopQueueMark,
+  type StopWithdrawal,
 } from "./claude-stop"
+import {
+  claudeTranscriptRowSync,
+  type NativeRowSync,
+  readClaudeNativeSendTexts,
+  readClaudeNativeUserRows,
+} from "./claude-transcript"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
+import { inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
 import {
   endPane,
@@ -165,9 +185,17 @@ import {
 } from "./legion-claim"
 import {
   createInboxNotifier,
+  INBOX_ATTEMPT_ROWS_VARIABLE,
   INBOX_CAPABILITIES,
+  INBOX_RECEIPTS_VARIABLE,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  INBOX_WAITING_VARIABLE,
+  InboxDropError,
+  InboxGiveUpError,
+  InboxLegacyConflictError,
+  InboxUnansweredError,
+  InboxUnrecordedSendError,
   trackPaneCards,
 } from "./legion-inbox"
 import {
@@ -215,18 +243,29 @@ import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  bridgeWithdrewReply,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
+  type CommandRefusalReply,
+  commandRecoveryAnswer,
+  commandRecoveryTakes,
   createUserTurnRouter,
+  nativeWritesUnread,
   type PreparedUserTurn,
   pendingWrites,
   replyWarning,
+  STOP_WITHDREW_SEND,
   type UserTurnRouter,
   type UserTurnRouterOptions,
+  withdrawalNotRecorded,
 } from "./user-turn-router"
 import {
+  HANDLED_ATTEMPTS_MAX,
+  lateRowsUnread,
   pruneStaleSessionTurns,
   readUserTurnState,
+  restoredNativeCandidates,
+  type UnreadNativeRows,
   type UserTurnState,
   userTurnState,
   userTurnStateFile,
@@ -300,8 +339,26 @@ export interface ChannelNotification {
   readonly content: string
   /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
+  /** The Dispatch attempt whose native user row this line is: a person's Send, or a card of that
+   *  same attempt. A guarded bridge writes the line under a row id that names the message and the
+   *  attempt (`inboxAttemptUUID`), so it writes one attempt once, and a row of one attempt answers
+   *  for no other; any other bridge writes it under the message's tag alone (`InboxRows`). */
+  readonly nativeAttempt?: { readonly messageId: string; readonly attempt: number }
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
+  /** The time of the envelope of a person's Send's frame, as its card writes it
+   *  (`inboundTimestamp`): after a run of a Legion bridge that kept no journal, the first-start
+   *  rule answers the Send `transcript_unread`, never writing it, where a restored row of its words
+   *  that Claude Code wrote no earlier than 2 s before it, under an id Claude Code made, as an
+   *  earlier bridge that passed no id left it, may be the Send's. */
+  readonly publishedAt?: string
+  /** When Envoy's stream stored the frame this card is, as the relay's header carries it
+   *  (`ConsumerFrame.storedAt`): the NATS server's clock, never a time the sending host set. After a
+   *  restart of the Legion bridge whose read of the restored transcript keeps failing, a line that
+   *  names no Dispatch message goes past the delivery that read left owed only where this time
+   *  proves it newer than the bridge's journal's newest read of the transcript; a line without it
+   *  waits for a read that succeeds. */
+  readonly storedAt?: string
   /**
    * The Dispatch message a card delivers, whoever wrote it (`deliveredDispatchMessage`): a
    * person's Send the session takes as a card - its Dispatch attempt spent, the copy Envoy sends
@@ -316,6 +373,11 @@ export interface ChannelNotification {
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
+  /** When the person's wait for this frame began, as the channel took the frame into its queue,
+   *  in RFC 3339: the Legion bridge counts the frame's wait from it (`wait_start`), since the frame
+   *  can wait in this queue before its line is written, as behind a card whose cut body is read
+   *  whole first. */
+  readonly waitStart?: string
 }
 
 /**
@@ -348,7 +410,25 @@ export interface ChannelWithdrawal {
   readonly reason: string
 }
 
-export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
+/** The Legion bridge's answer that holds a marked line (`InboxHoldCode`, `./legion-inbox`): no
+ *  refusal and no take. `decided` resolves once the bridge's `settled` line reports the take, and
+ *  rejects with the bridge's refusal (`InboxGiveUpError` at its third). Until then the frame stays
+ *  owned: the relay keeps it held with `progress`, and the Send stays not yet known. A line that
+ *  names no message, a notice or a phase reminder, is shown only once `decided` resolves
+ *  (`untilTaken`). */
+export interface ChannelHold {
+  readonly outcome: "held"
+  readonly code: "undecided" | "take_unrecorded" | "frame_unrecorded"
+  readonly decided: Promise<"taken">
+}
+
+/** Resolves once the line `outcome` answers is taken: at once, unless the bridge holds it
+ *  (`ChannelHold`), and then once its `settled` line takes it, rejecting with its refusal. */
+async function untilTaken(outcome: ChannelNotificationOutcome | undefined): Promise<void> {
+  if (typeof outcome === "object" && outcome.outcome === "held") await outcome.decided
+}
+
+export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal | ChannelHold
 
 export interface ChannelNotifier {
   /** Notifiers that cannot withdraw a delivery may resolve without an outcome. */
@@ -358,6 +438,33 @@ export interface ChannelNotifier {
   /** Write a rendered Envoy card or Envoy's own notice into a pane. Resolves with the inbox's
    *  outcome, or with nothing from a notifier that cannot withdraw a delivery. */
   card?(notification: ChannelNotification): Promise<ChannelNotificationOutcome | undefined>
+  /** The receiver keeps the lines in the order they were written, answers each by its own id, and
+   *  holds a line behind one it has not decided itself: the Legion bridge's inbox. The delivery
+   *  queue then writes each line once the line before it is written, not once it is answered
+   *  (`createChannelDelivery`). */
+  readonly queuesLines?: boolean
+  /** Announces a frame while it waits in this queue, so the Legion bridge reports it held as it
+   *  reports a queued line: one this session hands Claude Code by another way than a line (a
+   *  person's slash command, a BTW, a pick), and each frame queued behind such a frame, whose line
+   *  waits here until that frame starts. The announcement ends with the function this answers,
+   *  which the queue calls as the frame starts or leaves it, or, for a frame of a line, as its run
+   *  ends, once the bridge has answered that line. It is display state alone: the queue still
+   *  delivers the frame. */
+  announce?(frame: ChannelAnnouncement): () => void
+}
+
+/** A frame announced to the Legion bridge while it waits in the queue (`ChannelNotifier.announce`):
+ *  the id the bridge answers its line by (a person's Send's message, a card's Envoy event), or, for
+ *  a frame that writes no line, its Envoy event; its Dispatch attempt; and the start of its person's
+ *  wait. `reason` "undecided_input" announces a person's Send this session keeps unresolved, since
+ *  it cannot yet tell whether Claude Code has it, rather than one that waits behind another frame
+ *  (`UserTurnUndecidedError`, `./user-turn-router`): the bridge holds it at once, and ends that
+ *  hold when the announcement ends. */
+export interface ChannelAnnouncement {
+  readonly id?: string
+  readonly nativeAttempt: { readonly messageId: string; readonly attempt: number }
+  readonly waitStart: string
+  readonly reason?: "undecided_input"
 }
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
@@ -372,11 +479,14 @@ export interface ChannelInboxEntry {
 
 type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
+/** What a frame's run answers: its outcome, or a settlement that comes later: a returned slash
+ *  command's Dispatch answer, or a held line's (`ChannelHold`), `true` once the bridge's `settled`
+ *  line reports the take. */
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
-  | { readonly settlement: Promise<RelaySettlement> }
+  | { readonly settlement: Promise<RelaySettlement | true> }
 type PreparedChannelHandoff =
-  | { readonly handoff: PreparedUserTurn["handoff"] }
+  | { readonly handoff: PreparedUserTurn["handoff"]; readonly modRun?: true }
   | { readonly settle: ReplyOnClose }
 
 interface UserTurnRouting {
@@ -392,10 +502,10 @@ interface ChannelDeliveryLifetime {
 }
 
 type ChannelReply = (
-  target: DispatchDelivery,
+  target: DeliveryReplyTarget,
   result: Parameters<UserTurnRouterOptions["reply"]>[1],
   recipient: string,
-) => Promise<void>
+) => Promise<DeliveryReplyAnswer | undefined>
 
 export interface ChannelDelivery {
   /**
@@ -433,12 +543,18 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
  */
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): StopQueueMark
+  /** Settles once every Stop that marked this queue and still waits for the bridge's answer has
+   *  finished with it (`StopQueueMark.finish`), so a refused line that says a Stop withdrew a
+   *  watched Send is read after the answer that may name it (`UserTurnRouterOptions.stopsSettled`). */
+  stopsSettled(): Promise<void>
   /**
-   * Shows a notice of Envoy's own; a rejection says it was not shown. `addressed` names the
-   * session the notice is for: the notice waits its turn behind every frame queued before it,
-   * and a `/clear` can move this process to another id while it waits, so the id is compared
-   * when the notice's turn comes, and a notice for an id this process no longer serves is
-   * refused rather than shown to the conversation it moved to.
+   * Shows a notice of Envoy's own, and resolves once the session has it: a notice the bridge
+   * holds once its `settled` line takes it (`untilTaken`). A rejection says it was not shown, the
+   * bridge's refusal of a held one included. `addressed` names the session the notice is for:
+   * the notice waits its turn behind every frame queued before it, and a `/clear` can move this
+   * process to another id while it waits, so the id is compared when the notice's turn comes,
+   * and a notice for an id this process no longer serves is refused rather than shown to the
+   * conversation it moved to.
    */
   notice(content: string, addressed?: string): Promise<void>
 }
@@ -542,14 +658,27 @@ export interface ChannelSessionOptions {
    * The router a person's messages go through (`./user-turn-router`), built for the record of
    * the session id now bound: at startup, and again whenever a `/clear` moves the session to
    * another id, since that record is kept per session id (`./user-turn-state`). It is handed the
-   * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`.
+   * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`, and the
+   * wait for the session's Stops still waiting for the bridge's answer (`stopsSettled`).
    * Omitted, every frame arrives as the card it renders as.
    */
   readonly router?: (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    stopsSettled: NonNullable<UserTurnRouterOptions["stopsSettled"]>,
   ) => UserTurnRouter
+  /** A bridge's native transcript user UUIDs for the session id it is given. Restore reads them
+   *  before publishing routing, so a Stop cannot withdraw a Send already present there; one that
+   *  rejects leaves only the restored Sends waiting, and recovery reads them again
+   *  (`restoreTurns`). Claude Code's reader reads one native transcript for a session id, the
+   *  one its first read named (`restoredNativeUserRows`). Other hosts keep their own rule. */
+  readonly nativeUserRows?: (sessionId: string) => Promise<ReadonlySet<string>>
+  /** Makes the transcript row of a Send of the session id it is given durable before its write is
+   *  saved and its receipt posted (`NativeRowSync`): Claude Code's, for its native transcript
+   *  (`claudeTranscriptRowSync`). A host with no such transcript passes none. The session makes
+   *  one per record it restores and closes each at its end (`shutdown`). */
+  readonly nativeRowSync?: (sessionId: string) => NativeRowSync
   /** Reports a relayed card before its write can start a turn. Local notices are not news. */
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
@@ -717,11 +846,11 @@ class UnsupportedEnvoyToolError extends Error {
 export async function postDispatchReply(
   identity: Pick<SessionIdentity, "id" | "directory">,
   configFile: SessionConfigFile,
-  delivery: DispatchDelivery,
+  target: DeliveryReplyTarget,
   result: DeliveryReplyArgs,
   userAgent: string,
   acceptingSessionId?: string,
-): Promise<void> {
+): Promise<DeliveryReplyAnswer> {
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
@@ -732,10 +861,9 @@ export async function postDispatchReply(
   const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
-    await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent)
-    return
+    return postDeliveryReply(config, replySessionId, target, ordinaryReply, userAgent)
   }
-  await postDeliveryReply(config, replySessionId, delivery, result, userAgent)
+  return postDeliveryReply(config, replySessionId, target, result, userAgent)
 }
 
 /** How the delivery queue's stderr line for a frame whose delivery failed begins; the failure's
@@ -745,6 +873,19 @@ export const DELIVERY_FAILED_LINE = "envoy-channel: a delivery failed — "
 class ClosedRelayError extends Error {
   constructor() {
     super("the delivery's relay is closed")
+  }
+}
+
+/** The failure of a frame of a person's Send (`delivery`), as a turn or as its card: the notice of
+ *  its give-up names the Send without its words (`reportFailed`). Its message is the failure's. */
+class PersonSendFailedError extends Error {
+  override readonly name = "PersonSendFailedError"
+
+  constructor(
+    readonly delivery: DispatchDelivery,
+    cause: unknown,
+  ) {
+    super(messageFor(cause), { cause })
   }
 }
 
@@ -779,14 +920,41 @@ export async function userTurnDispatchClient(
 
 interface WaitingPersonDelivery {
   readonly recipient: string
-  readonly messageId: string
+  readonly delivery: DispatchDelivery
+  /** The attempt `delivery` names (`handledAttemptKey`), and the session's own record of it. */
+  readonly key: string
+  readonly state: UserTurnState
   readonly lifetime: ChannelDeliveryLifetime
   readonly result: PromiseWithResolvers<ChannelDeliveryResult>
+  /** Records in the session's own record that a Stop withdrew this Send's attempt
+   *  (`UserTurnState.withdraw`), and resolves whether that record is on disk. It never rejects:
+   *  a record that could not be written is a stderr line. */
+  readonly recordWithdrawal: () => Promise<boolean>
+  /** Rechecks saved outcomes and native holds when the Stop commits, not only at enqueue. */
+  readonly canWithdraw: () => boolean
   admission?: Promise<"refused" | undefined>
   admitted: boolean
   marks?: Set<Promise<void>>
   withdrawn: boolean
 }
+
+/** One withdrawal a Stop records (`markWaitingPersonMessages`), by the message its answer would
+ *  name. */
+interface StopRecord extends StopWithdrawal {
+  readonly attempt: number
+  /** Whether the record is on disk; it never rejects. */
+  readonly onDisk: Promise<boolean>
+  /** Whether the answer may name this withdrawal although its record is not on disk: no frame of
+   *  its attempt can write the Send again. Read when the answer is made; omitted, it may not. */
+  readonly namesUnrecorded?: () => boolean
+  /** Settles the withdrawal once every record of the Stop has, and whether its answer names this
+   *  one is known; answers whether a recovery pass now owes its answer. */
+  readonly settle: (onDisk: boolean, isNamed: boolean) => boolean
+}
+
+/** One entry of a Stop's answer, in its order: a withdrawal the Stop records, or a row the host
+ *  withdrew that no one attempt accounts for, which the answer names as given. */
+type StopAnswerEntry = { readonly record: StopRecord } | { readonly given: StopWithdrawal }
 
 /**
  * The Dispatch message a card of `rendered` delivers to this session, whoever wrote it, read off
@@ -807,8 +975,11 @@ function deliveredDispatchMessage(rendered: RenderInboundResult): string | undef
 }
 
 /**
- * Render inbound Envoy envelopes through the shared renderer and hand each one to the session,
- * one at a time, in the order they were queued.
+ * Render inbound Envoy envelopes through the shared renderer and hand each one to the session in
+ * the order they were queued: one at a time, or, before a notifier that queues lines itself (the
+ * Legion bridge's inbox, `ChannelNotifier.queuesLines`), each once the line before it is written,
+ * so a line behind one Claude Code has not decided reaches the bridge, which holds it and reports
+ * it held.
  *
  * A frame a person's own message, command, pick or BTW (`router`, `./user-turn-router`) is taken
  * by the router and nothing is written as a card; everything else is written to the notifier as
@@ -818,12 +989,15 @@ function deliveredDispatchMessage(rendered: RenderInboundResult): string | undef
  *
  * Dispatch accepts one frame at a time in arrival order, without waiting for earlier host writes.
  * A separate queue keeps the writes in arrival order. A frame whose write the session never
- * confirmed is left unanswered, so Envoy sends it again and the mod writes it once.
+ * confirmed is left unanswered, so Envoy sends it again and the mod writes it once. A frame whose
+ * line the bridge never answered before the inbox's connection ended is offered again with no
+ * failure counted (`InboxUnansweredError`, `deliverRelayed`): the bridge may hold that line still.
  */
 export function createChannelDelivery(input: {
   readonly identity: SessionIdentity
   readonly notifier: ChannelNotifier
-  /** Answers a rejected or returned frame on Dispatch as its original recipient. */
+  /** Answers a rejected or returned frame on Dispatch as its original recipient, and posts a
+   *  Stop's error reply on an attempt that no frame here holds. */
   readonly reply: ChannelReply
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
   readonly routing?: () => UserTurnRouting | undefined
@@ -848,14 +1022,39 @@ export function createChannelDelivery(input: {
   let preparing = Promise.resolve()
   const waiting = new Set<WaitingPersonDelivery>()
   const reservations = new Set<WaitingPersonDelivery>()
+  // The attempts whose person's message this process handed the mod, retained as long as its
+  // handled-key history: an unread row reports only its message id, also after the handoff's
+  // frame settled. The mod's note withdraws only a person's rows (`../hooks/mod-writer.ts`), so a
+  // card's attempt is never one of them, nor is a withdrawn Send's (`handOver`).
+  const modHandoffs = new Map<string, string>()
   const stopHolds = new Set<Promise<void>>()
   /** Each Stop of this server's that has not answered yet. The bridge answers a stop and the
    *  deliveries it withdrew on separate connections, so a delivery's withdrawal can arrive
-   *  before the stop's own answer, and waits for these (`bridgeWithdrew`). */
+   *  before the stop's own answer, and waits for these (`bridgeWithdrew`) until the answer's
+   *  names are known. */
   const stopsInFlight = new Set<Promise<void>>()
-  /** The messages a `stopped` answer this server returned named, each until the bridge's
-   *  withdrawal of it arrives: Dispatch marks those Not run from that answer. */
-  const namedByStops = new Set<string>()
+  /** The attempts of the Sends the bridge withdrew that this process's stopped answers named, each
+   *  with the record of its withdrawal, on disk before the answer named it: Dispatch marks it Not
+   *  run from that answer, so the bridge owes no separate refusal. A name stays until that record
+   *  shows Dispatch holding the attempt's outcome, which `bridgeWithdrew` reads in its place, or
+   *  the record's own bound dropped the settled withdrawal: no later Stop's names evict it. */
+  const namedByStops = new Map<string, UserTurnState>()
+  /** The attempts whose frame's closed relay answered them with the moved Send's reply, which says
+   *  the Send can reach the agent if this session resumes: each is marked under the attempt's
+   *  owner, once no withdrawal stands, before the reply is posted, and stays marked for as long
+   *  as the handled-key history. A Stop records no withdrawal of a marked attempt
+   *  (`markWaitingPersonMessages`), which would keep the Send from ever running under that reply.
+   *  It counts the attempt's message covered only where `framedAttempt` holds that attempt. */
+  const movedReplies = new Set<string>()
+  /** By message id, the one attempt (`handledAttemptKey`) every frame this process took of the
+   *  message names, or "" once frames of two attempts came, in either order (`enqueue`). A line
+   *  the bridge withdrew can then be the other attempt's, so a moved Send's reply covers its
+   *  message only while the entry is still the marked attempt (`finish`). Bounded as the
+   *  handled-key history: an evicted entry takes that cover away until a later frame of the
+   *  message records its attempt again, which can bring back the cover of a "" entry only after
+   *  `HANDLED_ATTEMPTS_MAX` newer messages, while the other attempt's line still waits at the
+   *  bridge. */
+  const framedAttempt = new Map<string, string>()
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
     | undefined
@@ -873,11 +1072,40 @@ export function createChannelDelivery(input: {
     return entry.withdrawn ? "withdrawn" : work()
   }
 
-  const queued = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work)
-    tail = run.then(
-      () => undefined,
+  /** What settles once each run queued so far has ended: a held line's run ends at the bridge's
+   *  answer that holds it, so this is each earlier frame's first answer. */
+  let ended: Promise<void> = Promise.resolve()
+  /** Each frame handed over by another way than a line that waits, announced, for the runs queued
+   *  before it (`queued`'s `earlier`). Every frame queued behind one waits in this queue, its line
+   *  unwritten, until that frame starts. */
+  const waitingModRuns = new Set<object>()
+  /** For each queued frame of a Dispatch delivery whose run has not started, what announces it to
+   *  the bridge (`ChannelNotifier.announce`) once a frame ahead of it waits in `waitingModRuns`. */
+  const notStarted = new Set<() => void>()
+
+  /** Runs `work` once each run queued before it has ended, or, before a notifier that queues lines
+   *  itself (`ChannelNotifier.queuesLines`), once each has called the release it was given, which
+   *  a run calls as it writes its line. `work` is also given what settles once each run queued
+   *  before it has ended (`ended`), which a frame handed over by another way than a line waits for. */
+  const queued = <T>(
+    work: (release: () => void, earlier: Promise<void>) => Promise<T>,
+  ): Promise<T> => {
+    const slot = Promise.withResolvers<void>()
+    const release = input.notifier.queuesLines === true ? slot.resolve : () => undefined
+    const earlier = ended
+    const run = tail.then(() => work(release, earlier))
+    tail = slot.promise
+    ended = Promise.all([
+      earlier,
+      run.then(
+        () => undefined,
+        () => undefined,
+      ),
+    ]).then(() => undefined)
+    void run.then(
+      () => slot.resolve(),
       (error: unknown) => {
+        slot.resolve()
         if (error instanceof ClosedRelayError) return
         input.stderr(`${DELIVERY_FAILED_LINE}${messageFor(error)}\n`)
       },
@@ -916,15 +1144,30 @@ export function createChannelDelivery(input: {
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
-  /** The notification a rendered frame is, as `content`: the line, the envelope's id where it
-   *  has one, which is what the Legion bridge answers the line by, the Dispatch message a
-   *  person's Send that arrives as this card is (`deliveredDispatchMessage`), and the take a
-   *  message card records once the session took it (`take`). */
-  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
+  /** The notification a rendered frame is, as `content`: the line, the attempt a person's Send
+   *  was handed as (`nativeAttempt`), the envelope's id where it has one, which is what the Legion
+   *  bridge answers the line by, the time Envoy's stream stored the relay's frame (`storedAt`),
+   *  where a relay handed one over, the Dispatch message a person's Send that arrives as this card
+   *  is (`deliveredDispatchMessage`), and the take a message card records once the session took it
+   *  (`take`). */
+  const notification = (
+    rendered: RenderInboundResult,
+    content: string,
+    frame: ConsumerFrame | undefined,
+  ): ChannelNotification => {
     const delivered = deliveredDispatchMessage(rendered)
     return {
       content,
+      ...(isUserTurnCandidate(rendered)
+        ? {
+            nativeAttempt: {
+              messageId: rendered.delivery.id,
+              attempt: rendered.delivery.attempt,
+            },
+          }
+        : {}),
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+      ...(frame === undefined ? {} : { storedAt: frame.storedAt }),
       ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
       ...(rendered.delivery?.resource === "message"
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
@@ -957,10 +1200,11 @@ export function createChannelDelivery(input: {
     return true
   }
 
-  /** Answers `delivery` on Dispatch with `reason` as its error, in place of handing it to the
-   *  session. `refusal` names the answer in the lines that say it did not land as sent. */
+  /** Answers `delivery`, a frame's delivery or the reply target of its attempt alone, on Dispatch
+   *  with `reason` as its error, in place of handing it to the session. `refusal` names the answer
+   *  in the lines that say it did not land as sent. */
   const refuse = async (
-    delivery: DispatchDelivery,
+    delivery: DeliveryReplyTarget,
     recipient: string,
     refusal: string,
     reason: string,
@@ -981,21 +1225,57 @@ export function createChannelDelivery(input: {
     return "refused"
   }
 
-  const refuseFull = (delivery: DispatchDelivery, recipient: string): Promise<"refused"> =>
-    refuse(
-      delivery,
-      recipient,
-      "queue-full refusal",
-      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+  /** Read only while holding the attempt's owner. A malformed or excess frame cannot refuse
+   *  work another frame accepted, wrote, settled or handed to the native host. */
+  const savedAttempt = (routing: UserTurnRouting | undefined, key: string): boolean => {
+    if (routing === undefined) return false
+    const { router, state } = routing
+    return (
+      state.withdrawal(key) !== undefined ||
+      state.nativeWritten(key) ||
+      state.receiptConfirmed(key) ||
+      state.command(key) !== undefined ||
+      state.canRecover(key) ||
+      state.handled(key) ||
+      router.holdsAttempt(key)
     )
+  }
+
+  const refuseFull = (
+    delivery: DispatchDelivery,
+    recipient: string,
+    routing: UserTurnRouting,
+  ): Promise<"refused" | undefined> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    return actOnAttempt(key, () =>
+      savedAttempt(routing, key)
+        ? undefined
+        : refuse(
+            delivery,
+            recipient,
+            "queue-full refusal",
+            `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+          ),
+    )
+  }
 
   /**
    * Settles a person's message the Legion bridge answered withdrawn. Dispatch marks a message Not
-   * run only from a `stopped` answer this server returned to the live view, so a message such an
-   * answer named is settled in silence. Any other withdrawal, from a stop line another client of
-   * the inbox socket wrote or from a stop whose answer came after this server stopped waiting for
-   * it, is answered on Dispatch with the bridge's reason, as the queue bound is. A stop of this
-   * server's still waiting for its answer is waited out first; each is bounded (`stopTurn`).
+   * run only from a `stopped` answer a server returned to the live view, so a message such an
+   * answer of this process named (`namedByStops`) is settled in silence. So is one whose
+   * withdrawal the restore read back from the turn file (`UserTurnState.withdrawalRestored`): a
+   * stopped answer of the process before may name it and may still be on its way to Dispatch, and
+   * this process knows that only from when the withdrawal's answer is owed (`stopAnswerDue`) and
+   * from Dispatch's outcome of the attempt. The router's recovery reads both under the attempt's
+   * owner and posts the Stop's error reply only where Dispatch holds no outcome once the answer is
+   * owed, so where it is owed already a recovery pass starts once this action on the attempt has
+   * ended, and otherwise a later pass answers it. Any other withdrawal, which this process
+   * recorded from a stop line another client of the inbox socket wrote, from a stop whose answer
+   * came after this server stopped waiting for it, or from one whose answer left it out because
+   * its record could not be written or the answer named as many as it can, is answered on
+   * Dispatch with the bridge's reason, as the queue bound is, as one action on the attempt's owner
+   * (`actOnAttempt`). A stop of this server's still waiting for its answer is waited out first;
+   * each is bounded (`stopTurn`).
    */
   const bridgeWithdrew = async (
     delivery: DispatchDelivery,
@@ -1003,19 +1283,36 @@ export function createChannelDelivery(input: {
     reason: string,
   ): Promise<"withdrawn" | "refused"> => {
     if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
-    if (namedByStops.delete(delivery.id)) return "withdrawn"
-    return await refuse(
-      delivery,
-      recipient,
-      "bridge's withdrawal",
-      `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    // How the frame settles, or the router whose recovery owes a restored withdrawal's answer now.
+    const outcome = await actOnAttempt(
+      key,
+      async (): Promise<"withdrawn" | "refused" | UserTurnRouter> => {
+        const routing = input.routing?.()
+        const state = routing?.state
+        if (namedByStops.has(key) || state?.receiptConfirmed(key)) return "withdrawn"
+        if (routing?.state.withdrawalRestored(key)) {
+          const owed = stopAnswerOwed(routing.state.stopAnswerDue(key), routing.state.now())
+          return owed ? routing.router : "withdrawn"
+        }
+        await refuse(delivery, recipient, "bridge's withdrawal", bridgeWithdrewReply(reason))
+        await state?.confirmRefusal(key)
+        return "refused"
+      },
     )
+    if (typeof outcome === "string") return outcome
+    // Started once this action has ended, and not awaited: each step of the pass takes the
+    // attempt's owner, and this frame has not settled yet.
+    void outcome.recover()
+    return "withdrawn"
   }
 
   const admitTerminal = async (
     entry: WaitingPersonDelivery,
     delivery: DispatchDelivery,
     unread: () => Promise<readonly string[]>,
+    routing: UserTurnRouting,
+    preceding: Promise<void>,
   ): Promise<"refused" | undefined> => {
     if (stopHolds.size > 0) await Promise.all(stopHolds)
     if (!entry.lifetime.isOpen()) return undefined
@@ -1028,7 +1325,7 @@ export function createChannelDelivery(input: {
         other.admitted &&
         !waiting.has(other)
       ) {
-        held.add(other.messageId)
+        held.add(other.delivery.id)
       }
     }
     if (readingUnread?.recipient !== entry.recipient) {
@@ -1041,14 +1338,20 @@ export function createChannelDelivery(input: {
     if (!entry.lifetime.isOpen()) return undefined
     for (const other of reservations) {
       if (other.recipient === entry.recipient && other.lifetime.isOpen() && other.admitted) {
-        held.add(other.messageId)
+        held.add(other.delivery.id)
       }
     }
-    if (held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.messageId)) {
-      waiting.delete(entry)
-      releaseSlot(entry)
-      entry.lifetime.started()
-      return await refuseFull(delivery, entry.recipient)
+    if (held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.delivery.id)) {
+      // Acceptance preparations precede this admission too. In particular, a second event id
+      // cannot overtake an earlier event's accept before that accept takes the attempt owner.
+      await preceding
+      const outcome = await refuseFull(delivery, entry.recipient, routing)
+      if (outcome !== undefined) {
+        waiting.delete(entry)
+        releaseSlot(entry)
+        entry.lifetime.started()
+        return outcome
+      }
     }
     entry.admitted = true
     return undefined
@@ -1069,22 +1372,29 @@ export function createChannelDelivery(input: {
     }
   }
 
+  /** Answers a returned command's attempt, as one action on its owner (`actOnAttempt`): a frame
+   *  returned after a restart, and one a closing relay returns (`replyOnClose`). The command's
+   *  state, read at that turn, says whether it still needs the answer, and the host's `refusal`,
+   *  where it has one, is that answer (`commandRecoveryAnswer`). Once the answer posted or landed
+   *  (`movedReply`), either path records the take of the message under `recipient`, the session it
+   *  posts as (`taken`), where `commandRecoveryTakes` says the answer records one. */
   const settleReturnedCommand = async (
     state: UserTurnState,
     key: string,
     target: DispatchDelivery,
     recipient: string,
+    refusal: CommandRefusalReply | undefined,
   ): Promise<RelaySettlement> => {
     try {
-      const posted = await state.settleCommand(key, () =>
-        movedReply(
-          target,
-          {
-            body: MOVED_COMMAND_REFUSAL,
-            command_outcome: "not_sent",
-          },
-          recipient,
-        ),
+      const posted = await actOnAttempt(key, () =>
+        state.settleCommand(key, async () => {
+          const answer = commandRecoveryAnswer(state.command(key), refusal)
+          const answered = await movedReply(target, answer, recipient)
+          if (answered && commandRecoveryTakes(answer)) {
+            input.taken?.({ sessionId: recipient, messageId: target.id })
+          }
+          return answered
+        }),
       )
       return posted ? "done" : "nak"
     } catch (error) {
@@ -1095,9 +1405,87 @@ export function createChannelDelivery(input: {
     }
   }
 
+  // A Stop can add its withdrawal while an accept owns the attempt. Read these facts without
+  // yielding before recording it, just as the native handoff reads the withdrawal under its owner.
+  // A restored Send whose native write is unknown until a read of the transcript succeeds is no
+  // Stop's to withdraw: Claude Code may have it (`UserTurnState.nativeUnknown`). Only a line the
+  // Legion bridge withdrew that can be no other attempt's withdraws it (`finish`).
+  const canWithdraw = ({ router, state }: UserTurnRouting, key: string): boolean => {
+    const command = state.command(key)
+    return (
+      !state.nativeWritten(key) &&
+      !state.nativeUnknown(key) &&
+      !state.receiptConfirmed(key) &&
+      (command === undefined || command === "queued") &&
+      !state.commandReplyPending(key) &&
+      !router.holdsAttempt(key)
+    )
+  }
+
+  /** How a Stop whose answer names the message takes its candidate attempt `key`: `held`, an
+   *  attempt the Stop withdraws, or left unknown, because a Stop left it so (`stop`,
+   *  `UserTurnState.leftUnknownByStop`) or because the bridge's evidence of it is tied to its
+   *  message alone or held its line back (`tag`, `UserTurnState.writeUnknown`). */
+  const answeredAs = (state: UserTurnState, key: string): "held" | "stop" | "tag" => {
+    if (!state.writeUnknown(key)) return "held"
+    return state.leftUnknownByStop(key) ? "stop" : "tag"
+  }
+
+  /** Records in the session's own record that a Stop withdrew the attempt `key` of message `id`
+   *  names (`UserTurnState.withdraw`), and resolves whether that record is on disk. It never
+   *  rejects: a record that could not be written is a stderr line. A replayed withdrawal keeps
+   *  its first reason. */
+  const recordStopWithdrawal = (state: UserTurnState, key: string, id: string): Promise<boolean> =>
+    state.withdraw(key, state.withdrawal(key) ?? "").then(
+      () => true,
+      (error: unknown) => {
+        input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
+        return false
+      },
+    )
+
+  /** Settles a withdrawal of attempt `key` that `state` records (`StopRecord.settle`). */
+  const settleStopWithdrawal =
+    (state: UserTurnState, key: string): StopRecord["settle"] =>
+    (onDisk, isNamed) => {
+      if (!onDisk) return false
+      if (isNamed) namedByStops.set(key, state)
+      else state.withdrawalUnnamed(key)
+      return !isNamed
+    }
+
+  /** Settles a withdrawal of attempt `attempt` of message `id` whose row the host withdrew itself
+   *  (the mod's note), which `state` records (`StopRecord.settle`). The note told the session not
+   *  to act on the row, so one the answer leaves out is owed the Stop's error reply. Where its
+   *  record is on disk, it settles as a bridge withdrawal does (`settleStopWithdrawal`): the
+   *  record owes that reply at once, also where Dispatch already confirmed the row's write
+   *  (`UserTurnState.stopAnswerDue`), and the recovery pass the Stop starts posts it, as each
+   *  later pass does until Dispatch holds it. A withdrawal whose record could not be written is
+   *  none the state reads, so its reply is posted here, as `recipient`, as one action on the
+   *  attempt's owner, as the captured-frame settle posts it (`finish`); a reply that cannot be
+   *  posted is a stderr line. */
+  const settleHostWithdrawal =
+    (state: UserTurnState, id: string, attempt: number, recipient: string): StopRecord["settle"] =>
+    (onDisk, isNamed) => {
+      const key = handledAttemptKey(id, attempt)
+      if (onDisk || isNamed) return settleStopWithdrawal(state, key)(onDisk, isNamed)
+      void actOnAttempt(key, () =>
+        refuse(
+          messageReplyTarget({ id, attempt }),
+          recipient,
+          "Stop's withdrawal",
+          STOP_WITHDREW_SEND,
+        ),
+      ).catch((error: unknown) => {
+        input.stderr(`envoy-channel: ${messageFor(error)}\n`)
+      })
+      return false
+    }
+
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
+      const waitStart = new Date().toISOString()
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
       if (rendered.rejectedDelivery !== undefined) {
@@ -1106,19 +1494,26 @@ export function createChannelDelivery(input: {
           `envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`,
         )
         lifetime.started()
-        return input
-          .reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }, recipient)
-          .then(
-            () => false,
-            (error: unknown) => {
-              input.stderr(
-                error instanceof DispatchWriteLandedError
-                  ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
-                  : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
-              )
-              return false
-            },
-          )
+        const routing = input.routing?.()
+        const key = handledAttemptKey(rejected.id, rejected.attempt)
+        return actOnAttempt(key, async () => {
+          if (!savedAttempt(routing, key))
+            await input.reply(
+              rejected,
+              { error: "Invalid Dispatch targeted delivery frame" },
+              recipient,
+            )
+        }).then(
+          () => false,
+          (error: unknown) => {
+            input.stderr(
+              error instanceof DispatchWriteLandedError
+                ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
+                : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
+            )
+            return false
+          },
+        )
       }
       if (rendered.malformedDelivery === true) {
         input.stderr(
@@ -1139,39 +1534,100 @@ export function createChannelDelivery(input: {
         checkSession()
       }
       const routing = rendered.delivery === undefined ? undefined : input.routing?.()
+      // The attempt every frame of this message has named, or "" once two attempts' frames came
+      // (`framedAttempt`), which a moved Send's reply needs to cover the message (`finish`).
+      if (rendered.delivery !== undefined) {
+        const { id, attempt } = rendered.delivery
+        const framedKey = handledAttemptKey(id, attempt)
+        const framed = framedAttempt.get(id)
+        if (framed === undefined) {
+          rememberBoundedEntry(framedAttempt, id, framedKey, HANDLED_ATTEMPTS_MAX)
+        } else if (framed !== framedKey) framedAttempt.set(id, "")
+      }
       const candidate =
         input.bridgeQueue === true || input.unreadPersonMessages !== undefined
           ? routing?.router.withdrawalCandidate?.(rendered)
           : undefined
       let entry: WaitingPersonDelivery | undefined
-      if (candidate !== undefined) {
+      if (candidate !== undefined && routing !== undefined) {
         let reserved = 0
         for (const other of reservations) {
           if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
         }
-        if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) {
-          lifetime.started()
-          return refuseFull(candidate, recipient)
-        }
+        const full = reserved >= WITHDRAWABLE_MESSAGE_LIMIT
+        const key = handledAttemptKey(candidate.id, candidate.attempt)
+        const { state } = routing
         entry = {
           recipient,
-          messageId: candidate.id,
+          delivery: candidate,
+          key,
+          state,
           lifetime,
           result: Promise.withResolvers<ChannelDeliveryResult>(),
-          admitted: input.unreadPersonMessages === undefined,
+          canWithdraw: () => canWithdraw(routing, key),
+          recordWithdrawal: () => recordStopWithdrawal(state, key, candidate.id),
+          admitted: !full && input.unreadPersonMessages === undefined,
           withdrawn: false,
         }
         waiting.add(entry)
         reservations.add(entry)
-        if (input.unreadPersonMessages !== undefined) {
-          entry.admission = admitTerminal(entry, candidate, input.unreadPersonMessages)
-          void entry.admission.catch(() => undefined)
+        const reservedEntry = entry
+        if (full) {
+          reservedEntry.admission = preparing
+            .then(() => refuseFull(candidate, recipient, routing))
+            .then((outcome) => {
+              if (outcome === undefined) reservedEntry.admitted = true
+              else {
+                waiting.delete(reservedEntry)
+                releaseSlot(reservedEntry)
+                lifetime.started()
+              }
+              return outcome
+            })
+        } else if (input.unreadPersonMessages !== undefined) {
+          reservedEntry.admission = admitTerminal(
+            reservedEntry,
+            candidate,
+            input.unreadPersonMessages,
+            routing,
+            preparing,
+          )
         }
+        // A queue-full answer settles its frame without waiting for an earlier host write.
+        // The ordered run still observes the same admission when it reaches this frame.
+        void reservedEntry.admission?.then(
+          (outcome) => {
+            if (outcome !== undefined) reservedEntry.result.resolve(outcome)
+          },
+          (error: unknown) => {
+            waiting.delete(reservedEntry)
+            releaseSlot(reservedEntry)
+            reservedEntry.result.reject(error)
+          },
+        )
       }
+      /** Lets the next frame's run start, from this frame's run on (`queued`). */
+      let releaseQueue: (() => void) | undefined
+      /** Ends this frame's announcement to the bridge, where it made one (`announce`). */
+      let endAnnouncement: (() => void) | undefined
+      /** That announcement is of a frame handed over by another way than a line: it ends as the
+       *  frame starts. */
+      let endsAtStart = false
+      /** Takes this frame out of `waitingModRuns`, where it waits there. */
+      let stopWaiting: (() => void) | undefined
+      /** This frame's line is written, or it has started or its run has ended: it waits in this
+       *  queue no more. */
+      let gone = false
       const startHandoff = (): void => {
         checkRecipient()
         if (entry !== undefined) waiting.delete(entry)
         lifetime.started()
+        gone = true
+        // A path that writes a line writes it in the same synchronous step as this start, and the
+        // next run starts on a later microtask, so the lines reach the notifier in the queue's order.
+        releaseQueue?.()
+        stopWaiting?.()
+        if (endsAtStart) endAnnouncement?.()
       }
       const guardWrite = <T>(write: () => Promise<T>): Promise<T | "withdrawn"> =>
         entry === undefined ? write() : whileQueued(entry, write)
@@ -1182,6 +1638,9 @@ export function createChannelDelivery(input: {
           (await movedReply(btw, { error: MOVED_BTW_REFUSAL }, recipient)) ? "done" : "nak",
         )
       }
+      /** Settles once this frame's run has ended: a Send's claim on its attempt's handoff ends
+       *  then (`UserTurnRouter.prepare`'s `handoffEnds`). */
+      const frameDone = Promise.withResolvers<void>()
       const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
         routing === undefined
           ? undefined
@@ -1193,31 +1652,55 @@ export function createChannelDelivery(input: {
               }
               if (entry?.withdrawn) return undefined
               if (!isUserTurnCandidate(rendered)) {
-                return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
+                const btw = await routing.router.prepare(rendered, checkRecipient, startHandoff, {
+                  frame,
+                  handoffEnds: frameDone.promise,
+                })
+                return btw === undefined ? undefined : { ...btw, modRun: true as const }
               }
               const target = rendered.delivery
               const { state } = routing
               const key = handledAttemptKey(target.id, target.attempt)
               // A different event can name a live queued command. At its ordered host slot,
               // that command will have started; on closure, both frames share the refusal.
-              if (state.command(key) !== undefined) {
+              if (state.command(key) !== undefined && state.withdrawal(key) === undefined) {
                 if (entry !== undefined) {
                   waiting.delete(entry)
                   releaseSlot(entry)
                 }
                 let settlement: Promise<RelaySettlement> | undefined
                 const settle = (): Promise<RelaySettlement> =>
-                  (settlement ??= settleReturnedCommand(state, key, target, recipient))
+                  (settlement ??= settleReturnedCommand(
+                    state,
+                    key,
+                    target,
+                    recipient,
+                    routing.router.commandRefusal,
+                  ))
                 lifetime.replyOnClose(settle)
                 return { settle }
               }
-              const turn = routing.router.prepare(
-                rendered,
-                checkRecipient,
-                startHandoff,
+              // The router starts this handoff just before it hands the mod the person's message
+              // (`inject`), or where an earlier handoff of the attempt is saved; a withdrawn Send's
+              // starts it too, and gives the mod nothing. A command starts its own handoff below,
+              // and a card (a retry whose accept Dispatch refused) starts its handoff in the run:
+              // neither gives the mod a person's row, which is all a Stop's note can name.
+              const handOver = (): void => {
+                startHandoff()
+                if (
+                  input.unreadPersonMessages !== undefined &&
+                  candidate !== undefined &&
+                  state.withdrawal(key) === undefined
+                ) {
+                  rememberBoundedEntry(modHandoffs, key, recipient, HANDLED_ATTEMPTS_MAX)
+                }
+              }
+              const turn = routing.router.prepare(rendered, checkRecipient, handOver, {
                 frame,
                 guardWrite,
-              )
+                handoffEnds: frameDone.promise,
+                waitStart,
+              })
               const recorded = turn.then(async (write) => {
                 if (write === undefined && entry !== undefined) {
                   waiting.delete(entry)
@@ -1226,17 +1709,25 @@ export function createChannelDelivery(input: {
                 if (write?.acceptedKind !== "command") return write
                 await state.queueCommand(key)
                 return {
+                  modRun: true as const,
                   handoff: async () => {
-                    await state.startCommand(
-                      key,
-                      checkRecipient,
-                      () => {
-                        startHandoff()
-                        write.handoff()
-                      },
-                      async (start) => {
-                        await guardWrite(async () => start())
-                      },
+                    // Take the owner before joining the file-write chain: a Stop can persist its
+                    // withdrawal while an earlier action holds the attempt. The owned start reads
+                    // it after those writes and invokes the host without awaiting the command.
+                    await guardWrite(() =>
+                      actOnAttempt(key, () =>
+                        state.startCommand(
+                          key,
+                          () => {
+                            checkRecipient()
+                            return entry?.withdrawn !== true
+                          },
+                          () => {
+                            startHandoff()
+                            write.handoff()
+                          },
+                        ),
+                      ),
                     )
                     return entry?.withdrawn ? ("withdrawn" as const) : undefined
                   },
@@ -1247,10 +1738,26 @@ export function createChannelDelivery(input: {
                 const write = await turn
                 if (entry?.withdrawn) return "done"
                 if (write?.acceptedKind === "command") {
-                  return settleReturnedCommand(state, key, target, recipient)
+                  return settleReturnedCommand(
+                    state,
+                    key,
+                    target,
+                    recipient,
+                    routing.router.commandRefusal,
+                  )
                 }
-                if (write?.acceptedKind === "plain") {
-                  await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+                // A moved Send's reply says the Send can reach the agent if this session resumes,
+                // and a Send a Stop withdrew never runs. A withdrawn attempt whose accept a
+                // Dispatch without write receipts answered comes back plain, as an unwithdrawn one
+                // does, so the withdrawal is read here, under the attempt's owner.
+                if (write?.acceptedKind === "plain" && !write.unconfirmedWrite) {
+                  await actOnAttempt(key, async () => {
+                    if (state.withdrawal(key) !== undefined) return
+                    // Marked before the post, while this action holds the owner, so a Stop that
+                    // commits during the post reads it too.
+                    rememberBounded(movedReplies, key, HANDLED_ATTEMPTS_MAX)
+                    await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+                  })
                 }
                 return "nak"
               })
@@ -1262,14 +1769,70 @@ export function createChannelDelivery(input: {
           () => undefined,
         )
       }
-      const run = queued<ChannelDeliveryResult>(async () => {
+      /** Announces this frame to the bridge while it waits in this queue (`ChannelNotifier.announce`),
+       *  once, under the id the bridge answers its line by: a person's Send's message (the router's
+       *  `inject`), a card's Envoy event (`notification`). A frame handed over by another way than a
+       *  line goes under its event and ends its announcement as it starts. A frame of a line ends its
+       *  announcement only as its run ends, at the bridge's first answer to that line: the bridge then
+       *  holds the line, which decides the frame's hold from then on, before the announcement ends,
+       *  where a close that came first could clear the hold until the line came. A card that is no
+       *  person's attempt, or names no event, is written under another row or id, so it is not
+       *  announced. */
+      const announce = (write: PreparedChannelHandoff | undefined): void => {
+        const delivery = rendered.delivery
+        if (gone || endAnnouncement !== undefined || entry?.withdrawn === true) return
+        if (input.notifier.announce === undefined || delivery === undefined) return
+        if (write !== undefined && "settle" in write) return
+        const eventId = rendered.envelope?.event_id
+        let id: string | undefined
+        if (write === undefined) {
+          if (!isUserTurnCandidate(rendered) || eventId === undefined) return
+          id = eventId
+        } else id = write.modRun === true ? eventId : delivery.id
+        endsAtStart = write?.modRun === true
+        endAnnouncement = input.notifier.announce({
+          ...(id === undefined ? {} : { id }),
+          nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt },
+          waitStart,
+        })
+      }
+      /** Announces this frame once its preparation says what it hands over, as a frame ahead of it
+       *  begins to wait (`waitingModRuns`). */
+      let blocked = false
+      const announceBlocked = (): void => {
+        if (blocked) return
+        blocked = true
+        void (prepared ?? Promise.resolve(undefined)).then(announce, () => undefined)
+      }
+      if (input.notifier.announce !== undefined && rendered.delivery !== undefined) {
+        notStarted.add(announceBlocked)
+        if (waitingModRuns.size > 0) announceBlocked()
+      }
+      /** A held line's settlement (`ChannelHold`): the frame keeps its claim on the attempt's
+       *  handoff until it settles, since the delivery stays owned and not yet known until then. */
+      let holding: Promise<unknown> | undefined
+      const run = queued<ChannelDeliveryResult>(async (release, earlier) => {
+        releaseQueue = release
+        notStarted.delete(announceBlocked)
         const write = prepared === undefined ? undefined : await prepared
         if (entry?.admission !== undefined) {
           const outcome = await entry.admission
           if (outcome !== undefined) return outcome
         }
+        // The Stop withdrew this Send before its handoff, and settles its frame (`finish`).
         if (entry?.withdrawn) return "withdrawn"
         if (write !== undefined && "settle" in write) return { settlement: write.settle() }
+        // A frame handed over by another way than a line keeps no order the bridge keeps, so it
+        // waits, announced, for each earlier frame's first answer. Each frame queued behind it
+        // waits here meanwhile, its line unwritten, so it is announced too.
+        if (write !== undefined && write.modRun === true) {
+          announce(write)
+          const waits = {}
+          waitingModRuns.add(waits)
+          stopWaiting = () => waitingModRuns.delete(waits)
+          for (const queuedBehind of notStarted) queuedBehind()
+          await earlier
+        }
         checkRecipient()
         const shown =
           write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
@@ -1280,12 +1843,37 @@ export function createChannelDelivery(input: {
             ? await guardWrite(async () => {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
-                const card = notification(shown, shown.content)
+                const card = { ...notification(shown, shown.content, frame), waitStart }
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
                   : input.notifier.notification(card)
+              }).catch(async (error: unknown) => {
+                // The bridge never wrote a card it answered transcript_unread or held back
+                // legacy_unknown, and cannot tell whether Claude Code has the Send: only
+                // Dispatch's cannot-tell reply says so.
+                if (
+                  error instanceof InboxLegacyConflictError &&
+                  (error.code === "transcript_unread" || error.code === "legacy_unknown") &&
+                  isUserTurnCandidate(rendered) &&
+                  recipient === input.identity.id &&
+                  (await routing?.router.answerCardCannotTell?.(rendered.delivery)) === true
+                ) {
+                  return "refused" as const
+                }
+                throw error
               })
             : await write.handoff()
+        if (typeof outcome === "object" && outcome.outcome === "held") {
+          const settlement = outcome.decided.then(() => {
+            if (write === undefined && rendered.delivery?.resource === "message") {
+              input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+            }
+            list(rendered)
+            return true as const
+          })
+          holding = settlement
+          return { settlement }
+        }
         if (typeof outcome === "object") {
           // The bridge withdraws only a person's message, which a card never carries.
           if (write === undefined || rendered.delivery === undefined) {
@@ -1307,86 +1895,555 @@ export function createChannelDelivery(input: {
         list(rendered)
         return true
       })
+      const leaveQueue = (): void => {
+        gone = true
+        notStarted.delete(announceBlocked)
+        stopWaiting?.()
+        endAnnouncement?.()
+      }
+      void run.then(leaveQueue, leaveQueue)
+      // Resolved in the run's own settlement where nothing is held, before the caller's await on
+      // the run resumes: a recovery the caller starts then finds the frame ended.
+      void run.then(
+        () => {
+          if (holding === undefined) frameDone.resolve()
+          else {
+            void holding.then(
+              () => frameDone.resolve(),
+              () => frameDone.resolve(),
+            )
+          }
+        },
+        () => frameDone.resolve(),
+      )
       if (entry === undefined) return run
       const reservedEntry = entry
+      // A withdrawn Send's frame is the Stop's to settle (`finish`), once its record is written or,
+      // where it could not be, once the Send's error reply is posted.
       void run.then(
         (outcome) => {
           waiting.delete(reservedEntry)
           releaseSlot(reservedEntry)
-          reservedEntry.result.resolve(outcome)
+          if (!reservedEntry.withdrawn) reservedEntry.result.resolve(outcome)
         },
         (error: unknown) => {
           waiting.delete(reservedEntry)
           releaseSlot(reservedEntry)
-          reservedEntry.result.reject(error)
+          if (!reservedEntry.withdrawn) reservedEntry.result.reject(error)
         },
       )
       return reservedEntry.result.promise
     },
+    async stopsSettled() {
+      if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
+    },
     markWaitingPersonMessages() {
       const captured: WaitingPersonDelivery[] = []
       const hold = Promise.withResolvers<void>()
+      /** Settles once this Stop's answer and the names it gives are known (`bridgeWithdrew`). */
+      const answered = Promise.withResolvers<void>()
       for (const entry of waiting) {
         if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
         entry.marks ??= new Set()
         entry.marks.add(hold.promise)
         captured.push(entry)
       }
+      const routing = input.routing?.()
+      /** The session this Stop stops, which posts the error reply of a withdrawal no frame of this
+       *  queue answers (`settleHostWithdrawal`). */
+      const stoppedSession = input.identity.id
+      // A restarted process can hold a reserved Send before any frame of it arrives. Capture it
+      // alongside the waiting frames so its withdrawal is durable before the Stop names it.
+      const restored =
+        routing === undefined
+          ? []
+          : routing.state.receiptAttempts().flatMap((key) => {
+              const attempt = parseAttemptKey(key)
+              return attempt === undefined ||
+                captured.some(
+                  (entry) => handledAttemptKey(entry.delivery.id, entry.delivery.attempt) === key,
+                ) ||
+                routing.state.withdrawal(key) !== undefined ||
+                !canWithdraw(routing, key)
+                ? []
+                : [{ key, id: attempt.messageId, attempt: attempt.attempt }]
+            })
+      /** The attempts this session held reserved at the snapshot. One first reserved after it had
+       *  no line at the bridge before the press, so a frame of it that owns its handoff is no
+       *  candidate for a line the bridge's answer withdrew (`finish`). */
+      const reservedAtSnapshot = new Set(routing?.state.receiptAttempts())
+      const armedKeys = new Set<string>()
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
-      stopsInFlight.add(hold.promise)
+      stopsInFlight.add(answered.promise)
       return {
         async ids() {
           await Promise.allSettled(captured.map((entry) => entry.admission))
-          return captured
-            .filter((entry) => entry.admitted && !entry.withdrawn && entry.lifetime.isOpen())
-            .map((entry) => entry.messageId)
+          const attempts = [
+            ...captured
+              .filter(
+                (entry) =>
+                  entry.admitted &&
+                  !entry.withdrawn &&
+                  entry.lifetime.isOpen() &&
+                  entry.canWithdraw(),
+              )
+              .map(({ delivery: { id, attempt } }) => ({ id, attempt })),
+            ...restored
+              .filter(({ key }) => routing !== undefined && canWithdraw(routing, key))
+              .map(({ id, attempt }) => ({ id, attempt })),
+          ]
+          for (const { id, attempt } of attempts) armedKeys.add(handledAttemptKey(id, attempt))
+          return attempts
         },
-        finish(stopped) {
-          const withdrawn: string[] = []
-          for (const entry of captured) {
-            if (
-              !entry.marks?.delete(hold.promise) ||
-              stopped === undefined ||
-              !entry.admitted ||
-              entry.withdrawn ||
-              !waiting.has(entry) ||
-              !entry.lifetime.isOpen()
-            ) {
-              continue
+        modWithdrawal(id) {
+          // Armed waiting attempts have no unread row. Resolve the row from the other attempts
+          // handed to the mod, retaining the legacy rule when none or several can account for it.
+          const attempts = new Set<number>()
+          const consider = (key: string): void => {
+            if (armedKeys.has(key)) return
+            const parsed = parseAttemptKey(key)
+            if (parsed?.messageId === id) attempts.add(parsed.attempt)
+          }
+          for (const [key, recipient] of modHandoffs) {
+            if (recipient === input.identity.id) consider(key)
+          }
+          for (const entry of reservations) {
+            if (entry.recipient === input.identity.id) consider(entry.key)
+          }
+          for (const key of routing?.state.receiptAttempts() ?? []) consider(key)
+          const attempt = attempts.size === 1 ? attempts.values().next().value : undefined
+          if (attempt === undefined) {
+            input.stderr(
+              `envoy-channel: cannot identify one attempt for mod-withdrawn message ${id}; Stop uses Dispatch's newest-attempt rule\n`,
+            )
+          }
+          return attempt === undefined ? { id } : { id, attempt }
+        },
+        async finish(stopped, named = []) {
+          // In the order the answer names them: the rows the host withdrew itself, the Sends the
+          // bridge withdrew, the captured messages, then the restored reservations.
+          const fromHost: StopAnswerEntry[] = []
+          const fromBridge: StopRecord[] = []
+          const fromQueue: StopRecord[] = []
+          const fromRestored: StopRecord[] = []
+          const leftUnknown: Promise<void>[] = []
+          try {
+            for (const entry of captured) {
+              if (
+                !entry.marks?.delete(hold.promise) ||
+                stopped === undefined ||
+                !entry.admitted ||
+                entry.withdrawn ||
+                !waiting.has(entry) ||
+                !entry.lifetime.isOpen() ||
+                !entry.canWithdraw()
+              ) {
+                continue
+              }
+              entry.withdrawn = true
+              waiting.delete(entry)
+              releaseSlot(entry)
+              entry.lifetime.started()
+              // The withdrawal is recorded now, whatever the Send's accept has answered or will
+              // answer: at once in memory, where every path that would write the Send reads it
+              // as its action on the attempt (`actOnAttempt`), and on disk before the frame
+              // settles, so a frame of its attempt that comes back, also after a lost settlement
+              // and a restart, answers the withdrawal again. The record takes no turn at the
+              // attempt's owner, which an accept still open holds: it only ever adds the
+              // withdrawal. The Stop's answer names the Send only once its record is on disk,
+              // and only while the answer holds fewer than it can name. One the answer leaves
+              // out is not marked Not run by Dispatch: its frame has read the withdrawal
+              // already, so the Send cannot go on in it, and it is answered with an error reply
+              // on its attempt instead, as one action on the attempt's owner. A recorded one's
+              // answer is owed at once from then on (`UserTurnState.withdrawalUnnamed`), and the
+              // reply, once posted, finishes it. A reply that could not be posted rejects, so
+              // the relay sends the frame again: a recorded withdrawal's copy answers it at its
+              // accept, and an unrecorded one's goes on as if no Stop had withdrawn the Send,
+              // since the session's turn state took the withdrawal back
+              // (`UserTurnState.withdraw`).
+              const { delivery, recipient, key, state } = entry
+              fromQueue.push({
+                id: delivery.id,
+                attempt: delivery.attempt,
+                onDisk: entry.recordWithdrawal(),
+                settle: (onDisk, isNamed) => {
+                  if (isNamed) {
+                    entry.result.resolve("withdrawn")
+                    return false
+                  }
+                  if (onDisk) state.withdrawalUnnamed(key)
+                  entry.result.resolve(
+                    actOnAttempt(key, async (): Promise<ChannelDeliveryResult> => {
+                      if (onDisk && state.receiptConfirmed(key)) return "withdrawn"
+                      const refused = await refuse(
+                        delivery,
+                        recipient,
+                        "Stop's withdrawal",
+                        STOP_WITHDREW_SEND,
+                      )
+                      if (onDisk) await state.confirmReceipt(key)
+                      return refused
+                    }),
+                  )
+                  return false
+                },
+              })
             }
-            entry.withdrawn = true
-            waiting.delete(entry)
-            releaseSlot(entry)
-            entry.lifetime.started()
-            entry.result.resolve("withdrawn")
-            withdrawn.push(entry.messageId)
+            if (stopped !== undefined && routing !== undefined) {
+              const { state } = routing
+              for (const { key, id, attempt } of restored) {
+                // A frame accepted here after the snapshot that still owns the attempt's handoff
+                // (`frameOwnsHandoff`) settles the attempt itself: its relay may close and post
+                // the moved Send's reply, which says the Send can reach the agent, and a
+                // withdrawal recorded now would then show it Not run. This holds only while no
+                // answer to the Stop names the attempt's message: where the bridge's answer, or
+                // the mod's, names it, the scan of those answers below withdraws the attempt,
+                // whose line may be the one withdrawn, and the frame reads that withdrawal before
+                // any handoff. An attempt whose moved Send's reply its frame's closed relay posted
+                // already (`movedReplies`) is never withdrawn here, whatever frames of other
+                // attempts came since: that reply is its outcome.
+                // An action that holds the attempt's owner with no such claim, a recovery pass's
+                // step among them, does not keep the Stop away: the record only adds the
+                // withdrawal, which that action reads.
+                if (
+                  !canWithdraw(routing, key) ||
+                  state.withdrawal(key) !== undefined ||
+                  frameOwnsHandoff(key) ||
+                  movedReplies.has(key)
+                ) {
+                  continue
+                }
+                fromRestored.push({
+                  id,
+                  attempt,
+                  onDisk: recordStopWithdrawal(state, key, id),
+                  // One the answer leaves out has no frame here to answer: its answer is owed at
+                  // once, and the recovery pass below posts the Stop's error reply where Dispatch
+                  // holds the attempt accepted and unsettled.
+                  settle: (onDisk, isNamed) => {
+                    if (!onDisk || isNamed) return false
+                    state.withdrawalUnnamed(key)
+                    return true
+                  },
+                })
+              }
+            }
+            // A row the host withdrew itself (the mod's note) whose attempt this queue resolved
+            // (`modWithdrawal`) is recorded here as the others are: the note keeps no record the
+            // write path reads (`UserTurnState.withdrawal`), and the mod writes one Envoy event
+            // once, so a frame of the attempt under another event id would write the Send again.
+            // The answer names it once that record is on disk, or, where it could not be written,
+            // where the attempt's write is recorded or confirmed: no frame of it writes the Send
+            // again then (`settleSaved`, `receiptConfirmed`). One the answer leaves out is
+            // answered with the Stop's error reply (`settleHostWithdrawal`). A row no one attempt
+            // accounts for keeps Dispatch's newest-attempt rule, and is named as given.
+            for (const withdrawal of stopped === undefined ? [] : named) {
+              const { id, attempt } = withdrawal
+              if (attempt === undefined) {
+                fromHost.push({ given: withdrawal })
+                continue
+              }
+              const key = handledAttemptKey(id, attempt)
+              const state = routing?.state
+              fromHost.push({
+                record:
+                  state === undefined
+                    ? { id, attempt, onDisk: Promise.resolve(false), settle: () => false }
+                    : {
+                        id,
+                        attempt,
+                        onDisk: recordStopWithdrawal(state, key, id),
+                        namesUnrecorded: () =>
+                          state.nativeWritten(key) || state.receiptConfirmed(key),
+                        settle: settleHostWithdrawal(state, id, attempt, stoppedSession),
+                      },
+              })
+            }
+            // Exclude withdrawals already covered by the host's rows (`named`) or the queue and
+            // restored records above. A captured frame that was skipped covers no withdrawal:
+            // the bridge may still have withdrawn an earlier frame of the same attempt.
+            // Record those bridge withdrawals here before naming them, since the bridge keeps
+            // no record; any left unnamed are answered by `bridgeWithdrew`.
+            const elsewhere = new Set<string>()
+            /** The keys of `elsewhere` by their message id. */
+            const elsewhereOf = new Map<string, string[]>()
+            for (const { id, attempt } of [...fromQueue, ...fromRestored]) {
+              const key = handledAttemptKey(id, attempt)
+              elsewhere.add(key)
+              const keys = elsewhereOf.get(id)
+              if (keys === undefined) elsewhereOf.set(id, [key])
+              else keys.push(key)
+            }
+            const namedIds = new Set(named.map(({ id }) => id))
+            // A legacy accept retires its reservation, so the attempt its moved reply marks is in
+            // no scan below. Where every frame this process took of the message named that one
+            // attempt (`framedAttempt`), the line the bridge withdrew can only be its own, which
+            // keeps that reply as its outcome: the message counts as covered. Once a frame of
+            // another attempt came, before the mark or after it, the line may be that attempt's.
+            const covered = new Set([...namedIds, ...elsewhereOf.keys()])
+            for (const [id, framed] of framedAttempt) {
+              if (movedReplies.has(framed)) covered.add(id)
+            }
+            const unidentified: string[] = []
+            for (const id of new Set(stopped)) {
+              if (namedIds.has(id)) continue
+              const held = new Map<
+                string,
+                Pick<WaitingPersonDelivery, "key" | "state" | "recordWithdrawal">
+              >()
+              /** The watched attempts of the message (`UserTurnRouter.lateWatched`). */
+              const watched = new Map<
+                string,
+                Pick<WaitingPersonDelivery, "key" | "state" | "recordWithdrawal">
+              >()
+              // The bridge's own answer names the lines it withdrew, which it held untaken and
+              // wrote to no Claude Code, so each is a Send this Stop withdrew, the handed attempt
+              // too ("Stop names restored attempt 1 while attempt 2 is handed, withdrawing the
+              // newer too", ../tests/claude-stop.test.ts). A terminal's mod names a message only
+              // by its id, here only the waiting messages this Stop armed it with, and withdraws
+              // no prompt Claude Code holds (`ClaudeStop`'s tmux path): there an attempt is taken
+              // only where the Stop may withdraw it (`canWithdraw`), as the queue and restored
+              // paths do, so a newer attempt of the same message whose prompt Claude Code holds,
+              // its row awaited, stays the person's turn ("a Stop of a restored older attempt that
+              // the mod names by its message id leaves the newer attempt Claude Code holds alone",
+              // ../tests/user-turn-router.test.ts).
+              const mayTake = (key: string): boolean =>
+                input.unreadPersonMessages === undefined ||
+                (routing !== undefined && canWithdraw(routing, key))
+              // A Send whose write the bridge's evidence cannot tie to its attempt
+              // (`UserTurnState.writeUnknown`): a row or answer under its message's id alone, or
+              // a guarded bridge's hold of its line, may be the same Send having run, and so may
+              // one a Stop left unknown (`UserTurnState.leftUnknownByStop`). This Stop neither
+              // withdraws it nor names it, with its attempt or with none: a withdrawal would show
+              // a Send that ran as not run, and Dispatch would then store nothing of its real
+              // reply. Recovery answers it instead. The stderr line below says which of the two
+              // left it unknown (`answeredAs`).
+              const unknownBy = new Set<"stop" | "tag">()
+              /** Every attempt of the message this Stop may take, held or ambiguous. */
+              const candidates = new Set<string>()
+              for (const entry of reservations) {
+                if (
+                  entry.recipient === input.identity.id &&
+                  !elsewhere.has(entry.key) &&
+                  entry.delivery.id === id &&
+                  !waiting.has(entry) &&
+                  !entry.state.nativeWritten(entry.key) &&
+                  !entry.state.receiptConfirmed(entry.key) &&
+                  mayTake(entry.key)
+                ) {
+                  candidates.add(entry.key)
+                  const taken = answeredAs(entry.state, entry.key)
+                  if (taken === "held") held.set(entry.key, entry)
+                  else unknownBy.add(taken)
+                }
+              }
+              // A socket can close after the snapshot excluded a live bridge hold. Its frame
+              // releases the slot, but the bridge retains the line. Recover its exact attempt
+              // from the current reservations, not only the earlier restored snapshot. That
+              // includes an attempt whose returned frame owns its handoff again, waiting behind
+              // another write, which the restored scan above leaves alone: the answer names its
+              // message, so the withdrawn line may be its own, and the frame reads the withdrawal
+              // recorded here before any handoff. An attempt first reserved after the snapshot
+              // had no line at the bridge before the press, so a frame of it that owns its
+              // handoff is no candidate, and hands its Send over after the Stop.
+              if (routing !== undefined) {
+                const { state } = routing
+                for (const key of state.receiptAttempts()) {
+                  const command = state.command(key)
+                  if (
+                    held.has(key) ||
+                    elsewhere.has(key) ||
+                    parseAttemptKey(key)?.messageId !== id ||
+                    state.nativeWritten(key) ||
+                    state.receiptConfirmed(key) ||
+                    (command !== undefined && command !== "queued") ||
+                    state.commandReplyPending(key) ||
+                    !mayTake(key)
+                  ) {
+                    continue
+                  }
+                  if (frameOwnsHandoff(key) && !reservedAtSnapshot.has(key)) continue
+                  candidates.add(key)
+                  const taken = answeredAs(state, key)
+                  if (taken !== "held") {
+                    unknownBy.add(taken)
+                    continue
+                  }
+                  held.set(key, {
+                    key,
+                    state,
+                    recordWithdrawal: () => recordStopWithdrawal(state, key, id),
+                  })
+                }
+                // A Send whose line the bridge answered `transcript_unread` is watched for the
+                // bridge's later settled or refused line once its cannot-tell reply confirmed its
+                // receipt (`UserTurnRouter.lateWatched`), so the scans above skip it. The bridge
+                // withdraws only a line it holds undecided or owed, so the watched attempt is a
+                // candidate as well, held below where it is the message's one candidate.
+                for (const key of routing.router.lateWatched?.(id) ?? []) {
+                  if (held.has(key) || elsewhere.has(key)) continue
+                  candidates.add(key)
+                  watched.set(key, {
+                    key,
+                    state,
+                    recordWithdrawal: () => recordStopWithdrawal(state, key, id),
+                  })
+                }
+              }
+              // An attempt of the message this Stop withdraws on a record of its own, captured
+              // in the queue or restored (`elsewhere`), may own the line too: a retry whose frame
+              // rejected while the bridge kept its line queued is one. It is a candidate as well.
+              for (const key of elsewhereOf.get(id) ?? []) candidates.add(key)
+              // Beside another candidate the withdrawn line may be that attempt's.
+              if (candidates.size === 1) {
+                for (const [key, entry] of watched) held.set(key, entry)
+              }
+              // A restored Send whose read of the transcript failed
+              // (`UserTurnState.transcriptUnread`) may have run, or its line may be the one the
+              // bridge withdrew. As the one attempt of its message here, the line can only be its
+              // own, and it is withdrawn as any other: left alone, the next read would find no row
+              // of it and hand its frame over again. Beside another attempt of the message, the
+              // line may be that one's, so this Stop neither withdraws nor names it, and saves it
+              // unknown (`UserTurnState.stopLeftUnknown`). A later read that finds no row of it
+              // leaves it unknown, also after a restart.
+              // The scans and the records have given their candidates by now, so their order
+              // changes nothing.
+              if (candidates.size > 1) {
+                for (const [key, entry] of held) {
+                  if (!entry.state.transcriptUnread(key)) continue
+                  held.delete(key)
+                  leftUnknown.push(
+                    entry.state.stopLeftUnknown(key).catch((error: unknown) => {
+                      input.stderr(
+                        `envoy-channel: could not save the unknown write of message ${id} ` +
+                          `after a Stop — ${messageFor(error)}\n`,
+                      )
+                    }),
+                  )
+                  unknownBy.add("stop")
+                }
+              }
+              if (held.size === 0) {
+                if (covered.has(id)) continue
+                if (unknownBy.size > 0) {
+                  const reasons: string[] = []
+                  if (unknownBy.has("tag")) {
+                    reasons.push(
+                      "the bridge's evidence cannot tie it to a write: a row or line under the message's id alone may be it",
+                    )
+                  }
+                  if (unknownBy.has("stop")) {
+                    reasons.push(
+                      "a Stop left it unknown: its transcript read failed beside another candidate attempt of the message, whose line this may be",
+                    )
+                  }
+                  input.stderr(
+                    `envoy-channel: the Legion bridge withdrew a line of message ${id}, whose unsettled attempt this Stop neither withdraws nor names: ${reasons.join("; ")}\n`,
+                  )
+                } else unidentified.push(id)
+                continue
+              }
+              for (const entry of held.values()) {
+                const attempt = parseAttemptKey(entry.key)
+                if (attempt === undefined) throw new Error(`Invalid held attempt: ${entry.key}`)
+                fromBridge.push({
+                  id,
+                  attempt: attempt.attempt,
+                  onDisk: entry.recordWithdrawal(),
+                  settle: settleStopWithdrawal(entry.state, entry.key),
+                })
+              }
+            }
+            stopHolds.delete(hold.promise)
+            hold.resolve()
+            const ordered: StopAnswerEntry[] = [
+              ...fromHost,
+              ...[...fromBridge, ...fromQueue, ...fromRestored].map((record) => ({ record })),
+            ]
+            const [onDisk] = await Promise.all([
+              Promise.all(ordered.map((entry) => ("record" in entry ? entry.record.onDisk : true))),
+              Promise.all(leftUnknown),
+            ])
+            // Dispatch marks Not run every message the answer names, and takes no answer that names
+            // more than `AGENT_STREAM_LIMITS.withdrawnMessages`: past that bound, each withdrawal
+            // the answer could name is left out and answered with an error reply instead.
+            // A message the bridge withdrew that this session can tie to no attempt
+            // (`unidentified`) is left out of the answer, and the Stop still answers its outcome
+            // with every withdrawal it identified. It is not reported withdrawn: no record of this
+            // session holds its withdrawal, so a frame of its attempt that comes back would not
+            // read one, and naming it would show Not run a Send this session could still write.
+            // Nor is it omitted silently: a stderr line names it, and the bridge answers the line
+            // it withdrew itself, to the frame of it this process holds (`bridgeWithdrew`) or by
+            // its refused line to the watch that holds the attempt, also after a restart
+            // (`UserTurnRouter`'s late refusal), and that path posts the withdrawal's reply once.
+            const names: StopWithdrawal[] = []
+            const answer = new Set<string>()
+            let unnamed = 0
+            let answerOwed = false
+            for (const [index, entry] of ordered.entries()) {
+              if (!("record" in entry)) {
+                names.push(entry.given)
+                continue
+              }
+              const { record } = entry
+              const recorded = onDisk[index] === true
+              const nameable = recorded || record.namesUnrecorded?.() === true
+              const key = handledAttemptKey(record.id, record.attempt)
+              if (
+                nameable &&
+                !answer.has(key) &&
+                names.length < AGENT_STREAM_LIMITS.withdrawnMessages
+              ) {
+                answer.add(key)
+                names.push({ id: record.id, attempt: record.attempt })
+              }
+              const isNamed = nameable && answer.has(key)
+              if (nameable && !isNamed) unnamed += 1
+              if (record.settle(recorded, isNamed)) answerOwed = true
+            }
+            if (unnamed > 0) {
+              input.stderr(
+                `envoy-channel: a Stop withdrew ${unnamed} more messages than the ${AGENT_STREAM_LIMITS.withdrawnMessages} its answer can name; each is answered with the Stop's error reply\n`,
+              )
+            }
+            for (const [key, state] of namedByStops) {
+              if (state.receiptConfirmed(key) || state.withdrawal(key) === undefined) {
+                namedByStops.delete(key)
+              }
+            }
+            if (answerOwed) void routing?.router.recover()
+            for (const id of unidentified) {
+              input.stderr(
+                `envoy-channel: the Legion bridge withdrew message ${id}, which no attempt this session holds accounts for; the Stop's answer leaves it out, and the bridge's own answer of its line settles it\n`,
+              )
+            }
+            return names
+          } finally {
+            stopHolds.delete(hold.promise)
+            hold.resolve()
+            stopsInFlight.delete(answered.promise)
+            answered.resolve()
           }
-          // A stop names at most the person's messages this session holds at the bridge, which
-          // the queue bound keeps within `WITHDRAWABLE_MESSAGE_LIMIT`.
-          for (const id of stopped ?? []) {
-            rememberBounded(namedByStops, id, WITHDRAWABLE_MESSAGE_LIMIT)
-          }
-          stopHolds.delete(hold.promise)
-          stopsInFlight.delete(hold.promise)
-          hold.resolve()
-          return withdrawn
         },
       }
     },
     notice(content, addressed) {
-      return queued(async () => {
-        if (input.stopping?.() === true) return
+      const written = queued(async (release) => {
+        if (input.stopping?.() === true) return undefined
         if (addressed !== undefined && addressed !== input.identity.id) {
           throw new Error(
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        if (input.notifier.card !== undefined) {
-          await input.notifier.card({ content })
-        } else {
-          await input.notifier.notification({ content })
-        }
+        release()
+        return (
+          (input.notifier.card !== undefined
+            ? await input.notifier.card({ content })
+            : await input.notifier.notification({ content })) ?? undefined
+        )
       })
+      // Outside the queue: the frames queued behind a held notice go on while the bridge decides.
+      return written.then(untilTaken)
     },
     inbox() {
       return [...inbox]
@@ -1523,6 +2580,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * the record is loaded, and for a session the owner gave no router.
    */
   let routing: UserTurnRouting | undefined
+  /** The transcript row syncs this session made, one per restored record, each closed only at the
+   *  session's end: a record a `/clear` left behind still serves the relay that closes on it, and
+   *  a sync's open handle must be closed, never left to the collector. */
+  const rowSyncs = new Set<NativeRowSync>()
   /** The program these replies name, and how the router answers a frame it handed off. */
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
   const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
@@ -1713,6 +2774,84 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
   })
 
+  /** Whether the transcript of the session `sessionID` holds a row of the person's Send `send`:
+   *  its attempt's own row, which the router recorded or a read of the transcript finds, or a row
+   *  under its message's tag, an earlier release's line or card of it. A read that fails finds
+   *  none. */
+  const transcriptHoldsSend = async (
+    sessionID: string,
+    send: DispatchDelivery,
+  ): Promise<boolean> => {
+    if (routing?.state.nativeWritten(handledAttemptKey(send.id, send.attempt)) === true) return true
+    const read = options.nativeUserRows
+    if (read === undefined) return false
+    try {
+      const rows = await read(sessionID)
+      return (
+        rows.has(inboxAttemptUUID({ messageId: send.id, attempt: send.attempt })) ||
+        rows.has(inboxUserUUID(send.id))
+      )
+    } catch (error) {
+      sessionStderr(`envoy-channel: ${nativeWritesUnread(error)}\n`)
+      return false
+    }
+  }
+
+  /**
+   * Reports a frame the relay or the bridge gave up on (`DeliveryLedger.liveFailed`). The notice of
+   * a person's Send's frame (`PersonSendFailedError`), a turn or its card, never carries the Send's
+   * words into the session, since the frame's summary is those words: where the transcript holds a
+   * row of the Send, the session has it, so no notice is shown and the frame is recorded as shown;
+   * otherwise the notice names the Send's message and attempt in place of its words. Where the
+   * bridge's last answer of the Send's line, its answer to the line or the refused line of its hold,
+   * named Claude Code's lasting drop of it (`InboxDropError`, `InboxGiveUpError.drop`), the router
+   * first posts the Send's error reply on Dispatch (`UserTurnRouter.answerGivenUp`): the hook or
+   * prompt check that dropped every line can drop the notice too, so only Dispatch tells the
+   * person, and a reply Dispatch holds reports the frame whether or not the notice is shown.
+   */
+  const reportFailed = async (
+    sessionID: string,
+    envelope: FailureNoticeEnvelope,
+    error: unknown,
+  ): Promise<boolean> => {
+    if (!(error instanceof PersonSendFailedError)) {
+      return await ledger.liveFailed(sessionID, envelope, error)
+    }
+    const send = error.delivery
+    if (await transcriptHoldsSend(sessionID, send)) {
+      sessionStderr(
+        `envoy-channel: the transcript holds a row of Dispatch message ${send.id}, so no notice of its frame is shown\n`,
+      )
+      return await ledger.recordDeliveredFor(sessionID, envelope)
+    }
+    const { cause } = error
+    const drop =
+      cause instanceof InboxDropError || cause instanceof InboxGiveUpError ? cause.drop : undefined
+    const replied =
+      drop !== undefined &&
+      identity.id === sessionID &&
+      (await routing?.router.answerGivenUp?.(send, drop)) === true
+    // In place of the words, which Dispatch keeps, the message and attempt `dispatch read` shows
+    // them by; the notice's own fields name them too, for the Legion bridge.
+    const summary = `a person's message, Dispatch message ${send.id} attempt ${send.attempt}; its words are not shown here`
+    const told = await ledger.liveFailed(
+      sessionID,
+      { ...envelope, payload_summary: summary },
+      cause,
+      { messageId: send.id, attempt: send.attempt },
+    )
+    return replied || told
+  }
+
+  /** `error`, a failure of `frame`, as the failure of the person's Send the frame is
+   *  (`PersonSendFailedError`), and as it is for any other frame. */
+  const frameFailure = (owner: Relay, frame: ConsumerFrame, error: unknown): unknown => {
+    const rendered = renderInbound(frame.data, owner.sessionID, frame.subject)
+    return isUserTurnCandidate(rendered)
+      ? new PersonSendFailedError(rendered.delivery, error)
+      : error
+  }
+
   const restoreDelivery = async (): Promise<readonly string[]> => {
     const sessionId = identity.id
     const file = replayStateFile(options.stateDirectory, sessionId)
@@ -1735,14 +2874,22 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * spent under the new one. A record that cannot be read leaves the session with none, and
    * every frame then arrives as the card it renders as: taking a person's message as their own
    * turn needs the record of which attempts this session has already spent, and without it an
-   * attempt could be accepted twice.
+   * attempt could be accepted twice. Where the record holds a restored plain reservation, or a
+   * watched Send whose own row has not come (`lateRowsUnread`), the host's transcript is read first
+   * (`nativeUserRows`), so no Stop withdraws a Send Claude Code already has, and a row written
+   * while no process of this plugin watched still counts. A read that fails proves neither way:
+   * the router is built all the same, only those restored Sends and watched rows wait
+   * (`UserTurnState.nativeUnknown`), and each recovery pass reads the
+   * transcript of this same session id again until a read succeeds (`readNativeWrites`). The
+   * router records the take of each restored Send a read counts written
+   * (`UserTurnState.newWrittenEvidence`), beside the takes of the saved rows recorded here.
    */
   const restoreTurns = async (): Promise<void> => {
     routing = undefined
     const build = options.router
     if (build === undefined) return
     const route = (state: UserTurnState): UserTurnRouting => {
-      const router = build(state, reply, taken)
+      const router = build(state, reply, taken, () => delivery.stopsSettled())
       routers.add(router)
       return { router, state }
     }
@@ -1753,20 +2900,55 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       routing = route(closing)
       return
     }
-    const file = userTurnStateFile(options.stateDirectory, identity.id)
+    const sessionId = identity.id
+    const file = userTurnStateFile(options.stateDirectory, sessionId)
     const restored = await readUserTurnState(file).catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: could not read this session's record of the messages it took (${messageFor(error)}); its messages arrive as cards\n`,
       )
       return undefined
     })
-    if (restored === undefined) return
+    if (restored === undefined || identity.id !== sessionId) return
     // Preserve positive legacy row evidence before the bounded JSON rows list can evict it.
     // Hooks keep reading that list too, including before this server has restored it.
     for (const row of restored.rows) {
       taken({ sessionId: identity.id, messageId: row.message_id })
     }
-    routing = route(userTurnState(file, restored))
+    let nativeRows: ReadonlySet<string> | UnreadNativeRows | undefined
+    const { nativeUserRows } = options
+    if (
+      nativeUserRows !== undefined &&
+      (restoredNativeCandidates(restored).length > 0 || lateRowsUnread(restored))
+    ) {
+      // Every read is for the session id this record was restored for, and none is made once a
+      // `/clear` moved this session to another id, whose transcript proves nothing of this
+      // record's Sends. Under the QA override a `/clear` moves Claude Code's native session and
+      // not this id: there the reader refuses a read of a native session other than the one its
+      // first read named (`restoredNativeUserRows`).
+      const checkSessionId = (): void => {
+        if (identity.id !== sessionId) {
+          throw new Error(`this session moved from ${sessionId} to ${identity.id}`)
+        }
+      }
+      const read = async (): Promise<ReadonlySet<string>> => {
+        checkSessionId()
+        const rows = await nativeUserRows(sessionId)
+        checkSessionId()
+        return rows
+      }
+      try {
+        nativeRows = await read()
+      } catch (error) {
+        sessionStderr(`envoy-channel: ${nativeWritesUnread(error)}\n`)
+        nativeRows = { read }
+      }
+    }
+    if (identity.id !== sessionId) return
+    const rowSync = options.nativeRowSync?.(sessionId)
+    if (rowSync !== undefined) rowSyncs.add(rowSync)
+    const state = userTurnState(file, restored, undefined, nativeRows, rowSync)
+    routing = route(state)
+    void routing.router.recover()
   }
 
   interface RelayHandoff {
@@ -1843,11 +3025,67 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
+   * Settles a held frame the bridge gave up at its third refusal (`InboxGiveUpError`) as the relay
+   * settles a frame at its own third failure: the session is shown the frame's failure notice,
+   * and the frame is answered `done` once somebody was told, and `nak` when nobody was, so the
+   * stream keeps the message.
+   */
+  const settleGivenUp = async (
+    owner: Relay,
+    frame: ConsumerFrame,
+    error: InboxGiveUpError,
+  ): Promise<void> => {
+    sessionStderr(`envoy-channel: ${error.message}; this session gets its failure notice\n`)
+    const { envelope } = renderInbound(frame.data, owner.sessionID, frame.subject)
+    const told =
+      envelope !== undefined &&
+      (await reportFailed(owner.sessionID, envelope, frameFailure(owner, frame, error)))
+    if (!told) {
+      frame.nak()
+      return
+    }
+    frame.done()
+    owner.delivery.persist()
+  }
+
+  /**
+   * Whether recovery owns the frame that failed with `error`: a person's Send whose attempt this
+   * session holds reserved and has not counted written. Only the Send's own outcome settles that
+   * reservation, its take and write, a refusal with its reply, the cannot-tell reply, a Stop's
+   * withdrawal or Dispatch's gone deadline, which a recovery pass or a later frame of it reaches, so
+   * a give-up's notice that the Send is not coming back would be false whatever the error. A lasting
+   * drop (`InboxDropError`, `InboxGiveUpError.drop`) is the Send's own outcome too: the give-up's
+   * error reply settles it failed, so its frame counts toward the give-up.
+   */
+  const recoveryOwns = (owner: Relay, frame: ConsumerFrame, error: unknown): boolean => {
+    const state = routing?.state
+    if (state === undefined) return false
+    if (
+      (error instanceof InboxDropError || error instanceof InboxGiveUpError) &&
+      error.drop !== undefined
+    ) {
+      return false
+    }
+    const rendered = renderInbound(frame.data, owner.sessionID, frame.subject)
+    if (!isUserTurnCandidate(rendered)) return false
+    const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
+    return state.canRecover(key) && !state.nativeWritten(key)
+  }
+
+  /**
    * Hands one relay frame to the channel and answers it once Claude Code has it:
    * `done` once the host confirmed the write (`createChannelDelivery`) and the ledger recorded
    * the frame, or once it is skipped, suppressed (a late BTW), rejected (once the reply is
    * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
-   * listener sends the frame again (from its third delivery on, `done` with a failure notice).
+   * listener sends the frame again (from its third delivery on, `done` with a failure notice). A
+   * frame recovery owns (`recoveryOwns`) is answered `nak` here instead, with no throw, so its
+   * failures count toward no give-up and no notice ever names it. So is a person's Send the bridge
+   * could not record (`InboxUnrecordedSendError`), and a frame whose line the bridge never answered
+   * before the inbox's connection ended (`InboxUnansweredError`): the bridge may hold that line
+   * still and hand it to Claude Code, so a give-up would tell the person of a message that may yet
+   * run. So too is a frame of a Send a release before write receipts recorded handled whose words
+   * or Dispatch's thread cannot be read yet (`UserTurnUndecidedError`): each redelivery reads
+   * again, and the first read that succeeds decides it.
    * Releasing a frame lets the next one prepare without settling this one. Both channel queues
    * stay within the relay's existing window of unacknowledged frames.
    */
@@ -1902,7 +3140,23 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         return
       }
       claim.release()
-      throw error
+      if (recoveryOwns(owner, frame, error)) {
+        frame.nak()
+        return
+      }
+      if (error instanceof InboxGiveUpError) {
+        await settleGivenUp(owner, frame, error)
+        return
+      }
+      if (
+        error instanceof InboxUnrecordedSendError ||
+        error instanceof InboxUnansweredError ||
+        error instanceof UserTurnUndecidedError
+      ) {
+        frame.nak()
+        return
+      }
+      throw frameFailure(owner, frame, error)
     } finally {
       owner.handoffs.delete(handoff)
     }
@@ -1939,7 +3193,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     closeRelay()
     const consumer: ConsumerDelivery = createConsumerDelivery({
       sessionID,
-      ledger,
+      ledger: { delivered: ledger.delivered, liveFailed: reportFailed },
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
         gap: tellGapNotice,
@@ -2805,6 +4059,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (shuttingDown) return
+    void routing?.router.recover()
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
@@ -2889,17 +4144,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     else void heartbeat()
   }
 
-  // What this session has already done with the messages Dispatch sent it, before any frame can
-  // arrive: an attempt a process before this one spent must not be spent again. So it comes before
-  // the relay below is subscribed: a frame that arrived while this record loaded would find no
-  // router and keep its card, never becoming the person's own turn.
+  // What this session has already done with the messages Dispatch sent it comes first, before its
+  // relay is subscribed and so before any frame can arrive: an attempt a process before this one
+  // spent must not be spent again, and a person's message that arrived before the record would
+  // find no router and arrive as a card. A `/clear` keeps the same order (`adoptHandoff`).
   await restoreTurns()
-  // The session's delivery record comes next, so a redelivery of a frame it was shown before is
-  // dropped against it. The topics it followed come back with it: a session the listener reaped
-  // (ten minutes after it stopped) still follows them, and its consumer still holds them. Its
-  // relay comes with it too, restored and subscribed before the first registration asks for it;
-  // on a connection already closed for good it is subscribed on the one that replaces it
-  // (`subscribeRelay`), as the flush below finds.
+  // The session's delivery record comes next, still before any frame, so a redelivery of a frame
+  // it was shown before is dropped against it. The topics it followed come back with it: a session
+  // the listener reaped (ten minutes after it stopped) still follows them, and its consumer still
+  // holds them. Its relay comes with it too, restored and subscribed before the first registration
+  // asks for it; on a connection already closed for good it is subscribed on the one that replaces
+  // it (`subscribeRelay`), as the flush below finds.
   const remembered = await restoreDelivery()
   // The NATS subscription precedes registration so the listener never routes
   // a direct delivery to an advertised but deaf channel process.
@@ -3294,6 +4549,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       await stateWriter?.idle()
       for (const router of routers) await router.idle()
       await landing.idle()
+      await Promise.all(
+        Array.from(rowSyncs, (sync) =>
+          sync.close().catch((error: unknown) => {
+            process.stderr.write(
+              `envoy-channel: could not close the transcript's sync handle — ${messageFor(error)}\n`,
+            )
+          }),
+        ),
+      )
       // The handoff directory stays: Claude Code restarts this server inside the
       // same `claude` process (plugin reload, changed config), and the hook does
       // not rewrite the file until the next SessionStart. Startup pruning removes
@@ -3476,6 +4740,81 @@ function pluginStateDirectory(): string {
   return pluginData
 }
 
+/** Where Claude Code keeps the transcript of one of its sessions: its config directory, and the
+ *  session's native id, which names the transcript's file (`readClaudeNativeUserRows`). */
+export interface NativeTranscript {
+  readonly configDir: string
+  readonly sessionId: string
+}
+
+/**
+ * The Claude Code transcript a session's readers of it read, the restore's check of its restored
+ * Sends (`restoredNativeUserRows`) and the live view among them. The directory is Claude Code's
+ * config directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`), and the native session id is the
+ * session id where the session follows `/clear`; under the QA override `ENVOY_SESSION_ID`, which
+ * names an Envoy identity that follows none, it is the id the mod reports (`modSessionId`), else
+ * the one Claude Code started this process with (`CLAUDE_CODE_SESSION_ID`). Undefined where no
+ * native id is known: no reader reads a transcript then, and the restore's restored Sends wait
+ * for a later read.
+ */
+export function claudeNativeTranscript(
+  env: Readonly<Record<string, string | undefined>>,
+  modSessionId: () => string | undefined,
+): (sessionId: string) => NativeTranscript | undefined {
+  const followsClear = configuredValue(env["ENVOY_SESSION_ID"]) === undefined
+  return (sessionId) => {
+    const native = followsClear
+      ? sessionId
+      : (modSessionId() ?? configuredValue(env["CLAUDE_CODE_SESSION_ID"]))
+    if (native === undefined) return undefined
+    return {
+      configDir: configuredValue(env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+      sessionId: native,
+    }
+  }
+}
+
+/**
+ * The restore's reads of Claude Code's transcript (`ChannelSessionOptions.nativeUserRows`): the
+ * user row ids of the transcript `transcript` names for the session id a read is for. Every read
+ * for one session id reads the native session its first read named, whether or not that read
+ * found the transcript: another native session's transcript is another conversation's, which
+ * holds none of the restored record's rows and would make each restored Send known unwritten. So
+ * a read for which `transcript` names another native session rejects, and the restored Sends stay
+ * unknown (`UserTurnState.nativeUnknown`). Only the QA override names another native session for
+ * a session id that stays (`claudeNativeTranscript`); without it a `/clear` moves the session id
+ * too, and the restore refuses a read after that move itself (`restoreTurns`).
+ */
+export function restoredNativeUserRows(
+  transcript: (sessionId: string) => NativeTranscript | undefined,
+): (sessionId: string) => Promise<ReadonlySet<string>> {
+  /** The native session id each session id's first read named. */
+  const firstRead = new Map<string, string>()
+  return async (sessionId) => {
+    const found = transcript(sessionId)
+    if (found === undefined) {
+      throw new Error("Claude Code has named no native session id for this session")
+    }
+    const first = firstRead.get(sessionId)
+    if (first === undefined) firstRead.set(sessionId, found.sessionId)
+    else if (found.sessionId !== first) {
+      throw new Error(
+        `Claude Code now names native session ${found.sessionId}, and this session's restore reads the transcript of native session ${first} alone`,
+      )
+    }
+    return await readClaudeNativeUserRows(found.configDir, found.sessionId)
+  }
+}
+
+/** The phase hook's write of one line into a Legion pane's inbox (`PhaseHookDeps.inbox`): it
+ *  resolves once the line is taken, so a reminder the bridge holds and then refuses rejects as one
+ *  it refused at once, and the hook uncounts it. */
+export function phaseHookInbox(inbox: ChannelNotifier): (text: string) => Promise<void> {
+  return async (text) => {
+    await untilTaken((await inbox.notification({ content: text })) ?? undefined)
+  }
+}
+
 /** Start the stdio MCP server Claude Code invokes for this plugin, on the session's envoy.json. With
  * Envoy off it serves no tool (`serveEnvoyOff`, `./envoy-off`). With Envoy on and inbound messages
  * off (`inbound.off`: no NATS server, or its seed refused), it serves the tools, which call the
@@ -3579,6 +4918,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     directory,
   )
   const stateDirectory = pluginStateDirectory()
+  const booting = new AbortController()
   // In a Legion pane a person's message goes to the bridge's inbox, which makes it a user turn;
   // in a terminal session everything this server writes goes through the mod.
   const inboxSocket = configuredValue(process.env[INBOX_VARIABLE])
@@ -3586,8 +4926,22 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // The plugin's own bundle, which Claude Code runs from its plugin cache when installed.
   const bundlePath = process.argv[1] ?? ""
   // One delivery connection carries Envoy deliveries, reminders and notices; Stop and its turn
-  // watch use separate connections so a delivery waiting behind a turn cannot hold them up.
-  const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
+  // watch use separate connections so a delivery waiting behind a turn cannot hold them up. A
+  // bridge that guards a Send's own row id against an earlier release's row or line of its
+  // message takes it beside the message's tag; any other bridge takes the message's tag alone.
+  const inbox =
+    inboxSocket === undefined
+      ? undefined
+      : createInboxNotifier(
+          inboxSocket,
+          process.env[INBOX_ATTEMPT_ROWS_VARIABLE],
+          process.env[INBOX_RECEIPTS_VARIABLE],
+          {
+            signal: booting.signal,
+            waiting: process.env[INBOX_WAITING_VARIABLE],
+            log: (text) => serverStderr(`envoy-channel: ${text}\n`),
+          },
+        )
   // The Envoy override never names a Claude Code transcript or mod socket.
   const claudeRuntimeId = claudeSessionId({
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
@@ -3665,12 +5019,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
-          inbox:
-            inbox === undefined
-              ? undefined
-              : async (text) => {
-                  await inbox.notification({ content: text })
-                },
+          inbox: inbox === undefined ? undefined : phaseHookInbox(inbox),
           publish: client.publish,
           env: process.env,
           log: phaseLog,
@@ -3682,7 +5031,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (phaseHook !== undefined && request.params.name === PHASE_HOOK_TOOL_NAME) {
-      return mcpResult(await phaseHook.handle(request.params.arguments))
+      return mcpResult(await phaseHook.handle(request.params.arguments, extra.signal))
     }
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {
@@ -3739,6 +5088,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // the live view, which also needs the NATS connection this function opens further down.
   let modLink: ModLink | undefined
   const linked = Promise.withResolvers<ModLink>()
+  /** The Claude Code transcript every one of this session's readers of it reads
+   *  (`claudeNativeTranscript`). */
+  const nativeTranscript = claudeNativeTranscript(process.env, () => modLink?.sessionId())
   // The Agents page's live view of this session, once both the link and the connection are up.
   let agentStream: AgentStreamRunner | undefined
   // The session itself, as this server drives it (`./mod-session`). The link binds after this
@@ -3767,7 +5119,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const notifier: ChannelNotifier = paneCards ?? terminalNotifier(claude)
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
-  const booting = new AbortController()
 
   const stopped = Promise.withResolvers<void>()
   let session: ChannelSession | undefined
@@ -3835,13 +5186,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
    * The router of a person's messages, built again for each session id the session binds
    * (`ChannelSessionOptions.router`). Everything it needs that does not move with the id - the
    * Claude Code session, Dispatch, where a pane's message goes - is this process's; the answer
-   * it posts to a delivery is the session's (`reply`), under the session's User-Agent.
+   * it posts to a delivery is the session's (`reply`), under the session's User-Agent, and so is
+   * the wait for its Stops (`stopsSettled`).
    */
   const router = (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    stopsSettled: NonNullable<UserTurnRouterOptions["stopsSettled"]>,
   ): UserTurnRouter => {
+    const say = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
     const options: UserTurnRouterOptions = {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
@@ -3851,15 +5205,28 @@ export async function runEnvoyChannelServer(): Promise<void> {
       session: claude,
       sessionId: () => identity.id,
       state,
+      stopsSettled,
       taken,
-      warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-      // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
+      warn: say,
+      log: say,
+      nativeSends: async () => {
+        const transcript = nativeTranscript(identity.id)
+        if (transcript === undefined) {
+          throw new Error("Claude Code has named no native session id for this session")
+        }
+        return await readClaudeNativeSendTexts(transcript.configDir, transcript.sessionId)
+      },
+      // A pane's person message is a line of the bridge's inbox, which makes it a user turn, and
+      // the router reads the bridge's answers under the row ids that inbox writes.
       ...(inbox === undefined
         ? {}
         : {
-            inbox: (input) => {
-              void phaseHook?.news()
-              return inbox.notification(input)
+            inbox: {
+              ...inbox,
+              notification: (input) => {
+                void phaseHook?.news()
+                return inbox.notification(input)
+              },
             },
           }),
     }
@@ -3958,6 +5325,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
         },
         capabilities,
         router,
+        ...(inbox === undefined
+          ? {}
+          : { nativeUserRows: restoredNativeUserRows(nativeTranscript) }),
+        nativeRowSync: (sessionId) =>
+          claudeTranscriptRowSync(async () => {
+            const found = nativeTranscript(sessionId)
+            return found === undefined
+              ? undefined
+              : await findClaudeTranscript(found.configDir, found.sessionId, true)
+          }),
         ...(phaseHook === undefined
           ? {}
           : {

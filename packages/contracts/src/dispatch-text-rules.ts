@@ -8,8 +8,12 @@
  * (`text.IsSessionID`), short-id rule (`mentions.IsIDPrefix`) and target bound
  * (`text.MaxTargetBytes`), all pinned against the TypeScript readers by
  * `DISPATCH_TEXT_REFERENCES`, and classifies an upload as a picture by the same four types, read
- * from its bytes. The tabs of an issue's page whose address names the issue are a module of their
- * own (`dispatch-issue-tabs.ts`), which a reader of the tabs imports without these.
+ * from its bytes. The daemon's Claude Code bridge holds a copy of the picture syntax and the
+ * comparable lines written by hand in Go (`pictureSyntax` and `comparableWords`,
+ * `packages/daemon/internal/claudebridge/native_writes.go`), held to these by
+ * `fixtures/comparable-lines.json`, which a test on each side reads. The tabs of an issue's page
+ * whose address names the issue are a module of their own (`dispatch-issue-tabs.ts`), which a
+ * reader of the tabs imports without these.
  */
 
 /**

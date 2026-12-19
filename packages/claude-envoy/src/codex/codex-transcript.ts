@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import {
   type AgentStreamDeliveredMessage,
   agentStreamCardOrigin,
@@ -16,6 +17,7 @@ import {
   type CodexQueuedDelivery,
   NO_DELIVERIES,
 } from "./codex-inbox"
+import { DISPATCH_MARKER, dispatchMessageId } from "./codex-message-id"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -68,6 +70,24 @@ export type CodexTranscriptEvent =
       /** A completed UserMessage's local pictures and sounds; absent on a row the hook
        *  delivered. */
       readonly attachments?: readonly CodexLocalAttachment[]
+    }
+  | {
+      /** The user message Codex sent the model for a prompt this plugin marked with its Dispatch
+       *  message (`dispatchPrompt`), which a write receipt is confirmed by and no row is drawn of
+       *  (`receiptEvents`). */
+      readonly kind: "native-user"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+    }
+  | {
+      /** A hook's context as Codex sent it to the model, whose frames name the Dispatch messages
+       *  it handed Codex (`hookMessageIds`): a write receipt is confirmed by it and no row is
+       *  drawn of it (`receiptEvents`). */
+      readonly kind: "hook-context"
+      readonly id: string
+      readonly text: string
+      readonly at: number
     }
   | {
       /** A person's message with an item shaped as Codex's note for a local file: the rows of
@@ -379,7 +399,7 @@ function cardSend(
  *  message's row, tagged with it, in its words and under its author (`cardSend`); else an Envoy
  *  message Envoy's. `ending` follows the words. */
 function deliveredRow(
-  delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId">,
+  delivery: Pick<CodexInboxItem, "cardDispatchMessageId" | "dispatchMessageId">,
   words: string,
   id: string,
   at: number,
@@ -956,11 +976,100 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
   }
 }
 
+/**
+ * The rows of a decoded rollout line that can name a Dispatch message by a marker this plugin
+ * wrote (`messageIdsOf`, `./codex-message-id`): a completed UserMessage, the user message Codex
+ * sent the model for a marked prompt (`native-user`) and a hook's context (`hook-context`). They
+ * are evidence of a native write, read with no inbox, never rows of the live view, which
+ * `transcriptReader` reads.
+ */
+export function transcriptEventsFromValue(value: unknown): CodexTranscriptEvent[] {
+  const line = record(value)
+  const payload = record(line?.["payload"])
+  if (line === undefined || payload === undefined) return []
+  const at = lineTime(line)
+  const kind = text(payload["type"])
+  if (line["type"] === "event_msg" && kind === "item_completed") {
+    const item = record(payload["item"])
+    const id = text(item?.["id"])
+    return item?.["type"] === "UserMessage" && id !== undefined
+      ? [{ at, id, kind: "user", text: contentText(item["content"]) }]
+      : []
+  }
+  if (line["type"] !== "response_item" || kind !== "message") return []
+  const kinds = contentKinds(payload)
+  if (payload["role"] === "developer" && kinds?.includes("hooks.additional_context")) {
+    return [
+      {
+        at,
+        kind: "hook-context",
+        id: text(payload["id"]) ?? `hook-${at}`,
+        text: contentText(payload["content"]),
+      },
+    ]
+  }
+  if (payload["role"] === "user") {
+    const id = text(payload["id"])
+    const prompt = contentText(payload["content"])
+    if (
+      id !== undefined &&
+      kinds?.includes("user.text") &&
+      dispatchMessageId(prompt) !== undefined
+    ) {
+      return [{ at, id, kind: "native-user", text: prompt }]
+    }
+  }
+  return []
+}
+
+/**
+ * The marker rows of the rollout line `raw` that `transcriptReader` reads no row of, the
+ * `native-user` and `hook-context` events of `transcriptEventsFromValue`, which the live view
+ * confirms writes by (`CodexAgentStream.event`). Every frame that names a Dispatch message holds
+ * `DISPATCH_MARKER`, which JSON writes as it is, so a line without it is not decoded again.
+ */
+export function receiptEvents(raw: string): CodexTranscriptEvent[] {
+  if (!raw.includes(DISPATCH_MARKER)) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  return transcriptEventsFromValue(parsed).filter((event) => event.kind !== "user")
+}
+
 export interface TranscriptFollower {
   stop(): void
   /** Reads through a size snapshot taken after this call, even when another read is in flight.
    *  A missing file waits for a later poll. Stop releases pending reads without reading more. */
   read(signal?: AbortSignal): Promise<void>
+}
+
+/**
+ * Waits up to `ms` for `follower` to read through a fresh snapshot of its transcript, and throws
+ * when the wait runs out or `stopping` aborts. With no follower nothing can show a frame's row,
+ * so the wait runs out as a slow read's does.
+ */
+export async function transcriptCaughtUp(
+  follower: TranscriptFollower | undefined,
+  stopping: AbortSignal,
+  ms: number,
+): Promise<void> {
+  stopping.throwIfAborted()
+  const timer = new AbortController()
+  const signal = AbortSignal.any([stopping, timer.signal])
+  const read = follower?.read(signal).then(() => true)
+  try {
+    const caughtUp = await Promise.race([
+      ...(read === undefined ? [] : [read]),
+      delay(ms, false, { signal }),
+    ])
+    if (!caughtUp) throw new Error("the Codex transcript is still being read")
+    stopping.throwIfAborted()
+  } finally {
+    timer.abort()
+  }
 }
 
 const TRANSCRIPT_POLL_MS = 500

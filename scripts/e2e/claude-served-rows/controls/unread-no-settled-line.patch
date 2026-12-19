@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/claudebridge/journal.go b/packages/daemon/internal/claudebridge/journal.go
+index c3d463f..02a1cd0 100644
+--- a/packages/daemon/internal/claudebridge/journal.go
++++ b/packages/daemon/internal/claudebridge/journal.go
+@@ -819,13 +819,10 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
+ 		}
+ 		switch r.Kind {
+ 		case JournalTake:
+-			receipt.Of = JournalAckSettled
+ 			took[receipt.Attempt] = true
++			continue
+ 		case JournalOwed:
+-			receipt.Of = JournalAckSettled
+-			if _, owes := owed[receipt]; owes || !r.ReceiptRequired || !took[receipt.Attempt] {
+-				continue
+-			}
++			continue
+ 		case JournalRefused:
+ 			receipt.Of, receipt.Count = JournalAckRefused, r.Count
+ 		case JournalUnsynced:

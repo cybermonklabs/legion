@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -29,6 +31,11 @@ import (
 )
 
 const bridgeConsumerChild = "LEGION_BRIDGE_CONSUMER_CHILD"
+
+// The bridge starts Claude Code with one --settings that routes its model calls through the
+// capture, and the stand-in is this test binary, whose flag parsing would exit on an unknown flag
+// before TestClaudeBridgeConsumerNative runs.
+var _ = flag.String("settings", "", "the capture's settings file, which the stand-in ignores")
 
 type bridgeConsumerRig struct {
 	h        *harness
@@ -208,6 +215,30 @@ func watchedTurn(t *testing.T, inbox string) string {
 		t.Fatalf("watch turn state %q: %v", line, err)
 	}
 	return state.Turn
+}
+
+// noInboxAnswer fails the case if conn's reader holds an answer within a short wait: a Send with
+// no evidence of its own is undecided, and the bridge answers it only at its bound (claudebridge's
+// evidence rule), well after any case reads it.
+func noInboxAnswer(t *testing.T, conn net.Conn, reader *bufio.Reader) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := reader.ReadBytes('\n')
+	var timeout net.Error
+	if !errors.As(err, &timeout) || !timeout.Timeout() || len(line) > 0 {
+		t.Fatalf("the inbox answered %q, %v; want no answer yet", line, err)
+	}
+}
+
+// withdrawnOf is the list of withdrawn messages a stop's answer names, quoted, or "no list" where
+// it names none.
+func withdrawnOf(answer claudebridge.InboxAnswer) string {
+	if answer.Withdrawn == nil {
+		return "no list"
+	}
+	return fmt.Sprintf("%q", *answer.Withdrawn)
 }
 
 func readInboxAnswer(t *testing.T, reader *bufio.Reader) claudebridge.InboxAnswer {
@@ -448,7 +479,7 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 	}
 	stopAnswer := readInboxAnswer(t, stopReader)
 	if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
-		t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
+		t.Fatalf("stop answer: %+v, withdrawing %s, want stopped withdrawing [dispatch-next]", stopAnswer, withdrawnOf(stopAnswer))
 	}
 	personAnswer := readInboxAnswer(t, personReader)
 	if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
@@ -549,15 +580,19 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 				t.Fatalf("the prompt's turn report: %+v, want prompted %s numbered before the foreign report %d", turnReport, tc.turnOutcome, report.Sequence)
 			}
 			wantRun(t, h, "after the prompt's turn", tc.runAfterTurn)
-			personAnswer := readInboxAnswer(t, personReader)
+			// The Send's own final row, with no echo and no result naming it, is no evidence of a
+			// take or of none (claudebridge's evidence rule): a final row after a result naming
+			// another input leaves it undecided at once, refused as a held line, and after one naming
+			// no input it is not answered before its bound. Under the Stop, the Stop's cancel of the
+			// queued Send and its cancelled state withdraw it.
 			c, stored := h.claim(), h.store.load(h.token)
 			switch {
 			case tc.stop:
 				stopAnswer := readInboxAnswer(t, stopReader)
 				if stopAnswer.ID != "stop" || !stopAnswer.OK || stopAnswer.Outcome != "stopped" || stopAnswer.Withdrawn == nil || !slices.Equal(*stopAnswer.Withdrawn, []string{"dispatch-next"}) {
-					t.Fatalf("stop answer: %+v, want stopped withdrawing [dispatch-next]", stopAnswer)
+					t.Fatalf("stop answer: %+v, withdrawing %s, want stopped withdrawing [dispatch-next]; the bridge logged:\n%s", stopAnswer, withdrawnOf(stopAnswer), r.h.logs.String())
 				}
-				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
+				if personAnswer := readInboxAnswer(t, personReader); personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
 					t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
 				}
 				// Machine retires an aborted turn without certifying the phase assignment as completed.
@@ -568,15 +603,17 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 					t.Fatalf("aborted stop certified phase completion: live=%+v stored=%+v, want empty", c.CompletedPhase, stored.CompletedPhase)
 				}
 			case tc.kept:
-				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "" || personAnswer.Error == "" {
-					t.Fatalf("person delivery answer: %+v, want not taken", personAnswer)
-				}
+				noInboxAnswer(t, personConn, personReader)
 				if c.Pending == nil || c.Pending.ProviderErrorRetries != 1 || c.CompletedPhase != (PhaseCompletion{}) {
 					t.Fatalf("the failed prompt's task: pending=%+v completion=%+v, want it kept with one send counted and no completion", c.Pending, c.CompletedPhase)
 				}
 			default:
-				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "" || personAnswer.Error == "" {
-					t.Fatalf("person delivery answer: %+v, want not taken", personAnswer)
+				if tc.foreign == "529" {
+					if personAnswer := readInboxAnswer(t, personReader); personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "" || personAnswer.Error == "" {
+						t.Fatalf("person delivery answer: %+v, want refused as a held line", personAnswer)
+					}
+				} else {
+					noInboxAnswer(t, personConn, personReader)
 				}
 				if c.Pending != nil || c.ServingGeneration != 7 {
 					t.Fatalf("the prompt that ran was not retired once: pending=%+v serving=%d", c.Pending, c.ServingGeneration)
@@ -665,8 +702,10 @@ func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
 				t.Fatalf("the first Send's answer: %+v, want taken", answer)
 			}
 			if nextReader != nil {
+				// Its own final row after a result naming another input leaves it undecided at
+				// once, refused as a held line (claudebridge's evidence rule).
 				if answer := readInboxAnswer(t, nextReader); answer.ID != "next" || answer.OK || answer.Error == "" {
-					t.Fatalf("the queued Send's answer: %+v, want not taken", answer)
+					t.Fatalf("the queued Send's answer: %+v, want refused as a held line", answer)
 				}
 			}
 			if c := h.claim(); c.Pending != nil || c.Session != session || c.CompletedPhase != (PhaseCompletion{}) {
@@ -787,9 +826,9 @@ func TestClaudeBridgeAnOlderPromptErrorCountsUntilTheNewerCleanReportArrives(t *
 		t.Fatalf("the held clean report: %+v, want unprompted clean at sequence 2", foreign)
 	}
 	wantRun(t, h, "after the newer clean report", 0)
-	if answer := readInboxAnswer(t, personReader); answer.ID != "next" || answer.OK || answer.Error == "" {
-		t.Fatalf("person delivery answer: %+v, want not taken", answer)
-	}
+	// Its own final row after a result naming no input is no evidence: undecided, and not answered
+	// before its bound (claudebridge's evidence rule).
+	noInboxAnswer(t, personConn, personReader)
 	if c := h.claim(); c.Pending == nil || c.Pending.ProviderErrorRetries != 1 || c.CompletedPhase != (PhaseCompletion{}) {
 		t.Fatalf("the failed prompt's task: pending=%+v completion=%+v, want it kept with one send counted", c.Pending, c.CompletedPhase)
 	}

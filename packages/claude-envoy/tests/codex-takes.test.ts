@@ -8,9 +8,11 @@ import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
+import { dispatchPrompt } from "../src/codex/codex-message-id"
 import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import { codexHostExecutable } from "./codex-server-process"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -236,6 +238,10 @@ for (const [flush, person] of [
     const ready = join(directory, "write-started")
     const release = join(directory, "release-write")
     const preload = join(directory, "hold-stdout.ts")
+    // Codex hands PostToolUse the session's transcript, which a person turn's admission claim
+    // reads for the Send's native row.
+    const transcript = join(directory, "rollout.jsonl")
+    await writeFile(transcript, "")
     // A real hook process is held at its stdout write, not at a delivery callback. The original
     // Bun.write still writes its real pipe on success; failure models the pipe refusing a write.
     await writeFile(
@@ -251,16 +257,23 @@ Bun.write = async (destination, value, ...rest) => {
 };
 `,
     )
+    // Codex runs the hook as its own child, and a person turn's admission claim names that
+    // `codex` process (`hookHost`): a shell named `codex` runs it here.
     const child = Bun.spawn(
       [
+        codexHostExecutable(join(directory, "host")),
+        "-c",
+        '"$1" --preload "$2" "$3"',
+        "codex",
         process.execPath,
-        "--preload",
         preload,
         join(import.meta.dir, "../hooks/codex-tool-hook.ts"),
       ],
       {
         env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: "thread" })),
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ session_id: "thread", transcript_path: transcript }),
+        ),
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -282,6 +295,9 @@ Bun.write = async (destination, value, ...rest) => {
         expect(await recordedTakes(directory, recipient)).toEqual(new Set())
       }
     } finally {
+      // The hook is the shell's child: let it past its held write before the shell is killed,
+      // so neither keeps the pipes open.
+      await writeFile(release, "")
       child.kill()
       await child.exited
       await output
@@ -320,6 +336,8 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
       const delivery = createCodexDelivery({
         inboxDirectory: () => inbox,
         sessionId: () => "thread",
+        nativeRow: async () => false,
+        hookTake: () => undefined,
         queue: (item) =>
           takes.queue(
             { executable: binary, codexHome: directory, env: {} },
@@ -344,8 +362,14 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
         }
         await written
         const run = JSON.parse(await readFile(kept, "utf8"))
+        // A person's message is queued framed with its Dispatch marker (`queuedPrompt`), the text
+        // the admission hook reads.
         expect(run.argument).toEqual(
-          path === "idle" ? expect.stringContaining("the whole of it is in") : content,
+          path === "idle"
+            ? expect.stringContaining("the whole of it is in")
+            : kind === "card"
+              ? content
+              : dispatchPrompt("message", content),
         )
         expect(run.records).toEqual([
           [

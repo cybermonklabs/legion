@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/lostrows.go b/packages/daemon/internal/claudebridge/lostrows.go
+--- a/packages/daemon/internal/claudebridge/lostrows.go
++++ b/packages/daemon/internal/claudebridge/lostrows.go
+@@ -302,7 +302,7 @@ type lostRowTarget struct {
+ // resume the repaired file from another row than leafRow names.
+ // Resume across a never-printed parent depends on Claude Code's loader, which the coverage run exercises for listed versions.
+ func (b *bridge) repairLostRows(j *Journal) {
+-	if j == nil {
++	if j == nil || j != nil {
+ 		return
+ 	}
+ 	records := j.Records()

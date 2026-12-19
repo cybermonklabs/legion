@@ -5,11 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -28,6 +32,7 @@ import (
 func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
 	t.Setenv("LEGION_ROLE", "implementer")
 	t.Setenv("LEGION_ISSUE", "ACME-7")
 	for _, tc := range []struct {
@@ -49,6 +54,7 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
 	// The bridge opens its inbox under the process TMPDIR, so a test that runs it in-process
 	// places that directory itself, with room for the inbox's socket.
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
@@ -56,6 +62,48 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "start /nonexistent/claude") {
 		t.Errorf("claude-bridge with no claude = %d %q", code, stderr.String())
+	}
+}
+
+// Where its shim named its parent and the flag still reads dumpable after the clear, the bridge
+// refuses to start, exit 1, naming what it read and its shim, and goes no further: it never starts
+// the Claude Code it was given, so it opens no journal and no session connection. The kernel never
+// refuses the clear, so dumpableAfterClearing stands for one that read 1. The control, the same
+// start where the flag reads 0, goes on to start that Claude Code and names its failure. A named
+// parent that is no pid refuses the start before any clear.
+func TestClaudeBridgeRefusesToStartWhenItCannotBecomeNotDumpable(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process and the package variable
+	// dumpableAfterClearing; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
+	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
+	previous := dumpableAfterClearing
+	t.Cleanup(func() { dumpableAfterClearing = previous })
+	shim := strconv.Itoa(os.Getppid())
+	for _, tc := range []struct {
+		name, parent string
+		reads, calls int
+		want, absent string
+	}{
+		{"the flag still reads 1", shim, 1, 1,
+			fmt.Sprintf("prctl(PR_GET_DUMPABLE) read 1 after prctl(PR_SET_DUMPABLE, 0) in process %d, whose parent %s is its shim, so the launcher would refuse its session connection", os.Getpid(), shim),
+			"start /nonexistent/claude"},
+		{"the flag reads 0", shim, 0, 1, "start /nonexistent/claude", "PR_GET_DUMPABLE"},
+		{"a parent that is no pid", "shim", 0, 0, shimwire.NotDumpableParentVariable + ` is "shim", not a pid`, "start /nonexistent/claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(shimwire.NotDumpableParentVariable, tc.parent)
+			calls := 0
+			dumpableAfterClearing = func() (int, error) {
+				calls++
+				return tc.reads, nil
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), tc.want) || strings.Contains(stderr.String(), tc.absent) || calls != tc.calls {
+				t.Errorf("claude-bridge = %d %q after %d clears; want exit 1 naming %q and not %q, after %d clears", code, stderr.String(), calls, tc.want, tc.absent, tc.calls)
+			}
+		})
 	}
 }
 
@@ -78,6 +126,46 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	}
 	if len(left) > 0 {
 		t.Errorf("the bridge given SIGHUP left %q in TMPDIR", left)
+	}
+}
+
+// The bridge reports the Sends it holds to Dispatch as its own Claude Code session, with the
+// pane's credential: a bridge that ends reports its held count back to 0 before it exits.
+func TestClaudeBridgeReportsItsHeldCountToDispatch(t *testing.T) {
+	t.Parallel()
+	type report struct{ method, path, auth, body string }
+	reports := make(chan report, 8)
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reports <- report{r.Method, r.URL.Path, r.Header.Get("Authorization"), string(body)}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(dispatch.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("the-pane-bearer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout,
+		"DISPATCH_URL="+dispatch.URL, "DISPATCH_TOKEN_FILE="+token, "DISPATCH_TOKEN_BROKER=")
+	p.hangUp()
+	select {
+	case got := <-reports:
+		var body struct {
+			Count  *int   `json:"count"`
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(got.body), &body); err != nil || got.method != http.MethodPost ||
+			got.path != "/api/v2/agents/s/held-reports" || got.auth != "Bearer the-pane-bearer" ||
+			body.Count == nil || *body.Count != 0 || body.Reason != "" {
+			t.Errorf("Dispatch got %+v, want the session's held count 0 posted as session s with the pane's bearer:\n%s", got, p.logged())
+		}
+	default:
+		t.Errorf("Dispatch got no held report before the bridge exited:\n%s", p.logged())
 	}
 }
 
@@ -266,7 +354,9 @@ esac
 	ready := filepath.Join(dir, "ready")
 	p.cmd = exec.Command(legionCopy(t), "claude-bridge", "--", claude, "--resume", "s")
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
-		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
+		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready,
+		// The pod's own Dispatch is no test's: a test that wants the bridge's held reports names one.
+		"DISPATCH_URL=")
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr
 	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.

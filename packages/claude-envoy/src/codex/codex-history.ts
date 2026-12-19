@@ -21,6 +21,7 @@ import {
   type CodexNoteCandidate,
   type CodexTranscriptEvent,
   followTranscript,
+  receiptEvents,
   type TranscriptFollower,
   type TranscriptLineAt,
   transcriptReader,
@@ -103,6 +104,8 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   assistant: true,
   "attachment-notes": true,
   event: true,
+  "hook-context": false,
+  "native-user": false,
   paths: false,
   reasoning: true,
   settings: false,
@@ -384,7 +387,8 @@ export interface RolloutFollowing {
 /**
  * Reads the session's rollout at `path` from its first line, then each line Codex appends, with a
  * reader that names each row this plugin delivered from the session's own inbox. Each event of a
- * line goes to `onEvent` and to the live view with where it was read.
+ * line goes to `onEvent` and to the live view with where it was read, after the line's marker
+ * rows (`receiptEvents`), which go to the live view alone.
  * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
  * (`CodexRollout`).
  */
@@ -399,6 +403,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   return followTranscript(
     path,
     (line, at) => {
+      if (stream !== undefined) for (const event of receiptEvents(line)) stream.event(event)
       const events = read(line)
       const where = rollout?.line(at, events)
       for (const event of events) {

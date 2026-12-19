@@ -62,11 +62,14 @@ var storeWriteCallSites = map[string]string{
 	// A delivery's reply and the settle of a delivery attempt, which records the session the
 	// attempt reached, and the one record both replies share of what their answer makes of the
 	// attempt they answer: an attempt the answer flips to sent is one the listener took, and
-	// its session is owed a node (queueAnsweredDelivery, which the reply's driver runs last).
+	// its session is owed a node (queueAnsweredDelivery, which the reply's driver runs last). A
+	// late native write receipt that moves an attempt Dispatch expired to sent records its session
+	// under the receipt it appends in the same batch (writtenDelivery).
 	"api/comment_delivery.go#completeCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_delivery.go#queueAnsweredDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_delivery.go#answerCommentDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#completeMessageDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_write_receipts.go#writtenDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
 	// owner lock, with the owner lock of each check's document where a risk names a prevented_by

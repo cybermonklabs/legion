@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -705,6 +708,226 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	}
 }
 
+// An accept is judged fresh when it reads the attempt under the message's lock, not when its
+// transaction began (acceptFresh says why). Here the delay between the accept's transaction start
+// and its read is its wait, on a backend of its own, behind the test's hold of the message row,
+// and the attempt is then dated so that it was fresh when that accept's transaction began and is
+// past its minute by the database's clock.
+func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	live := true
+	sent := []map[string]any{}
+	listener := sessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	created := postAgentMessage(t, handler, "s1", map[string]any{
+		"body": "Where is the dashboard?", "delivery": "aside",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
+	}
+	root := decodeBody[model.Message](t, created)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the message row: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select 1 from messages where id = $1 for no key update`, root.ID); err != nil {
+		t.Fatalf("hold the message row: %v", err)
+	}
+	// The wait watches the accept's own backend, so no other session queued on the row stands in
+	// for it.
+	callHandler, callPID := oneConnectionHandler(t, deps)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- acceptDelivery(t, callHandler, root.ID, 1, "s1") }()
+	if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answered); early {
+		t.Fatalf("the accept answered %d before it queued behind the message row: %s", response.Code, response.Body.String())
+	}
+
+	// The accept's transaction began before it queued. Its now() is that xact_start, so an attempt
+	// opened one microsecond less than a minute before it is fresh at that start, and past its
+	// minute at any moment more than a microsecond later, as every statement from here on is.
+	var began time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select xact_start from pg_stat_activity where pid = $1 and datname = current_database()
+	`, callPID).Scan(&began); err != nil {
+		t.Fatalf("read when backend %d's transaction began: %v", callPID, err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `
+		update message_deliveries set created_at = $2::timestamptz - interval '1 minute' + interval '1 microsecond'
+		where message_id = $1 and attempt = 1
+	`, root.ID, began); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date attempt 1 against the accept's transaction start %s: %v, %v", began.Format(time.RFC3339Nano), tag, err)
+	}
+	var freshAtBegin, staleNow bool
+	if err := database.Pool.QueryRow(ctx, `
+		select created_at >= $2::timestamptz - interval '1 minute', created_at < statement_timestamp() - interval '1 minute'
+		from message_deliveries where message_id = $1 and attempt = 1
+	`, root.ID, began).Scan(&freshAtBegin, &staleNow); err != nil {
+		t.Fatalf("read attempt 1's age: %v", err)
+	}
+	if !freshAtBegin || !staleNow {
+		t.Fatalf("attempt 1 reads fresh at the accept's transaction start %t and past its minute now %t, want both",
+			freshAtBegin, staleNow)
+	}
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the message row: %v", err)
+	}
+	response := awaitResponse(t, answered)
+	if response.Code != http.StatusConflict || responseCode(t, response) != "ACCEPT_STALE" {
+		t.Fatalf("the accept that waited for the message row past the minute: status=%d body=%s, want 409 ACCEPT_STALE",
+			response.Code, response.Body.String())
+	}
+	assertNothingAccepted(t, database, root.ID, 1, 0)
+}
+
+// heldAttemptSend is alice's direct Send to s1, on a server whose listener holds s1 live, with the
+// server's store and dependencies, for a test that holds the Send's attempt row and serves calls
+// on backends of their own (oneConnectionHandler).
+func heldAttemptSend(t *testing.T) (*store.Store, Deps, model.Message) {
+	t.Helper()
+	live := true
+	sent := []map[string]any{}
+	listener := sessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Ship it.", "delivery": "steer"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("direct Send: status=%d body=%s", created.Code, created.Body.String())
+	}
+	return database, deps, decodeBody[model.Message](t, created)
+}
+
+// holdAttemptRow begins a transaction that holds attempt 1 of messageID's row, and answers it.
+// An accept of that attempt takes the message's lock and then queues behind the hold to write the
+// attempt, so its transaction stays open, holding the message's lock, until the hold ends.
+func holdAttemptRow(t *testing.T, database *store.Store, messageID string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of attempt 1: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = hold.Rollback(ctx) })
+	if _, err := hold.Exec(ctx, `select 1 from message_deliveries where message_id = $1 and attempt = 1 for update`, messageID); err != nil {
+		t.Fatalf("hold attempt 1 of %s: %v", messageID, err)
+	}
+	return hold
+}
+
+// attemptRequest is session's request on attempt 1 of messageID at path, under the shared agent
+// token: "accept?write_receipt=required", the accept every current plugin sends, or "recover". It
+// is built on the test's goroutine for a handler that serves it on another (serveOn).
+func attemptRequest(t *testing.T, session, messageID, path string) *http.Request {
+	t.Helper()
+	version := "v1"
+	if path == "recover" {
+		version = "v2"
+	}
+	request := newDispatchRequest(t, http.MethodPost, fmt.Sprintf("/api/%s/messages/%s/deliveries/1/%s", version, messageID, path),
+		map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "")
+	request.Header.Set("Authorization", "Bearer agent-token")
+	return request
+}
+
+// A recovery pass of the session can reach Dispatch while the session's own accept of the same
+// attempt is still open there. The recovery waits for that accept on the message's lock and
+// answers the acceptance the accept committed, unanswered and owed its write receipt, so the
+// accept's frame alone hands the Send over; it never answers that the session holds no acceptance
+// while one is being committed, and it adds none of its own. The test holds attempt 1's row: the
+// accept takes the message's lock and queues behind the hold, and the recovery queues behind the
+// accept.
+func TestARecoveryThatMeetsAnOpenAcceptOfItsAttemptWaitsForItAndAnswersItsAcceptance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, deps, message := heldAttemptSend(t)
+	hold := holdAttemptRow(t, database, message.ID)
+
+	acceptHandler, acceptPID := oneConnectionHandler(t, deps)
+	accepting := serveOn(acceptHandler, attemptRequest(t, "s1", message.ID, "accept?write_receipt=required"))
+	if response, early := storetest.WaitForQueuedBehind(t, hold, acceptPID, accepting); early {
+		t.Fatalf("the accept answered %d before it queued behind attempt 1's row: %s", response.Code, response.Body.String())
+	}
+	recoverHandler, recoverPID := oneConnectionHandler(t, deps)
+	recovering := serveOn(recoverHandler, attemptRequest(t, "s1", message.ID, "recover"))
+	recovered, early := storetest.WaitForQueuedBehind(t, hold, recoverPID, recovering)
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatalf("let go of attempt 1's row: %v", err)
+	}
+	accepted := awaitResponse(t, accepting)
+	if !early {
+		recovered = awaitResponse(t, recovering)
+	}
+
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("the open accept: status=%d body=%s, want 200", accepted.Code, accepted.Body.String())
+	}
+	acceptance := decodeBody[acceptedDelivery](t, accepted)
+	if acceptance.AcceptedAt == nil || deref(acceptance.WriteReceipt) != model.WriteReceiptPending || acceptance.Answered {
+		t.Fatalf("the open accept answered %+v, want an acceptance owed its write receipt", acceptance)
+	}
+	if recovered.Code != http.StatusOK {
+		t.Fatalf("the recovery that met the open accept: status=%d body=%s, want 200 and the acceptance that accept committed",
+			recovered.Code, recovered.Body.String())
+	}
+	if got := decodeBody[acceptedDelivery](t, recovered); got.AcceptedAt == nil || !got.AcceptedAt.Equal(*acceptance.AcceptedAt) ||
+		deref(got.WriteReceipt) != model.WriteReceiptPending || got.WrittenAt != nil || got.Answered {
+		t.Fatalf("the recovery that met the open accept answered %+v, want that accept's acceptance %+v, unanswered and owed its write receipt",
+			got, acceptance)
+	}
+	if events := len(acceptedEvents(t, database, message.ID)); events != 1 {
+		t.Fatalf("message.accepted events = %d, want the open accept's one", events)
+	}
+}
+
+// A frame of an attempt can reach Dispatch again while the session's accept of its first frame is
+// still open there, as a frame the listener hands a restarted process does. The second accept
+// waits for the first on the message's lock and answers the acceptance the first committed, still
+// unanswered, and records no acceptance of its own. The test holds attempt 1's row: the first
+// accept takes the message's lock and queues behind the hold, and the second queues behind the
+// first.
+func TestASecondAcceptThatMeetsAnOpenAcceptOfItsAttemptAnswersTheFirstAcceptance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, deps, message := heldAttemptSend(t)
+	hold := holdAttemptRow(t, database, message.ID)
+
+	var accepting [2]<-chan *httptest.ResponseRecorder
+	for i := range accepting {
+		handler, pid := oneConnectionHandler(t, deps)
+		accepting[i] = serveOn(handler, attemptRequest(t, "s1", message.ID, "accept?write_receipt=required"))
+		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, accepting[i]); early {
+			t.Fatalf("accept %d answered %d before it queued behind attempt 1's row: %s", i+1, response.Code, response.Body.String())
+		}
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatalf("let go of attempt 1's row: %v", err)
+	}
+
+	var answers [2]acceptedDelivery
+	for i := range accepting {
+		response := awaitResponse(t, accepting[i])
+		if response.Code != http.StatusOK {
+			t.Fatalf("accept %d: status=%d body=%s, want 200", i+1, response.Code, response.Body.String())
+		}
+		answers[i] = decodeBody[acceptedDelivery](t, response)
+		if answers[i].AcceptedAt == nil || deref(answers[i].WriteReceipt) != model.WriteReceiptPending || answers[i].Answered {
+			t.Fatalf("accept %d answered %+v, want an acceptance owed its write receipt", i+1, answers[i])
+		}
+	}
+	stored := readMessageDelivery(t, database, message.ID, 1)
+	if !answers[1].AcceptedAt.Equal(*answers[0].AcceptedAt) || stored.AcceptedAt == nil || !stored.AcceptedAt.Equal(*answers[0].AcceptedAt) {
+		t.Fatalf("the second accept made an acceptance of its own: accepts answered %v and %v, attempt 1 holds %v",
+			answers[0].AcceptedAt, answers[1].AcceptedAt, stored.AcceptedAt)
+	}
+	if events := len(acceptedEvents(t, database, message.ID)); events != 1 {
+		t.Fatalf("message.accepted events = %d, want the first accept's one", events)
+	}
+}
+
 // The accept, a claim of the message's next attempt and the session's reply to the same attempt
 // take the message row and the attempt row in two orders. The accept and the claim take the
 // message row and then the attempt row; the reply takes the attempt row and then, through its
@@ -948,4 +1171,195 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 			assertRequester(t, database, recipient.Message.ID, 1, alice)
 		}
 	})
+}
+
+// lateAccept is a session's accept of attempt `attempt` of a message with the query `query`, the
+// call claude-envoy makes for a frame whose first accept comes late for a reason it states.
+func lateAccept(t *testing.T, handler http.Handler, messageID string, attempt int, session, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	return bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept?%s", messageID, attempt, query), map[string]any{
+		"actor": map[string]any{"kind": "session", "id": session},
+	})
+}
+
+// ageAttempt makes attempt `attempt` of a message one a person asked for 61 s ago, past the
+// accept's minute.
+func ageAttempt(t *testing.T, database *store.Store, messageID string, attempt int) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update message_deliveries set created_at = now() - interval '61 seconds'
+		where message_id = $1 and attempt = $2
+	`, messageID, attempt); err != nil {
+		t.Fatalf("age the attempt: %v", err)
+	}
+}
+
+// lateAcceptReasons are the reasons a session states for a late first accept (handled=…), each
+// with what claude-envoy states it for.
+var lateAcceptReasons = []struct{ handled, why string }{
+	// The session's earlier plugin, a release before write receipts, recorded the Send handled
+	// before it accepted it, and a stop in between left it unaccepted and never shown.
+	{"before_receipts", "the earlier plugin recorded the attempt handled"},
+	// The frame waited behind the hold of the session's bridge, which held its earlier lines
+	// unanswered, from within the minute or from its store, and the accept followed that hold.
+	{"behind_bridge_hold", "the frame waited behind the bridge's hold"},
+}
+
+// A frame whose first accept comes after the accept's minute for a reason the session states
+// beside write_receipt=required, of an attempt nothing answered, is taken past the minute: the
+// attempt is accepted as the session's turn, with its write receipt pending and its handoff record
+// asked, and one message.accepted event is appended. The same accept without the statement is
+// refused as stale, so only the statement makes the late accept.
+func TestALateAcceptThatStatesWhyItIsLateIsTaken(t *testing.T) {
+	t.Parallel()
+	for _, reason := range lateAcceptReasons {
+		t.Run(reason.handled, func(t *testing.T) {
+			handler, database, root, _, _ := directConversationFrom(t, "alice")
+			ageAttempt(t, database, root.ID, 1)
+
+			plain := lateAccept(t, handler, root.ID, 1, "s1", "write_receipt=required&handoff=required")
+			if plain.Code != http.StatusConflict || responseCode(t, plain) != "ACCEPT_STALE" {
+				t.Fatalf("the late accept with no statement: status=%d body=%s, want 409 ACCEPT_STALE", plain.Code, plain.Body.String())
+			}
+			assertNothingAccepted(t, database, root.ID, 1, 0)
+
+			accepted := lateAccept(t, handler, root.ID, 1, "s1", "write_receipt=required&handoff=required&handled="+reason.handled)
+			if accepted.Code != http.StatusOK {
+				t.Fatalf("the late accept that states %s: status=%d body=%s, want 200", reason.why, accepted.Code, accepted.Body.String())
+			}
+			attempt := decodeBody[struct {
+				acceptedAttempt
+				WriteReceipt *string `json:"write_receipt"`
+				Handoff      *string `json:"handoff"`
+			}](t, accepted)
+			if attempt.AcceptedAs == nil || *attempt.AcceptedAs != "user_turn" || attempt.AcceptedAt == nil || attempt.Body != "Where is the dashboard?" {
+				t.Fatalf("the late accept answered %+v, want the attempt accepted as the session's turn with the stored body", attempt)
+			}
+			if attempt.WriteReceipt == nil || *attempt.WriteReceipt != "pending" || attempt.Handoff == nil || *attempt.Handoff != "pending" {
+				t.Fatalf("the late accept answered write_receipt=%v handoff=%v, want both pending", attempt.WriteReceipt, attempt.Handoff)
+			}
+			if events := acceptedEvents(t, database, root.ID); len(events) != 1 {
+				t.Fatalf("message.accepted events = %v, want one", events)
+			}
+		})
+	}
+}
+
+// A statement of why the first accept is late lifts the minute alone, and only for an attempt
+// nothing answered: a withdrawal, a stored reply and an error reply's reason each keep the minute,
+// and every other check of the accept stands as for any accept. Each refusal names its check, and
+// nothing is recorded. Either statement needs write_receipt=required.
+func TestALateAcceptThatStatesWhyItIsLateKeepsEveryOtherRefusal(t *testing.T) {
+	t.Parallel()
+	// REASON in a query is the statement's reason.
+	const stated = "write_receipt=required&handled=REASON"
+	for _, test := range []struct {
+		name string
+		// prepare readies the conversation and answers the attempt of root that `session` then
+		// accepts with `query`.
+		prepare func(t *testing.T, handler http.Handler, database *store.Store, root model.Message) int
+		session string
+		query   string
+		status  int
+		code    string
+	}{
+		{
+			name: "an attempt a Stop withdrew",
+			prepare: func(t *testing.T, _ http.Handler, database *store.Store, root model.Message) int {
+				if _, err := database.Pool.Exec(context.Background(), `
+					update message_deliveries set withdrawn_at = now() where message_id = $1 and attempt = 1
+				`, root.ID); err != nil {
+					t.Fatalf("withdraw the attempt: %v", err)
+				}
+				return 1
+			},
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_STALE",
+		},
+		{
+			name: "an attempt the session's reply answered",
+			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, root model.Message) int {
+				if replied := replyTo(t, handler, root.ID, "On it."); replied.Code != http.StatusCreated {
+					t.Fatalf("the session's reply: status=%d body=%s", replied.Code, replied.Body.String())
+				}
+				return 1
+			},
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_STALE",
+		},
+		{
+			name: "an attempt the session's cannot-tell reply answered",
+			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, root model.Message) int {
+				coded := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
+					"error": "whether the session has it cannot be told", "reason": "transcript_unread",
+				})
+				if coded.Code != http.StatusOK {
+					t.Fatalf("the session's cannot-tell reply: status=%d body=%s", coded.Code, coded.Body.String())
+				}
+				return 1
+			},
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_STALE",
+		},
+		{
+			name: "an attempt the session reported failed",
+			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, root model.Message) int {
+				failed := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "error": "the host refused the message",
+				})
+				if failed.Code != http.StatusOK {
+					t.Fatalf("the session's error report: status=%d body=%s", failed.Code, failed.Body.String())
+				}
+				return 1
+			},
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_FAILED",
+		},
+		{
+			name: "another session's attempt",
+			prepare: func(_ *testing.T, _ http.Handler, _ *store.Store, _ model.Message) int {
+				return 1
+			},
+			session: "s2", query: stated, status: http.StatusForbidden, code: "ACCEPT_FORBIDDEN",
+		},
+		{
+			name: "a message the session already took",
+			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, root model.Message) int {
+				if accepted := acceptDelivery(t, handler, root.ID, 1, "s1"); accepted.Code != http.StatusOK {
+					t.Fatalf("first accept: status=%d body=%s", accepted.Code, accepted.Body.String())
+				}
+				if retry := retryDelivery(t, handler, root.ID, "steer", "alice"); retry.Code != http.StatusCreated {
+					t.Fatalf("person's retry: status=%d body=%s", retry.Code, retry.Body.String())
+				}
+				return 2
+			},
+			session: "s1", query: stated, status: http.StatusConflict, code: "ACCEPT_ALREADY_ACCEPTED",
+		},
+		{
+			name: "the statement without write_receipt=required",
+			prepare: func(_ *testing.T, _ http.Handler, _ *store.Store, _ model.Message) int {
+				return 1
+			},
+			session: "s1", query: "handled=REASON", status: http.StatusBadRequest, code: "MESSAGE_INPUT",
+		},
+		{
+			name: "another handled value",
+			prepare: func(_ *testing.T, _ http.Handler, _ *store.Store, _ model.Message) int {
+				return 1
+			},
+			session: "s1", query: "write_receipt=required&handled=yes", status: http.StatusBadRequest, code: "MESSAGE_INPUT",
+		},
+	} {
+		for _, reason := range lateAcceptReasons {
+			t.Run(test.name+"/"+reason.handled, func(t *testing.T) {
+				handler, database, root, _, _ := directConversationFrom(t, "alice")
+				attempt := test.prepare(t, handler, database, root)
+				ageAttempt(t, database, root.ID, attempt)
+				before := len(acceptedEvents(t, database, root.ID))
+
+				refused := lateAccept(t, handler, root.ID, attempt, test.session, strings.ReplaceAll(test.query, "REASON", reason.handled))
+				if refused.Code != test.status || responseCode(t, refused) != test.code {
+					t.Fatalf("accept: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), test.status, test.code)
+				}
+				assertNothingAccepted(t, database, root.ID, attempt, before)
+			})
+		}
+	}
 }

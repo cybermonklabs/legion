@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index 7a418b7..392a921 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -567,13 +567,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
+ // row takes it (recoverAttempt, releaseWithOwed). A Send another stop's intent already targets stays
+ // that stop's, which p's answer neither applies nor drops.
+ func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
+-	var records []JournalRecord
+-	for _, a := range b.owedSends() {
+-		if s := b.attempts[a]; s.stopTarget == nil {
+-			records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: s.handover.DispatchMessageID, Stop: p.id, Reason: stopReason(p)})
+-		}
+-	}
+-	return append(records, b.heldIntents(p)...)
++	return b.heldIntents(p)
+ }
+ 
+ // unstarted is whether Claude Code holds h queued or has reported no state of it, where this Claude

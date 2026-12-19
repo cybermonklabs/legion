@@ -941,6 +941,19 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "upgrade-row-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "UPGRADE_ROW_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "An amd64 Linux runner with docker, go, git, jq, kubectl, curl, zstd, GNU tar, awk, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver, this checkout's Dispatch, Envoy listener and NATS, and a private Postgres. No bun, Oh My Pi, jj, apt package or secret is needed on the host; the model is the driver's stand-in. It boots the whole daemon with a Claude Code implementer on the deployed worker image (sha-f050e034025b, by digest), upgrades the daemon to this checkout's head-built image, and has an update round replace the pod at its bound with a turn running while three person's Sends meet the replacement, then fails where any Send is lost, the session does not resume as the same session, or a Send reaches the model twice or comes back as a card. The driver is bounded at 100 minutes and the whole script at 140.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
     }
   ],
   "elsewhere": [
@@ -993,8 +1006,32 @@
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
+      "script": "claude-bridge-redelivery.sh",
+      "needs": "bun, sha256sum, a writable TMPDIR short enough for the bridge's Unix socket, and a legion binary built from the commit under test (--legion), whose claude-bridge it runs; its case 3 also needs bunx, which fetches the worker image's pinned Claude Code, and a real model key file (CLAUDE_BRIDGE_REDELIVERY_MODEL_KEY_FILE, default /var/run/model-gateway-key/key), optionally with ANTHROPIC_BASE_URL for a model gateway. It acts as Envoy and the inbox client itself and starts no daemon, no Envoy and no database"
+    },
+    {
       "script": "claude-bridge-stop.sh",
       "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
+    },
+    {
+      "script": "guest-power-loss.sh",
+      "needs": "Linux on x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; its launcher-restore case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP. It boots a pinned Debian kernel under QEMU without KVM and runs the daemon's test binary inside that kernel"
+    },
+    {
+      "script": "claude-crash-recovery.sh",
+      "needs": "Linux on x86-64 with go, git, bun, sha256sum, curl, HTTPS to registry.npmjs.org, from which it fetches Claude Code 2.1.310 and 2.1.311, an absolute, writable TMPDIR of 36 characters at most, and the PostgreSQL and NATS servers a build Job's sidecars serve (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL); it builds legion, the daemon's internal/claudebridge and internal/launcher test binaries, the Envoy listener and the claude-envoy plugin from the checkout, starts the listener on that NATS server, and runs the fixture's rows under real Claude Code and a local stand-in for the Messages API, with no model key, daemon or Dispatch"
+    },
+    {
+      "script": "held-in-flight-limit.sh",
+      "needs": "a build Job, never CI: it builds the whole stack (the daemon, Dispatch with its web app, the Envoy listener and natsd) from the checkout, fetches the pinned Claude Code native build (HELD_LIMIT_PIN, 2.1.310 or 2.1.311) and, for HELD_LIMIT_PLUGIN=release, the pinned claude-envoy release held to its sha256, and drives Chromium (Playwright's own, or HELD_LIMIT_CHROMIUM) on the live view; it needs bun with the checkout's node_modules, go, jq, curl, psql, python3, tar, sha256sum, od, tmux or tmux sources (HELD_LIMIT_TMUX_SRC), a writable TMPDIR and a loopback PostgreSQL with pgvector whose login creates databases (LEGION_TEST_PG_DSN)"
+    },
+    {
+      "script": "claude-served-load.sh",
+      "needs": "a build Job, never CI: it fetches PostgreSQL 16 and pgbouncer as PGDG packages over HTTPS from apt.postgresql.org and the release's own archive (Debian or Ubuntu, unpacked with dpkg-deb, no root), starts them itself, and builds the daemon's internal/claudebridge test binary with its harness; it needs Linux on x86-64 with go, bun, xz, dpkg-deb, dpkg-query, jq, a writable TMPDIR, a descriptor limit above the copies it runs, and the --base count of the day's live sessions"
+    },
+    {
+      "script": "claude-served-rows.sh",
+      "needs": "a build Job with the browser image, never CI: it builds legion, Dispatch with its web app, the Envoy listener, natsd and claude-envoy from the checkout, fetches Claude Code 2.1.310 and 2.1.311 from registry.npmjs.org held to their sha256, and drives Chromium (Playwright's own, or SERVED_ROWS_CHROMIUM) on the live view; it needs Go, Bun, git, jq, curl, psql, python3, tar, an absolute, writable TMPDIR of 40 characters at most and a loopback PostgreSQL with pgvector whose login creates databases (LEGION_TEST_PG_DSN), and no model key"
     },
     {
       "script": "completion-rollback.sh",
@@ -1171,6 +1208,10 @@
     {
       "script": "with-managed-settings.sh",
       "needs": "a host whose kernel grants an unprivileged user and mount namespace (unshare -rm), and a command to run in it; it is a harness another proof runs, not a proof of its own, and it judges nothing"
+    },
+    {
+      "script": "upgrade-row.sh",
+      "needs": "a legion-remote-test.sh Job of the build farm at two refs (the head and an old daemon's commit: claude-envoy-v7.3.0, claude-envoy-v8.3.3, claude-envoy-v9.0.2 or main's merge base with the head), with a published claude-envoy package (7.3.0, 8.3.3 or 9.0.2) where the case needs one and the tmux source as inputs, go, bun, tmux, psql and the worker image's pinned Claude Code; it runs real Claude Code against a model stand-in and starts its own NATS, listener, Dispatch and daemons"
     }
   ]
 }

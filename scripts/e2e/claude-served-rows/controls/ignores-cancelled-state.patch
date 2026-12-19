@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -146,6 +146,9 @@ func (b *bridge) frameLifecycle(uuid, state string) {
+ 	if h == nil || state == "" {
+ 		return
+ 	}
++	if state == "cancelled" && h.stop != nil {
++		return
++	}
+ 	b.lifecycleSeen = true
+ 	if state == "cancelled" && !h.started {
+ 		b.leftQueue(cmp.Or(h.row, uuid), dropCancelledState)

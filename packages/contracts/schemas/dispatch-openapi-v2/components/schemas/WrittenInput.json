@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "taken": {
+      "$ref": "#/components/schemas/DeliveryTake"
+    }
+  },
+  "type": "object"
+}

@@ -4,11 +4,16 @@ import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
 import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
+import { messageIdsOf, withoutDispatchMarker } from "./codex-message-id"
 import {
   attachmentNote,
   type CodexAttachmentNote,
   type CodexTranscriptEvent,
 } from "./codex-transcript"
+
+export type CodexExpectedReceipt =
+  | { readonly receipt: "legacy" }
+  | { readonly receipt: "unwritten"; readonly confirmWrite: (row: string) => Promise<void> }
 
 /**
  * The Agents page's live view of a Codex session.
@@ -25,8 +30,19 @@ import {
  */
 export interface CodexAgentStream {
   /** Takes the session's next event, in rollout order, with where the rollout's reader read it
-   *  (`read`), which a history page reads the row's words from again. */
+   *  (`read`), which a history page reads the row's words from again. An event that names a
+   *  Dispatch message by its marker (`messageIdsOf`) confirms that message's write; a
+   *  `native-user` or `hook-context` event does only that (`receiptEvents`). */
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
+  /** Expects the native write of a person's Send: an `unwritten` receipt confirms it once a row
+   *  names the Send's Dispatch message by its marker, at once where such a row already was. A
+   *  `legacy` receipt is a tag alone, which the inbox's record of the delivery already gives the
+   *  row (`transcriptReader`), so it keeps nothing. A message has one expectation, which a later
+   *  one replaces. Returns the undo of this expectation, which withdraws it while it still waits
+   *  (a `codex queue` that failed) and does nothing once it was met or replaced. */
+  expect(text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt): () => void
+  /** Whether a row of this session named the Dispatch message `messageId` by its marker. */
+  hasWritten(messageId: string): boolean
   /** Draws the conversation of `rollout`, which its follower hands this stream from its first
    *  line on (`followRollout`, `./codex-history`), and answers "Load earlier turns" with pages of
    *  it. What was drawn before goes. */
@@ -149,7 +165,7 @@ export function codexRow(
         message:
           event.card === undefined
             ? {
-                content: [{ text: event.text, type: "text" }],
+                content: [{ text: withoutDispatchMarker(event.text), type: "text" }],
                 role: "user",
                 streamId: event.id,
                 timestamp,
@@ -259,6 +275,25 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (paths !== undefined) context = { ...context, paths }
   }
   const toolNames = new Map<string, string>()
+  /** The `unwritten` receipts still waiting for a row of their Send. */
+  const expected: {
+    readonly dispatchMessageId: string
+    readonly confirmWrite: (row: string) => Promise<void>
+  }[] = []
+  /** The latest row that named each Dispatch message of this session by its marker. */
+  const nativeByMessage = new Map<string, string>()
+  const confirmed = (confirmWrite: (row: string) => Promise<void>, row: string): void => {
+    void confirmWrite(row).catch((error: unknown) =>
+      warn(`could not confirm a Codex native write: ${String(error)}`),
+    )
+  }
+  const confirm = (messageId: string, row: string): void => {
+    nativeByMessage.set(messageId, row)
+    const index = expected.findIndex((entry) => entry.dispatchMessageId === messageId)
+    if (index < 0) return
+    const [entry] = expected.splice(index, 1)
+    if (entry !== undefined) confirmed(entry.confirmWrite, row)
+  }
   /** A person's message with an item shaped as Codex's note for a local file, and every event
    *  after it, held until the UserMessage that tells the note apart, so that each row keeps its
    *  place in the rollout. */
@@ -434,6 +469,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event, read) {
       if (control.stopped) return
+      if ("id" in event) {
+        for (const messageId of messageIdsOf(event)) confirm(messageId, event.id)
+      }
+      if (event.kind === "native-user" || event.kind === "hook-context") return
       const taken: Taken = { event, read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
@@ -453,6 +492,23 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(taken)
       if (event.kind === "turn-started") opening = []
     },
+    expect(_text, dispatchMessageId, receipt) {
+      if (receipt.receipt === "legacy") return () => undefined
+      const known = nativeByMessage.get(dispatchMessageId)
+      if (known !== undefined) {
+        confirmed(receipt.confirmWrite, known)
+        return () => undefined
+      }
+      const prior = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
+      if (prior >= 0) expected.splice(prior, 1)
+      const entry = { confirmWrite: receipt.confirmWrite, dispatchMessageId }
+      expected.push(entry)
+      return () => {
+        const index = expected.indexOf(entry)
+        if (index >= 0) expected.splice(index, 1)
+      }
+    },
+    hasWritten: (messageId) => nativeByMessage.has(messageId),
     attachRollout(next) {
       if (control.stopped) return
       forget()
@@ -466,6 +522,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (control.stopped || next === session) return
       session = next
       publisher.reset()
+      expected.length = 0
+      nativeByMessage.clear()
       forget()
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection

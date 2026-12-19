@@ -2,4 +2,5 @@
 # Each test starts with no secret held (`@legion/contracts/held-secrets`).
 # Bun's transpiler cache off for every child that inherits this process's environment
 # (`tests/no-transpiler-cache-preload.ts`).
-preload = ["../contracts/src/held-secrets-test-preload.ts", "./tests/no-transpiler-cache-preload.ts"]
+# No variable of a service a Legion pod reaches, or of its credential (`@legion/test-fixtures/no-pod-services`).
+preload = ["../contracts/src/held-secrets-test-preload.ts", "@legion/test-fixtures/no-pod-services", "./tests/no-transpiler-cache-preload.ts"]

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  A direct `dispatch message --in-reply-to` reply reads the conversation and posts on this
+  session's attempt of the named message: the one it accepted that no Stop withdrew, else its
+  latest that no Stop withdrew, else its latest, so a later attempt a Stop withdrew or a retry's
+  card does not take the reply to the session's turn. If no read gives the attempt, it names
+  attempt 1 with follow_up=true, which Dispatch answers on this session's later attempt by the
+  same rule where attempt 1 is withdrawn or another session's. A reply whose named attempt a Stop
+  withdrew posts nothing, except one the attempt-1 rule moves to an attempt no Stop withdrew, and
+  `dispatch message` then says that the Stop withdrew the message and nothing was posted.
+  DispatchClient's messageReply answers the delivery attempt as it stands, a MessageDelivery,
+  where Dispatch stored nothing because a Stop withdrew the attempt first. acceptMessageDelivery
+  takes beforeFirstSend and timing in one options object, beside writeReceipt.
+time: 2026-12-05T07:43:03Z
+custom:
+  Issue: pr7226

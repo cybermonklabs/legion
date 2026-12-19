@@ -42,6 +42,15 @@
 #     its broker token. Only the current controller's proven token can set P0. Replacements,
 #     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
 #     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
+#   - TestAPaneBearerProvesNoBridgeSessionToHeldReports, with LEGION_E2E_HELD=1 alone and in
+#     place of the default run and of the LEGION_E2E_TOKEN_RENEWAL=1 and LEGION_E2E_PROXY=1
+#     runs; LEGION_E2E_CONTROLLER=1 still wins over it: in a
+#     project that records proven sessions, `legion claude-bridge` reports its session's held
+#     count with a tmux pane's DISPATCH_TOKEN_FILE, the shared agent token, and Dispatch refuses
+#     it 403 HELD_NOT_PROVEN and stores nothing, on the session route and on an attempt's, and
+#     the live view's reads show neither the session line nor the attempt's held line, while the
+#     same reports with the broker's token for that session are taken, stored and shown; with the
+#     project's proven_sessions off the pane's reports are taken and shown.
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
@@ -108,8 +117,44 @@ fi
 if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
   tests=(TestTheProxyServesAToolRunWithOneTradeForEachRenewal)
 fi
+if [ "${LEGION_E2E_HELD:-}" = 1 ]; then
+  tests=(TestAPaneBearerProvesNoBridgeSessionToHeldReports TestHeldReportsAndTheMirrorGapReplyUnderEachCredential
+    TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive TestHeldReportsChangeNoRecoveryReceiptOrGoneDeadlineDecisionLive
+    TestHeldReportsRollOutBehindDispatch)
+fi
 if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
   tests=(TestBrokerDaemonPublishesProjectController)
+fi
+# TestHeldReportsRollOutBehindDispatch runs main's Dispatch and main's legion: the builds that
+# LEGION_E2E_HELD_BASE_DISPATCH and LEGION_E2E_HELD_BASE_LEGION name, else builds of the merge base
+# of main and HEAD (BASE_COMMIT replaces it), which this script makes and removes.
+if [ "${tests[*]}" != "${tests[*]#*TestHeldReportsRollOutBehindDispatch}" ] &&
+  { [ -z "${LEGION_E2E_HELD_BASE_DISPATCH:-}" ] || [ -z "${LEGION_E2E_HELD_BASE_LEGION:-}" ]; }; then
+  check='merge base'
+  for tool in git tar; do
+    command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+  done
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh disable=SC1091 # followed under shellcheck -x
+  . "$root/scripts/e2e/lib/merge-base.sh"
+  base_work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-broker-base.XXXXXXXX")
+  trap 'rm -rf -- "$base_work"' EXIT
+  head=$(git -C "$root" rev-parse HEAD) || fail "could not read HEAD"
+  base_sha=${BASE_COMMIT:-}
+  if [ -z "$base_sha" ]; then
+    base_sha=$(merge_base_with_main "$root" "$head" "$base_work") || fail "git could not read the merge base of main and $head from origin"
+  fi
+  fetch_base_commit "$root" "$base_sha" || fail "could not fetch $base_sha from origin"
+  echo "main's builds come from $base_sha"
+  mkdir -p "$base_work/tree"
+  git -C "$root" archive "$base_sha" | tar -x -C "$base_work/tree" || fail "could not take the tree of $base_sha"
+  if [ -z "${LEGION_E2E_HELD_BASE_DISPATCH:-}" ]; then
+    go -C "$base_work/tree/packages/envoy" build -o "$base_work/envoy-dispatch" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+    export LEGION_E2E_HELD_BASE_DISPATCH=$base_work/envoy-dispatch
+  fi
+  if [ -z "${LEGION_E2E_HELD_BASE_LEGION:-}" ]; then
+    go -C "$base_work/tree/packages/daemon" build -o "$base_work/legion" ./cmd/legion || fail "the base commit's ./cmd/legion did not build"
+    export LEGION_E2E_HELD_BASE_LEGION=$base_work/legion
+  fi
 fi
 run="^($(IFS='|'; echo "${tests[*]}"))\$"
 log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")

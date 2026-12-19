@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -204,6 +205,59 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 	}
 }
 
+// A Claude Code resume restores the bridge's journal from the row its store keeps before the
+// child starts, as it restores the session's own files: a file the pod's disk lost, or an older
+// copy the row extends, is written, owner-only in an owner-only directory. A file the row is no
+// prefix of holds lines the store has not confirmed, or another rewrite of the journal, which the
+// bridge joins with the row by seq; it is left as it is.
+func TestAClaudeResumeRestoresTheBridgeJournalOverAMissingOrOlderFile(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	journal := claudelaunch.JournalPath(c.configDir, claudeSession)
+	store, err := ompsessions.OpenJournalStore([]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
+		ompsessions.DSNFileVariable + "=" + c.dsnFile}, journal)
+	if err != nil || store == nil {
+		t.Fatalf("OpenJournalStore = %v, %v", store, err)
+	}
+	first, second := "{\"seq\":1,\"kind\":\"handover\"}\n", "{\"seq\":2,\"kind\":\"take\"}\n"
+	if err := store.Append(context.Background(), []byte(first+second)); err != nil {
+		t.Fatal(err)
+	}
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	unconfirmed := first + second + "{\"seq\":3,\"kind\":\"owed\"}\n"
+	for generation, tc := range []struct {
+		name, local, want string
+	}{
+		{"a lost disk", "", first + second},
+		{"an older copy the row extends", first, first + second},
+		{"lines the store has not confirmed", unconfirmed, unconfirmed},
+		{"another rewrite of the journal", second, second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.RemoveAll(filepath.Dir(journal))
+			if tc.local != "" {
+				write(t, journal, tc.local, time.Now())
+			}
+			told := filepath.Join(t.TempDir(), "seen")
+			c.launch(uint64(generation+1), seeing(journal, told), true)
+			if got := seen(t, told); got != tc.want {
+				t.Errorf("the child found the journal %q at its start, want %q", got, tc.want)
+			}
+			if tc.local == "" {
+				for path, want := range map[string]os.FileMode{journal: 0o600, filepath.Dir(journal): 0o700} {
+					info, err := os.Stat(path)
+					if err != nil {
+						t.Error(err)
+					} else if info.Mode().Perm() != want {
+						t.Errorf("%s restored with mode %v, want %v", path, info.Mode().Perm(), want)
+					}
+				}
+			}
+			c.stop(uint64(generation + 1))
+		})
+	}
+}
+
 // A fresh transcript is saved as it grows, and only up to its last newline: a line Claude Code has
 // begun and not finished is never in the table, and joins it once finished.
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
@@ -307,7 +361,9 @@ func TestAClaudeResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheLastSave(t *t
 // A fresh transcript is marked saved only once the table holds it, which is what claude-envoy
 // waits for before the daemon records it: while the session database refuses the save, here by
 // holding a lock the save waits on, no marker is written and the child runs on; once the save
-// commits the marker follows.
+// commits the marker follows. The saved length beside the transcript follows each commit the same
+// way, naming the transcript's file and the bytes the table holds, and never a save that waits:
+// a bridge whose pod's disk dies with the pod counts no row past it.
 func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
@@ -339,6 +395,9 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
 	}
+	if _, err := os.Stat(c.transcript + claudelaunch.SavedLengthSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the transcript has a saved length while no save could commit (%v)", err)
+	}
 	if !alive(pid) {
 		t.Fatal("the child is not running while its save waits")
 	}
@@ -349,7 +408,47 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	if got, ok := c.row(c.transcript); !ok || got != "{\"n\":1}\n" {
 		t.Errorf("once the transcript is marked saved the table holds %q (row %t), want the transcript", got, ok)
 	}
+	savedLengthBecomes(t, c.transcript, 8)
+	// A second line whose save waits leaves the saved length at the first; its commit moves it.
+	if tx, err = locker.Begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "LOCK TABLE omp_session_files IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, c.transcript, "{\"n\":2}\n")
+	time.Sleep(saveInterval + saveInterval/2)
+	savedLengthBecomes(t, c.transcript, 8)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	savedLengthBecomes(t, c.transcript, 16)
 	c.stop(1)
+}
+
+// savedLengthBecomes fails t unless the saved length beside transcript names transcript's file and
+// saved bytes within ten seconds, the most a save the database answers takes here.
+func savedLengthBecomes(t *testing.T, transcript string, saved int64) {
+	t.Helper()
+	info, err := os.Stat(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	want := claudelaunch.SavedLength{Dev: uint64(stat.Dev), Ino: stat.Ino, Saved: saved}
+	var got claudelaunch.SavedLength
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, err := os.ReadFile(transcript + claudelaunch.SavedLengthSuffix)
+		got = claudelaunch.SavedLength{}
+		if err == nil && json.Unmarshal(data, &got) == nil && got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the saved length beside the transcript is %+v (%q, %v), want %+v", got, data, err, want)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // sleeping is a child that writes its pid to file, then waits.

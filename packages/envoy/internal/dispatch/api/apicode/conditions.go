@@ -19,6 +19,12 @@ type Refusal struct {
 	Code      Code
 }
 
+var (
+	HeldNotTheSession   = Condition{"held report by another session"}
+	HeldInputInvalid    = Condition{"held count or reason invalid"}
+	HeldSessionUnproven = Condition{"held report on a credential that does not prove a proven project's session"}
+)
+
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -319,7 +325,8 @@ var (
 )
 
 // The conditions of the delivery attempt an accept names (PUT
-// /api/v2/messages/{id}/deliveries/{attempt}/state).
+// /api/v2/messages/{id}/deliveries/{attempt}/state), and those of them a recovery of an existing
+// acceptance names (POST /api/v2/messages/{id}/deliveries/{attempt}/recover).
 var (
 	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the session"}
 	AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}
@@ -331,6 +338,23 @@ var (
 	AcceptOfAttemptAnotherAsked  = Condition{"accept of an attempt another than the author requested"}
 	AcceptOfFailedAttempt        = Condition{"accept of a failed attempt"}
 	AcceptOfStaleAttempt         = Condition{"accept of an attempt older than a minute"}
+)
+
+// The conditions of a recovery and of a write receipt (POST
+// /api/v2/messages/{id}/deliveries/{attempt}/write-receipts) of a delivery attempt.
+var (
+	// RecoverOfUnacceptedAttempt is a recovery of an attempt the calling session holds no
+	// acceptance of.
+	RecoverOfUnacceptedAttempt = Condition{"recovery of an attempt the session has not accepted"}
+	// WriteReceiptNotTheAccepter is a write receipt from a cookie caller, or from a session that
+	// did not accept the attempt.
+	WriteReceiptNotTheAccepter = Condition{"write receipt from a caller other than the attempt's accepting session"}
+	// WriteReceiptTakenInvalid is a taken report whose reason, tool record or tool names break
+	// the route's rule.
+	WriteReceiptTakenInvalid = Condition{"taken report with an unknown reason, tool record or tool names"}
+	// HandoffNotTheAccepter is a handoff record from a cookie caller, or from a session that did
+	// not accept the attempt.
+	HandoffNotTheAccepter = Condition{"handoff record from a caller other than the attempt's accepting session"}
 )
 
 // The conditions of a write another write changed the ground under.

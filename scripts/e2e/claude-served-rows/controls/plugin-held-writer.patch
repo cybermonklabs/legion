@@ -1,0 +1,17 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 691fb10..aad0151 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -1097,6 +1097,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+     }
+     handoffRouteAbsentAt = undefined
+     handoffRouteRefusedSince = undefined
++    await dispatch
++      .setMessageDeliveryHeld(attempt.messageId, attempt.attempt, {
++        actor: { kind: "session", id: options.sessionId() },
++        held: false,
++      })
++      .catch(() => undefined)
+     options.log?.(
+       `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`,
+     )

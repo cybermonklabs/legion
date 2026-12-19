@@ -45,6 +45,14 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Real Claude browser checks](docs/dispatch-live-stop.md#real-claude-browser-checks)
 
+## [held-in-flight-limit.sh](docs/held-in-flight-limit.md)
+
+## [upgrade-row.sh](docs/upgrade-row.md)
+
+## [claude-served-rows.sh](docs/claude-served-rows.md)
+
+## [claude-served-load.sh](docs/claude-served-load.md)
+
 ## [envoy-session-states.sh](docs/envoy-session-states.md)
 
 ## [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)
@@ -104,6 +112,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
 
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
+
+## [upgrade-row-kind.sh](docs/upgrade-row-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
@@ -321,9 +331,21 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
+## [envoy-session-recovery.ts](docs/envoy-session-recovery.md)
+
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
 
 ### [Negative controls](docs/claude-bridge-stop.md#negative-controls)
+
+## [claude-bridge-redelivery.sh](docs/claude-bridge-redelivery.md)
+
+### [Negative control](docs/claude-bridge-redelivery.md#negative-control)
+
+## [guest-power-loss.sh](docs/guest-power-loss.md)
+
+### [Negative controls](docs/guest-power-loss.md#negative-controls)
+
+## [claude-crash-recovery.sh](docs/claude-crash-recovery.md)
 
 ## [with-managed-settings.sh](docs/with-managed-settings.md)
 

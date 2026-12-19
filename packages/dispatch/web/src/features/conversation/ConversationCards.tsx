@@ -79,6 +79,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  targetPart,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -87,16 +88,6 @@ import type { SaveCommentEdit } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
-
-/** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
- *  by `AgentName`, with the comment's stored mention title as its fallback; a role stays text. */
-function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, string>): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined
-    ? target
-    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
-}
 
 /** The session a thread's newest attempt reached, or the target it was aimed at: what the card
  *  and its delivery lines call the recipient. */
@@ -255,7 +246,12 @@ function ConversationReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
+              attempts: deliveryAttempts(
+                reply.deliveries ?? [],
+                targetName,
+                root.root.target,
+                agents
+              ),
               retry: replyRetry(capabilities, retry),
               targetName,
             }
@@ -970,7 +966,12 @@ export function TargetedMessageTurn({
       canSteer={capabilities?.includes("steer") !== false}
       current={current}
       deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
+      deliveries={deliveryAttempts(
+        item.root.deliveries ?? [],
+        targetName,
+        item.root.target,
+        agents
+      )}
       header={<Avatar actor={asker} />}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
       onRetry={retry.mutate}

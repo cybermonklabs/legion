@@ -235,6 +235,8 @@ type AppContextOptions struct {
 	ProjectRepositoryReaders []api.ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON. See api.Deps.DeliveryGoneHorizon.
+	DeliveryGoneHorizon time.Duration
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
 	// api.Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
@@ -395,6 +397,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IssueCreateScope:         opts.IssueCreateScope,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
+		DeliveryGoneHorizon:      opts.DeliveryGoneHorizon,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		TestHooksEnabled:         opts.TestHooksEnabled,

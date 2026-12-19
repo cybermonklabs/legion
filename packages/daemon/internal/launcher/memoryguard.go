@@ -269,13 +269,14 @@ const (
 // peer's rule (sessionPeer.findAgent, roleAgent): the oldest direct child of the role's shim that
 // runs the executable recorded for the generation (child.agent). A start wrapper that has not exec'd yet runs
 // another executable and is no agent, and once it has the agent is that process. A Claude Code
-// start has no agent executable, and so no agent: its shim's child is `legion claude-bridge`, a
-// Legion process, and the `claude` the bridge runs is Claude Code's, not Oh My Pi's. Nothing else
-// is an agent: not the CodeGraph warm-up, the secrets renewer, the working copy's adoption, an Oh My
-// Pi helper, its eval kernel, a process the launcher holds, the test database, a role-init, a shim,
-// a command, nor a command or an orphan that runs the agent's executable, which is never the
-// shim's direct child; a process whose executable does not read is none either. The agent stays
-// protected, as every direct child of the shim but the warm-up is.
+// generation has no agent: the executable its start names is its bridge's, which the session peer
+// check pins and the classifier records as none (resolveAgentExecutable), since its shim's child is
+// `legion claude-bridge`, a Legion process, and the `claude` the bridge runs is Claude Code's, not
+// Oh My Pi's. Nothing else is an agent: not the CodeGraph warm-up, the secrets renewer, the working
+// copy's adoption, an Oh My Pi helper, its eval kernel, a process the launcher holds, the test
+// database, a role-init, a shim, a command, nor a command or an orphan that runs the agent's
+// executable, which is never the shim's direct child; a process whose executable does not read is
+// none either. The agent stays protected, as every direct child of the shim but the warm-up is.
 //
 // It keeps nothing a scan changes: each role-init is read under its manager's lock and the
 // launcher's own children under the pid guard's lock, at each scan, so the guard's loop and its

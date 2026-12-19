@@ -1,0 +1,17 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index b91c733e6a..52ae84bb74 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -2975,12 +2975,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+         } catch (error) {
+           warn(replyWarning(delivery.id, error))
+           if (error instanceof ReplyNotRecordedError) return true
+-          // Each recovery pass posts it again while Dispatch holds the attempt unsettled.
+-          await state.oweGivenUpReply(key, drop).catch((saveError: unknown) => {
+-            warn(
+-              `could not save the owed give-up reply of attempt ${key}: ${messageFor(saveError)}`,
+-            )
+-          })
+           return false
+         }
+       })

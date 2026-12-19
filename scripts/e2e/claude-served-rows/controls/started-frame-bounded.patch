@@ -1,0 +1,23 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index b9072ae576..3ae660c505 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -182,6 +182,9 @@ func (b *bridge) frameLifecycle(uuid, state string) {
+ 		// queued-only wait anew (paceQueued), a started frame is a running turn, which has no
+ 		// bound, and a frame with a final state waits for its step's result.
+ 		h.bound = nil
++		if state == "started" {
++			b.armFrame(uuid, h)
++		}
+ 	}
+ 	h.state = state
+ 	h.started = h.started || state == "started"
+@@ -441,7 +444,7 @@ func (b *bridge) expireFrame(e frameExpiry) {
+ 	case h.state == "":
+ 		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
+ 		b.endUndecidedStep(e.uuid)
+-	case h.state == "started" && h.stepEnded:
++	case h.state == "started":
+ 		// A Claude Code that runs a frame writes its final state with the result that ends its step;
+ 		// one missing past the bound shows no turn the bridge can wait on, and the transcript's read
+ 		// undecide starts may still decide the frame (transcriptEvidence).

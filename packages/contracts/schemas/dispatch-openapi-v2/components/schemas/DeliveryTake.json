@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "history_lost": {
+      "type": "boolean"
+    },
+    "reason": {
+      "enum": [
+        "row_unsaved",
+        "turn_incomplete"
+      ],
+      "type": "string"
+    },
+    "tool_record": {
+      "enum": [
+        "named",
+        "none",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "tools": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "turn_ended": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "type": "object"
+}

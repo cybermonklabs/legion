@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Message delivery attempts and message.delivery receipts carry optional native-write receipts:
+  write_receipt (pending, written or unconfirmed), its written_at timestamp, and
+  write_receipt_expired_at, when Dispatch itself failed the attempt because its session was gone
+  with neither a native write receipt nor a stored reply. An accept that requests no receipt means
+  delivered once accepted, unless the session reports the attempt held (held_reason) or answers
+  that it cannot tell (reply_reason); a receipt-aware accept needs a native write receipt or a
+  stored reply first. SESSION_GONE_HORIZON_MS declares the listener's default gone horizon, one
+  hour, which Go reads as contracts.SessionGoneHorizon and Dispatch uses as its write-receipt
+  deadline where its boot names none. A stopped agent-stream interrupt answer may carry
+  withdrawn_attempts, one entry for each message of withdrawn, in the same order, each the attempt
+  the session withdrew or null where it does not know that attempt, for which Dispatch withdraws
+  the message's newest attempt at the press.
+time: 2026-12-05T07:43:03Z
+custom:
+  Issue: pr7226

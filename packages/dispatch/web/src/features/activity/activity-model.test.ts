@@ -5,7 +5,7 @@ import {
   type SettledDeliveryState,
 } from "@legion/contracts";
 
-import type { DispatchEvent } from "../../api/types";
+import type { DispatchEvent, MessageDeliveryEventPayload } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { activityDescription, buildActivityItems, dateKey } from "./activity-model";
 
@@ -268,7 +268,7 @@ test("a mention receipt the post's delete appended says the delete ended the men
 
 function messageDelivery(
   state: SettledDeliveryState,
-  receipt: { error?: string; session_id?: string; target?: string } = {}
+  receipt: Partial<MessageDeliveryEventPayload> = {}
 ): DispatchEvent {
   return {
     actor: { id: "alice", kind: "user" },
@@ -317,6 +317,47 @@ test("a failed message receipt says it was not delivered, or that the post's del
   expect(
     activityDescription(messageDelivery("failed", { error: DELETED_POST_DELIVERY_ERROR }))
   ).toEqual(["the post's delete ended a message to session:planner"]);
+});
+
+// The session's reply that it cannot tell whether it has the message keeps the attempt's state:
+// sent after an older plugin's acceptance with no write receipt, held as the undecided input or
+// not, or failed by Dispatch's own expiry. Its receipt reads that whether the message arrived
+// cannot be told, never that it was delivered or could not be; a written receipt still outranks
+// it. Control: the same receipts without the reply read by their state.
+test("a message receipt carrying a cannot-tell reply says whether it arrived cannot be told", () => {
+  const unknown = ["could not tell whether a message reached the session"];
+  const rows: readonly [SettledDeliveryState, Partial<MessageDeliveryEventPayload>, string][] = [
+    ["sent", {}, "delivered a message"],
+    [
+      "sent",
+      { held_at: "2026-10-25T00:00:01Z", held_reason: "undecided_input" },
+      "delivered a message",
+    ],
+    [
+      "failed",
+      {
+        error: "The session ended without confirming a transcript write.",
+        write_receipt: "unconfirmed",
+        write_receipt_expired_at: "2026-10-25T01:00:00Z",
+      },
+      "could not deliver a message to session:planner",
+    ],
+  ];
+  for (const [state, receipt, line] of rows) {
+    expect(activityDescription(messageDelivery(state, receipt))).toEqual([line]);
+    expect(
+      activityDescription(messageDelivery(state, { ...receipt, reply_reason: "transcript_unread" }))
+    ).toEqual(unknown);
+  }
+  expect(
+    activityDescription(
+      messageDelivery("sent", {
+        reply_reason: "transcript_unread",
+        write_receipt: "written",
+        written_at: "2026-10-25T00:00:02Z",
+      })
+    )
+  ).toEqual(["delivered a message"]);
 });
 
 test("a recorded handoff names its phase and version", () => {

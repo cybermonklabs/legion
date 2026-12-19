@@ -18,7 +18,7 @@ import (
 // KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use; a Legion
 // daemon's token may ask for no more than the default hour (cmd/listener, parseKeepFor). The
 // listener checks the request against these bounds and reads back only headers within this one.
-const KeptRoleWindowMax = 3 * time.Hour
+const KeptRoleWindowMax = contracts.KeptRoleWindowMax
 
 // KeptKeepForHeader carries the duration Dispatch or a Legion daemon asked the listener to keep a
 // role message for, on both a kept copy and a frame stored for a holder without changing the

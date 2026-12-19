@@ -1,24 +1,50 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "claudebridge",
     srcs = [
         "bridge.go",
+        "capture.go",
+        "capturewire.go",
         "claudeout.go",
         "config.go",
+        "contracts_generated.go",
+        "coverage.go",
+        "evidence.go",
         "fionread_darwin.go",
         "fionread_linux.go",
+        "givenup.go",
+        "handoffmark.go",
+        "heldreport.go",
+        "heldwire.go",
         "inbox.go",
+        "journal.go",
+        "journalwire.go",
+        "lostrows.go",
+        "native_writes.go",
+        "nativejson.go",
+        "nativeline.go",
         "output.go",
+        "outputheld.go",
+        "outputwire.go",
         "pdeathsig_linux.go",
         "pdeathsig_other.go",
+        "process_darwin.go",
+        "process_linux.go",
+        "receipts.go",
+        "recovery.go",
+        "repair.go",
         "stop.go",
+        "takenreport.go",
         "turnoutcome.go",
     ],
+    embedsrcs = ["coverage-versions.json"],
     importpath = "github.com/sjawhar/legion/daemon/internal/claudebridge",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
@@ -31,22 +57,71 @@ go_library(
 go_test(
     name = "claudebridge_test",
     srcs = [
+        "acked_settled_test.go",
         "background_result_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
+        "capture_coverage_test.go",
+        "capture_test.go",
+        "capturewire_test.go",
         "claudeout_test.go",
         "clockwaits_test.go",
+        "contracts_generated_test.go",
+        "copied_rules_test.go",
+        "coverage_test.go",
+        "duplicate_window_test.go",
+        "evidence_test.go",
+        "gaprow_test.go",
+        "givenup_test.go",
+        "guestpowerloss_test.go",
+        "handoffmark_test.go",
+        "heldparity_test.go",
+        "heldreport_test.go",
+        "heldwire_test.go",
+        "journal_test.go",
+        "journalfail_test.go",
+        "journalwire_test.go",
+        "keptcard_test.go",
+        "lostrows_test.go",
         "model_calls_test.go",
+        "native_attempts_test.go",
+        "native_family_test.go",
         "native_identity_test.go",
+        "native_writes_test.go",
         "outcome_test.go",
+        "outputheld_test.go",
+        "outputwire_test.go",
         "phase_completion_status_test.go",
+        "process_linux_test.go",
+        "receipts_test.go",
+        "recovery_test.go",
+        "repair_test.go",
+        "repairplan_test.go",
+        "resume_fixture_test.go",
         "retired_outcome_test.go",
+        "savegate_test.go",
+        "seekrow_test.go",
+        "settlinghold_test.go",
+        "startedbound_test.go",
+        "stop_cancel_test.go",
+        "takenreport_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",
+        "undecidedpass_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
+        "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
+        "//packages/contracts:fixtures/claude-resume-leaf.json",  # keep
+        "//packages/contracts:fixtures/comparable-lines.json",  # keep
+        "//packages/contracts:fixtures/envoy-failure-notices.json",  # keep
+        "//packages/contracts:fixtures/handled-send-replies.json",  # keep
+        "//packages/contracts:fixtures/inbox-row-ids.json",  # keep
+        "//packages/contracts:fixtures/legion-inbox-protocol.json",  # keep
+        "//packages/envoy/internal/contracts:generated.go",  # keep
+    ],
     deadline = 900,  # keep
     embed = [":claudebridge"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -57,16 +132,53 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# The coverage list, which the coverage run's harness reads as its committed case
+# (//.github/scripts:capture_coverage_run_test).
+# keep
+exports_files(
+    ["coverage-versions.json"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The files packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
+# relative path by //packages/contracts's tests (its _GO_READS).
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "contracts_generated.go",
+        "contracts_generated_test.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The coverage test's Go sources, coverage-versions.json among them as the library's embedsrcs,
+# which //.github/scripts:capture_coverage_run builds with the host go for each Claude Code release
+# a change adds to that list (bazel/go:srcs.bzl).
+# keep
+go_srcs(
+    name = "claudebridge_test_go_srcs",
+    testonly = True,
+    visibility = ["//.github/scripts:__pkg__"],
+    deps = [":claudebridge_test"],
 )

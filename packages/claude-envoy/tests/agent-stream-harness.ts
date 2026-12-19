@@ -137,6 +137,9 @@ export interface Running {
   readonly frames: (session: string) => AgentStreamFrame[]
 }
 
+/** A stream of a fake link's events on a fake bus. `options.observe`, where given, takes each
+ *  event after `observed` records it and before the stream records it, as the session behind a
+ *  real stream does. */
 export function running(
   admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
@@ -159,19 +162,19 @@ export function running(
   const mod = fakeLink()
   const warnings: string[] = []
   const observed: ModEvent[] = []
+  const { observe, ...rest } = options ?? {}
   const runner = startAgentStream({
     connection: nats,
     followsSessionId: true,
     link: mod.link,
+    observe: (event, paneCard) => {
+      observed.push(event)
+      observe?.(event, paneCard)
+    },
     sessionId,
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
-    ...options,
-    // Every event the stream hands on is recorded, and then reaches the test's own observer.
-    observe: (event, paneCard) => {
-      observed.push(event)
-      options?.observe?.(event, paneCard)
-    },
+    ...rest,
   })
   return {
     answered: (reply) => {

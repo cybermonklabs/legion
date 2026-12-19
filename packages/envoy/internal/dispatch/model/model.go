@@ -3602,6 +3602,50 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// Native transcript evidence, independent of a delivery's state, error, reply or withdrawal.
+const (
+	WriteReceiptPending     = "pending"
+	WriteReceiptWritten     = "written"
+	WriteReceiptUnconfirmed = "unconfirmed"
+	WriteReceiptTaken       = "taken"
+)
+
+// WriteReceipts are the native-write receipts a message delivery attempt may hold.
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten, WriteReceiptUnconfirmed, WriteReceiptTaken}
+
+// Whether the accepting session records its handoff of a Send, and has (MessageDelivery.Handoff).
+const (
+	HandoffPending  = "pending"
+	HandoffRecorded = "recorded"
+)
+
+// Handoffs are the handoff states a message delivery attempt may hold.
+var Handoffs = []string{HandoffPending, HandoffRecorded}
+
+// DeliveryTake is a session's report of a take whose transcript record is missing: Claude Code
+// took the Send, and the take is proved by evidence other than its row. Reason row_unsaved is a
+// take whose row is not saved yet; turn_incomplete is a take a restart found with its turn
+// incomplete, which names the tool requests its output records hold (Tools, ToolRecord named),
+// says it recorded none where a capture that started before the handoff recorded no response
+// after it (none), or says the session may have started tools it could not record (unknown).
+// TurnEnded is a take whose turn reached its own result with no Stop's interrupt aborting it,
+// and HistoryLost one whose rows a crash lost from the restarted session's history.
+type DeliveryTake struct {
+	Reason      string   `json:"reason" enum:"row_unsaved,turn_incomplete"`
+	Tools       []string `json:"tools,omitempty"`
+	ToolRecord  string   `json:"tool_record,omitempty" enum:"named,none,unknown"`
+	TurnEnded   bool     `json:"turn_ended,omitempty"`
+	HistoryLost bool     `json:"history_lost,omitempty"`
+}
+
+const (
+	TakenRowUnsaved     = "row_unsaved"
+	TakenTurnIncomplete = "turn_incomplete"
+	TakenToolsNamed     = "named"
+	TakenToolsNone      = "none"
+	TakenToolsUnknown   = "unknown"
+)
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
@@ -4438,8 +4482,32 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// WriteReceipt is absent for legacy accepts. A new host reserves an attempt as pending,
+	// confirms a native transcript write as written, reports a take whose transcript record is
+	// missing as taken (Taken), or leaves an unconfirmed outcome once gone.
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed,taken"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// Taken is what the session knows of a take whose transcript record is missing, where
+	// WriteReceipt is taken. A written receipt replaces it.
+	Taken *DeliveryTake `json:"taken,omitempty"`
+	// Handoff is whether the accepting session records its handoff of the Send (pending) and has
+	// recorded it (recorded, at HandedOverAt). Absent for a session that records none. The gone
+	// deadline reads it: a recorded handoff is never failed for want of a receipt.
+	Handoff      *string    `json:"handoff,omitempty" enum:"pending,recorded"`
+	HandedOverAt *time.Time `json:"handed_over_at,omitempty"`
+	// WriteReceiptExpiredAt is when Dispatch itself failed the attempt because its session was
+	// gone with neither a native write receipt nor a stored reply. A host failure, a stored reply
+	// or a positive receipt stored later clears it, so a failed attempt without it is the host's
+	// own outcome. Absent when no expiry stands.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	HeldReason  *string    `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,awaiting_take"`
+	HeldAt      *time.Time `json:"held_at"`
+	// ReplyReason is the code the session's error reply gave: transcript_unread is a reply that
+	// says whether the session has the message cannot be told, which ends no wait for its
+	// evidence, so the attempt keeps its state and hold. Absent on every other attempt.
+	ReplyReason *string `json:"reply_reason,omitempty" enum:"transcript_unread"`
 }
 
 // connectedOnlyMark is the one value message_deliveries.connected_only holds beside null
@@ -4505,6 +4573,17 @@ type UserAgentStateEventPayload struct {
 	SessionID string `json:"session_id"`
 }
 
+// SessionHeldEventPayload is `session_held.updated`: the count of a session's held identities or
+// its reason changed (api/delivery_held.go, recordSessionHeld). It carries what the write left,
+// as the agents reads answer it, so an open live view redraws the session's held line on it
+// rather than at its next poll; like the other issue-less conversation events it is owned by the
+// session, and it never notifies (events.Quiet).
+type SessionHeldEventPayload struct {
+	SessionID  string  `json:"session_id"`
+	HeldCount  int     `json:"held_count"`
+	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
+}
+
 // PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
 // /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
 // /api/v2 (api/priorities.go). It names the priority and which of the three writes it was, and
@@ -4554,8 +4633,21 @@ type MessageDeliveryEventPayload struct {
 	State string `json:"state"`
 	// Duplicate reports that the stream already held this message, so the recipient gained
 	// nothing from this attempt. Absent means false.
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Duplicate    bool       `json:"duplicate,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed,taken"`
+	WrittenAt    *time.Time `json:"written_at,omitempty"`
+	// Taken, Handoff and HandedOverAt are the attempt's, as the write that appended this
+	// receipt left them (MessageDelivery).
+	Taken        *DeliveryTake `json:"taken,omitempty"`
+	Handoff      *string       `json:"handoff,omitempty" enum:"pending,recorded"`
+	HandedOverAt *time.Time    `json:"handed_over_at,omitempty"`
+	// WriteReceiptExpiredAt is the attempt's MessageDelivery.WriteReceiptExpiredAt as the write
+	// that appended this receipt left it.
+	WriteReceiptExpiredAt *time.Time `json:"write_receipt_expired_at,omitempty"`
+	HeldReason            *string    `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input,awaiting_take"`
+	HeldAt                *time.Time `json:"held_at,omitempty"`
+	ReplyReason           *string    `json:"reply_reason,omitempty" enum:"transcript_unread"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the
@@ -4570,7 +4662,8 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
-// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
+// MessageWithdrawnEventPayload is message.withdrawn on the attempt to SessionID that the Stop's
+// answer names, or, where it names none, the newest attempt to SessionID at the press.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`

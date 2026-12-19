@@ -74,6 +74,7 @@ go_library(
         "decode_v2.go",
         "definitions.go",
         "delivery.go",
+        "delivery_held.go",
         "delivery_live_diff.go",
         "delivery_live_hub.go",
         "delivery_live_hub_freshness.go",
@@ -188,6 +189,7 @@ go_library(
         "message_corrections.go",
         "message_delivery.go",
         "message_queue_publish.go",
+        "message_write_receipts.go",
         "messages.go",
         "metrics_github.go",
         "mounted_paths.go",
@@ -535,6 +537,7 @@ go_library(
         "route_api_v2_agents_{session_id}_answers+get.go",
         "route_api_v2_agents_{session_id}_artifacts+get.go",
         "route_api_v2_agents_{session_id}_artifacts+post.go",
+        "route_api_v2_agents_{session_id}_held-reports+post.go",
         "route_api_v2_agents_{session_id}_interrupts+post.go",
         "route_api_v2_agents_{session_id}_messages+get.go",
         "route_api_v2_agents_{session_id}_messages+post.go",
@@ -685,7 +688,11 @@ go_library(
         "route_api_v2_messages_{id}+patch.go",
         "route_api_v2_messages_{id}_corrections+get.go",
         "route_api_v2_messages_{id}_deliveries+post.go",
+        "route_api_v2_messages_{id}_deliveries_{attempt}_handoffs+post.go",
+        "route_api_v2_messages_{id}_deliveries_{attempt}_held-reports+post.go",
+        "route_api_v2_messages_{id}_deliveries_{attempt}_recover+post.go",
         "route_api_v2_messages_{id}_deliveries_{attempt}_state+put.go",
+        "route_api_v2_messages_{id}_deliveries_{attempt}_write-receipts+post.go",
         "route_api_v2_messages_{id}_replies+post.go",
         "route_api_v2_near-copy-checks_{id}+get.go",
         "route_api_v2_nodes+get.go",
@@ -1248,6 +1255,14 @@ go_test(
         "deleted_document_routes_test.go",
         "delivery_bound_send_test.go",
         "delivery_deployed_test.go",
+        "delivery_held_awaiting_take_test.go",
+        "delivery_held_credentials_test.go",
+        "delivery_held_decisions_test.go",
+        "delivery_held_event_test.go",
+        "delivery_held_policy_test.go",
+        "delivery_held_route_doc_test.go",
+        "delivery_held_store_diff_test.go",
+        "delivery_held_test.go",
         "delivery_live_diff_test.go",
         "delivery_live_hub_read_test.go",
         "delivery_live_hub_resolved_test.go",
@@ -1261,6 +1276,7 @@ go_test(
         "delivery_pipeline_test.go",
         "delivery_queued_test.go",
         "delivery_rank_test.go",
+        "delivery_reply_reason_test.go",
         "delivery_session_groups_test.go",
         "delivery_session_groups_timeline_test.go",
         "delivery_sweep_test.go",
@@ -1532,7 +1548,10 @@ go_test(
         "message_corrections_test.go",
         "message_queue_publish_test.go",
         "message_reply_block_repeat_test.go",
+        "message_reply_stop_order_test.go",
         "message_unknown_session_no_bus_test.go",
+        "message_write_receipt_recovery_failure_test.go",
+        "message_write_receipts_test.go",
         "messages_test.go",
         "metrics_github_test.go",
         "mixed_concurrency_stress_test.go",
@@ -2668,6 +2687,18 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# The Go test files whose test functions the attempt table's cells name as witnesses
+# (packages/pi-shared/test/attempt-table.ts), which pi-shared's attempt-orders.test.ts reads.
+# keep
+filegroup(
+    name = "witnesses_pi_shared",
+    srcs = [
+        "message_accept_test.go",
+        "message_reply_stop_order_test.go",
+    ],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 # The command the source guards list and type-check with the host go (cmd/dispatch via `go list`),

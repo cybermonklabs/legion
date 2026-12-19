@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An answer whose text passes 4 MiB settles in the live view when its step ends, and shows after a reload and in history. Claude Code refuses a `$.http.fetch` body over 4,194,304 characters, so the plugin's Claude Code mod posts nothing longer: each step's snapshot carries each text and reasoning part only as far as the live view shows it, 16,000 characters; any other event too long for a post, such as the row of a long answer or prompt, crosses in pieces the server joins; and an answer to a request too long for a post goes as the reason it cannot be posted. A post that fails all the same, as one does on a socket a plugin restart closed, loses only what it carried, and the server's stderr says the post failed, with its size, how many events and answers were lost and Claude Code's error, naming the limit only where the post was over it. The events the mod drops past the 2,048 it holds while it cannot post are named the same way, by count and kind.
+time: 2026-12-19T07:45:33Z
+custom:
+  Issue: pr7226

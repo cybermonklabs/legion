@@ -43,6 +43,35 @@ export const MOD_ROUTE_RESULTS = "/results"
 /** The mod's poll for work, `POST`; answers 200 `{ requests }`, held up to `MOD_POLL_HOLD_MS`. */
 export const MOD_ROUTE_REQUESTS = "/requests"
 
+/** The longest request body Claude Code's `$.http.fetch` sends, in characters (UTF-16 units, a
+ *  string's `length`): above it the call throws before anything leaves the process. Read from the
+ *  embedded script of the Claude Code 2.1.310 and 2.1.311 binaries. Every body of the mod's fits
+ *  it (`./mod.ts`). */
+export const MOD_POST_CHARS_MAX = 4_194_304
+
+/** The most of a step's text or reasoning part the live view shows, in UTF-16 units, and the
+ *  words it ends a longer one with: the agent stream's own cut (`AGENT_STREAM_LIMITS.partChars`,
+ *  `AGENT_STREAM_TRUNCATION_SUFFIX` and `capAgentStreamText` in `@legion/contracts`), spelled
+ *  again since this file imports nothing. */
+const MOD_STEP_PART_CHARS = 16_000
+const MOD_STEP_PART_CUT = "\n… truncated"
+
+/** `text` as the live view shows a part of a step: at most `MOD_STEP_PART_CHARS` units, never half
+ *  a surrogate pair, then the cut's words, unless the text already ends in them within the bound.
+ *  The live view's cut of the result is its cut of `text`, so a snapshot carries no more. */
+export function modStepPartText(text: string): string {
+  if (text.length <= MOD_STEP_PART_CHARS) return text
+  if (
+    text.length <= MOD_STEP_PART_CHARS + MOD_STEP_PART_CUT.length &&
+    text.endsWith(MOD_STEP_PART_CUT)
+  ) {
+    return text
+  }
+  const code = text.codePointAt(MOD_STEP_PART_CHARS - 1)
+  const end = code !== undefined && code > 0xffff ? MOD_STEP_PART_CHARS - 1 : MOD_STEP_PART_CHARS
+  return text.slice(0, end) + MOD_STEP_PART_CUT
+}
+
 /** The longest socket path either side will use, in bytes. Claude Code's `HttpInit.socketPath`
  *  says "near 100 B at most"; Linux's own `sun_path` holds 108. The smaller of the two bounds is
  *  the one that has to hold, since a path the host refuses is no use however well it binds. */
@@ -57,10 +86,24 @@ export const MOD_STATUS_TAKEN = 409
 
 /** The header every post of the mod's carries: the mod instance that sent it, minted once per
  *  loaded module. The first instance to name itself holds the link and every other is refused
- *  with `MOD_STATUS_TAKEN`. A post naming no instance claims nothing and is served, since the
- *  socket's directory is the user's own and this header decides between two mods, not between
- *  a mod and a stranger. */
+ *  with `MOD_STATUS_TAKEN`, but where `MOD_INBOX_HEADER` tells the two apart. A post naming no
+ *  instance claims nothing and is served, since the socket's directory is the user's own and this
+ *  header decides between two mods, not between a mod and a stranger. */
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
+
+/** The variable `legion claude-bridge` sets in Claude Code's environment, which its MCP servers
+ *  inherit, naming the inbox socket each run of the bridge makes afresh (`INBOX_VARIABLE` in
+ *  `../src/legion-inbox.ts`). The mod reads it with `$.env.get`, under this literal name. */
+export const MOD_INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
+
+/** The header every post of the mod's carries where its Claude Code's environment names an inbox
+ *  (`MOD_INBOX_VARIABLE`): that inbox. The server runs in the environment of the Claude Code that
+ *  started it, so a mod naming another inbox is another process's, such as the Claude Code a
+ *  bridge killed alone leaves ending while the next run's Claude Code starts on the same session
+ *  id. The server refuses such a mod with `MOD_STATUS_TAKEN` whichever of the two posts first.
+ *  Where either side names no inbox, it tells nothing, and the first instance to post holds the
+ *  link. */
+export const MOD_INBOX_HEADER = "x-claude-envoy-inbox"
 
 /** The variables the socket's base is taken from, each spelled as a literal of its own since the
  *  mod reads them with `$.env.get`, which takes no computed name. The base is the user's run
@@ -388,7 +431,13 @@ export type ModStepPart =
  *  appended, or the error that kept that note out, which withdraws none. */
 export interface ModWithdrawal {
   readonly token: string
+  /** By message id: the person's rows the note withdrew and the waiting messages the Stop armed
+   *  the mod with. */
   readonly withdrawn: readonly string[]
+  /** The messages of the person's rows the note withdrew, apart from the armed waiting ones: the
+   *  Stop's own snapshot of the unread rows comes before the commit, and a row can leave the
+   *  watch or join it in between. Absent from the answer of a mod built before it could say. */
+  readonly rows?: readonly string[]
   readonly error?: string
 }
 
@@ -412,7 +461,8 @@ export type ModEvent =
   | { readonly kind: "session-end"; readonly reason: ModSessionEndReason }
   | { readonly kind: "turn-start"; readonly turnId: string }
   /** One snapshot of a `turn.step`, at most ten a second while it streams and once more when it
-   *  ends. `parts` is the whole step so far, not a delta. */
+   *  ends. `parts` is the whole step so far, not a delta, with each text and reasoning part as far
+   *  as the live view shows it (`modStepPartText`). */
   | {
       readonly kind: "step"
       readonly turnId: string
@@ -816,9 +866,46 @@ export interface ModHealthBody {
   readonly link: string
 }
 
-/** The body of `POST /events`. */
+/** The body of `POST /events`: whole events, in the order the mod queued them, with the reports of
+ *  the posts that failed and of the events the mod's queue dropped since the server last
+ *  took one, where there were any; or, with no events, one piece of an event too long for a post
+ *  of its own. */
 export interface ModEventsBody {
   readonly events: readonly ModEvent[]
+  readonly piece?: ModEventPiece
+  readonly refused?: ModPostRefusal
+  readonly dropped?: ModQueueDrop
+}
+
+/** One piece of the JSON text of an event longer than a post holds. The mod posts an event's
+ *  pieces one after another from 0, and the server joins them into the event at the piece marked
+ *  `last`. A body with no piece, and a piece that follows none, end the pieces the server holds:
+ *  that event lost a piece to a failed post. */
+export interface ModEventPiece {
+  readonly index: number
+  readonly last: boolean
+  readonly text: string
+}
+
+/** The posts that failed since the server last took a report of them, each a post whose
+ *  `$.http.fetch` threw: how many, the events and answers they carried, which are lost, the longest
+ *  in characters, the most the mod posts (`MOD_POST_CHARS_MAX`), past which Claude Code refuses a
+ *  post, and Claude Code's error for the last of them. */
+export interface ModPostRefusal {
+  readonly posts: number
+  readonly carried: number
+  readonly chars: number
+  readonly limit: number
+  readonly error: string
+}
+
+/** The events the mod's queue dropped since the server last took a report of them: the queue holds
+ *  at most `limit` events while the mod cannot post them, and drops the oldest past that. How many
+ *  it dropped, and how many of each kind. */
+export interface ModQueueDrop {
+  readonly events: number
+  readonly kinds: Readonly<Record<string, number>>
+  readonly limit: number
 }
 
 /** The body of `POST /results`. */

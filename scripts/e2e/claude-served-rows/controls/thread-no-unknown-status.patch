@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -746,7 +746,6 @@ function AgentThreadBody({
+     } else if (
+       latest !== undefined &&
+       (outcome === "pending" ||
+-        outcome === "not-yet-known" ||
+         outcome === "taken" ||
+         outcome === "unconfirmed" ||
+         outcome === "refused")

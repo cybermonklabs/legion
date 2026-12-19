@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/receipts.go b/packages/daemon/internal/claudebridge/receipts.go
+index 3e68b47f2b..1c7197abf7 100644
+--- a/packages/daemon/internal/claudebridge/receipts.go
++++ b/packages/daemon/internal/claudebridge/receipts.go
+@@ -958,7 +958,7 @@ func (b *bridge) announceRehand() {
+ 	d := &b.queue[0]
+ 	if _, wrote := b.wrote[d.row]; d.row == "" || wrote {
+ 		old := d.row
+-		d.row = uuid.NewString()
++		d.row = cmp.Or(d.uuid, uuid.NewString())
+ 		if !d.mark {
+ 			b.log.Printf("Envoy delivery %s, whose line is not marked rehand_uuid and a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row %s, which no client is told of", d.id, d.row)
+ 		}

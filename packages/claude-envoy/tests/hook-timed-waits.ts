@@ -8,8 +8,8 @@
  * `process.hrtime`, `process.uptime` and `Bun.nanoseconds`.
  * When the process exits it writes, to the file `HOOK_TIMED_WAITS` names, a `Census`: one entry per
  * wait above zero and one per start (its kind, its declared bound, when it was made, how it ended,
- * and the line of the hook's code that made it), and how many zero-length timers it armed and how
- * many times it read the clock.
+ * and the line of the hook's code that made it), how many zero-length timers it armed and how
+ * many times it read the clock, and the CPU time the hook's own code used (`cpuMs`).
  *
  * In Bun 1.4.4 `node:timers/promises` arms its timers through the global `setTimeout`, and
  * `node:child_process` starts its children through the global `Bun.spawn` and `Bun.spawnSync`, so
@@ -20,7 +20,7 @@
  * socket, a stream read), which `hook-wait-sites.ts` finds in the code instead, and the hook's own
  * CPU work that reads no clock.
  */
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import type { Subprocess, SyncSubprocess } from "bun"
 
 export interface TimedWait {
@@ -46,13 +46,41 @@ export interface Census {
   readonly zeroLengthTimers: number
   readonly clockReads: number
   readonly exitedAt: number
-  /** The CPU time the hook's process had used at its exit, over all its threads, user and system
-   *  together (`process.cpuUsage()`), in milliseconds. */
+  /** The CPU time the hook's own code used, over all its threads, user and system together
+   *  (`process.cpuUsage()`), in milliseconds: from the first statement of its entry module, once
+   *  Bun has started and loaded every module the hook imports and run their top-level code, to its
+   *  exit (`entered`). Where the entry never ran, the whole process's. */
   readonly cpuMs: number
 }
 
 const record = process.env["HOOK_TIMED_WAITS"]
 if (record !== undefined && record !== "") {
+  // The CPU the census holds the hook to is what the hook's own code does, which a wait made of
+  // CPU work shows. What the process spends before its entry module runs is Bun's: its start, and
+  // the read and transpiling of every module the hook imports, which a row's child does with no
+  // transpiler cache. On gVisor that is most of the process's CPU (about 290 of 310 ms in the
+  // success row with no load added) and the part a loaded machine inflates, to seconds, while the
+  // hook's own part stays small. So the entry module, whatever its path, takes the CPU used so far
+  // as its first statement, written onto its first line so that every line keeps its number for
+  // the census's `at`.
+  const entered = Symbol.for("hook-timed-waits.entered")
+  const entry = Bun.main
+  Bun.plugin({
+    name: "hook-timed-waits",
+    setup(build) {
+      build.onLoad(
+        { filter: new RegExp(`^${entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) },
+        (args) => {
+          const text = readFileSync(args.path, "utf8")
+          const at = text.startsWith("#!") ? text.indexOf("\n") + 1 : 0
+          return {
+            contents: `${text.slice(0, at)}globalThis[Symbol.for("hook-timed-waits.entered")] = process.cpuUsage(); ${text.slice(at)}`,
+            loader: args.path.endsWith(".ts") ? "ts" : "js",
+          }
+        },
+      )
+    },
+  })
   const waits: TimedWait[] = []
   // The hook's turns of the event loop and its reads of the clock, which no entry above holds: a
   // wait made of many zero-length timers, or of a loop on the clock, shows as a count far above
@@ -319,11 +347,13 @@ if (record !== undefined && record !== "") {
 
   process.on("exit", () => {
     const cpu = process.cpuUsage()
+    const marks = globalThis as unknown as Record<symbol, NodeJS.CpuUsage | undefined>
+    const from = marks[entered] ?? { user: 0, system: 0 }
     const census: Census = {
       waits,
       ...counts,
       exitedAt: now(),
-      cpuMs: Math.round((cpu.user + cpu.system) / 1000),
+      cpuMs: Math.round((cpu.user - from.user + cpu.system - from.system) / 1000),
     }
     writeFileSync(record, JSON.stringify(census))
   })

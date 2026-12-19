@@ -987,10 +987,14 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     if (event.door === "response") {
       // In the pinned engine a step yields its first chunk (and sends a snapshot) before
       // `session.append` reports each response block. Those rows arrive before `done`, even
-      // when the engine executes a streaming tool call and appends its result in between.
-      if (activeStep !== undefined && event.origin.kind === "model") {
-        deps.noteRow?.({ at: activeStep.at, stepId: activeStep.id, uuid })
-      }
+      // when the engine executes a streaming tool call and appends its result in between. Every
+      // row this door reports, whatever its origin, is part of what the live view drew here, so
+      // a read of the transcript draws nothing new of it (`claudeResponseRow`).
+      deps.noteRow?.(
+        activeStep === undefined
+          ? { at: event.at !== undefined && Number.isFinite(event.at) ? event.at : now(), uuid }
+          : { at: activeStep.at, stepId: activeStep.id, uuid },
+      )
       return
     }
     const sourceTime = event.at !== undefined && Number.isFinite(event.at)

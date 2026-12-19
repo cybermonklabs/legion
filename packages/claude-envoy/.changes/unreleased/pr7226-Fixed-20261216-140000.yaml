@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Claude Code cancels a Legion phase worker's running Stop hook, as it does when a person interrupts the turn, a Stop cancelled before it settles the turn settles nothing, and a Stop cancelled after it counted a phase reminder gives that reminder back, which the reminder's timer then writes, so the plugin counts no reminder that no model read.
+time: 2026-12-16T14:00:00Z
+custom:
+  Issue: pr7226

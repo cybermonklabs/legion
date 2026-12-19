@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
-import type { Message } from "../../api/types";
+import type { Agent, Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -243,6 +243,24 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
  *  (`AgentThread.tsx`'s `matchingModes` and the adapter that joins the two lists). */
 function slashHint(hasCommands: boolean): string {
   return hasCommands ? ", / for commands" : ", / for send modes";
+}
+
+/** The session line of a session's held report: output held, with the messages held beside it
+ *  under `output_and_messages`, else how many messages are held and why. */
+function sessionHeldLine(count: number, reason: NonNullable<Agent["held_reason"]>): string {
+  const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
+  switch (reason) {
+    case "output_unsaved":
+      return "Output held: the session record cannot be saved yet";
+    case "output_and_messages":
+      return `Output held: the session record cannot be saved yet. ${messages}.`;
+    case "record_unsaved":
+      return `${messages}: the session's record cannot be saved`;
+    case "undecided_input":
+      return `${messages}: the session has not confirmed whether it arrived`;
+    case "behind_undecided":
+      return `${messages}, starting with one the session has not confirmed`;
+  }
 }
 
 /**
@@ -601,6 +619,11 @@ export function AgentConversationPage({
         />
         {paneControls}
       </header>
+      {agent !== undefined && (agent.held_count ?? 0) > 0 && agent.held_reason != null ? (
+        <p className={`mt-2 text-sm ${textMutedOnCanvas}`} data-testid="session-held">
+          {sessionHeldLine(agent.held_count ?? 0, agent.held_reason)}
+        </p>
+      ) : null}
       {stored.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
           Could not load your messages with this session.
@@ -661,6 +684,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionGone={listFact === "gone" || (current && agent === undefined)}
           stop={{
             control:
               status === "live" && turn?.running === true && turn.stoppable

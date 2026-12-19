@@ -10,6 +10,8 @@ import {
 import { dirname } from "node:path"
 import {
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
+  MOD_INBOX_VARIABLE,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
@@ -24,7 +26,10 @@ import {
   type ModCallName,
   type ModCallResults,
   type ModEvent,
+  type ModEventPiece,
   type ModHealthBody,
+  type ModPostRefusal,
+  type ModQueueDrop,
   type ModRequest,
   type ModRequestsBody,
   type ModResult,
@@ -184,19 +189,95 @@ function probeHealth(socketPath: string, timeoutMs: number): Promise<boolean> {
   return promise
 }
 
+function isEvent(item: unknown): item is ModEvent {
+  return (
+    typeof item === "object" && item !== null && "kind" in item && typeof item.kind === "string"
+  )
+}
+
 /** The events of a `POST /events` body, or undefined when the body is not one. The mod is this
  *  socket's only writer, so an item that carries a `kind` is the event it says it is. */
 function readEvents(body: unknown): readonly ModEvent[] | undefined {
   if (typeof body !== "object" || body === null || !("events" in body)) return undefined
   const events = body.events
   if (!Array.isArray(events)) return undefined
-  return events.filter(
-    (event: unknown): event is ModEvent =>
-      typeof event === "object" &&
-      event !== null &&
-      "kind" in event &&
-      typeof event.kind === "string",
-  )
+  return events.filter(isEvent)
+}
+
+/** The piece of an event a `POST /events` body carries (`ModEventPiece`), or undefined. */
+function readPiece(body: unknown): ModEventPiece | undefined {
+  if (typeof body !== "object" || body === null || !("piece" in body)) return undefined
+  const piece: unknown = body.piece
+  if (typeof piece !== "object" || piece === null) return undefined
+  const { index, last, text } = piece as Partial<Record<keyof ModEventPiece, unknown>>
+  return typeof index === "number" && typeof last === "boolean" && typeof text === "string"
+    ? { index, last, text }
+    : undefined
+}
+
+/** The event the joined text of its pieces makes, or undefined for a text that makes none. */
+function eventOf(text: string): ModEvent | undefined {
+  try {
+    const event: unknown = JSON.parse(text)
+    return isEvent(event) ? event : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The report of failed posts a `POST /events` body carries (`ModPostRefusal`), or undefined. */
+function readRefusal(body: unknown): ModPostRefusal | undefined {
+  if (typeof body !== "object" || body === null || !("refused" in body)) return undefined
+  const refused: unknown = body.refused
+  if (typeof refused !== "object" || refused === null) return undefined
+  const { posts, carried, chars, limit, error } = refused as Partial<
+    Record<keyof ModPostRefusal, unknown>
+  >
+  return typeof posts === "number" &&
+    typeof carried === "number" &&
+    typeof chars === "number" &&
+    typeof limit === "number" &&
+    typeof error === "string"
+    ? { posts, carried, chars, limit, error }
+    : undefined
+}
+
+/** What stderr says of the mod's posts that failed: their size, what was lost with them and Claude
+ *  Code's error, and Claude Code's limit only where the longest was over it. The mod keeps every
+ *  post within that limit, so a post fails for another cause, such as a socket a plugin restart
+ *  closed. */
+function refusalLine({ posts, carried, chars, limit, error }: ModPostRefusal): string {
+  const failed =
+    posts === 1
+      ? `a post of ${chars} characters from this session's mod failed`
+      : `${posts} posts from this session's mod failed, the longest of ${chars} characters`
+  const over = chars > limit ? `, over Claude Code's limit of ${limit}` : ""
+  return `${failed}${over}, so the ${carried} events or answers ${posts === 1 ? "it" : "they"} carried are lost: ${error}`
+}
+
+/** The report of the events the mod's queue dropped a `POST /events` body carries
+ *  (`ModQueueDrop`), or undefined. */
+function readDrop(body: unknown): ModQueueDrop | undefined {
+  if (typeof body !== "object" || body === null || !("dropped" in body)) return undefined
+  const dropped: unknown = body.dropped
+  if (typeof dropped !== "object" || dropped === null) return undefined
+  const { events, kinds, limit } = dropped as Partial<Record<keyof ModQueueDrop, unknown>>
+  if (typeof events !== "number" || typeof limit !== "number") return undefined
+  if (typeof kinds !== "object" || kinds === null) return undefined
+  const counts: Record<string, number> = {}
+  for (const [kind, count] of Object.entries(kinds)) {
+    if (typeof count === "number") counts[kind] = count
+  }
+  return { events, kinds: counts, limit }
+}
+
+/** What stderr says of the events the mod's queue dropped: how many, of which kinds, and the most
+ *  the queue holds. */
+function dropLine({ events, kinds, limit }: ModQueueDrop): string {
+  const byKind = Object.entries(kinds)
+    .map(([kind, count]) => `${kind} ${count}`)
+    .join(", ")
+  return `this session's mod dropped the ${events} oldest events of its queue unposted, past the ${limit} it holds (by kind: ${byKind}), so they are lost`
 }
 
 function readResults(body: unknown): readonly ModResult[] | undefined {
@@ -322,7 +403,15 @@ async function bind(server: Server, socketPath: string): Promise<void> {
  *
  * One link serves one mod: the first mod instance to name itself in a post holds it, and every
  * other is refused (`MOD_STATUS_TAKEN`), so two Claude Code processes that booted on one session
- * id do not share a live view or a person's Send (INFRA-1026 review).
+ * id do not share a live view or a person's Send. Under the Legion bridge the mod names its
+ * Claude Code's inbox (`MOD_INBOX_HEADER`), and a mod naming another inbox than this server's
+ * environment is refused even where it posts first: it is a Claude Code that an earlier run of
+ * the bridge left ending, whose mod reached the socket before this server's own.
+ *
+ * An event too long for one of Claude Code's posts arrives in pieces, and is handed over once its
+ * last piece is joined to the rest (`ModEventPiece`). The mod's reports of its posts that failed
+ * and of the events its queue dropped are said through `warn`, with what was lost
+ * (`ModPostRefusal`, `ModQueueDrop`).
  *
  * Rejects when the session names no socket path or no private directory for it, when another
  * server owns it, and when the bind itself fails. Nothing here stops the MCP server: the caller
@@ -349,9 +438,12 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const connectedListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   let instance: string | undefined
+  const inbox = options.env[MOD_INBOX_VARIABLE] || undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
   let closed = false
+  /** What the mod has posted so far of an event it posts in pieces (`ModEventPiece`). */
+  let pieces: { readonly next: number; readonly text: string } | undefined
 
   // Two of the default hold's length whatever hold `MOD_POLL_HOLD_VARIABLE` names, so a short
   // hold leaves when the link counts as connected, and the delivery modes read off it, as they are.
@@ -371,6 +463,26 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     if (sessionId === reportedSessionId) return
     reportedSessionId = sessionId
     for (const listener of sessionIdListeners) listener(sessionId)
+  }
+
+  /** The event `piece` ends, or undefined while it ends none. A body with no piece, and a piece
+   *  that follows none, drop the pieces held: that event lost a piece to a failed post. */
+  const joinPiece = (piece: ModEventPiece | undefined): ModEvent | undefined => {
+    const held = pieces
+    pieces = undefined
+    if (piece === undefined) return undefined
+    const before = piece.index === 0 ? "" : held?.next === piece.index ? held.text : undefined
+    if (before === undefined) {
+      warn(
+        `this session's mod posted piece ${piece.index} of an event with no piece before it, so that event is lost (${socketPath})`,
+      )
+      return undefined
+    }
+    if (!piece.last) {
+      pieces = { next: piece.index + 1, text: before + piece.text }
+      return undefined
+    }
+    return eventOf(before + piece.text)
   }
 
   const wake = (): void => {
@@ -417,6 +529,22 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     }
     const named = incoming.headers[MOD_INSTANCE_HEADER]
     const mod = typeof named === "string" ? named : undefined
+    const theirs = incoming.headers[MOD_INBOX_HEADER]
+    const theirInbox = typeof theirs === "string" && theirs !== "" ? theirs : undefined
+    if (
+      mod !== undefined &&
+      inbox !== undefined &&
+      theirInbox !== undefined &&
+      theirInbox !== inbox
+    ) {
+      warn(
+        `a Claude Code mod (${mod}) of another run of the Legion bridge (inbox ${theirInbox}, this server's ${inbox}) posted to this session's link; it is refused and stops (${socketPath})`,
+      )
+      answerJson(response, MOD_STATUS_TAKEN, {
+        error: `this session's link belongs to the Claude Code of inbox ${inbox}`,
+      })
+      return
+    }
     if (mod !== undefined) {
       instance ??= mod
       if (instance !== mod) {
@@ -444,7 +572,12 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         answerJson(response, 400, { error: "the body carries no events" })
         return
       }
-      for (const event of events) {
+      const refusal = readRefusal(body)
+      if (refusal !== undefined) warn(refusalLine(refusal))
+      const drop = readDrop(body)
+      if (drop !== undefined) warn(dropLine(drop))
+      const joined = joinPiece(readPiece(body))
+      for (const event of joined === undefined ? events : [...events, joined]) {
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         stream.push(event)
       }

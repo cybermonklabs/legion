@@ -1059,13 +1059,16 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 // too (mainEnvironment, enrollsIn), so such a role reports a resource it cannot reach rather than
 // a secrets problem it does not have.
 //
-// An Oh My Pi start names the agent's executable apart from the argv (AgentExecutable): the first
-// word of the agent's own argv (agentArgv), the executable the shim's child runs once any start
-// wrapper has exec'd it. The argv itself cannot say it, since the wrapper above makes the child's
-// first word /bin/sh. A launcher whose session database names a writer audience knows the
-// generation's Oh My Pi process by that executable, and admits it alone of the role's processes to
-// the generation's session socket (internal/launcher's sessionPeer). A Claude Code start names
-// none: its agent opens no session socket of its own.
+// A start names the executable of the one process of the generation that may use its session
+// socket apart from the argv (AgentExecutable). For Oh My Pi that is the agent: the first word of
+// the agent's own argv (agentArgv), the executable the shim's child runs once any start wrapper
+// has exec'd it. For Claude Code it is the bridge, the `legion` whose claude-bridge runs Claude
+// Code (claudeInputs.legion) and whose journal store writes the session table: the shim's child
+// runs it once the start wrapper and the plugin selector, which both end in `exec "$@"`, have
+// exec'd it, while the agent's argv begins with the selector's /bin/sh. The argv itself cannot say
+// it, since the wrapper above makes the child's first word /bin/sh. A launcher whose session
+// database names a writer audience knows that process by its executable, and admits it alone of
+// the role's processes to the generation's session socket (internal/launcher's sessionPeer).
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	dir := generationDir(l.spec.Generation)
 	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
@@ -1109,8 +1112,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if !l.spec.ResumeByAgent {
 		command.ResumeSession = l.spec.ResumeSession
 	}
-	if !l.runsClaude() {
-		command.AgentExecutable = agent[0]
+	command.AgentExecutable = agent[0]
+	if l.runsClaude() {
+		command.AgentExecutable = l.claude.legion
 	}
 	return command
 }

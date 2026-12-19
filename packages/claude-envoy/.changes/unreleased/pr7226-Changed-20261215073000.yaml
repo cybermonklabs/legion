@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A Stop behind the Legion bridge waits 4.5 s for the bridge's answer, and its stop line states that wait (`wait_ms`).
+time: 2026-12-15T07:30:00Z
+custom:
+  Issue: pr7226

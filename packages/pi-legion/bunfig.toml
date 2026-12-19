@@ -7,10 +7,12 @@
 # third argument). Oh My Pi's logger writes and prunes a directory the run owns, not the caller's
 # `~/.omp/logs` (test/omp-logs.ts). These apply through bunfig, so the first command needs no
 # --timeout or --preload flag, and the second command, `test:score` (score.test.ts alone,
-# non-parallel), passes only its --timeout.
+# non-parallel), passes only its --timeout. No variable of a service a Legion pod reaches, or of
+# its credential, reaches a test (`@legion/test-fixtures/no-pod-services`).
 preload = [
   "../contracts/src/held-secrets-test-preload.ts",
   "@legion/test-fixtures/row-deadline",
+  "@legion/test-fixtures/no-pod-services",
   "./test-timeout-preload.ts",
   "./test/omp-logs.ts",
 ]

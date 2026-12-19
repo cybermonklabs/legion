@@ -226,6 +226,9 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
+	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON, the listener's authoritative gone
+	// horizon. Zero uses its default.
+	DeliveryGoneHorizon time.Duration
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
 	// its commit. Where it is false, as for every server a test builds, a search of the present
@@ -540,6 +543,8 @@ type DepsInput struct {
 	ProjectRepositoryReaders []ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON. See Deps.DeliveryGoneHorizon.
+	DeliveryGoneHorizon time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -697,6 +702,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		IssueCreateScope:         input.IssueCreateScope,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
+		DeliveryGoneHorizon:      input.DeliveryGoneHorizon,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
@@ -882,6 +888,7 @@ func (s *server) background() Background {
 		ArmExit:                   s.natsExit.arm,
 		ResumeDeliveries:          s.resumeOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
+		RunWriteReceipts:          s.runWriteReceipts,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
@@ -908,6 +915,8 @@ type Background struct {
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
+	// RunWriteReceipts reconciles accepted deliveries independently of the send sweep.
+	RunWriteReceipts func(context.Context, <-chan struct{})
 	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so

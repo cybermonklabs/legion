@@ -360,8 +360,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       failed: () => {
         if (current()) stopTranscript()
       },
-      place: (uuid, time, takesPlace, ownEvent) =>
-        current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
+      place: (row, ownEvent) => (current() ? placement.place(row, ownEvent) : undefined),
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)
@@ -501,6 +500,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
             v,
             outcome: "stopped",
             withdrawn: result.withdrawn,
+            ...(result.withdrawn_attempts === undefined
+              ? {}
+              : { withdrawn_attempts: result.withdrawn_attempts }),
           })
           if (answer !== null) return answer
           break

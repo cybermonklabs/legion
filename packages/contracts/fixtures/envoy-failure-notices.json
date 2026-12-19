@@ -1,0 +1,49 @@
+{
+  "description": "The notice an Envoy relay shows a session in place of a frame it gave up (envoyNoticeText of failureNoticeFields, packages/envoy-client/src/delivery-ledger.ts, their owner): each case's notice and the text written of it. envoy-client's src/__tests__/failure-notices.test.ts writes each text (UPDATE_FIXTURES=1 writes the cases again); the daemon's Claude Code bridge reads each text's event id and Send in TestFailureNoticesReadTheContractsFixture.",
+  "cases": [
+    {
+      "name": "a notice of an agent's message",
+      "notice": {
+        "sender": "session:agent-a",
+        "summary": "the agent's summary",
+        "publishedAt": "2026-12-18T10:00:00Z",
+        "error": "the session's host refused the frame",
+        "readWith": "envoy_inbox",
+        "eventId": "evt-agent-1"
+      },
+      "text": "envoy:\n  notice: message not shown\n  event_id: evt-agent-1\n  from: \"session:agent-a\"\n  summary: the agent's summary\n  published_at: \"2026-12-18T10:00:00Z\"\n  error: the session's host refused the frame\n  detail: \"This session could not be shown this message, so it is not coming back on its own. Read it with the envoy_inbox tool.\""
+    },
+    {
+      "name": "a notice of a person's Send",
+      "notice": {
+        "sender": "session:agent-a",
+        "summary": "the agent's summary",
+        "publishedAt": "2026-12-18T10:00:00Z",
+        "error": "the session's host refused the frame",
+        "readWith": "dispatch read",
+        "eventId": "evt-send",
+        "send": {
+          "messageId": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+          "attempt": 2
+        }
+      },
+      "text": "envoy:\n  notice: message not shown\n  event_id: evt-send\n  message_id: 0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81\n  attempt: \"2\"\n  from: \"session:agent-a\"\n  summary: the agent's summary\n  published_at: \"2026-12-18T10:00:00Z\"\n  error: the session's host refused the frame\n  detail: \"This session could not be shown this message, so it is not coming back on its own. Read it with the `dispatch read` command on the issue or ask it concerns.\""
+    },
+    {
+      "name": "a notice of a Send whose ids TOON quotes",
+      "notice": {
+        "sender": "session:agent-a",
+        "summary": "two\nlines",
+        "publishedAt": "2026-12-18T10:00:00Z",
+        "error": "the session's host refused the frame",
+        "readWith": "dispatch read",
+        "eventId": "12345",
+        "send": {
+          "messageId": "67890",
+          "attempt": 3
+        }
+      },
+      "text": "envoy:\n  notice: message not shown\n  event_id: \"12345\"\n  message_id: \"67890\"\n  attempt: \"3\"\n  from: \"session:agent-a\"\n  summary: \"two\\nlines\"\n  published_at: \"2026-12-18T10:00:00Z\"\n  error: the session's host refused the frame\n  detail: \"This session could not be shown this message, so it is not coming back on its own. Read it with the `dispatch read` command on the issue or ask it concerns.\""
+    }
+  ]
+}

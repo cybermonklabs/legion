@@ -1,0 +1,35 @@
+kind: Added
+body: |-
+  Beside a Legion bridge that takes receipts, the plugin accepts a person's Send asking Dispatch
+  to keep its handoff record, marks the Send's line handoff_record, and lists handoff among the
+  receipts lines it reads. On the bridge's handoff line of that Send it records the handoff in
+  Dispatch, and acknowledges the line only once Dispatch has the record, so the bridge hands the
+  Send to Claude Code only after it; a record Dispatch does not take leaves the line
+  unacknowledged, and it comes again on the reopened receipts connection. A Dispatch older than
+  the record, whose router answers it 404 NO_ROUTE, could read no record, so the plugin
+  acknowledges the line with none and the Send and every line behind it are written in order: it
+  logs once that Dispatch has no route for a Send's handoff record, acknowledges each later
+  handoff line with no record for ten minutes after that answer, and then asks for the record
+  again, so a Dispatch rolled forward records the handoffs again; until then no accept asks
+  Dispatch to keep a handoff record. A Send whose accept or recovery Dispatch answered with its
+  handoff pending waits before it takes that fallback: such a Dispatch serves the route, so a 404
+  NO_ROUTE can come from a replica of an older build during a rolling deploy, and the line stays
+  unacknowledged. Once Dispatch's router has answered handoff records 404 NO_ROUTE for ten
+  minutes, with no record taken and no Send answered with its handoff pending since, as where
+  Dispatch is rolled back while the pod keeps this release, the plugin acknowledges that line with
+  no record, logs it once naming the Send, and starts the fallback. The plugin saves that pending
+  handoff in the turn file (handoff_pending) before the bridge gets the line, so a restarted plugin
+  holds the line the same way; it keeps the start of the ten minutes in memory, so a restarted
+  plugin waits up to ten minutes again. Any other refusal of the record, a 5xx, a timeout or a 404
+  without NO_ROUTE, leaves the line unacknowledged. The handoff line of a Send whose reservation
+  this session does not hold, as for
+  a hold the turn state restored after a plugin restart, records the handoff of the attempt its row
+  id names before the line is acknowledged. A transcript_unread answer or line that carries the
+  bridge's report of the take, which evidence other than the Send's row proves, posts that report
+  as the attempt's taken receipt in place of the cannot-tell reply, and the bridge's later settled
+  line still posts the write receipt. A report past Dispatch's bounds on its tool names (64 names
+  of at most 200 bytes each), or naming a word Dispatch does not take, reads as no report, so the
+  session posts the cannot-tell reply in place of a taken receipt Dispatch would refuse.
+time: 2026-12-17T03:00:00Z
+custom:
+  Issue: pr7226

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index 107f412177..8b4594d294 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -1670,6 +1670,9 @@ func (b *bridge) dropWithdrawals(err error) {
+ // later line of has been handed over (refused), in the order of their refusals.
+ func (b *bridge) refusedBefore(p *turnStop) []string {
+ 	var ids []string
++	if p != nil {
++		return nil
++	}
+ 	for id, r := range b.refused {
+ 		if r.unrecorded && r.seq < p.before {
+ 			ids = append(ids, id)

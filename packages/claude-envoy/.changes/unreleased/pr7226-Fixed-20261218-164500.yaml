@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's Send that a release before write receipts accepted or recorded handled no longer comes back as a card when the plugin cannot tell whether Claude Code has it: where Dispatch cannot be read, refuses the recovery for a reason that says nothing of the Send or answers nothing of the attempt, or the reader of Claude Code's transcript fails, its frame stays unresolved, announced to the Legion bridge as undecided_input, until a read decides it.
+  Such a Send whose attempt Dispatch shows withdrawn, failed, answered by anything but the session's own moved Send's reply, or accepted with a write receipt, or whose recovery Dispatch refuses because another attempt of the message is accepted or the message does not exist, and one never accepted that Dispatch holds as another session's, or whose accept Dispatch refuses because the attempt failed or another attempt of the message is accepted or supersedes it, reaches Claude Code in no form, neither as the person's own turn nor as a card, and nothing is posted; one whose acceptance Dispatch records as no user turn, one with neither words nor a picture's link, one in a session with no Dispatch, and one never accepted whose accept Dispatch refuses for another reason keep the card.
+  A frame of such a Send whose recipient check fails, as after a /clear or once its relay closed, reaches Claude Code in no form, and the plugin logs why.
+time: 2026-12-18T16:45:00Z
+custom:
+  Issue: pr7226

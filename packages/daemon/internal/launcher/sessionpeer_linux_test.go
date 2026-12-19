@@ -182,56 +182,69 @@ func tookDescriptor(pid, fd int) string {
 // is owned by, which are one uid where the agent is dumpable. A gVisor pod's check, whose guard is
 // Yama's (requireTraceScope), admits that same agent as it always has. Once the agent's status is
 // owned by another uid, as a process that is not dumpable has its status owned by root, the same
-// microVM check admits it: it reads both owners again at each connection.
+// microVM check admits it: it reads both owners again at each connection. A Claude Code
+// generation's bridge is held to the same rule, named as the bridge.
 func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) {
 	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
 	// peer check reads; outside the tests that set it, only a launcher with a writer audience
 	// runs that check, and every test that gives a launcher one is serial.
-	r := newPeerRig(t)
-	dir := filepath.Join(r.pod.proc, strconv.Itoa(peerAgent))
-	status := filepath.Join(dir, "status")
-	r.pod.writeWhole(status, "Name:\tomp\nState:\tS (sleeping)\nThreads:\t1\n")
-	owner := os.Getuid()
-	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
-		t.Fatalf("a gVisor pod's check refused the dumpable agent: %v", err)
-	}
-	r.manager.cfg.MicroVM = true
-	check := r.check(t)
-	want := fmt.Sprintf("the agent of generation 4, pid %d, is still dumpable: %s is owned by uid %d and %s by uid %d,"+
-		" where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent"+
-		" and use its connection to the session database", peerAgent, status, owner, dir, owner)
-	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || err.Error() != want {
-		t.Fatalf("a microVM pod's check answered the dumpable agent %v; want %q", err, want)
-	}
-	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
-		t.Fatalf("the launcher was refused: %v", err)
-	}
-	// The control: a file of another owner stands for the status of an agent that is not dumpable,
-	// which root owns: the root directory, or, for a test run by the root directory's own owner,
-	// which may give a file of its own away, such a file given to uid 65534.
-	notOwn := "/"
-	other, err := ownerOf(notOwn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if int(other) == owner {
-		notOwn = filepath.Join(t.TempDir(), "status")
-		if err := os.WriteFile(notOwn, nil, 0o444); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chown(notOwn, 65534, -1); err != nil {
-			skipOutsideCI(t, "the test runs as uid %d, which owns /, and cannot give a file away to uid 65534: %v", owner, err)
-		}
-		other = 65534
-	}
-	if err := os.Remove(status); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(notOwn, status); err != nil {
-		t.Fatal(err)
-	}
-	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
-		t.Fatalf("the agent whose status is owned by uid %d, not its own %d, was refused: %v", other, owner, err)
+	for _, tc := range []struct {
+		name, role string
+		rig        func(*testing.T) *peerRig
+		check      func(*peerRig, *testing.T) *sessionPeer
+	}{
+		{"an Oh My Pi generation's agent", "agent", newPeerRig, (*peerRig).check},
+		{"a Claude Code generation's bridge", "bridge", newClaudePeerRig, (*peerRig).checkClaude},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := tc.rig(t)
+			dir := filepath.Join(r.pod.proc, strconv.Itoa(peerAgent))
+			status := filepath.Join(dir, "status")
+			r.pod.writeWhole(status, "Name:\tagent\nState:\tS (sleeping)\nThreads:\t1\n")
+			owner := os.Getuid()
+			if err := tc.check(r, t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+				t.Fatalf("a gVisor pod's check refused the dumpable %s: %v", tc.role, err)
+			}
+			r.manager.cfg.MicroVM = true
+			check := tc.check(r, t)
+			want := fmt.Sprintf("the %s of generation 4, pid %d, is still dumpable: %s is owned by uid %d and %s by uid %d,"+
+				" where a process that is not dumpable has its status owned by root: a process of the role could then act as the %s"+
+				" and use its connection to the session database", tc.role, peerAgent, status, owner, dir, owner, tc.role)
+			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || err.Error() != want {
+				t.Fatalf("a microVM pod's check answered the dumpable %s %v; want %q", tc.role, err, want)
+			}
+			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+				t.Fatalf("the launcher was refused: %v", err)
+			}
+			// The control: a file of another owner stands for the status of a process that is not
+			// dumpable, which root owns: the root directory, or, for a test run by the root
+			// directory's own owner, which may give a file of its own away, such a file given to uid
+			// 65534.
+			notOwn := "/"
+			other, err := ownerOf(notOwn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if int(other) == owner {
+				notOwn = filepath.Join(t.TempDir(), "status")
+				if err := os.WriteFile(notOwn, nil, 0o444); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chown(notOwn, 65534, -1); err != nil {
+					skipOutsideCI(t, "the test runs as uid %d, which owns /, and cannot give a file away to uid 65534: %v", owner, err)
+				}
+				other = 65534
+			}
+			if err := os.Remove(status); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(notOwn, status); err != nil {
+				t.Fatal(err)
+			}
+			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+				t.Fatalf("the %s whose status is owned by uid %d, not its own %d, was refused: %v", tc.role, other, owner, err)
+			}
+		})
 	}
 }
 

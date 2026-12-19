@@ -1,0 +1,22 @@
+--- a/packages/daemon/internal/claudebridge/recovery.go	2026-12-17 22:59:34.127587431 +0000
++++ b/packages/daemon/internal/claudebridge/recovery.go	2026-12-17 22:59:51.004142139 +0000
+@@ -942,10 +942,6 @@
+ 		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a take whose row waits for its sync")
+ 		b.readNative()
+ 	}
+-	if b.reading == nil && b.handedUndecided() {
+-		b.log.Printf("the native transcript is read again for an undecided frame")
+-		b.readNative()
+-	}
+ 	b.rereadOwed()
+ }
+ 
+@@ -1020,7 +1016,7 @@
+ 	if !b.recovered || b.recoverRetry != nil {
+ 		return
+ 	}
+-	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() && !b.syncedTakeWaits() && !b.handedUndecided() {
++	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() && !b.syncedTakeWaits() {
+ 		b.owedReads = 0
+ 		return
+ 	}

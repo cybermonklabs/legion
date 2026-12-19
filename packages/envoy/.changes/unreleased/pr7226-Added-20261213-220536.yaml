@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  Sessions report the deliveries they hold. POST /api/v2/messages/{id}/deliveries/{attempt}/held-reports
+  sets or clears an attempt's held reason: record_unsaved, behind_undecided, undecided_input (the
+  input the session has not confirmed itself) or awaiting_take (a Send that waited behind an input
+  whose take has become durable, and waits behind that input's running turn). POST
+  /api/v2/agents/{session_id}/held-reports sets a session's held count and reason, which can also be
+  output_unsaved (blocked output) or output_and_messages (blocked output while messages are held);
+  a positive count with awaiting_take is 400 HELD_INPUT. Only the recipient session may write either
+  report (403 HELD_FORBIDDEN), and where a project records proven sessions the credential must prove
+  that session (403 HELD_NOT_PROVEN). Dispatch keeps the reports, so a reloaded conversation shows
+  them, and the agents reads carry each session's held_count and held_reason. A report changes no
+  delivery outcome and no receipt evidence. A stored reply, host refusal, withdrawal, terminal
+  delivery refusal or positive write receipt clears the attempt's hold in the same transaction;
+  Dispatch's receipt expiry leaves it.
+  Migrations add held_reason and held_at to message_deliveries and the session_holds table, and widen
+  the reason checks not valid, rewriting no row. The three migrations that widen the reasons have
+  rollback scripts, which an operator runs by hand, newest first. Each rollback refuses and changes
+  nothing while a later migration that replaces the same check is still recorded, since the runner
+  would not apply that migration again, or while a row holds a reason the rollback removes; it
+  deletes its own migration record, so the next boot applies the migration again.
+  The message card, the Inbox thread and the live view show an attempt's held line under the waiting
+  line, or under the not-delivered line once its session is gone. An undecided_input attempt shows
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it
+  twice." in the waiting line's place, with no Retry. An awaiting_take attempt shows the waiting line
+  alone, with no held line and no Retry, while its session lives, and the undecided input's held line
+  in its place once the session is gone or Dispatch's expiry passes. The live view also shows the
+  session's own held line: that its output is held, how many messages it holds and why, or under
+  output_and_messages both.
+  The live view keeps a held Send's held line on its row once the row is drawn from the frame of
+  the Send's turn: under the waiting line while the session lives, and alone once the session has
+  ended. Such a row never reads "Not delivered", since the transcript shows its turn ran, and reads
+  no Delivered line. The held line goes as it does on the Send's own row: when the hold is reported
+  over, a written receipt or the session's reply is stored, or the session reports its take.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: pr7226

@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -747,7 +747,6 @@ function ThreadMessages({
+       latest !== undefined &&
+       (outcome === "pending" ||
+         outcome === "not-yet-known" ||
+-        outcome === "taken" ||
+         outcome === "unconfirmed" ||
+         outcome === "refused")
+     ) {

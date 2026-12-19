@@ -82,9 +82,10 @@ const podUser = 1000
 // runtimeOwned are the variables reserved for the runtime, which a launch spec and the operator's
 // pod may not set. DISPATCH_TOKEN_FILE stays owned under dispatch_token_broker, since a launch into
 // a kept pod without an exchange identity carries the transition token behind it. Claude Code's
-// configuration-directory and cron variables and claudelaunch.SessionVariable are owned in every
-// pod: an operator that could place a Claude Code worker's configuration directory, let the clock
-// prompt it or name another session for its launcher to keep would be undoing the launch. The rest
+// configuration-directory and cron variables, claudelaunch.SessionVariable and
+// claudelaunch.SaveGateVariable are owned in every pod: an operator that could place a Claude Code
+// worker's configuration directory, let the clock prompt it, name another session for its launcher
+// to keep or turn its bridge's save gate on or off would be undoing the launch. The rest
 // of Claude Code's own variables stay the operator's to set. runtime.SessionExclusiveVariable is
 // owned in every pod: an operator that could set it could turn off what holds a resumed role to the
 // session the daemon recorded.
@@ -102,7 +103,8 @@ var runtimeOwned = func() map[string]bool {
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
-		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
+		claudelaunch.SessionVariable: true, claudelaunch.SaveGateVariable: true,
+		ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
@@ -1519,6 +1521,13 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// The contract number and the image probe hold the image to this daemon, so no launcher
 		// that predates it runs this launch.
 		add(claudelaunch.SessionVariable, l.claude.session)
+		// A pod that keeps no volume restores the transcript from the launcher's save alone, so its
+		// bridge counts a row durable, and sends the settled line its plugin posts "Delivered" at,
+		// only once that save covers the row. A pod that keeps its volume keeps the transcript
+		// itself; a store outside the database keeps nothing, and no save would ever come.
+		if !l.keepsVolume() && r.sessionStore.Kind.InDatabase() {
+			add(claudelaunch.SaveGateVariable, "1")
+		}
 	}
 	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{

@@ -60,6 +60,7 @@ import type {
 } from "./dispatch-api-messages";
 import type {
   RoleUndeliveredEventPayload,
+  SessionHeldUpdatedEventPayload,
   SubscriptionRemovedEventPayload,
 } from "./dispatch-api-sessions";
 import type {
@@ -176,6 +177,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "user_agent_state.updated";
       readonly payload: UserAgentStateUpdatedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "session_held.updated";
+      readonly payload: SessionHeldUpdatedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "user_thread_state.updated";

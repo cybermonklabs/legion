@@ -117,6 +117,9 @@ var (
 	AcceptAlreadyAccepted      = both("ACCEPT_ALREADY_ACCEPTED", http.StatusConflict)
 	AcceptFailed               = both("ACCEPT_FAILED", http.StatusConflict)
 	AcceptForbidden            = both("ACCEPT_FORBIDDEN", http.StatusForbidden)
+	HeldForbidden              = both("HELD_FORBIDDEN", http.StatusForbidden)
+	HeldInput                  = both("HELD_INPUT", http.StatusBadRequest)
+	HeldNotProven              = both("HELD_NOT_PROVEN", http.StatusForbidden)
 	AcceptNotAsideOrSteer      = both("ACCEPT_NOT_ASIDE_OR_STEER", http.StatusConflict)
 	AcceptNotDirect            = both("ACCEPT_NOT_DIRECT", http.StatusConflict)
 	AcceptNotRequestedByAuthor = both("ACCEPT_NOT_REQUESTED_BY_AUTHOR", http.StatusConflict)
@@ -771,6 +774,10 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	// RecoverNoAcceptance means the calling session has no stored acceptance of the attempt
+	// named by POST /api/v2/messages/{id}/deliveries/{attempt}/recover.
+	// Another accepted attempt remains AcceptAlreadyAccepted.
+	RecoverNoAcceptance = v2Only("RECOVER_NO_ACCEPTANCE", http.StatusConflict)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

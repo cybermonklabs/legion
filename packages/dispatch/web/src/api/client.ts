@@ -1245,7 +1245,9 @@ function watchBody(response: Response, arrived: () => void, quiet?: () => void):
  *  the full list, as the route takes them from the same copy of the listener's list: each session
  *  an id names and each session that holds a role a role names, once each, ordered by session id,
  *  with none of the fields only the full list carries, and a `last_seen` only for an unresponsive
- *  session. A Dispatch from before the states route serves the full list alone. */
+ *  session. A Dispatch from before the states route serves the full list alone, and that list
+ *  carries no held fields: its session reads as holding nothing, as the route writes a session
+ *  that holds nothing, with a null `held_reason`. */
 function statesOfList(
   agents: readonly Agent[],
   sessions: readonly string[],
@@ -1266,6 +1268,8 @@ function statesOfList(
         capabilities: agent.capabilities,
         dir: agent.dir,
         host: agent.host,
+        ...(agent.held_count === undefined ? {} : { held_count: agent.held_count }),
+        held_reason: agent.held_reason ?? null,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
         roles: agent.roles,

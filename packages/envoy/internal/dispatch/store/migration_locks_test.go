@@ -176,6 +176,24 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
+		"20261213220536_delivery_holds": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		// session_holds is created earlier in this pending set, not an existing relation here.
+		"20261214042049_session_output_holds": {},
+		// session_holds is created earlier in this pending set too.
+		"20261214193336_held_undecided_input": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		"20261214202512_delivery_reply_reason": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		"20261214211525_held_awaiting_take": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		"20261217003000_delivery_handoff": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

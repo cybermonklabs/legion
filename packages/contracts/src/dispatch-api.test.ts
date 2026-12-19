@@ -65,6 +65,7 @@ import {
   type Message,
   MessageDeliveryEventPayloadSchema,
   type MessageDeliveryMode,
+  MessageDeliverySchema,
   MessageEventPayloadSchema,
   type MessageReplyInput,
   type MyAnswersResponse,
@@ -78,15 +79,18 @@ import {
   retriesUnderKey,
   retryNoRoute,
   SEARCH_MEMBERS_EVERY_BUILD_READS,
+  SessionHeldUpdatedEventPayloadSchema,
   type Sleep,
   serviceSubjectLabel,
   signInScopes,
   sleep,
   type TmuxPlace,
+  UNKNOWN_REASON,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
   WrittenArtifactReviewEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
+  WrittenMessageDeliveryEventPayloadSchema,
 } from "./dispatch-api";
 
 test("review event validation preserves approved byte hashes and their provenance", () => {
@@ -276,6 +280,7 @@ test("models Agent activity and open-ask aggregates", () => {
   const agent = {
     capabilities: ["btw"],
     dir: "/workspaces/planner",
+    held_reason: null,
     host: "example-host-a",
     last_activity: "2026-09-13T13:00:00Z",
     last_seen: 1_726_231_200_000,
@@ -300,6 +305,7 @@ test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],
     dir: "/workspaces/planner",
+    held_reason: null,
     host: "example-host-a",
     last_activity: null,
     last_seen: 1_726_231_200_000,
@@ -2144,4 +2150,109 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
   // The rule reads the request's own keys, so a member added after this test was written routes
   // itself without anyone remembering to list it here.
   expect(everyBuildReadsSearch({ q: "astrolabe", component: "search" })).toBe(false);
+});
+
+test("delivery event readers retain held reasons and their clear", () => {
+  for (const held_reason of [
+    "record_unsaved",
+    "behind_undecided",
+    "undecided_input",
+    null,
+  ] as const) {
+    const row = { held_reason, held_at: held_reason === null ? null : "2026-12-13T00:00:00Z" };
+    expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
+  }
+});
+
+// A reason a later Dispatch adds reads as unknown, so its receipt stays readable; the
+// session-only reasons are no attempt's, and read so too. A value that is no text is still
+// refused, and what Dispatch writes still holds only the known reasons. Control: the closed enum
+// of the known reasons refuses each such receipt.
+test("delivery event readers read a held reason they do not know as unknown", () => {
+  const written = {
+    message_id: "message-1",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "session-1",
+    title: "A held Send",
+    state: "sent",
+    held_at: "2026-12-14T00:00:00Z",
+  } as const;
+  for (const held_reason of ["output_unsaved", "output_and_messages", "held_by_a_later_dispatch"]) {
+    expect(
+      MessageDeliveryEventPayloadSchema.parse({ held_reason, held_at: "2026-12-14T00:00:00Z" }),
+      held_reason
+    ).toEqual({ held_reason: UNKNOWN_REASON, held_at: "2026-12-14T00:00:00Z" });
+    expect(
+      WrittenMessageDeliveryEventPayloadSchema.safeParse({ ...written, held_reason }).success,
+      held_reason
+    ).toBe(false);
+  }
+  expect(MessageDeliveryEventPayloadSchema.safeParse({ held_reason: 42 }).success).toBe(false);
+  expect(
+    WrittenMessageDeliveryEventPayloadSchema.safeParse({
+      ...written,
+      held_reason: "undecided_input",
+    }).success
+  ).toBe(true);
+});
+
+test("delivery readers retain a reply's reason, read one they do not know as unknown, and read a receipt from before the field without it", () => {
+  const row = { held_reason: "undecided_input", reply_reason: "transcript_unread" } as const;
+  expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
+  expect(MessageDeliveryEventPayloadSchema.parse({ held_reason: null })).not.toHaveProperty(
+    "reply_reason"
+  );
+  expect(MessageDeliveryEventPayloadSchema.parse({ reply_reason: "superseded" })).toEqual({
+    reply_reason: UNKNOWN_REASON,
+  });
+  expect(MessageDeliveryEventPayloadSchema.safeParse({ reply_reason: false }).success).toBe(false);
+});
+
+// An attempt a later Dispatch answers, in a message read, with reasons the reader does not know
+// stays readable, its known fields as they came. Control: the closed enums refuse it.
+test("an attempt with a held and a reply reason the reader does not know reads them as unknown", () => {
+  const attempt = {
+    message_id: "message-1",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "session-1",
+    envelope_id: "envelope-1",
+    state: "sent",
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-14T00:00:00Z",
+    held_at: "2026-12-14T00:00:01Z",
+  } as const;
+  expect(
+    MessageDeliverySchema.parse({
+      ...attempt,
+      held_reason: "held_by_a_later_dispatch",
+      reply_reason: "answered_by_a_later_dispatch",
+    })
+  ).toEqual({ ...attempt, held_reason: UNKNOWN_REASON, reply_reason: UNKNOWN_REASON });
+  expect(
+    MessageDeliverySchema.parse({ ...attempt, held_reason: "awaiting_take" }).held_reason
+  ).toBe("awaiting_take");
+});
+
+// A session's held reason a later Dispatch adds reads as unknown, as an attempt's does, so the
+// event stays readable to a reader that parses it. Control: the closed enum refuses the event.
+test("a session's held event with a reason the reader does not know reads it as unknown", () => {
+  const event = { session_id: "session-1", held_count: 2 } as const;
+  expect(
+    SessionHeldUpdatedEventPayloadSchema.parse({
+      ...event,
+      held_reason: "held_by_a_later_dispatch",
+    })
+  ).toEqual({ ...event, held_reason: UNKNOWN_REASON });
+  for (const held_reason of ["output_and_messages", null] as const) {
+    expect(SessionHeldUpdatedEventPayloadSchema.parse({ ...event, held_reason })).toEqual({
+      ...event,
+      held_reason,
+    });
+  }
+  expect(SessionHeldUpdatedEventPayloadSchema.safeParse({ ...event, held_reason: 7 }).success).toBe(
+    false
+  );
 });

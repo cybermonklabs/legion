@@ -41,6 +41,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
+- A held report is a session's account of the deliveries it holds, and decides no delivery (`internal/dispatch/api/delivery_held.go`): an attempt's reason goes on its `message_deliveries` row and a session's count in `session_holds`, and neither changes an outcome, a receipt or recovery.
+  Only the attempt's own session writes the attempt's report, and only a session its own count, with a credential that proves the session where its project records proven sessions.
+  The transaction that records an attempt's reply, host refusal, withdrawal, terminal delivery refusal or positive write receipt clears its hold; receipt expiry and a gone session leave it.
+
 ### The infrastructure module
 
 - `infra/` is the Go module `github.com/sjawhar/envoy/infra`, released on its own: the Pulumi plugin whose components deploy Envoy, and the `envoy-infra` command.

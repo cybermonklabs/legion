@@ -81,6 +81,7 @@ export function plannerAgent(overrides: Partial<Agent> = {}): Agent {
   return {
     capabilities: ["steer"],
     dir: "/workspaces/planner",
+    held_reason: null,
     host: "build-host",
     last_activity: new Date(now).toISOString(),
     last_seen: now,

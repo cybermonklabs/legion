@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -906,6 +906,9 @@
+ 		b.releaseStop(p)
+ 	}
+ 	b.dropStop(stopNotTaken, nil)
++	if p != nil {
++		b.withdrawForStop(p, false)
++	}
+ }
+ 
+ // settleStoppedAnotherTurn settles p, which stopped a turn ahead of its step's frame while that

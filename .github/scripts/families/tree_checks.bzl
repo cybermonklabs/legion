@@ -17,6 +17,8 @@ _TREE_CHECKS = {
     "check_bun_workspace_manifests": ["check-bun-workspace-manifests.sh"],
     # "Check every manifest names the one exact zod"
     "check_zod_version": ["check-zod-version.sh"],
+    # "Check every Claude Code pin is a release recovery's coverage list holds"
+    "check_claude_code_pin": ["check-claude-code-pin.sh"],
     # "Check the saved gh help is the worker image's gh"
     "check_gh_version": ["check-gh-version.sh"],
     # "Check the gitleaks the release lane fetches is the one the daemon links"
@@ -375,6 +377,41 @@ def tree_checks_targets():
             "cpu:4",
             "no-sandbox",
             "requires-network",
+        ],
+    )
+
+    # Job test-x86_64: the Claude Code coverage run
+    # (.github/ci-notes/ci-job-test-x86_64.md#the-claude-code-coverage-run): for each release the
+    # change adds to the bridge's coverage list, the coverage test against that release's linux-x64
+    # binary, the platform the worker image installs. It installs the release from the package
+    # registry and builds the test with the host go in the checkout (requires-network), and finds
+    # the added releases against the change's base, LEGION_BASE_SHA, which with-legion-base.sh
+    # hands it as BASE. bun's install cache and go's caches outside CI live under HOME. The deadline
+    # is the note's estimate for two added releases.
+    harness_test(
+        name = "capture_coverage_run",
+        src = "with-legion-base.sh",
+        args = [
+            "BASE",
+            ".github/scripts/capture-coverage-run.sh",
+        ],
+        checkout = True,
+        data = [
+            "capture-coverage-run.sh",
+            "fetch-depth-if-shallow.sh",
+            "//:go_work",
+            "//packages/daemon/internal/claudebridge:all_files",
+            "//packages/daemon/internal/claudebridge:claudebridge_test_go_srcs",
+        ],
+        deadline = 3600,
+        env_inherit = [
+            "HOME",
+            "LEGION_BASE_SHA",
+        ],
+        tags = [
+            "no-sandbox",
+            "requires-network",
+            "x86_64",
         ],
     )
 

@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import type { Envelope } from "@legion/contracts"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyTarget } from "@legion/envoy-client/delivery"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json"
 import { deliveryIdentity } from "../src/channel-topics"
@@ -49,18 +49,25 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
     const notifier = new FakeNotifier()
     // The session's answer to a delivery on Dispatch, recorded rather than posted: a frame
     // written as a card is answered by nobody here.
-    const replies: DispatchDelivery[] = []
+    const replies: DeliveryReplyTarget[] = []
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, "/tmp"),
       notifier,
       reply: async (target) => {
         replies.push(target)
+        return undefined
       },
       stderr: (line) => void process.stderr.write(line),
     })
-    expect(
-      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
-    ).toBe(true)
+    // One take time for both frames, since each card names when its wait began.
+    setSystemTime(new Date("2026-11-18T09:00:01.000Z"))
+    try {
+      expect(
+        await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
+      ).toBe(true)
+    } finally {
+      setSystemTime()
+    }
     return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
   }
   const before = await written(withoutRole)

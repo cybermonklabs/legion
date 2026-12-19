@@ -843,11 +843,11 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
+			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body, Answered: acceptAnswered(attempt)})
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
+	s.acceptDeliveryAs(w, r, actor, acceptLegacy, false, time.Time{}, 0)
 }
 
 // deliveryAttemptV2 is the attempt number names of message messageID, and where the message has no

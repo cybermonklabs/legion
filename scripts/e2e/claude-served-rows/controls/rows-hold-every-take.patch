@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/journalwire.go b/packages/daemon/internal/claudebridge/journalwire.go
+--- a/packages/daemon/internal/claudebridge/journalwire.go
++++ b/packages/daemon/internal/claudebridge/journalwire.go
+@@ -916,7 +916,7 @@ func (b *bridge) journalOptions(path string) JournalOptions {
+ 		b.rows.read(cfg)
+ 		b.scan.read(cfg, &b.rows)
+ 	}
+-	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: read, Mark: b.rows.mark,
++	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: func(JournalAttempt) (bool, error) { return true, nil }, Read: read, Mark: b.rows.mark,
+ 		Log: b.log, openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
+ }
+ 

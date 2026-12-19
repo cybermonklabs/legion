@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdirSync, readdirSync } from "node:fs"
+import { mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import shippedHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
@@ -21,6 +23,7 @@ import { settled } from "./channel-session-harness"
 /** The inbox module's own functions, taken before any test spies on them, so a spy calls these
  *  and never another spy left in place. */
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
+const realReadFile = fsPromises.readFile
 
 const root = temporaryDirectory("codex-delivery")
 let count = 0
@@ -50,6 +53,37 @@ async function untilWaiting(directory: string): Promise<void> {
     if (performance.now() > deadline) throw new Error(`no line waited in ${directory} within 10 s`)
     await Bun.sleep(5)
   }
+}
+
+/** How long Codex lets the shipped `PostToolUse` hook run before it kills it. */
+const TOOL_HOOK_TIMEOUT_MS = (shippedHooks.hooks.PostToolUse[0]?.hooks[0]?.timeout ?? 0) * 1_000
+
+/** Runs a hook process that moves the oldest marked line into `checking/`, as the shipped hook does
+ *  before it decides the line's admission, and is killed there, as Codex kills a hook at its
+ *  timeout. */
+async function hookKilledMidTake(directory: string): Promise<string> {
+  const script = join(root, `killed-hook-${count++}.ts`)
+  writeFileSync(
+    script,
+    `import { takeInbox } from ${JSON.stringify(join(import.meta.dir, "../src/codex/codex-inbox.ts"))}
+await takeInbox(${JSON.stringify(directory)}, "hook", undefined, () => {
+  process.kill(process.pid, "SIGKILL")
+  return "take"
+})
+`,
+  )
+  const child = Bun.spawn([process.execPath, script], { stdout: "ignore", stderr: "ignore" })
+  await child.exited
+  expect(child.signalCode).toBe("SIGKILL")
+  const [name] = readdirSync(join(directory, "checking"))
+  if (name === undefined) throw new Error("the killed hook left no line in checking/")
+  return name
+}
+
+/** Dates the line `name` in `directory`'s `checking/` as moved there `ago` ms before now. */
+function movedToCheckingAgo(directory: string, name: string, ago: number): void {
+  const then = new Date(Date.now() - ago)
+  utimesSync(join(directory, "checking", name), then, then)
 }
 
 describe("the Codex inbox", () => {
@@ -184,12 +218,16 @@ describe("createCodexDelivery", () => {
     failQueue = false,
     pollMs = 10,
     synchronize?: () => Promise<() => boolean>,
+    nativeRow: (sessionId: string, messageId: string) => Promise<boolean> = async () => false,
   ) {
     const queued: string[] = []
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
       pollMs,
+      nativeRow,
+      // No claim names a line these tests take: the claim store's rows are codex-admission.test.ts's.
+      hookTake: () => undefined,
       ...(synchronize === undefined ? {} : { synchronize }),
       queue: async ({ content }) => {
         if (failQueue) throw new Error("codex queue exited 1")
@@ -276,6 +314,154 @@ describe("createCodexDelivery", () => {
     expect(queued).toEqual(["late"])
     delivery.stop()
   })
+
+  test("a Send a hook was killed with before it decided is taken by the next hook once the hook's timeout passed, and delivered once", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    delivery.turnStarted()
+    let done = false
+    const written = delivery.deliver({ content: "send", dispatchMessageId: "m1" }).then(() => {
+      done = true
+    })
+    await untilWaiting(directory)
+    const name = await hookKilledMidTake(directory)
+    // Until Codex's timeout for the hook has passed, a hook may still be deciding it. A session that
+    // has not ended answers `sessionResumed` with one sweep, and its turn keeps running.
+    movedToCheckingAgo(directory, name, TOOL_HOOK_TIMEOUT_MS - 1_000)
+    await delivery.sessionResumed()
+    expect(readdirSync(join(directory, "checking"))).toEqual([name])
+    expect(done).toBe(false)
+    movedToCheckingAgo(directory, name, 60 * 60_000)
+    await untilWaiting(directory)
+    const hook = await takeInbox(directory, "hook", undefined, () => "take")
+    expect(hook.map(({ item }) => item.content)).toEqual(["send"])
+    await written
+    expect(done).toBe(true)
+    await delivery.turnEnded()
+    expect(queued).toEqual([])
+    delivery.stop()
+  })
+
+  test("a Send a hook was killed with before it decided goes to codex queue once, after its turn ended", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    delivery.turnStarted()
+    const written = delivery.deliver({ content: "send", dispatchMessageId: "m1" })
+    await untilWaiting(directory)
+    const name = await hookKilledMidTake(directory)
+    await delivery.turnEnded()
+    movedToCheckingAgo(directory, name, 60 * 60_000)
+    await written
+    expect(queued).toEqual(["[[dispatch-message:m1]]\nsend"])
+    expect(await takeInbox(directory, "hook")).toEqual([])
+    delivery.stop()
+  })
+
+  test("a Send a hook was killed with before it decided, and whose native row is written, settles as the hook's, with no queue", async () => {
+    const directory = inbox()
+    const rows: string[] = []
+    const { delivery, queued } = harness(directory, false, 10, undefined, async (...row) => {
+      rows.push(row.join(" "))
+      return true
+    })
+    delivery.turnStarted()
+    const written = delivery.deliver({ content: "send", dispatchMessageId: "m1" })
+    await untilWaiting(directory)
+    const name = await hookKilledMidTake(directory)
+    movedToCheckingAgo(directory, name, 60 * 60_000)
+    await written
+    expect(rows).toEqual(["session/1 m1"])
+    await delivery.turnEnded()
+    expect(queued).toEqual([])
+    expect(await takeInbox(directory, "hook")).toEqual([])
+    delivery.stop()
+  })
+
+  test("an ordinary notice taken by the hook remains delivered when the server stops during its read", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory, false, 3_600_000)
+    delivery.turnStarted()
+    const outcomes: string[] = []
+    const written = delivery.deliver({ content: "ordinary notice" }).then(
+      () => outcomes.push("delivered"),
+      () => outcomes.push("refused"),
+    )
+    await untilWaiting(directory)
+    let checked = false
+    spyOn(fsPromises, "readFile").mockImplementation(
+      new Proxy(realReadFile, {
+        async apply(read, receiver, args) {
+          const value = await Reflect.apply(read, receiver, args)
+          const path = String(args[0])
+          if (!checked && path.startsWith(`${directory}/`) && !path.includes("/waiting/")) {
+            checked = true
+            await delivery.stop()
+          }
+          return value
+        },
+      }),
+    )
+    const admit = mock(() => "take" as const)
+    try {
+      const hook = await realTakeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES, admit)
+      await written
+      expect(checked).toBe(true)
+      expect(hook.map(({ item }) => item)).toEqual([{ content: "ordinary notice" }])
+      expect(outcomes).toEqual(["delivered"])
+      expect(queued).toEqual([])
+      expect(admit).not.toHaveBeenCalled()
+    } finally {
+      await delivery.stop()
+    }
+  })
+
+  for (const ending of ["turn end", "server stop"] as const) {
+    test(`an undecided hook stays unsettled at ${ending}`, async () => {
+      const directory = inbox()
+      const { delivery, queued } = harness(directory, false, 3_600_000)
+      delivery.turnStarted()
+      const outcomes: string[] = []
+      const written = delivery.deliver({ content: "kept", dispatchMessageId: "m1" }).then(
+        () => outcomes.push("delivered"),
+        () => outcomes.push("refused"),
+      )
+      await untilWaiting(directory)
+      let checked = false
+      let observed: string[] | undefined
+      // A transparent proxy preserves readFile's overloads and holds its real completion.
+      spyOn(fsPromises, "readFile").mockImplementation(
+        new Proxy(realReadFile, {
+          async apply(read, receiver, args) {
+            const value = await Reflect.apply(read, receiver, args)
+            const path = String(args[0])
+            if (!checked && path.startsWith(`${directory}/`) && !path.includes("/waiting/")) {
+              checked = true
+              await (ending === "server stop" ? delivery.stop() : delivery.turnEnded())
+              await settled()
+              observed = [...outcomes]
+            }
+            return value
+          },
+        }),
+      )
+      try {
+        expect(await realTakeInbox(directory, "hook", undefined, () => "retry")).toEqual([])
+        expect(checked).toBe(true)
+        expect(observed).toEqual(ending === "server stop" ? ["refused"] : [])
+        if (ending === "turn end") {
+          await delivery.sessionResumed()
+          await written
+          expect(outcomes).toEqual(["delivered"])
+          expect(queued).toEqual(["[[dispatch-message:m1]]\nkept"])
+        } else {
+          await written
+          expect(queued).toEqual([])
+        }
+      } finally {
+        await delivery.stop()
+      }
+    })
+  }
 
   test("a replayed turn end leaves a newer running turn's card for the hook", async () => {
     const directory = inbox()
@@ -381,6 +567,8 @@ describe("createCodexDelivery", () => {
         queued.push(`${session}:${content}`)
       },
       sessionId: () => session,
+      nativeRow: async () => false,
+      hookTake: () => undefined,
       warn: () => undefined,
     })
     delivery.turnStarted()
@@ -405,6 +593,8 @@ describe("createCodexDelivery", () => {
         queued.push(content)
       },
       sessionId: () => "session/1",
+      nativeRow: async () => false,
+      hookTake: () => undefined,
       warn: (text) => warnings.push(text),
     })
     delivery.turnStarted()

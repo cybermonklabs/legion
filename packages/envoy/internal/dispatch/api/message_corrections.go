@@ -308,6 +308,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		pending = append(pending, *attempt)
 		attempt.State, attempt.Error = deliveryOutcome(deletedPostDeliveryError, false)
+		attempt.HeldReason, attempt.HeldAt = nil, nil
 		receipts = append(receipts, messageDeliveryReceipt(message, message.Author, *attempt, ""))
 	}
 	// The clear, the settle, the message's node, the receipts, the event, its stamp and what the

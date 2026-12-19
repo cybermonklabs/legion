@@ -710,12 +710,13 @@ type LauncherStart struct {
 	Files         map[string]string `json:"files,omitempty"`
 	ResumeFile    string            `json:"resumeFile,omitempty"`
 	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the absolute path of the agent's command, such as the image's
-	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
-	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
-	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
-	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
-	// Claude Code launch, whose agent writes no session itself.
+	// AgentExecutable is the absolute path of the command of the one process of the generation
+	// that may use its session socket: the agent's, such as the image's /opt/omp/bin/omp, or for a
+	// Claude Code launch its bridge's, the `legion` whose claude-bridge runs Claude Code. The
+	// launcher resolves it to the executable the process runs. Argv cannot say it, because a
+	// deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`. The daemon fills it
+	// for every launch, and a launcher with a session writer token knows that process by it
+	// (internal/launcher's sessionPeer) and refuses a start that names none.
 	AgentExecutable string `json:"agentExecutable,omitempty"`
 	// GitHubCredential is what the slot's gh files must hold before the child starts.
 	// For a kept pod, the daemon writes the slot's credential and sets this field only

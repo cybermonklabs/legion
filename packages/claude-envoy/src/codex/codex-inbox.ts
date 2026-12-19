@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { z } from "zod"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
+import { escapeMarkers, hookContextEntry } from "./codex-message-id"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -17,7 +19,10 @@ import type { TakenMessage } from "../taken-messages"
  * tree is atomic, and the second rename of the same file fails.
  *
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
- * `taken/` holds what the hook took and `queued/` what the server handed to `codex queue`.
+ * `checking/` holds an undecided admission, `taken/` what the hook took and `queued/` what the
+ * server handed to `codex queue`. An undecided admission is never a taken marker, and one whose
+ * hook died undecided goes back to `waiting/` (`returnUndecided`), as does a Send whose hook died
+ * in `taken/` before it handed Codex its text (`returnDropped`).
  * `contexts/` and `sent/` hold what the session was handed, by the text Codex received, and
  * `sent/` the take of each message `codex queue` was handed, which the session records where it
  * took the message (`inboxDeliveries`).
@@ -25,18 +30,31 @@ import type { TakenMessage } from "../taken-messages"
 export interface CodexInboxItem {
   readonly content: string
   /** The Envoy event this message is, where it is one. */
-  readonly eventId?: string
+  readonly eventId?: string | undefined
   /** The Dispatch message this is, when it is a person's own message. */
-  readonly dispatchMessageId?: string
+  readonly dispatchMessageId?: string | undefined
   /** The Dispatch message this card delivers, where its delivery named one: a person's Send the
    *  session takes as a card (`ChannelNotification.dispatchMessageId`). It tags the card's row on
    *  the live view and, unlike `dispatchMessageId`, never changes inboxContext's wording. */
-  readonly cardDispatchMessageId?: string
+  readonly cardDispatchMessageId?: string | undefined
   /** A take for either a person turn or a card. It never changes inboxContext's wording. */
-  readonly take?: TakenMessage
+  readonly take?: TakenMessage | undefined
 }
 
+/** A line's file as `putInbox` wrote it. A take is read back whole, so the hook that takes the
+ *  line, and the server's sweep that queues it, record the take the line was written with. */
+const InboxItemSchema = z.object({
+  content: z.string(),
+  eventId: z.string().optional(),
+  dispatchMessageId: z.string().optional(),
+  cardDispatchMessageId: z.string().optional(),
+  take: z.object({ sessionId: z.string(), messageId: z.string() }).optional(),
+})
+
 export type CodexInboxTaker = "hook" | "server"
+/** `take` hands the line over; `skip` keeps it out of the hook's text because a live claimant or
+ *  native row already has it; `retry` returns it to the waiting lines, untouched by this hook. */
+export type InboxAdmission = "take" | "skip" | "retry"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
 
@@ -81,6 +99,19 @@ export async function takenBy(
     }
   }
   return undefined
+}
+
+/** Returns the line `name`, which a hook moved to `directory`'s `taken/` and died with before it
+ *  wrote its completion record, to the waiting lines, in its place in the order, where the next
+ *  hook or the server's sweep takes it. Codex throws away a killed hook's text, so the line never
+ *  reached the session. */
+export async function returnDropped(directory: string, name: string): Promise<void> {
+  await mkdir(join(directory, "waiting"), { recursive: true, mode: 0o700 })
+  try {
+    await rename(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+  } catch {
+    // Returned already.
+  }
 }
 
 /**
@@ -145,11 +176,15 @@ export const HOOK_CONTEXT_MAX_BYTES = 8_000
  * With `maxContextBytes`, it stops at the first message that would take `inboxContext`'s text past
  * that many bytes, and leaves it and every later one waiting, in order, for `codex queue` at the
  * turn's end, which takes a message of any length.
+ *
+ * `admit` decides each marked line, by its item and its file's name, while the line is in
+ * `checking/`.
  */
 export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
+  admit?: (item: CodexInboxItem, name: string) => InboxAdmission,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -159,38 +194,58 @@ export async function takeInbox(
     return []
   }
   if (names.length === 0) return []
-  const destination = join(directory, TAKEN_DIRECTORY[taker])
-  await mkdir(destination, { recursive: true, mode: 0o700 })
+  const completed = join(directory, TAKEN_DIRECTORY[taker])
+  await mkdir(completed, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
-    if (maxContextBytes !== undefined) {
-      let waitingItem: unknown
+    let destination = completed
+    if (maxContextBytes !== undefined || admit !== undefined) {
+      // Waiting files are immutable and whole (`putInbox`). Only a marked Send needs the
+      // undecided-admission window; ordinary notices are taken by one atomic rename.
+      let waitingItem: CodexInboxItem
       try {
-        waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
+        waitingItem = InboxItemSchema.parse(JSON.parse(await readFile(join(waiting, name), "utf8")))
       } catch {
         continue
       }
-      if (typeof (waitingItem as CodexInboxItem | null)?.content !== "string") continue
-      const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
-      if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      if (maxContextBytes !== undefined) {
+        const items = [...taken.map(({ item }) => item), waitingItem]
+        if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      }
+      if (admit !== undefined && waitingItem.dispatchMessageId !== undefined) {
+        destination = join(directory, "checking")
+        await mkdir(destination, { recursive: true, mode: 0o700 })
+        // A rename keeps the file's times, and `returnUndecided` reads the line's time in
+        // checking/ from this one.
+        const now = new Date()
+        try {
+          await utimes(join(waiting, name), now, now)
+        } catch {
+          continue
+        }
+      }
     }
     try {
       await rename(join(waiting, name), join(destination, name))
     } catch {
       continue
     }
+    let item: CodexInboxItem
     try {
-      const parsed: unknown = JSON.parse(await readFile(join(destination, name), "utf8"))
-      if (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        typeof (parsed as CodexInboxItem).content === "string"
-      ) {
-        taken.push({ item: parsed as CodexInboxItem, name })
-      }
+      item = InboxItemSchema.parse(JSON.parse(await readFile(join(destination, name), "utf8")))
     } catch {
-      // Unreadable once taken: nothing else will try it.
+      // An unreadable taken file is not a delivery; the durable reservation can recover it.
+      continue
     }
+    const admission =
+      admit !== undefined && item.dispatchMessageId !== undefined ? admit(item, name) : "take"
+    if (admission === "retry") {
+      // An undecided admission is no delivery: the server may still queue it, and order holds.
+      await rename(join(destination, name), join(waiting, name))
+      break
+    }
+    if (destination !== completed) await rename(join(destination, name), join(completed, name))
+    if (admission === "take") taken.push({ item, name })
   }
   if (taker === "hook" && taken.length > 0) {
     // Kept before the hook prints the context, so before Codex writes it into the rollout. The
@@ -209,23 +264,60 @@ export async function takeInbox(
   return taken
 }
 
+/**
+ * How long a line stays in `checking/` before the server's sweep returns it (`returnUndecided`).
+ * Codex kills a `PostToolUse` hook 10 s after it starts it (`timeout` in `codex/hooks/hooks.json`),
+ * and the hook dates a line it moves there once it runs, so past this, with a margin for the kill
+ * itself, no hook decides the line any more.
+ */
+const UNDECIDED_ADMISSION_MS = 15_000
+
+/**
+ * Returns the line `name` that a hook moved into `directory`'s `checking/` more than
+ * `UNDECIDED_ADMISSION_MS` ago and never decided: to `taken/` where `written` says a native row
+ * names its Send, as the hook's own `skip` does, else to `waiting/`, in its place in the order,
+ * where the next hook or the server's sweep takes it.
+ */
+export async function returnUndecided(
+  directory: string,
+  name: string,
+  written: (messageId: string) => Promise<boolean>,
+): Promise<void> {
+  const checking = join(directory, "checking", name)
+  let item: CodexInboxItem
+  try {
+    if (Date.now() - (await stat(checking)).mtimeMs <= UNDECIDED_ADMISSION_MS) return
+    item = InboxItemSchema.parse(JSON.parse(await readFile(checking, "utf8")))
+  } catch {
+    return
+  }
+  const to =
+    item.dispatchMessageId !== undefined && (await written(item.dispatchMessageId))
+      ? TAKEN_DIRECTORY.hook
+      : "waiting"
+  await mkdir(join(directory, to), { recursive: true, mode: 0o700 })
+  try {
+    await rename(checking, join(directory, to, name))
+  } catch {
+    // A hook still running past Codex's timeout, whose Codex died and so never killed it, moved it.
+  }
+}
+
 /** The header of the PostToolUse context persisted in Codex's rollout. */
 const INBOX_CONTEXT_HEADER =
   "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
 
-/** How a person's own message starts, before its Dispatch message id. */
-const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
-
 /** The text a `PostToolUse` hook hands Codex for messages it took: each message whole, in order,
  *  under one line saying where they came from. A person's own message says it is theirs, since
- *  Codex frames hook text as an instruction rather than as something a person typed. */
+ *  Codex frames hook text as an instruction rather than as something a person typed. A message's
+ *  marker lines are escaped (`escapeMarkers`), so only the hook's own frames name a receipt. */
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
-        ? item.content
-        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
+        ? escapeMarkers(item.content)
+        : hookContextEntry(item.dispatchMessageId, item.content),
     ),
   ].join("\n\n")
 }

@@ -1,4 +1,4 @@
-import { legacyAgentSubject, topicForms } from "@legion/contracts";
+import { legacyAgentSubject, RELAY_ATTEMPTS_BEFORE_FAILED, topicForms } from "@legion/contracts";
 import { z } from "zod";
 import {
   type DedupeIdentity,
@@ -92,22 +92,19 @@ export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
  */
 export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
 
-/**
- * How many times the host may fail one frame (its `deliver` threw) before the session is told of
- * the frame it was never shown (`DeliveryLedger.liveFailed`) instead of the frame coming again: a
- * frame the host can never show must not come back every second forever. The frame is then
- * answered `done` only when that telling reached somebody, and `nak` when it did not, so a
- * give-up nobody heard of leaves the message on the stream (`failed`).
- *
- * The count is of this host's own failures of that frame, kept here per frame across its
- * deliveries (`troubled`), and deliberately not the frame's `delivered`, which rises for reasons
- * that are no failure at all: a claim the session released, a frame that arrived while the host
- * was switching or shutting down, and each nak this give-up itself answers. `delivered` is also
- * counted per consumer: an ack-floor restart of the relay creates the consumer again, which counts
- * from 1. Counting those would give a returning session one attempt rather than three, and would
- * make each give-up raise the number that decides the next one.
- */
-const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
+// The host may fail one frame (its `deliver` threw) `RELAY_ATTEMPTS_BEFORE_FAILED` times before
+// the session is told of the frame it was never shown (`DeliveryLedger.liveFailed`) instead of the
+// frame coming again: a frame the host can never show must not come back every second forever.
+// The frame is then answered `done` only when that telling reached somebody, and `nak` when it did
+// not, so a give-up nobody heard of leaves the message on the stream (`failed`).
+//
+// The count is of this host's own failures of that frame, kept here per frame across its
+// deliveries (`troubled`), and deliberately not the frame's `delivered`, which rises for reasons
+// that are no failure at all: a claim the session released, a frame that arrived while the host
+// was switching or shutting down, and each nak this give-up itself answers. `delivered` is also
+// counted per consumer: an ack-floor restart of the relay creates the consumer again, which counts
+// from 1. Counting those would give a returning session one attempt rather than three, and would
+// make each give-up raise the number that decides the next one.
 
 /** A random string per plugin NATS connection: the registration's `delivery.epoch`. */
 function newEpoch(): string {

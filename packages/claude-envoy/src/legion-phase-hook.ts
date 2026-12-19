@@ -142,8 +142,11 @@ export interface PhaseHookAnswer {
 }
 
 export interface PhaseHookEndpoint {
-  /** Answers one hook call, with the record written before the answer. */
-  readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  /** Answers one hook call, with the record written before the answer. `signal` is the MCP
+   * request's own (`extra.signal`), which Claude Code's client aborts with
+   * `notifications/cancelled` when it cancels the hook: a `Stop` cancelled so settles nothing, or
+   * gives back the reminder it counted. */
+  readonly handle: (input: unknown, signal?: AbortSignal) => Promise<PhaseHookAnswer>
   /** The operator's Stop is not a Claude Code hook. Only a confirmed stop ends the turn here. */
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   /** The `legion` tool's `ready_for_update` returned without throwing: the worker has pushed
@@ -203,8 +206,10 @@ export interface PhaseHookDeps {
    * (`reportActivityBetweenTurns`), both in `@legion/pi-shared/session-activity`. */
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
   /** Writes one line into the session over the bridge's inbox, which turns it into a user turn,
-   * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
-   * where nothing can reach the worker between its turns. */
+   * and resolves once the bridge has taken it, a line it holds once its `settled` line takes it;
+   * it rejects when the bridge refuses the line, at once or after a hold (`phaseHookInbox` in
+   * `./envoy-channel-server`). Undefined for a session outside a Legion pane, where nothing can
+   * reach the worker between its turns. */
   readonly inbox: ((text: string) => Promise<void>) | undefined
   /** The server's own Envoy client's `publish`, or undefined when Envoy is off for the session:
    * the architect is then not told, and the count still climbs. */
@@ -428,7 +433,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    * own reminder, and a reminder must never reset the count it just moved. */
   let lastReminder: string | undefined
   /** Writes `text` into the session over the bridge's inbox, and settles as the inbox does: it
-   * rejects when the bridge did not queue the line. A session with no inbox says so and writes
+   * rejects when the bridge did not take the line. A session with no inbox says so and writes
    * nothing, and that is no failure: no later attempt could reach the worker either. */
   const writeToSession = async (text: string, what: string): Promise<void> => {
     const { inbox } = deps
@@ -446,6 +451,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   const sendReminder = (text: string): Promise<void> => {
     lastReminder = text
     return writeToSession(text, "a phase reminder")
+  }
+
+  /** A `Stop` Claude Code cancelled: logged, and answered with nothing, which no model reads. */
+  const cancelledStop = (what: string): PhaseHookAnswer => {
+    deps.log.debug(`legion: Claude Code cancelled this Stop hook; ${what}`)
+    return {}
   }
 
   /**
@@ -629,7 +640,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       closed = true
       dropTimer()
     },
-    handle: async (input) => {
+    handle: async (input, signal) => {
       const parsed = hookArguments.safeParse(input)
       // An event this endpoint does not know, or none at all, is the model calling the tool
       // itself: it is refused, and no state moves, so it cannot zero its own count.
@@ -664,6 +675,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       turnEvents += 1
       switch (event.event) {
         case "Stop": {
+          // Read afresh after each await: Claude Code may cancel the hook while it runs.
+          const cancelled = (): boolean => signal?.aborted === true
+          if (cancelled()) return cancelledStop("it settles nothing")
           // `stop_hook_active` arrives as "true" once this hook has already continued the turn. It
           // decides nothing: the count is what bounds a run of reminders. `background_tasks` does
           // decide: a turn that ends with a background task of the worker's own still running is
@@ -684,10 +698,31 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             lastAssistantText: event.lastAssistantMessage ?? "",
             backgroundWork,
           })
+          // A reminder this hook counted but can no longer block with goes the way of any dropped
+          // continuation: uncounted, and brought by the timer instead.
+          let dropped = false
+          const dropIfCancelled = (): boolean => {
+            if (dropped || reminded === undefined || !cancelled()) return false
+            dropped = true
+            return reminder.continuationDropped()
+          }
+          dropIfCancelled()
           // After the settle, so the report carries the wake that settle armed. The daemon
           // releases no claim whose last report is older than its last turn, so it goes at every
           // settle, whatever it says.
           await sendActivity(claim, backgroundWork, reportActivityWithin)
+          // Cancelled while the report ran: the timer that now brings the reminder is reported
+          // too, as a timer that clears the wake is.
+          if (dropIfCancelled()) {
+            void sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
+          }
+          if (cancelled()) {
+            return cancelledStop(
+              reminded === undefined
+                ? "its settle stands, with no reminder to give back"
+                : "its reminder comes from the timer",
+            )
+          }
           return reminded === undefined ? {} : { decision: "block", reason: reminded }
         }
         case "StopFailure": {

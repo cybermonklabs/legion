@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/delivery_held.go b/packages/envoy/internal/dispatch/api/delivery_held.go
+index 82bc151..793bab0 100644
+--- a/packages/envoy/internal/dispatch/api/delivery_held.go
++++ b/packages/envoy/internal/dispatch/api/delivery_held.go
+@@ -218,6 +218,12 @@ func (s *server) recordSessionHeld(w http.ResponseWriter, r *http.Request) {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
++	if was, now := deref(before.HeldReason), deref(response.HeldReason); (was == "output_unsaved" || was == "output_and_messages") && now != "output_unsaved" && now != "output_and_messages" {
++		if _, err := tx.Exec(ctx, `update message_deliveries set held_reason = null, held_at = null where session_id = $1`, id); err != nil {
++			s.writeHandlerError(w, r, err)
++			return
++		}
++	}
+ 	event, err := s.appendEvent(ctx, tx, model.Event{Type: "session_held.updated", Actor: actor, Payload: model.SessionHeldEventPayload{
+ 		SessionID: id, HeldCount: response.HeldCount, HeldReason: response.HeldReason,
+ 	}})

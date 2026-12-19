@@ -17,6 +17,7 @@ function agent(sessionId: string, title: string): Agent {
   return {
     capabilities: [],
     dir: "/w",
+    held_reason: null,
     host: "m",
     last_activity: null,
     last_seen: Date.now(),

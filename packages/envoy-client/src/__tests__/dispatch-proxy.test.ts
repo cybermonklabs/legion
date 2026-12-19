@@ -2498,7 +2498,13 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   sendRoute: "comment",
   // No named command sends these requests, so `dispatch api --method` is the one to use.
   acceptMessageDelivery: "api",
+  setMessageDeliveryHeld: "api",
+  setSessionHeld: "api",
   nameArtifactVersion: "api",
+  // Rows of /api/v2, which `dispatch api` does not send (`API_ROUTE_PATTERN`): no command sends them.
+  recoverMessageDelivery: "",
+  confirmMessageDeliveryWritten: "",
+  recordMessageDeliveryHandoff: "",
 };
 
 /** The methods whose request is the one write that the proxy sends with its key, a comment
@@ -2524,7 +2530,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    // Each call has its entry (above); "" is no command, so a refusal never matches it.
+    // Each call has its entry (above); "" is a write no command sends, whose refusal names none.
     const command = COMMAND_OF[call] ?? "";
     // `dispatch api` is named with the method that sends the write, not as the GET it sends alone.
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
@@ -2535,7 +2541,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: [command],
+      commands: command === "" ? [] : [command],
       methodNamed: true,
     });
   }

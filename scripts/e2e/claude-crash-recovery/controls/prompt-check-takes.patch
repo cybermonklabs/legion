@@ -1,0 +1,34 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index b9072ae576..d19fb8e2a9 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -229,28 +229,8 @@ func (b *bridge) resultEvidence(in resultInputs) {
+ 		}
+ 		named := slices.Contains(in.named, uuid)
+ 		switch {
+-		case named && in.promptCheck && b.pendingStop != nil && slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid }):
+-			// Not taken, and its step's Stop settles it (settleStop): a person's Send is withdrawn,
+-			// once that withdrawal is durable where the journal could hand it over later. A Stop
+-			// settled from this result while it was held (heldEnd) is settled no more, so the frame
+-			// is that Stop's drop, withdrawn late.
+-			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
+-			if p := b.pendingStop; p.held {
+-				b.withdrawCancelled(p, uuid)
+-			} else {
+-				delete(b.handed, uuid)
+-			}
+-		case named && in.promptCheck && h.stop != nil:
+-			// The interrupt of the stop that cancelled it cut its turn at the prompt check, after
+-			// Claude Code answered that cancel false, having taken it off its queue for that turn:
+-			// the stop's drop, whatever states of it came, its started state and a cancelled state
+-			// before this result among them (frameLifecycle). Answered not taken, its person would
+-			// be told to send again a Send they stopped.
+-			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
+-			b.withdrawCancelled(h.stop, uuid)
+ 		case named && in.promptCheck:
+-			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
+-			b.decideNotTaken(uuid, droppedAtPromptCheck, "a prompt_check result names it")
++			b.decideTaken(uuid, JournalEvidenceResult)
+ 		case named && len(in.named) == 1 && in.turns >= 1:
+ 			b.decideTaken(uuid, JournalEvidenceResult)
+ 		case named && len(in.named) == 1 && in.blocked:

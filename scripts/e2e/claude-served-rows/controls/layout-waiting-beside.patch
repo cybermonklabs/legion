@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/conversation/delivery.ts b/packages/dispatch/web/src/features/conversation/delivery.ts
+--- a/packages/dispatch/web/src/features/conversation/delivery.ts
++++ b/packages/dispatch/web/src/features/conversation/delivery.ts
+@@ -410,7 +410,7 @@ export function attemptLines(
+     (attempt?.handoff === "recorded" && gone);
+   const held = heldNotice(reason);
+   if (outcome === "not-yet-known") {
+-    if (undecided) return [undecidedInputText, notYetKnownText];
++    if (undecided) return [waitingText, undecidedInputText, notYetKnownText];
+     const lines =
+       attempt?.acceptedAs === "user_turn" ? [waitingText, notYetKnownText] : [notYetKnownText];
+     return held === undefined ? lines : [...lines, held];

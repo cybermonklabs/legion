@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `DeliveryLedger.liveFailed` takes the person's Send a failed frame is (`FailureNoticeSend`, its
+  Dispatch message and attempt), and the failure notice then names them in two fields right after
+  its event id, `message_id` and `attempt`, before every field a sender sets.
+time: 2026-12-18T02:00:00Z
+custom:
+    Issue: LINUX-2471

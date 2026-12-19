@@ -111,7 +111,7 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
 /** How many shapes are spelled twice today. A derivation that found none would pass every row
  *  below in silence, so the count is pinned here and moves deliberately: a schema added beside a
  *  generated type raises it, and a shape that stops being the route table's lowers it. */
-const SPELLED_TWICE_COUNT = 43;
+const SPELLED_TWICE_COUNT = 44;
 
 /** The fields one spelling of a pair knows and the other does not, each named by its shape and
  *  by the side that knows it: a count that mixed the two directions would pass a swap across
@@ -293,8 +293,13 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * `AskApprovalApproved.carries_version` follows the same rule: the server always writes the
  * review's carried version or null, while requests and retained events from older builds may
  * omit it.
+ *
+ * `MessageDelivery.held_reason` and `MessageDelivery.held_at` are the attempt's held report and
+ * when it was made. The server writes both on every attempt it answers, null where the attempt is
+ * not held, so the document requires them; the bus reads them as optional, because a Dispatch
+ * older than held reports sends neither, and a reader of its answers must still parse them.
  */
-const TOLERATED_ABSENCES = 27;
+const TOLERATED_ABSENCES = 29;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the

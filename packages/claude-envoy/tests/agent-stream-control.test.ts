@@ -94,7 +94,7 @@ function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["r
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION, "/tmp"),
     notifier: paneCards,
-    reply: async () => {},
+    reply: async () => undefined,
     ...(routing === undefined ? {} : { routing }),
     stderr: () => {},
   })
@@ -295,7 +295,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   const router = createUserTurnRouter({
     dispatch: async () => undefined,
     effortPicked: () => undefined,
-    inbox: async () => "taken",
+    inbox: { notification: async () => "taken", rows: "message" },
     refreshSettings: () => undefined,
     reply: async () => undefined,
     session: modSession({
@@ -2089,11 +2089,23 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
   })
   const privateText = "private-journal-only-text"
-  const nativeMessage = (uuid: string, at: number, role: "user" | "assistant") =>
-    journalLine(SESSION, uuid, at, { message: { content: privateText, role }, type: role })
-  const context = (uuid: string, at: number, type: string, words: string) =>
+  // Each row links to the row before it, as Claude Code writes them, so every read follows one
+  // chain whatever row is the leaf when it reads.
+  const nativeMessage = (
+    uuid: string,
+    at: number,
+    role: "user" | "assistant",
+    parentUuid: string | null,
+  ) =>
+    journalLine(SESSION, uuid, at, {
+      message: { content: privateText, role },
+      parentUuid,
+      type: role,
+    })
+  const context = (uuid: string, at: number, type: string, words: string, parentUuid: string) =>
     journalLine(SESSION, uuid, at, {
       attachment: { snapshot: privateText, type },
+      parentUuid,
       rendered: [{ content: words }],
       renderedRole: "system",
       type: "attachment",
@@ -2145,11 +2157,11 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     expect(shown(before)).toEqual([[1_004, "One assistant step."]])
     await writeFile(
       path,
-      nativeMessage("socket-first", 1_001, "user") +
-        context("same-time", 1_001, "date", "Today is March 24.") +
-        nativeMessage("response-first", 1_003, "assistant") +
-        context("backwards-time", 1_000, "environment", "The shell is Bash.") +
-        nativeMessage("response-second", 1_002, "assistant"),
+      nativeMessage("socket-first", 1_001, "user", null) +
+        context("same-time", 1_001, "date", "Today is March 24.", "socket-first") +
+        nativeMessage("response-first", 1_003, "assistant", "same-time") +
+        context("backwards-time", 1_000, "environment", "The shell is Bash.", "response-first") +
+        nativeMessage("response-second", 1_002, "assistant", "backwards-time"),
     )
     discovered.resolve(path)
     await waitFor(async () => settled().length === 4, "late discovery to place existing rows")
@@ -2169,8 +2181,8 @@ test("Claude journal positions reconcile late file and socket rows in live view 
 
     await appendFile(
       path,
-      nativeMessage("file-first", 1_005, "user") +
-        context("late-socket-context", 1_005, "date", "Today is March 25."),
+      nativeMessage("file-first", 1_005, "user", "response-second") +
+        context("late-socket-context", 1_005, "date", "Today is March 25.", "file-first"),
     )
     await waitFor(
       async () => settled().some((frame) => frame.message.id === "e:late-socket-context"),
@@ -2507,7 +2519,11 @@ test("a press answered without a stop writes its stop line, naming no stop path 
 })
 
 test("a valid interrupt answers with Dispatch message ids without arming a viewer", async () => {
-  const stop = stopController(async () => ({ outcome: "stopped", withdrawn: [WITHDRAWN] }))
+  const stop = stopController(async () => ({
+    outcome: "stopped",
+    withdrawn: [WITHDRAWN, WITHDRAWN],
+    withdrawn_attempts: [1, 2],
+  }))
   const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
@@ -2517,7 +2533,8 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
     expect(wireAnswer(live.nats, "_INBOX.stop")).toEqual({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: [WITHDRAWN],
+      withdrawn: [WITHDRAWN, WITHDRAWN],
+      withdrawn_attempts: [1, 2],
     })
     expect(live.frames(SESSION)).toEqual([])
     await live.control(SESSION, replayRequest, "_INBOX.first")
@@ -3616,8 +3633,8 @@ test("a row written between a step's start and its first row moves the step once
 
 /** Rows Claude Code writes that no frame draws, stamped `at`, the first linked to `parentUuid` and
  *  each later one to the row before it: a `todo` attachment, which projects no event, a meta row,
- *  a system row, an assistant row with no words and one whose words belong to no response (no
- *  `message.id`). `last` is the last row's uuid. */
+ *  a system row, an assistant row with no words and a meta assistant row. `last` is the last
+ *  row's uuid. */
 function hiddenLines(
   parentUuid: string,
   at: number,
@@ -3646,10 +3663,12 @@ function hiddenLines(
       },
     ],
     [
-      "hidden-no-id",
+      "hidden-meta-answer",
       {
+        isMeta: true,
         message: {
           content: [{ text: "Words no response holds.", type: "text" }],
+          id: "msg_hidden-meta-answer",
           model: "claude-sonnet-5",
           role: "assistant",
         },

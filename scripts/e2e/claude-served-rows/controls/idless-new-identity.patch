@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/claude-transcript.ts b/packages/claude-envoy/src/claude-transcript.ts
+--- a/packages/claude-envoy/src/claude-transcript.ts
++++ b/packages/claude-envoy/src/claude-transcript.ts
+@@ -1138,7 +1138,7 @@ function transcriptMessages(
+           ? claudeResponseStreamId(id)
+           : displayId !== undefined
+             ? `a:legion:${displayId}`
+-            : `a:native-row:${row.uuid}`
++            : `a:native-row:${crypto.randomUUID()}`
+       group = { id, model, nativeStreamId, rows: [], shows }
+       responses.set(row.uuid, group)
+     }

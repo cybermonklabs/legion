@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An answer the Legion bridge writes back into Claude Code's transcript after a lost write, which names no message id, shows once in the live view after a reload and in history, by the stable display identity in its Legion label. The live view, its reload and history draw a Claude Code session's conversation from the row Claude Code resumes from: the row its last `last-prompt` row names, the Legion bridge's own included, or a later row on that row's chain; with none, the transcript's last row; then the nearest prompt or answer above it, and the rows Claude Code adds after that. As Claude Code does, the view passes over a `fork_briefing` attachment when it picks the transcript's last row. Where Claude Code would take the next Send in a fresh conversation, as after a person's clear, or would find no conversation to resume and exit, the view draws nothing of the transcript. The rows the bridge wrote back after a lost write stand at their own times, so the view shows them in the order Claude Code resumes them, before a later Send the transcript holds first, and the view draws nothing for the bridge's gap row.
+  A Send folded into a running turn that the bridge writes back the same way shows the person's words once in the live view after a reload and in history, read from the fold's own content, which its Legion label marks.
+time: 2026-12-16T23:00:00.000000000Z
+custom:
+    Issue: pr7226
