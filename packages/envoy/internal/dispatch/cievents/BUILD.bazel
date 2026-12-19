@@ -26,6 +26,7 @@ go_test(
     srcs = [
         "apply_test.go",
         "helpers_test.go",
+        "lock_test.go",
         "main_test.go",
         "record_test.go",
         "runs_test.go",
@@ -41,5 +42,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

@@ -1149,6 +1149,7 @@ go_test(
         "chosen_label_trees_test.go",
         "ci_check_test.go",
         "ci_reconcile_passes_test.go",
+        "ci_record_writer_guard_test.go",
         "ci_verification_route_test.go",
         "ci_verification_test.go",
         "cli_metadata_test.go",
