@@ -1,5 +1,6 @@
 import Cores.Workflow.Progress
 import Cores.Workflow.C5Frames
+import Cores.Workflow.AgentWaitRules
 
 /-!
 # Each engine write keeps the invariant within a fact (`WriteKeeps`)
@@ -65,7 +66,7 @@ theorem getD_mem {l : List Task} {k : Nat} (h : k < l.length) : l.getD k default
 theorem mem_zip_getD {l l' : List Task} {k : Nat} (h : k < l.length) (h' : k < l'.length) :
     (l.getD k default, l'.getD k default) ∈ l.zip l' := by
   rw [getD_lt h, getD_lt h']
-  have hk : k < (l.zip l').length := by simp [h, h']
+  have hk : k < (l.zip l').length := by rw [List.length_zip]; omega
   have := List.getElem_mem hk
   simpa [List.getElem_zip] using this
 
@@ -227,6 +228,24 @@ theorem carried_frame {s s' : State} {t' t : Task} (hT : Same t' t) (hat : s'.at
     have ha' : t.wait = WaitAgent := hT.2.2.2.2.1 ▸ ha
     exact hheld hr' ha' (hH hr' ha')
 
+/-- A running task that waits for its agent holds a held start: the clause `Ledger` reads of every task, exempt or
+not, and `Carried` of every task outside it. -/
+def HeldOwn (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i
+
+/-- A held start read in `s'` from `s`: the held starts, the generation, the owner's architect and the task
+`invalidAgentWait` finds for the task's id agree. -/
+theorem heldOwn_keeps {s s' : State} {t' t : Task} (hg : s'.generation = s.generation)
+    (ha : s'.ownArchitect = s.ownArchitect) (hw : s'.agentWaiters = s.agentWaiters)
+    (hidx : taskIndex s'.tasks t.id = taskIndex s.tasks t.id)
+    (hfound : Same (s'.tasks.getD (taskIndex s.tasks t.id).1 default) (s.tasks.getD (taskIndex s.tasks t.id).1 default))
+    (hT : Same t' t) (h : HeldOwn s t) : HeldOwn s' t' := by
+  intro hr hwa
+  obtain ⟨i, hi⟩ := h (hT.2.2.2.1 ▸ hr) (hT.2.2.2.2.1 ▸ hwa)
+  refine ⟨i, heldStart_of hw hg hT.1 hT.2.2.1 (fun w hwt => invalidAgentWait_eq hg ha ?_ ?_) hi⟩
+  · rw [hwt]; exact hidx
+  · rw [hwt]; exact hfound
+
 /-- `Carried` read in `s'` from `s` where `s'` keeps every field `Carried` reads outside the tasks (the open runs as
 `hrun` gives them), the task agrees field by field and on its own pull request, and the task `invalidAgentWait` finds
 for the task's id agrees field by field. -/
@@ -238,18 +257,16 @@ theorem carried_keeps {s s' : State} {t' t : Task} (hg : s'.generation = s.gener
     (hfound : Same (s'.tasks.getD (taskIndex s.tasks t.id).1 default) (s.tasks.getD (taskIndex s.tasks t.id).1 default))
     (hT : Same t' t) (hp : SamePull t' t) (h : Carried s t) : Carried s' t' := by
   refine carried_frame hT hat (fun _ _ hm => mergeHeld_keeps hp hc hm) (fun hi hcar => ?_)
-    (fun _ _ ⟨i, hi⟩ => ⟨i, ?_⟩) h
-  · rcases hcar with hcar | hcar | hcar | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | hcar
-    · exact Or.inl (startOwed_of ho hT.1 hT.2.2.1 hcar)
-    · exact hrun hi hcar
-    · exact Or.inr (Or.inr (Or.inl (hT.phase.trans hcar)))
-    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, hp.1.trans h2, hp.2.trans h3⟩)))
-    · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, ?_⟩))))
-      rw [hp.1, onMain_samePull hp, hc]; exact h2
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hT.2.2.1.trans hcar)))))
-  · refine heldStart_of hw hg hT.1 hT.2.2.1 (fun w hwt => invalidAgentWait_eq hg ha ?_ ?_) hi
-    · rw [hwt]; exact hidx
-    · rw [hwt]; exact hfound
+    (fun hr hwa hh => heldOwn_keeps hg ha hw hidx hfound hT (fun _ _ => hh) (hT.2.2.2.1.trans hr)
+      (hT.2.2.2.2.1.trans hwa)) h
+  rcases hcar with hcar | hcar | hcar | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | hcar
+  · exact Or.inl (startOwed_of ho hT.1 hT.2.2.1 hcar)
+  · exact hrun hi hcar
+  · exact Or.inr (Or.inr (Or.inl (hT.phase.trans hcar)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, hp.1.trans h2, hp.2.trans h3⟩)))
+  · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1, ?_⟩))))
+    rw [hp.1, onMain_samePull hp, hc]; exact h2
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hT.2.2.1.trans hcar)))))
 
 /-- The open runs only grow: the open run a task carried stays. -/
 theorem run_kept {s s' : State} {t' t : Task} (hr : ∀ r ∈ s.openRuns, r ∈ s'.openRuns)
@@ -260,23 +277,27 @@ theorem run_kept {s s' : State} {t' t : Task} (hr : ∀ r ∈ s.openRuns, r ∈ 
 def PassedEnd (t : Task) : Prop :=
   t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length
 
-/-- `Ledger`, its two parts named: every task's place at its line's end where it passed, and every task's history but
-an exempt one's. -/
+/-- `Ledger`, its three parts named: every task's place at its line's end where it passed, every running task's held
+start where it waits for its agent, and every task's history but an exempt one's. -/
 theorem ledger_iff (P : List (String × Int64)) (s : State) :
-    Ledger P s ↔ ∀ t ∈ s.tasks, PassedEnd t ∧ ((t.id, t.«at») ∉ P → Carried s t) :=
+    Ledger P s ↔ ∀ t ∈ s.tasks, PassedEnd t ∧ HeldOwn s t ∧ ((t.id, t.«at») ∉ P → Carried s t) :=
   Iff.rfl
 
 theorem Ledger.passed {P : List (String × Int64)} {s : State} {t : Task} (h : Ledger P s) (ht : t ∈ s.tasks) :
     PassedEnd t :=
   ((ledger_iff P s).1 h t ht).1
 
+theorem Ledger.held {P : List (String × Int64)} {s : State} {t : Task} (h : Ledger P s) (ht : t ∈ s.tasks) :
+    HeldOwn s t :=
+  ((ledger_iff P s).1 h t ht).2.1
+
 theorem Ledger.carried {P : List (String × Int64)} {s : State} {t : Task} (h : Ledger P s) (ht : t ∈ s.tasks)
     (hn : (t.id, t.«at») ∉ P) : Carried s t :=
-  ((ledger_iff P s).1 h t ht).2 hn
+  ((ledger_iff P s).1 h t ht).2.2 hn
 
 theorem ledger_intro {P : List (String × Int64)} {s : State} (hp : ∀ t ∈ s.tasks, PassedEnd t)
-    (hc : ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → Carried s t) : Ledger P s :=
-  (ledger_iff P s).2 fun t ht => ⟨hp t ht, hc t ht⟩
+    (hh : ∀ t ∈ s.tasks, HeldOwn s t) (hc : ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → Carried s t) : Ledger P s :=
+  (ledger_iff P s).2 fun t ht => ⟨hp t ht, hh t ht, hc t ht⟩
 
 theorem PassedEnd.frame {t' t : Task} (hT : Same t' t) (h : PassedEnd t) : PassedEnd t' := by
   unfold PassedEnd at *; rw [hT.2.2.2.1, hT.2.1, hT.2.2.1]; exact h
@@ -284,9 +305,14 @@ theorem PassedEnd.frame {t' t : Task} (hT : Same t' t) (h : PassedEnd t) : Passe
 theorem passedEnd_of_ne {t : Task} (h : t.state ≠ TaskPassed) : PassedEnd t :=
   fun hp => absurd hp h
 
+/-- A task that waits for something other than its agent holds no held start. -/
+theorem heldOwn_of_ne {s : State} {t : Task} (h : t.wait ≠ WaitAgent) : HeldOwn s t :=
+  fun _ hw => absurd hw h
+
 theorem ledger_mono {P E : List (String × Int64)} {s : State} (hE : ∀ x, x ∉ E → x ∉ P) (h : Ledger P s) :
     Ledger E s :=
-  ledger_intro (fun _ ht => Ledger.passed h ht) (fun _ ht hn => Ledger.carried h ht (hE _ hn))
+  ledger_intro (fun _ ht => Ledger.passed h ht) (fun _ ht => Ledger.held h ht)
+    (fun _ ht hn => Ledger.carried h ht (hE _ hn))
 
 theorem not_mem_append_filter {P Q : List (String × Int64)} {x : String × Int64}
     (h : x ∉ (P ++ Q).filter fun p => p ∉ ([] : List (String × Int64))) : x ∉ P ∧ x ∉ Q := by
@@ -318,9 +344,12 @@ theorem Keeps.same {s s' : State} (hg : s'.generation = s.generation) (ha : s'.o
 
 theorem ledger_keeps {P E : List (String × Int64)} {s s' : State} (hK : Keeps s s')
     (hE : ∀ x, x ∉ E → x ∉ P) (hL : Ledger P s) : Ledger E s' := by
-  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  refine ledger_intro (fun u hu => ?_) (fun u hu => ?_) (fun u hu hnot => ?_)
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
     exact (Ledger.passed hL (getD_mem (hK.len ▸ hk))).frame (hK.tasks k)
+  · obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    exact heldOwn_keeps hK.gen hK.arch hK.waiters (C5Frames.taskIndex_ids (ids_of_same hK.len hK.tasks) _)
+      (hK.tasks _) (hK.tasks k) (Ledger.held hL (getD_mem (hK.len ▸ hk)))
   obtain ⟨k, hk, rfl⟩ := mem_getD hu
   have hS := hK.tasks k
   have hkl : k < s.tasks.length := hK.len ▸ hk
@@ -369,8 +398,10 @@ theorem mem_mergeTakes {s : State} {tasks : List Task} {k : Nat} (hk : k < s.tas
     (h2 : onMainByOwnPullRequest (tasks.getD k default) = true) :
     ((s.tasks.getD k default).id, (s.tasks.getD k default).«at») ∈ mergeTakes s tasks := by
   unfold mergeTakes
-  rw [if_neg (by rw [hc]; decide)]
-  exact List.mem_map.2 ⟨_, List.mem_filter.2 ⟨mem_zip_getD hk hk', by simp [hi.1, hi.2, hm, h1, h2]⟩, rfl⟩
+  rw [ite_eq_right (show ¬ (s.closeHeld = true) by rw [hc]; decide)]
+  refine List.mem_map.2 ⟨_, List.mem_filter.2 ⟨mem_zip_getD hk hk', ?_⟩, rfl⟩
+  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true']
+  exact ⟨⟨⟨⟨hi.1, hi.2⟩, hm⟩, h1⟩, h2⟩
 
 /-- A task GitHub's state rewrites carries what it carried: its fields but its own pull request stay, a merged pull
 request stays merged where it merged, one open or closed stays one of GitHub's three states, and where its pull request
@@ -385,7 +416,7 @@ theorem carried_gitHub {s : State} {pr : PullRequest} {linked : List PullRequest
     (hmt : Idle t → phaseAt t = Merging → onMainByOwnPullRequest t = false → onMainByOwnPullRequest t' = true →
       s.closeHeld = false → False)
     (hC : Carried s t) : Carried { s with pullRequest := pr, linked, rows, tasks } t' := by
-  refine carried_frame hS rfl (fun hi hph hm => ?_) (fun hi hc => ?_) (fun _ _ ⟨i, hi⟩ => ⟨i, ?_⟩) hC
+  refine carried_frame (s := s) hS rfl (fun hi hph hm => ?_) (fun hi hc => ?_) (fun _ _ ⟨i, hi⟩ => ⟨i, ?_⟩) hC
   · intro hm'
     by_cases htm : t.pullState = PullRequestMerged
     · obtain ⟨-, hb⟩ := hmerged htm
@@ -423,7 +454,7 @@ theorem carried_gitHub {s : State} {pr : PullRequest} {linked : List PullRequest
         exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
           ⟨hph', Or.inr (Or.inr ⟨onMain_true_of h4 (h5.trans hm2), h3⟩)⟩))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hS.2.2.1.trans h)))))
-  · refine heldStart_of rfl rfl hS.1 hS.2.2.1 (fun w _ => invalidAgentWait_eq rfl rfl ?_ ?_) hi
+  · refine heldStart_of (s := s) rfl rfl hS.1 hS.2.2.1 (fun w _ => invalidAgentWait_eq (s := s) rfl rfl ?_ ?_) hi
     · exact C5Frames.taskIndex_ids (ids_of_same hlen hSall) _
     · exact hSall _
 
@@ -438,10 +469,14 @@ theorem ledger_gitHub {P : List (String × Int64)} {s : State} {pr : PullRequest
     by_cases hk : k < tasks.length
     · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
     · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
-  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  refine ledger_intro (fun u hu => ?_) (fun u hu => ?_) (fun u hu hnot => ?_)
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
     have hk' : k < tasks.length := hk
     exact (Ledger.passed hL (getD_mem (hlen ▸ hk'))).frame (hSall k)
+  · obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    have hk' : k < tasks.length := hk
+    exact heldOwn_keeps (s := s) (s' := { s with pullRequest := pr, linked, rows, tasks }) rfl rfl rfl
+      (C5Frames.taskIndex_ids (ids_of_same hlen hSall) _) (hSall _) (hSall k) (Ledger.held hL (getD_mem (hlen ▸ hk')))
   obtain ⟨hnP, hnM⟩ := not_mem_append_filter hnot
   obtain ⟨k, hk, rfl⟩ := mem_getD hu
   have hk' : k < tasks.length := hk
@@ -458,7 +493,9 @@ theorem ledger_gitHub {P : List (String × Int64)} {s : State} {pr : PullRequest
 at that place (`RunOver`). -/
 theorem ledger_runEnd {P : List (String × Int64)} {s : State} {r : OpenRun} (hover : RunOver s r)
     (hL : Ledger P s) : Ledger P { s with openRuns := s.openRuns.erase r } := by
-  refine ledger_intro (fun u hu => Ledger.passed hL hu) (fun u hu hnot => ?_)
+  refine ledger_intro (fun u hu => Ledger.passed hL hu)
+    (fun u hu => heldOwn_keeps (s := s) rfl rfl rfl rfl (Same.refl _) (Same.refl _) (Ledger.held hL hu))
+    (fun u hu hnot => ?_)
   refine carried_keeps (s := s) rfl rfl rfl rfl (fun hi hc => ?_) rfl rfl rfl (Same.refl _) (Same.refl _)
     (SamePull.refl _) (Ledger.carried hL hu hnot)
   obtain ⟨r0, hm, h1, h2, h3⟩ := hc
@@ -481,7 +518,9 @@ theorem ledger_startRun {P : List (String × Int64)} {s : State} {r : OpenRun} (
           t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true))
     (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ [(r.task, r.place)]) { s with openRuns := s.openRuns ++ [r] } := by
-  refine ledger_intro (fun u hu => Ledger.passed hL hu) (fun u hu hnot => ?_)
+  refine ledger_intro (fun u hu => Ledger.passed hL hu)
+    (fun u hu => heldOwn_keeps (s := s) rfl rfl rfl rfl (Same.refl _) (Same.refl _) (Ledger.held hL hu))
+    (fun u hu hnot => ?_)
   by_cases he : u.id = r.task ∧ u.«at» = r.place
   · obtain ⟨hs, hw, hstep, hmerge⟩ := hrun u hu he.1 he.2
     have hna : u.wait ≠ WaitAgent := by rw [hw]; decide
@@ -503,20 +542,40 @@ theorem ledger_startRun {P : List (String × Int64)} {s : State} {r : OpenRun} (
 
 /-- A write of the task at index `i`, a task of the state, keeps the history of every other task: with distinct ids,
 the task each held start of another task finds stands where it stood. The written task stands at its line's end where
-it passed (`hxp`), and carries what `hx` gives or is exempt. -/
+it passed (`hxp`), holds a held start where it waits for its agent (`hxh`), and carries what `hx` gives or is
+exempt. -/
 theorem ledger_withTask {P E : List (String × Int64)} {s : State} {i : Nat} {x : Task}
     (hN : (s.tasks.map (·.id)).Nodup) (hid : (s.tasks.getD i default).id = x.id) (hi : i < s.tasks.length)
-    (hE : ∀ y : String × Int64, y ∉ E → y.1 ≠ x.id → y ∉ P) (hxp : PassedEnd x)
+    (hE : ∀ y : String × Int64, y ∉ E → y.1 ≠ x.id → y ∉ P) (hxp : PassedEnd x) (hxh : HeldOwn (withTask s i x) x)
     (hx : (x.id, x.«at») ∉ E → Carried (withTask s i x) x) (hL : Ledger P s) : Ledger E (withTask s i x) := by
-  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  have hother : ∀ m, m < s.tasks.length → i ≠ m →
+      (withTask s i x).tasks.getD m default = s.tasks.getD m default ∧
+      taskIndex (withTask s i x).tasks (s.tasks.getD m default).id = taskIndex s.tasks (s.tasks.getD m default).id ∧
+      Same ((withTask s i x).tasks.getD (taskIndex s.tasks (s.tasks.getD m default).id).1 default)
+        (s.tasks.getD (taskIndex s.tasks (s.tasks.getD m default).id).1 default) := by
+    intro m hml hmi
+    have hget : (withTask s i x).tasks.getD m default = s.tasks.getD m default := getD_set_ne hmi
+    refine ⟨hget, C5Frames.taskIndex_ids (C5Frames.map_id_set hid) _, ?_⟩
+    rw [C5Frames.taskIndex_nodup hN hml]
+    show Same ((withTask s i x).tasks.getD m default) _
+    rw [hget]; exact Same.refl _
+  refine ledger_intro (fun u hu => ?_) (fun u hu => ?_) (fun u hu hnot => ?_)
   · obtain ⟨m, hm, rfl⟩ := mem_getD hu
     have hml : m < s.tasks.length := by simpa [withTask] using hm
     by_cases hmi : i = m
     · subst hmi
       have hget : (withTask s i x).tasks.getD i default = x := C5Frames.getD_set_self hml
       rw [hget]; exact hxp
-    · have hget : (withTask s i x).tasks.getD m default = s.tasks.getD m default := getD_set_ne hmi
-      rw [hget]; exact Ledger.passed hL (getD_mem hml)
+    · rw [(hother m hml hmi).1]; exact Ledger.passed hL (getD_mem hml)
+  · obtain ⟨m, hm, rfl⟩ := mem_getD hu
+    have hml : m < s.tasks.length := by simpa [withTask] using hm
+    by_cases hmi : i = m
+    · subst hmi
+      have hget : (withTask s i x).tasks.getD i default = x := C5Frames.getD_set_self hml
+      rw [hget]; exact hxh
+    · obtain ⟨hget, hidx, hfound⟩ := hother m hml hmi
+      rw [hget]
+      exact heldOwn_keeps (s := s) rfl rfl rfl hidx hfound (Same.refl _) (Ledger.held hL (getD_mem hml))
   obtain ⟨m, hm, rfl⟩ := mem_getD hu
   have hml : m < s.tasks.length := by simpa [withTask] using hm
   by_cases hmi : i = m
@@ -524,7 +583,7 @@ theorem ledger_withTask {P E : List (String × Int64)} {s : State} {i : Nat} {x 
     have hget : (withTask s i x).tasks.getD i default = x := C5Frames.getD_set_self hml
     rw [hget] at hnot ⊢
     exact hx hnot
-  · have hget : (withTask s i x).tasks.getD m default = s.tasks.getD m default := getD_set_ne hmi
+  · obtain ⟨hget, hidx, hfound⟩ := hother m hml hmi
     rw [hget] at hnot ⊢
     have hne : (s.tasks.getD m default).id ≠ x.id := by
       rw [← hid]; intro h
@@ -532,12 +591,8 @@ theorem ledger_withTask {P E : List (String × Int64)} {s : State} {i : Nat} {x 
       rw [h, C5Frames.taskIndex_nodup hN hi] at h1
       exact hmi (Prod.mk.inj h1).1
     have hn : ((s.tasks.getD m default).id, (s.tasks.getD m default).«at») ∉ P := hE _ hnot hne
-    refine carried_keeps (s := s) rfl rfl rfl rfl (run_kept (fun _ h0 => h0) rfl (Same.refl _)) rfl rfl
-      (C5Frames.taskIndex_ids (C5Frames.map_id_set hid) _) ?_ (Same.refl _) (SamePull.refl _)
-      (Ledger.carried hL (getD_mem hml) hn)
-    rw [C5Frames.taskIndex_nodup hN hml]
-    show Same ((withTask s i x).tasks.getD m default) _
-    rw [hget]; exact Same.refl _
+    exact carried_keeps (s := s) rfl rfl rfl rfl (run_kept (fun _ h0 => h0) rfl (Same.refl _)) rfl rfl
+      hidx hfound (Same.refl _) (SamePull.refl _) (Ledger.carried hL (getD_mem hml) hn)
 
 /-- The answer of a join ends the task's wait for it and leaves its start owed: the task is exempt. -/
 theorem ledger_joinAnswer {P : List (String × Int64)} {s : State} {i : Nat} {head : String} {inputs : List Input}
@@ -552,6 +607,7 @@ theorem ledger_joinAnswer {P : List (String × Int64)} {s : State} {i : Nat} {he
       exact absurd hj (by decide)
   exact ledger_withTask hN rfl hi (fun _ hy _ => (not_mem_append_filter hy).1)
     ((Ledger.passed hL (getD_mem hi)).frame ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩)
+    (heldOwn_of_ne (show ("" : String) ≠ WaitAgent by decide))
     (fun h => absurd (List.mem_singleton_self _) (not_mem_append_filter h).2) hL
 
 /-- A task that is verifying or done and waits for nothing carries what it must. -/
@@ -580,20 +636,41 @@ theorem ledger_engineMove {P : List (String × Int64)} {s : State} {i : Nat} {t 
     Ledger ((P ++ if Finished t = true then [] else [(t.id, t.«at»)]).filter fun p =>
       p ∉ if Finished t = true then [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] else [])
       (withTask s i t) := by
-  rcases hcase with ⟨hd, hw⟩ | ⟨hr, -, -⟩
+  rcases hcase with ⟨hd, hw⟩ | ⟨hr, hw, -⟩
   · have hnp : t.state ≠ TaskPassed := by
       unfold isDone at hd
       intro hp; rw [hp] at hd; exact absurd hd (by decide)
     simp only [done_finished hd, ↓reduceIte, List.append_nil]
     refine ledger_withTask hN hid.symm hi (fun y hy hne hp => hy ?_) (passedEnd_of_ne hnp)
-      (fun _ => carried_done hd hw) hL
+      (heldOwn_of_ne (by rw [hw]; decide)) (fun _ => carried_done hd hw) hL
     refine List.mem_filter.2 ⟨hp, ?_⟩
     simp only [List.mem_singleton, decide_eq_true_eq]
     intro he; apply hne; rw [he, hid]
   · have hnp : t.state ≠ TaskPassed := by rw [hr]; decide
     simp only [running_not_finished hr, Bool.false_eq_true, ↓reduceIte]
     exact ledger_withTask hN hid.symm hi (fun _ hy _ => (not_mem_append_filter hy).1) (passedEnd_of_ne hnp)
-      (fun h => absurd (List.mem_singleton_self _) (not_mem_append_filter h).2) hL
+      (heldOwn_of_ne (by rw [hw]; decide)) (fun h => absurd (List.mem_singleton_self _) (not_mem_append_filter h).2)
+      hL
+
+/-- A held start of a task of the state, with distinct ids, stands at a step of its task's line: `invalidAgentWait`
+keeps only a wait whose step its task's line still has (`staleWait_eq`, `WantsWait`). -/
+theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
+    (h : HeldStart s t i) : (stepAt t t.«at»).2 = true := by
+  obtain ⟨-, hid, hpl, hg, -, hv, -⟩ := h
+  obtain ⟨k, hk, rfl⟩ := mem_getD ht
+  have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
+    rw [hid]; exact C5Frames.taskIndex_nodup hN hk
+  rw [← staleWait_eq] at hv
+  unfold staleWait at hv
+  rw [ite_eq_right (show ¬ ((s.agentWaiters.getD i default).generation ≠ s.generation) from fun hne => hne hg),
+    taskWithId_eq, hidx] at hv
+  simp only [↓reduceIte] at hv
+  by_cases hk2 : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place
+  · rw [ite_eq_right (not_not_intro hk2)] at hv
+    by_cases hw : WantsWait s (s.tasks.getD k default) (s.agentWaiters.getD i default)
+    · rw [← hpl]; exact hw.1
+    · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
+  · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
 
 /-! ## A re-admission -/
 
@@ -609,9 +686,12 @@ def ReadmitStalls (s' : State) : Prop :=
 
 /-- A re-admission outside PR-9's configuration keeps every task's history: each task keeps its fields but its own pull
 request, which the re-admission merges nowhere new, so a merge it carried stays held; a running task at a step carries
-in the new generation (`ReadmitStalls` false), and one that has not started carries that. -/
-theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (h : Readmitted s s') (hst : ¬ ReadmitStalls s')
-    (hL : Ledger P s) : Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
+in the new generation (`ReadmitStalls` false), and one that has not started carries that. A task waiting for its agent
+held a held start before the re-admission, so it stands at a step (`heldStart_step`), and holds one of the new
+generation. -/
+theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.tasks.map (·.id)).Nodup)
+    (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
   obtain ⟨-, -, hlen, ht, hs'⟩ := h
   have hpart : ∀ k, k < s.tasks.length →
       Same (s'.tasks.getD k default) (s.tasks.getD k default) ∧
@@ -625,9 +705,19 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (h : Readmitt
     rw [he.1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hat : s'.attests = s.attests := by rw [hs']
   have hcl : s'.closeHeld = s.closeHeld := by rw [hs']
-  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  have hheld : ∀ k, k < s.tasks.length → HeldOwn s' (s'.tasks.getD k default) := by
+    intro k hkl hr hwa
+    have hk : k < s'.tasks.length := hlen ▸ hkl
+    obtain ⟨hS, -⟩ := hpart k hkl
+    obtain ⟨i, hi⟩ := Ledger.held hL (getD_mem hkl) (hS.2.2.2.1.symm.trans hr) (hS.2.2.2.2.1.symm.trans hwa)
+    have hs : (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true := by
+      rw [stepAt_line hS.2.1, hS.2.2.1]; exact heldStart_step hN (getD_mem hkl) hi
+    exact Classical.byContradiction fun hn => hst ⟨_, getD_mem hk, hr, hs, Or.inr ⟨hwa, hn⟩⟩
+  refine ledger_intro (fun u hu => ?_) (fun u hu => ?_) (fun u hu hnot => ?_)
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
     exact (Ledger.passed hL (getD_mem (hlen ▸ hk))).frame (hpart k (hlen ▸ hk)).1
+  · obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    exact hheld k (hlen ▸ hk)
   have hnP := (not_mem_append_filter hnot).1
   obtain ⟨k, hk, rfl⟩ := mem_getD hu
   have hkl : k < s.tasks.length := hlen ▸ hk
@@ -635,24 +725,15 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (h : Readmitt
   rw [hS.1, hS.2.2.1] at hnP
   have hC := Ledger.carried hL (getD_mem hkl) hnP
   have hLoc : Local s.attests (s'.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
-  have hns : ¬ ((s'.tasks.getD k default).state = TaskRunning ∧
-      (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true ∧
-      ((s'.tasks.getD k default).wait = "" ∧ ¬ IdleCarried s' (s'.tasks.getD k default) ∨
-        (s'.tasks.getD k default).wait = WaitAgent ∧ ¬ ∃ i, HeldStart s' (s'.tasks.getD k default) i)) :=
-    fun hx => hst ⟨_, getD_mem hk, hx⟩
-  refine carried_frame (s := s) hS hat (fun _ _ hmh => ?_) (fun hi _ => ?_) (fun hr ha _ => ?_) hC
+  refine carried_frame (s := s) hS hat (fun _ _ hmh => ?_) (fun hi _ => ?_)
+    (fun hr ha _ => hheld k hkl (hS.2.2.2.1.trans hr) (hS.2.2.2.2.1.trans ha)) hC
   · intro hum
     obtain ⟨htm, hb⟩ := hm hum
     rw [hb, hcl]; exact hmh htm
   · have hi' := hS.idle.2 hi
     rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
-    · exact Classical.byContradiction fun hn => hns ⟨hi'.1, hs, Or.inl ⟨hi'.2, hn⟩⟩
+    · exact Classical.byContradiction fun hn => hst ⟨_, getD_mem hk, hi'.1, hs, Or.inl ⟨hi'.2, hn⟩⟩
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h0))))
-  · have hr' := hS.2.2.2.1.trans hr
-    have ha' := hS.2.2.2.2.1.trans ha
-    rcases hLoc.running hr' with hs | ⟨-, hw0⟩
-    · exact Classical.byContradiction fun hn => hns ⟨hr', hs, Or.inr ⟨ha', hn⟩⟩
-    · rw [ha'] at hw0; exact absurd hw0 (by decide)
 
 /-! ## A re-admission that is not an orphan's -/
 
@@ -682,7 +763,8 @@ theorem ledger_readmitFresh {P : List (String × Int64)} {s s' : State} (h : Rea
     have he := ht k (hlen ▸ hk)
     dsimp only at he
     exact he.2.2.2.1
-  refine ledger_intro (fun u hu => passedEnd_of_ne ?_) (fun u hu _ => carried_unstarted (hU u hu))
+  refine ledger_intro (fun u hu => passedEnd_of_ne ?_) (fun u hu => heldOwn_of_ne (by rw [(hU u hu).2.1]; decide))
+    (fun u hu _ => carried_unstarted (hU u hu))
   rw [(hU u hu).1]; decide
 
 end Writes
@@ -715,7 +797,7 @@ theorem writeKeeps : WriteKeeps := by
     by_cases hst : Writes.ReadmitStalls s'
     · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: witness owed (G1Plants)
       sorry
-    · exact Writes.ledger_readmit hre hst hL
+    · exact Writes.ledger_readmit hN hre hst hL
   | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
   | ancestry tasks hanc => exact Writes.ledger_keeps (Writes.keeps_ancestry hanc) hnil hL
   | engineMove i t hi hid _ hcase => exact Writes.ledger_engineMove hN hi hid hcase hL
