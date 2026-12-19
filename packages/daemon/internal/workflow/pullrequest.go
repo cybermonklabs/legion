@@ -408,7 +408,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, nil
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
-		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
+		// The approval is the workflow core's record (INFRA-3570 S3, R13 v117), which no handler
+		// writes: a reopen keeps it as it stood, and the core decides what the reopen's move does to it.
+		pr.Repo, pr.HeadSHA, pr.ReviewSeen, pr.Approval = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen, recorded.Approval
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -462,7 +464,17 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if reopened {
 		kind = "reopened"
 	}
-	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, kind, pr, !fact.ForCompletion, byPush, fact.UpdatedAt)
+	// A reopen at another head than the record held (the head the core last saw, a close that moved
+	// it having told the core that move) hands the core the move, classified from the read of its
+	// commits as a synchronize's is (newWorkOf; R13 v117).
+	var move headMove
+	if reopened && pr.HeadSHA != recorded.HeadSHA {
+		move.before = recorded.HeadSHA
+		if move.newWork, err = e.newWorkOf(ctx, tx, s, fact.Commits, recorded.HeadSHA, pr.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, kind, pr, !fact.ForCompletion, move, byPush, fact.UpdatedAt)
 }
 
 // logOpenedBeside logs, at the commit of the open of pr, one line that names pr and each other open
@@ -498,8 +510,8 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 // it takes the change into its review round and the approval (INFRA-3570 S3). Another pull request on
 // the branch, and a linked pull request, move nothing at implementing (dispatch://INFRA-5910 decision
 // 5).
-func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, cause string, at time.Time) error {
-	return e.raisePullRequest(ctx, tx, s, kind, pr, tells, cause, at)
+func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, move headMove, cause string, at time.Time) error {
+	return e.raisePullRequest(ctx, tx, s, kind, pr, tells, move, cause, at)
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's
@@ -597,16 +609,49 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	// The workflow core alone takes the change into the review round and the approval (INFRA-3570
 	// S3): a linked pull request's decision taken back where it no longer stands at the head, the
-	// approval of the task's own pull request asking the comparison of a forward merge, the round
-	// settled with the fact's summary. The engine writes no review decision (LEGION's Q5).
-	cause := ""
+	// approval of the task's own pull request reset where the move brought new work (newWorkOf), the
+	// round settled with the fact's summary. The engine writes no review decision (LEGION's Q5). The
+	// synchronize is the event that brings the new head to the core, so it carries NewWork (the
+	// yes/no approval note's finding 3: a later event would find the head already moved).
+	cause, move := "", headMove{}
 	switch {
 	case moved:
-		cause = byPush
+		cause, move.before = byPush, prior.HeadSHA
+		if move.newWork, err = e.newWorkOf(ctx, tx, s, fact.Commits, prior.HeadSHA, pr.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
 	case draftMoves:
 		cause = byDraft
 	}
-	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, cause, fact.UpdatedAt)
+	return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, move, cause, fact.UpdatedAt)
+}
+
+// newWorkOf says whether the commits a move of a pull request of s's task from the head from to the
+// head to brought are new work for the approval of the task's own pull request (INFRA-3570 spec
+// v117, R13; the owner's answer to D7, and "of course merging main doesn't reset an approval"):
+// commits nobody read are (the merger merges only a head the core holds yes at, so an unread move
+// must not keep yes), and so is a read of another move than this one (HeadCommits.From and To: the
+// record moved between the read and this fact); else a commit the base lacks that is no merge of main
+// (HeadCommits.NewWork), or a commit of the issue's reviewer, merge or not, by the claim its
+// Omp-Session trailer's session belongs to (record.Store.SessionClaim).
+func (e *Engine) newWorkOf(ctx context.Context, tx pgx.Tx, s TaskScope, commits *intake.HeadCommits, from, to string) (bool, error) {
+	if commits == nil || commits.From != from || commits.To != to || commits.NewWork {
+		return true, nil
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return false, err
+	}
+	for _, session := range commits.Sessions {
+		found, ok, err := e.store.SessionClaim(ctx, tx, project, session)
+		if err != nil {
+			return false, err
+		}
+		if ok && found.Role == claim.RoleReviewer && found.Issue == s.issue.Key {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) on every open pull
@@ -699,7 +744,7 @@ func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number
 	if err != nil || !moves {
 		return pr, err
 	}
-	return pr, e.raisePullRequest(ctx, tx, s, "draft", *pr, false, byDraft, at)
+	return pr, e.raisePullRequest(ctx, tx, s, "draft", *pr, false, headMove{}, byDraft, at)
 }
 
 // writeDraft writes GitHub's draft flag of the pull request number of repo, observed at at, and
@@ -753,34 +798,50 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	return pr, s, true, nil
 }
 
+// headMove is how one fact moved a pull request's head, as the approval of a task's own pull request
+// reads it (INFRA-3570 spec v117, R13): before, the head the record held before the fact moved it
+// ("" where it moved none), and newWork, whether the new head brought a commit that is no merge of
+// main (the event's NewWork). The core's state reads the pull request at before (CoreEvents'
+// PullRequest), so the core sees the move.
+type headMove struct {
+	before  string
+	newWork bool
+}
+
 // raisePullRequest hands the workflow core the change of pr that one fact made (the widened
 // pull_request event, INFRA-3570 S3) for s's task, with by, the fact's summary, as its cause, tells
-// as the implementing gate reads it, under the key of kind's observation of pr at at
-// (pullRequestEventKey): the core alone moves the task, settles the review round and the approval.
-// Inside settleRoundsAfter the event is held back, once for each task and pull request, and raised
-// on the record the whole batch left.
-func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, by string, at time.Time) error {
+// as the implementing gate reads it, move where the fact moved pr's head (headMove), under the key of
+// kind's observation of pr at at (pullRequestEventKey): the core alone moves the task, settles the
+// review round and the approval. Inside settleRoundsAfter the event is held back, once for each task
+// and pull request, and raised on the record the whole batch left, with tells and new work where any
+// observation of the batch carried them, and the head before the first observation that moved one.
+func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, move headMove, by string, at time.Time) error {
 	if held, ok := ctx.Value(heldRaisesKey{}).(*heldRaises); ok {
 		for i, r := range held.raises {
 			if r.scope.issue.Key == s.issue.Key && r.scope.taskID == s.taskID && r.repo == pr.Repo && r.number == pr.Number {
 				held.raises[i].tells = r.tells || tells
+				held.raises[i].move.newWork = r.move.newWork || move.newWork
+				if r.move.before == "" {
+					held.raises[i].move.before = move.before
+				}
 				return nil
 			}
 		}
-		held.raises = append(held.raises, heldRaise{scope: s, kind: kind, repo: pr.Repo, number: pr.Number, tells: tells, by: by, at: at})
+		held.raises = append(held.raises, heldRaise{scope: s, kind: kind, repo: pr.Repo, number: pr.Number, tells: tells, move: move, by: by, at: at})
 		return nil
 	}
-	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, by, at)
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, move.before, move.newWork, by, at)
 }
 
 // heldRaise is a pull_request event of the workflow core that settleRoundsAfter held back: the
 // scope of the task it is for, the pull request it names, and the first observation's kind,
-// summary and clock, with tells if any observation of the batch told.
+// summary and clock, with tells if any observation of the batch told, and the batch's head move.
 type heldRaise struct {
 	scope      TaskScope
 	kind, repo string
 	number     int
 	tells      bool
+	move       headMove
 	by         string
 	at         time.Time
 }
@@ -813,7 +874,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 			continue
 		}
 		if err := e.coreEvents.PullRequest(ctx, tx, r.scope.issue.Key, pullRequestEventKey(r.kind, *pr, r.at), r.scope.taskID.String(),
-			*pr, r.tells, r.by, r.at); err != nil {
+			*pr, r.tells, r.move.before, r.move.newWork, r.by, r.at); err != nil {
 			return err
 		}
 	}
@@ -1571,7 +1632,9 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		}
 	}
 	repeated := classify.RepeatedClose(*pr, cmp.Or(fact.ClosedAt, fact.UpdatedAt))
-	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
+	priorHead := pr.HeadSHA
+	moved := fact.HeadSHA != "" && fact.HeadSHA != priorHead
+	if moved {
 		*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
 	}
 	pr.State = record.PullRequestClosed
@@ -1582,6 +1645,18 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return intake.Result{}, err
+	}
+	// A close at another head than the record held hands the workflow core that move, classified
+	// from the read of its commits as a synchronize's is (newWorkOf; R13 v117), so the head the core
+	// last saw is the one a later reopen moves from, and no move escapes the approval's resets.
+	if moved {
+		move := headMove{before: priorHead}
+		if move.newWork, err = e.newWorkOf(ctx, tx, s, fact.Commits, priorHead, pr.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.raisePullRequest(ctx, tx, s, "closed", *pr, false, move, byClose, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	issue := s.issue
 	others, held, err := e.openOthers(ctx, tx, issue, *pr)

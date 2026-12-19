@@ -38,21 +38,41 @@ func NewEvents(runner EventsRunner, c Core) Events {
 // PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
 // it, opened, reopened or moved, wherever task stands; the core alone judges where it stands and
 // whether pr is the task's own pull request. tells says that a head other than the commit of the
-// implementer's held completion is told to the architect. cause names the fact (S3's widened event:
-// the summary a notice of the round it settles carries); the core reads any cause as a change of the
-// pull request, at implementing as the implementing gate's own event and elsewhere as its review
-// round's. at is GitHub's clock of the fact that observed pr, the event's source time.
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, cause string, at time.Time) error {
+// implementer's held completion is told to the architect. before is the head the record held for
+// pr before the handler moved it ("" for no move): the state this event applies to reads pr at it
+// (priorHead), since the handler wrote the new head before the event, and the copy's state is the
+// one before the event, whose own pull request's head resetBy compares with the event's. newWork
+// is the event's NewWork: the head the handler moved pr to brought a commit that is no merge of main
+// (INFRA-3570 spec v117, R13). cause names the fact (S3's widened event: the summary a notice of the
+// round it settles carries); the core reads any cause as a change of the pull request, at
+// implementing as the implementing gate's own event and elsewhere as its review round's. at is
+// GitHub's clock of the fact that observed pr, the event's source time.
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	read := e.core.pullRequestOf(stood, pr)
+	if before != "" && before != pr.HeadSHA {
+		ctx = context.WithValue(ctx, priorHeadKey{}, before)
+	}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Tells: tells, Cause: cause}))); err != nil {
+		Tells: tells, Cause: cause, NewWork: newWork}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil
+}
+
+// priorHeadKey carries, for the one pull_request event Events.PullRequest applies, the head the
+// record held for the event's pull request before the engine's fact moved it (Load reads the state's
+// own pull request at it).
+type priorHeadKey struct{}
+
+// priorHead is the head ctx carries for the pull_request event it applies (priorHeadKey), false for
+// none.
+func priorHead(ctx context.Context) (string, bool) {
+	head, ok := ctx.Value(priorHeadKey{}).(string)
+	return head, ok
 }
 
 // Review applies the core's widened pull_request event of a review of pr under key to issue (cause

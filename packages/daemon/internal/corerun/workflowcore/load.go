@@ -149,6 +149,13 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventPullRequest:
 		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s); err == nil {
 			s.PullRequest = c.spelledAs(s.PullRequest, e.PullRequest.PullRequest)
+			// The handler wrote the head it moved the pull request to before this event: the state
+			// reads the task's own pull request at the head it stood at before (Events.PullRequest's
+			// before), as the copy's state stands before its event, so the core sees the move.
+			if head, ok := priorHead(ctx); ok && s.PullRequest.State != "" && s.PullRequest.Repo == e.PullRequest.PullRequest.Repo &&
+				s.PullRequest.Number == e.PullRequest.PullRequest.Number {
+				s.PullRequest.Head = head
+			}
 		}
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s.Tasks); ok {

@@ -1351,6 +1351,10 @@ type PullRequestOpened struct {
 	// point at which it records its pull request (kept.go); zero for the webhook's opened, whose own
 	// message's position is its point.
 	StreamAt StreamPoint
+	// Commits is the read of the commits a reopen at another head than the record holds brought
+	// (HeadCommits; ConsumerSpec.ReadHeadCommits or the daemon's own read), nil where nothing read
+	// them.
+	Commits *HeadCommits
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
@@ -1416,6 +1420,29 @@ type PullRequestSynchronized struct {
 	ReadHeadUpdatedAt time.Time
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
+	// Commits is what the commits the move brought come to for the approval of a task's own pull
+	// request, read before the fact is applied (ConsumerSpec.ReadHeadCommits, or the daemon's own
+	// read of the head), since the workflow decides inside a transaction and performs no I/O; nil
+	// where nothing read them.
+	Commits *HeadCommits
+}
+
+// HeadCommits is the read of the commits a moved head of a pull request brought, From, the head the
+// record held when it was read, to To, the new head (INFRA-3570 spec v117, R13; the owner's answer
+// to D7, INFRA-3570 ask cb294037, and "of course merging main doesn't reset an approval",
+// dispatch://INFRA-3570/comment/723045b6-8dd8-44b4-9e6c-76f949754d02): NewWork, whether one of them
+// is new work, a commit the base lacks that is no merge of main (a merge commit one of whose
+// parents the base holds is a merge of main, extra edits included, read from the commits' parents
+// with no comparison of trees); a head that left commits behind and brought none (a force-push back)
+// brings none. Sessions is the session each commit the move brought that the base lacks names in its
+// last Omp-Session trailer, once each, in the order GitHub lists them: the engine counts a commit of
+// the reviewing agent as new work, merge or not, by the claim its session belongs to. The engine
+// reads a read only for the move it names, From the head the record holds before the fact, To the
+// head the fact moves to; any other move is one nobody read.
+type HeadCommits struct {
+	From, To string
+	NewWork  bool
+	Sessions []string
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -1657,6 +1684,10 @@ type PullRequestClosed struct {
 	HeadSHA   string
 	UpdatedAt time.Time
 	ClosedAt  time.Time
+	// Commits is the read of the commits a close at another head than the record holds brought
+	// (HeadCommits; ConsumerSpec.ReadHeadCommits), nil where nothing read them: the workflow core
+	// hears that move as it hears a synchronize's.
+	Commits *HeadCommits
 }
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
@@ -1856,6 +1887,10 @@ type PullRequestLinkReadDone struct {
 	// StreamAt is the notification stream's position read just before the read of GitHub began,
 	// the point at which the read records its pull request (kept.go).
 	StreamAt StreamPoint
+	// Commits is the read of the commits a head the read found, other than the one the record
+	// holds, brought (HeadCommits), which the daemon's read made before the fact; nil where nothing
+	// read them. The synchronize, close or reopen the read applies carries it (linkReadOf).
+	Commits *HeadCommits
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }

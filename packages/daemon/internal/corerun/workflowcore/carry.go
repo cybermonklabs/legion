@@ -179,8 +179,11 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		return err
 	}
 	s := start{subject: subject, owe: f, on: on, identity: identity, enters: claimMove(ctx, o.Task, o.Place), release: claimRelease(ctx, o.Task, o.Place),
-		waited: o.FromAgentWait}
-	if !s.waited && !s.release {
+		waited: o.FromAgentWait, rerun: rerunOwe(on, o)}
+	if s.rerun {
+		s.reason = o.Reason
+	}
+	if !s.waited && !s.release && !s.rerun {
 		reported := on
 		if o.Failed.Input != "" {
 			if reported, err = c.owedOn(ctx, tx, subject, o.Failed.Task, o.Failed.Place); err != nil {
@@ -208,6 +211,14 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	return c.start(ctx, tx, s)
 }
 
+// rerunOwe says whether o is the core's start of a stale step in place at the merge (oweRerun): it
+// carries no report and no failed input, and its place is the first of the task's reruns, which
+// Save wrote before the carrier runs, while the task stands at another place.
+func rerunOwe(on owed, o workflow.Owe) bool {
+	return !o.FromAgentWait && o.Report == (workflow.Handoff{}) && o.Failed == (workflow.FailedInput{}) &&
+		len(on.line.task.Reruns) > 0 && on.line.task.Reruns[0] == o.Place && on.line.task.Place != on.place
+}
+
 // ownHeadReturn says whether o is the settle's own return of a task whose own head failed (the
 // core's returnLacking): the failed input is the task itself, at a place of its line, and no report
 // comes with it (an empty Handoff), since no step reported the failure.
@@ -232,8 +243,9 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 // start is an owed task's start a move queued: the owe_task effect, its task and place as the
 // carrier read them, the report of the step that ended and the phase it ran, the move's reason,
 // whether the start enters the place the move took the task to (Save's deferred move), whether it
-// is the rest of the release of a task held before its retro (Save's deferred release), and whether
-// it is the start a wait for the step's agent kept (Owe.FromAgentWait).
+// is the rest of the release of a task held before its retro (Save's deferred release), whether it
+// is the start a wait for the step's agent kept (Owe.FromAgentWait), and whether it is a stale
+// step's start in place at the merge (rerunOwe).
 type start struct {
 	subject  string
 	owe      workflow.Effect
@@ -245,6 +257,7 @@ type start struct {
 	enters   bool
 	release  bool
 	waited   bool
+	rerun    bool
 }
 
 // start runs s: the engine's move into s's place where s enters it (Engine.EnterStep), the rest of
@@ -268,6 +281,8 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	o, identity := s.owe.Owe, s.identity
 	started := true
 	switch {
+	case s.rerun:
+		started, err = c.flow.StartRerunStep(ctx, tx, issue, o.Task, s.on.place, claim.Role(o.Role), s.reason, identity.ref, identity.generation)
 	case s.enters:
 		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation)
 	case s.release:

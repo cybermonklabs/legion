@@ -30,6 +30,7 @@ go_test(
     name = "workflow_test",
     srcs = [
         "agent_available_bound_test.go",
+        "approval_bool_step_test.go",
         "approval_fail_input_test.go",
         "attest_wait_owed_test.go",
         "attester_done_inputs_test.go",
@@ -53,7 +54,6 @@ go_test(
         "settle_gen0_test.go",
         "settle_workstands_test.go",
         "start_handed_off_test.go",
-        "step_approval_test.go",
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",

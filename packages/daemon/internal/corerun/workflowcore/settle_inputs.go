@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -52,8 +53,9 @@ func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]wo
 // again compare as the engine compares the record's places (linesOf; the task of a run with no
 // plan rows on today's line, a place that line does not hold 0, a task that plan does not hold named
 // as the run names it and its place 0); its role, claim and entry; and RetroOpen where it is a run
-// of a retro whose own generation's retro of no phase is open. The end_step carrier of the settle
-// reads the open runs the same way, so the run it ends is the one the core found over.
+// of a retro whose own generation's retro of no phase is open, or the run of the step at the head of
+// its task's reruns while the task stands at its merge (rerunOpen). The end_step carrier of the
+// settle reads the open runs the same way, so the run it ends is the one the core found over.
 func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, reads openRunReads) (workflow.OpenRun, error) {
 	generation := run.Ref.Generation()
 	lines, ok := reads.lines[issue.Generation]
@@ -70,6 +72,7 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 	if l, ok := lineOfRun(lines, read.Task); ok {
 		read.Task = l.task.Task
 		read.Place = l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
+		read.RetroOpen = generation == issue.Generation && rerunOpen(l, read.Place)
 	}
 	if run.Ref.Kind() == record.PlaceRetro {
 		open, ok := reads.retros[generation]
@@ -84,6 +87,16 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 		read.RetroOpen = open
 	}
 	return read, nil
+}
+
+// rerunOpen says whether the run at place of l's task is the run of its step that runs again in
+// place while the task stands at its merge (INFRA-3570 S3; LEGION 2026-12-17 23:31Z, point 1; the
+// copy's OpenRun.retroOpen, Types.lean): place is the first of the task's reruns and the task stands
+// at another place, its merge. The core's runOver ends no such run while the task waits there.
+func rerunOpen(l line, place int64) bool {
+	at := l.place(l.task.Place)
+	return len(l.task.Reruns) > 0 && l.task.Reruns[0] == place && at != place && at >= 1 && at <= int64(len(l.phases)) &&
+		l.phases[at-1] == phase.Merging
 }
 
 // agentWaiters is each wait of issue's for an agent as the core reads it (State.AgentWaiters), in

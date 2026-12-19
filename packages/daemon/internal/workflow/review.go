@@ -1078,6 +1078,9 @@ const (
 	// byRetry is the operator's retry of a reviewer's step, which hands the workflow core its round
 	// again (retryPhaseAs).
 	byRetry = "the operator's retry of the reviewer"
+	// byClose is a close of the pull request that moved its head, which hands the workflow core the
+	// move (closed), so the core hears every head it is compared from (R13 v117).
+	byClose = "a close of the pull request at a new head"
 )
 
 // causeMergeState is the workflow core's cause of a merge-state read (the copy's CauseMergeState),
@@ -1090,7 +1093,7 @@ const causeMergeState = "merge_state"
 // the round of s's task, and the approval. pr is the task's own pull request or a linked one of s's
 // issue, as the fact wrote it.
 func (e *Engine) roundChanged(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, by string) error {
-	return e.raisePullRequest(ctx, tx, s, kind, pr, false, by, e.Now())
+	return e.raisePullRequest(ctx, tx, s, kind, pr, false, headMove{}, by, e.Now())
 }
 
 // mergeStateUnread hands the workflow core a failed GitHub read of the merge state of the head the
