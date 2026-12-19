@@ -490,8 +490,11 @@ and does not register.
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
-  network. The manifest pre-approves that one tool, since Codex asks before every call of a
-  plugin's tool; the Envoy tools are asked about as usual. The `dispatch` command itself takes host
+  network. Only `dispatch` has a manifest approval. The server marks `envoy_whoami` read-only
+  because it reads the calling session's local identity. Direct messages remain writes.
+  [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
+  selected sessions and what a refusal under `approval_policy = "never"` means.
+  The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
   `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts

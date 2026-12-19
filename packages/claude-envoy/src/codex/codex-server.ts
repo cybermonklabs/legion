@@ -35,7 +35,11 @@ import {
 } from "@legion/envoy-client/transport"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type ToolAnnotations,
+} from "@modelcontextprotocol/sdk/types.js"
 import { connect } from "nats"
 import { z } from "zod"
 /** The npm package a Codex session runs, which its registrations name. */
@@ -699,6 +703,20 @@ function waitForRecord(
   })
 }
 
+function codexEnvoyTool(
+  tool: ReturnType<typeof channelToolDefinitions>[number] & { annotations?: ToolAnnotations },
+) {
+  if (tool.name === "envoy_whoami")
+    return { ...tool, annotations: { ...tool.annotations, readOnlyHint: true } }
+  // Codex can refuse the call before this server has a chance to explain the result.
+  if (tool.name === "envoy_send")
+    return {
+      ...tool,
+      description: `${tool.description} If Codex says "MCP tool call requires approval, but approval policy is never", report the message as unsent. A permission change during a turn may take effect only on the next turn. Confirm authorization before retrying.`,
+    }
+  return tool
+}
+
 export async function runCodexEnvoyServer(): Promise<void> {
   const pluginRoot = process.cwd()
   const stateDirectory = stateDirectoryFor(pluginRoot)
@@ -728,7 +746,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
     capabilities: { tools: {} },
     instructions: CODEX_INSTRUCTIONS,
   })
-  const tools = [...channelToolDefinitions(), dispatchToolDefinition()]
+  const tools = [...channelToolDefinitions().map(codexEnvoyTool), dispatchToolDefinition()]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)

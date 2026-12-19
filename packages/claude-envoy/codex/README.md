@@ -8,6 +8,37 @@ routed to it arrive in its conversation, and its `dispatch` tool runs the `dispa
 the session.
 It ships the Dispatch skills.
 
+## Envoy tool approvals
+
+`envoy_whoami` reads the current session's identity locally. The plugin marks it read-only.
+`envoy_send` writes a message to another session. Codex decides whether to allow it.
+If Codex says `MCP tool call requires approval, but approval policy is never`, the call stopped
+before it reached Envoy. No message was sent. If the operator changed permissions during a
+turn, check the effective permissions on the next turn before retrying. A fresh Full Access
+turn normally needs no extra approval setting.
+
+An operator can allow direct messages without a prompt for a single invocation of Codex.
+For the `legion-plugins` marketplace, the option applies to `envoy_send` alone.
+
+```bash
+codex -c 'plugins.codex-envoy@legion-plugins.mcp_servers.envoy.tools.envoy_send.approval_mode="approve"'
+```
+
+To apply the same choice to **every session using a configuration**, including sandboxed
+sessions, an operator can put the following entry in that configuration's `config.toml`.
+
+```toml
+[plugins."codex-envoy@legion-plugins".mcp_servers.envoy.tools.envoy_send]
+approval_mode = "approve"
+```
+
+Either setting permits sends to any session the listener accepts. It does not grant topic
+publishing or role changes. Leave it out where sends need review. To require a prompt for
+identity checks under ordinary sandboxed operation, set `approval_mode = "prompt"` for
+`tools.envoy_whoami` on this server.
+
+## Dispatch tool
+
 The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
 Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
@@ -20,6 +51,8 @@ Ordinary commands can still start these fixed helpers, with no argv, working dir
 - `jj git remote list` and `git remote get-url origin` for repository metadata in the server-chosen directory.
 - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
   A checkout's `!` token is refused.
+
+## Installation and session registration
 
 Trust the plugin's hooks when Codex asks. Envoy registers each thread after its first prompt,
 including plain `codex` and `codex agents` threads on the shared app server. Each shared thread
