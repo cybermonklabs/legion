@@ -3803,9 +3803,10 @@ histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000
 The store hold's delivery judgments, for each step with editors.
 Four floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
 editors sent under 90% of their target rate (every judgment), judgment 2 under 1,000 paired
-markers, judgment 3 with no store wait measured, and judgment 3 with a marker the probe never
-found. Under a floor, a judgment that would pass is `UNKNOWN`, naming the floor, and one that fails
-on what was measured is `FAIL`; a step short of the rate ends its `FAIL` cells with the share sent.
+markers, judgment 3 with no store wait measured, and judgments 2 and 3 with a marker the probe
+never found. Under a floor, a judgment that would pass is `UNKNOWN`, naming the floor, and one
+that fails on what was measured is `FAIL`; a step short of the rate ends its `FAIL` cells with the
+share sent.
 A judgment with nothing measured is `UNKNOWN`. Which step each judgment binds at is the
 measurement's (10x for 1 and 2, 5x for 3), not the table's.
 
@@ -3813,7 +3814,7 @@ measurement's (10x for 1 and 2, 5x for 3), not the table's.
 | --- | --- | --- |
 | `editors sent of target` | - | `editors.sent_per_s` / `editors.target_per_s` |
 | `1: hold's own part p95 ≤ 50, p99 ≤ 200 ms` | The `released` part's p95 at most 50 ms and its p99 at most 200 ms, each by its bucket's upper bound. `UNKNOWN` on a build that serves no parts, or with no held message. | `rooms.batches.hold_ms.released` |
-| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers a pass is `UNKNOWN` and a failure is `FAIL`; with none it is `UNKNOWN`. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers` |
+| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers, or when the probe did not find every marker (a marker it never found has no store wait, so its delivery beyond the store is unknown and may be the largest), a pass is `UNKNOWN`, naming the floor, and a failure is `FAIL`; with no paired marker it is `UNKNOWN`. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers`, `editors.markers_found`, `editors.markers` |
 | `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. When it found some but not all, a pass is `UNKNOWN`, naming how many of the markers it did not find, since one of their store waits may be the longest, and a failure is `FAIL`. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found`, `editors.markers` |
 
 ### Requests by route
