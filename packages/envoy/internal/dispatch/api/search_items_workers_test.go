@@ -98,6 +98,22 @@ func waitingSearchWorkerBackends(t *testing.T, database *store.Store, applicatio
 	return count
 }
 
+// searchWorkerWaits is how many backends of application's pool wait on a lock, and how many of
+// them on an advisory lock, both counted in one statement from one read of pg_locks: two
+// statements would read the lock queue at two moments, and a backend that began to wait between
+// them would count as waiting on some lock and on no advisory lock.
+func searchWorkerWaits(t *testing.T, database *store.Store, application string) (advisory, all int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (count(distinct a.pid) filter (where l.locktype = 'advisory'))::int, count(distinct a.pid)::int
+		  from pg_stat_activity a
+		  join pg_locks l on l.pid = a.pid and not l.granted
+		 where a.datname = current_database() and a.application_name = $1`, application).Scan(&advisory, &all); err != nil {
+		t.Fatalf("count the backends of %s that wait on a lock: %v", application, err)
+	}
+	return advisory, all
+}
+
 // heldSearchItemsBatch is one process's worker batch held inside its write: it holds what a
 // batch holds to its commit, the worker key and the search items lock, and its backend queues
 // behind the test's transaction, which holds the row of the comment the batch writes.
@@ -506,13 +522,11 @@ func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 	// The worker must wait on the search items lock itself, an advisory lock, and not only on the
 	// row the fill writes: a worker that skipped the lock would also queue behind the fill there,
 	// on the row, and its write would still land after the fill's.
-	type wait struct{ advisory, other int }
+	type wait struct{ advisory, all int }
 	waited := testwait.Until(t, "the worker to wait on a lock behind the fill", func() (wait, bool) {
-		w := wait{
-			advisory: waitingSearchWorkerBackends(t, database, worker.application, lockwaittest.WaitingOn("advisory")),
-			other:    waitingSearchWorkerBackends(t, database, worker.application, lockwaittest.Waiting),
-		}
-		return w, w.other > 0
+		var w wait
+		w.advisory, w.all = searchWorkerWaits(t, database, worker.application)
+		return w, w.all > 0
 	})
 	if waited.advisory == 0 {
 		t.Fatalf("the worker waits behind the fill on a lock other than the search items lock (%+v): it reads before it takes that lock", waited)
