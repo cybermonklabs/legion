@@ -132,6 +132,15 @@ TOOLS = {
     }),
     # Ubuntu 24.04's patch (bazel/deb/packages.lock.json), in place of the runner image's.
     "patch": struct(path = ["@patch//:patch"]),
+    # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
+    # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
+    # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
+    # launches no host browser, and host-runtime.json, the digests of the host libraries and fonts
+    # Chromium reads. The x86_64 build alone: a test that holds it is an x86_64 test.
+    "playwright_chromium": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
+        data = ["@playwright_chromium_linux_amd64//:browsers"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
