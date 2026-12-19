@@ -102,6 +102,24 @@ for target in linux/amd64 darwin/arm64; do
     "$(contains "$daemon_info" '-X github.com/sjawhar/legion/daemon/internal/app.revision=0123456789abcdef0123456789abcdef01234567 -X github.com/sjawhar/legion/daemon/internal/app.release=v1.2.3 -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=0.4.0 -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=0.5.0')"
 done
 
+echo "case: each release archive carries legion and legiond, for every target the repository's .github/go-release-targets.json lists"
+# The repository's own list, not the fixture's: a list that names no legiond for its legion targets
+# leaves the release with archives that hold no daemon, and this case is what fails then.
+targets_file="$script_dir/../go-release-targets.json"
+check "the repository's target list is readable at $targets_file" "$([ -r "$targets_file" ] && echo true || echo false)"
+root=$(fixture archives)
+cp "$targets_file" "$root/.github/go-release-targets.json"
+run_build "$root"
+check "exits 0 (got $status: $out)" "$(is "$status" 0)"
+mapfile -t targets < <(jq -r '.legion[]' "$targets_file")
+check "the list names at least one legion target" "$([ "${#targets[@]}" -gt 0 ] && echo true || echo false)"
+for target in "${targets[@]}"; do
+  dir="legion-${target%/*}-${target#*/}"
+  listing=$( (tar tzf "$root/assets/$dir.tar.gz" 2>&1 || true) | LC_ALL=C sort | tr '\n' ' ')
+  check "$target: the archive holds legion, legiond and their notices" \
+    "$(is "$listing" "$dir/ $dir/THIRD_PARTY_NOTICES $dir/legion $dir/legiond ")"
+done
+
 # The stamp numbers the daemon's contract entries; an unstamped binary numbers them by id instead,
 # so the build must not start without one, and must not pack the archives before it says so.
 for order in unset ''; do

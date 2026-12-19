@@ -190,9 +190,10 @@ def release_targets():
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
-    # harness. Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a
-    # scratch module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts
-    # that read-only, so no-sandbox, as check_legion_release_paths_test above.
+    # harness. Its build cases run the host go's go build for every release target over a scratch
+    # module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that
+    # read-only, so no-sandbox, as check_legion_release_paths_test above. One case reads the
+    # repository's own target list.
     harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
@@ -201,6 +202,7 @@ def release_targets():
             "release-push.sh",
             "release-smoke-legion.sh",
             "test-lib.sh",
+            "//:.github/go-release-targets.json",
         ],
         tags = ["no-sandbox"],
     )
