@@ -18,7 +18,7 @@ import (
 
 // compareAnswers is a GitHub stand-in for the compare a deploy's attribution reads: for each pair of
 // a deploy's commit and a merge commit, the answer GitHub gave that the pair stands for
-// (internal/githubtest/testdata/compare-*.json, captured for cybermonklabs/legion, and for
+// (githubtest/testdata/compare-*.json, captured for cybermonklabs/legion, and for
 // google/material-design-icons where GitHub could not build the diff), or one of GitHub's failures.
 // It counts each pair it is asked.
 type compareAnswers struct {
