@@ -59,8 +59,10 @@ var (
 // planner reads it whole, where production's hold millions of rows.
 //
 // Nodes reserved for the person alice, which every other reader is refused: block b1 of every 17th
-// own comment, every 19th citing comment, block c0 of every 23rd citing document and every 29th own
-// document.
+// own comment, every 19th citing comment, block c0 of every 23rd citing document, every 29th own
+// document, every odd citing message and citing ask, and every 5th near issue from NEAR-4, which
+// own comments mention. The read leaves a citing message or ask, and an issue it links, to their
+// loaders' visibility alone, so these hold the issue, message and ask loaders to it.
 const referencesShapeSQL = `
 insert into projects (key, name, default_assignee) values ('SHAPE', 'SHAPE', 'alice'), ('NEAR', 'NEAR', 'alice') on conflict do nothing;
 insert into issues (key, project_key, number, title, created_by, rank)
@@ -204,7 +206,16 @@ insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by
   from generate_series(23, {citedocs}, 23) n
   union all
   select 'artifact', '{key}/d' || n, 'doc', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(29, {docs}, 29) n;
+  from generate_series(29, {docs}, 29) n
+  union all
+  select 'message', md5('{key}-citing-message-' || n)::uuid::text, 'message', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+  from generate_series(1, {citers} / 40, 2) n
+  union all
+  select 'ask', md5('{key}-citing-ask-' || n)::uuid::text, 'ask', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+  from generate_series(1, {citers} / 60, 2) n
+  union all
+  select 'issue', 'NEAR-' || n, 'issue', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+  from generate_series(4, {near}, 5) n;
 `
 
 // seedReferencesShape writes shape for issue key, the number-th issue of project SHAPE, into pool

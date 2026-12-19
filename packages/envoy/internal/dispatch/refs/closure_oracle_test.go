@@ -56,9 +56,15 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 //
 // It is not vacuous: on each shape the answers hold rows of each list, of documents, comments,
 // asks and messages linking in, and alice's answer differs from bob's, since the shapes reserve
-// nodes for alice. Its control: main's in statement with its test that a link read by a range ends
-// at a current block of the issue's content taken out, which then answers the links into the
-// blocks no row holds, fails the comparison with main on the shapes.
+// nodes for alice, among them citing asks and messages and near issues the issue's comments
+// mention, which the read leaves to their loaders' visibility alone: with the visibility test of
+// the issue, the ask or the message loader taken out, the comparison fails. Its control: main's in
+// statement with its test that a link read by a range ends at a current block of the issue's
+// content taken out, which then answers the links into the blocks no row holds, fails the
+// comparison with main on the shapes. The read resolves no block node - it names a link at a
+// block, or from one, by the block's document or item - so main's block loader, which
+// main2847aebbRegistry holds, is never called here; TestTheEdgeReadResolvesBlocksAsMain2847aebb
+// holds the block loader to main's on the read that calls it.
 func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
