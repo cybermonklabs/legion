@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
@@ -14,6 +15,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // decodeCap is the most structs ygo decodes in one update, the decode cap a document's live
@@ -22,12 +26,12 @@ const decodeCap = 1 << 20
 
 // A person answers an ask in a document whose stored history stands at the decode cap: one more
 // struct would leave a state no load decodes. The answer route writes the ask's state into its
-// block (KeepAskBlockInStep), and the settlement it arms writes it again (repairAskInStep); each
-// would carry the document past the cap. So each leaves the block as it was: the route answers
-// 200 and the ask holds the answer, the stored state holds the structs and clocks it held before,
-// its text reads as before, a browser opens the room and syncs, and no settlement of the document
-// fails. The history is written straight to the database as the fixture: a browser's update is
-// the peer hook's to bound, and this drives the server's own writes alone.
+// block (KeepAskBlockInStep), and a settlement of the document writes it again (repairAskInStep);
+// each would carry the document past the cap. So each leaves the block as it was: the route
+// answers 200 and the ask holds the answer, its text reads as before, a browser opens the room
+// and syncs, no settlement of the document fails, and the stored state holds the structs and
+// clocks it held before. The history is written straight to the database as the fixture: a
+// browser's update is the peer hook's to bound, and this drives the server's own writes alone.
 func TestAnAnswerToAnAskInADocumentAtTheDecodeCapIsWithheldOverTheAPI(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
@@ -76,14 +80,27 @@ func TestAnAnswerToAnAskInADocumentAtTheDecodeCapIsWithheldOverTheAPI(t *testing
 			}
 		}
 	}
-	for _, write := range []string{"an ask route's write of its block", "settlement withholds restored answers from their blocks"} {
-		if !strings.Contains(output, write) {
-			t.Errorf("the server logged no %q: the write reached no decode-cap refusal\n%s", write, server.outputTail())
-		}
+	if !strings.Contains(output, "an ask route's write of its block") {
+		t.Errorf("the server logged no withheld block write of the ask route: the write reached no decode-cap refusal\n%s", server.outputTail())
 	}
 	server.stop(t)
+	// The settlement every later write of the document arms reconciles the answered ask's block,
+	// whose state the route left out: it is settled here, in process, on the stopped server's
+	// database, and must leave the stored history as it was and fail nothing.
+	logs := &storetest.LockedLog{}
+	service := docs.New(docs.Deps{Store: memory.database, Events: events.NewBroker(), Origins: text.NewOrigins(server.base), Logger: slog.New(slog.NewTextHandler(logs, nil))})
+	if err := service.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Errorf("settle the answered document: %v", err)
+	}
+	if err := service.Shutdown(context.Background()); err != nil {
+		t.Errorf("shut the settling service down: %v", err)
+	}
+	if failed := logs.Lines("dispatch: settle document"); failed != "" {
+		t.Errorf("the settlement of the answered document failed:\n%s", failed)
+	}
+	t.Logf("the in-process settlement logged, of withholding answers: %q", logs.Lines("settlement withholds restored answers from their blocks"))
 	if after := storedState(t, memory, document); after.structs != before.structs || !reflect.DeepEqual(after.clocks, before.clocks) {
-		t.Errorf("the stored state holds %d structs over %v after the answer, want the %d over %v it held before", after.structs, after.clocks, before.structs, before.clocks)
+		t.Errorf("the stored state holds %d structs over %v after the answer and its settlement, want the %d over %v it held before", after.structs, after.clocks, before.structs, before.clocks)
 	}
 }
 
