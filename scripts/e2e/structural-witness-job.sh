@@ -1700,79 +1700,78 @@ structural_witness_judge_part() {
       fail=1
       controls_verdict=fail
       reasons+=("a control failed or skipped (controls=$controls), so the Job collected no witness")
-    # Every branch from here on is a Job whose controls passed.
-    elif [ "$controls_records" = timeout ]; then
-      controls_verdict=pass
-      late=1
-      reasons+=("$budget_reason")
-    elif [ "$controls_records" != 0 ]; then
-      controls_verdict=pass
-      cannot=1
-      reasons+=("the controls passed, but the Job could not keep their records (controls-records=${controls_records:-unrecorded})")
-    elif [ -z "$collect" ] || [ "$collect" = timeout ]; then
-      controls_verdict=pass
-      if [ -n "$budget_step" ]; then
-        late=1
-        reasons+=("$budget_reason")
-      else
-        case "$state" in
-          no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the rows had not finished") ;;
-          *) cannot=1; reasons+=("the Job stopped while its rows ran") ;;
-        esac
-      fi
-    elif [ "$collect_report" = null ]; then
-      controls_verdict=pass
-      cannot=1
-      reasons+=("the rows wrote no Playwright report (collect=$collect)")
-    elif unstarted=$(structural_witness_unstarted_of "$collect_report") && [ -n "$unstarted" ]; then
-      controls_verdict=pass
-      structural_witness_judge_unstarted rows "$collect_report" "$unstarted"
     else
       controls_verdict=pass
-      ran=$(structural_witness_ran_of "$collect_report")
-      ran_part[$part]=$ran
-      if [ "$collect" != 0 ] || [ "$(structural_witness_clean_of "$collect_report")" != 1 ]; then
-        fail=1
-        reasons+=("a row failed (collect=$collect); unexpected_titles and flaky_titles name each")
-      fi
-      # A skipped row ran nothing. The base side's listing holds the rows it may skip, so a Job
-      # whose listing is unread cannot be judged.
-      listing=/dev/null
-      [ "$side" != base ] || listing=$dir/rows.json
-      if [ "$side" = base ] && [ "$rows" = null ]; then
-        cannot=1
-        reasons+=("the Job wrote no listing of its rows, so which of them may skip is unknown")
-      elif ! skip_faults=$(structural_witness_skip_faults_of "$dir/collect-report.json" "$listing"); then
-        skip_faults='[]'
-        cannot=1
-        reasons+=("the Job's report or listing could not be read for its skipped rows")
-      elif [ "$skip_faults" != '[]' ]; then
-        fail=1
-        if [ "$side" = base ]; then
-          reasons+=("$(jq length <<< "$skip_faults") row(s) skipped other than the $report_row_title rows the listing holds, or ran where the merge base skips them; skip_faults names each")
-        else
-          reasons+=("$(jq length <<< "$skip_faults") row(s) skipped, and a head-side Job runs every row; skip_faults names each")
-        fi
-      fi
-      if [ "$rows" != null ]; then
-        if shared=$(structural_witness_shared_of "$dir/collect-report.json" "$dir/rows.json"); then
-          shared_part[$part]=$shared
-        else
-          cannot=1
-          reasons+=("the Job's report or listing could not be read for its share of the rows")
-        fi
-      fi
-      # The copy after the rows is the one whole set of the Job's records. A part whose copy failed,
-      # or left no status, holds no set the coverage or the comparison can read, so it stays out of
-      # collected_part and both read its records as absent.
-      if [ "$collect_records" = 0 ]; then
-        collected_part[$part]=1
-      elif [ "$collect_records" = timeout ]; then
+    fi
+    # The records of the controls, and the rows, are judged only where the controls passed.
+    if [ "$controls_verdict" = pass ]; then
+      if [ "$controls_records" = timeout ]; then
         late=1
         reasons+=("$budget_reason")
-      else
+      elif [ "$controls_records" != 0 ]; then
         cannot=1
-        reasons+=("the Job could not keep its collected records (collect-records=${collect_records:-unrecorded}), so they count as absent")
+        reasons+=("the controls passed, but the Job could not keep their records (controls-records=${controls_records:-unrecorded})")
+      elif [ -z "$collect" ] || [ "$collect" = timeout ]; then
+        if [ -n "$budget_step" ]; then
+          late=1
+          reasons+=("$budget_reason")
+        else
+          case "$state" in
+            no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the rows had not finished") ;;
+            *) cannot=1; reasons+=("the Job stopped while its rows ran") ;;
+          esac
+        fi
+      elif [ "$collect_report" = null ]; then
+        cannot=1
+        reasons+=("the rows wrote no Playwright report (collect=$collect)")
+      elif unstarted=$(structural_witness_unstarted_of "$collect_report") && [ -n "$unstarted" ]; then
+        structural_witness_judge_unstarted rows "$collect_report" "$unstarted"
+      else
+        ran=$(structural_witness_ran_of "$collect_report")
+        ran_part[$part]=$ran
+        if [ "$collect" != 0 ] || [ "$(structural_witness_clean_of "$collect_report")" != 1 ]; then
+          fail=1
+          reasons+=("a row failed (collect=$collect); unexpected_titles and flaky_titles name each")
+        fi
+        # A skipped row ran nothing. The base side's listing holds the rows it may skip, so a Job
+        # whose listing is unread cannot be judged.
+        listing=/dev/null
+        [ "$side" != base ] || listing=$dir/rows.json
+        if [ "$side" = base ] && [ "$rows" = null ]; then
+          cannot=1
+          reasons+=("the Job wrote no listing of its rows, so which of them may skip is unknown")
+        elif ! skip_faults=$(structural_witness_skip_faults_of "$dir/collect-report.json" "$listing"); then
+          skip_faults='[]'
+          cannot=1
+          reasons+=("the Job's report or listing could not be read for its skipped rows")
+        elif [ "$skip_faults" != '[]' ]; then
+          fail=1
+          if [ "$side" = base ]; then
+            reasons+=("$(jq length <<< "$skip_faults") row(s) skipped other than the $report_row_title rows the listing holds, or ran where the merge base skips them; skip_faults names each")
+          else
+            reasons+=("$(jq length <<< "$skip_faults") row(s) skipped, and a head-side Job runs every row; skip_faults names each")
+          fi
+        fi
+        if [ "$rows" != null ]; then
+          if shared=$(structural_witness_shared_of "$dir/collect-report.json" "$dir/rows.json"); then
+            shared_part[$part]=$shared
+          else
+            cannot=1
+            reasons+=("the Job's report or listing could not be read for its share of the rows")
+          fi
+        fi
+        # The copy after the rows is the one whole set of the Job's records. A part whose copy
+        # failed, or left no status, holds no set the coverage or the comparison can read, so it
+        # stays out of collected_part and both read its records as absent.
+        if [ "$collect_records" = 0 ]; then
+          collected_part[$part]=1
+        elif [ "$collect_records" = timeout ]; then
+          late=1
+          reasons+=("$budget_reason")
+        else
+          cannot=1
+          reasons+=("the Job could not keep its collected records (collect-records=${collect_records:-unrecorded}), so they count as absent")
+        fi
       fi
     fi
   fi
