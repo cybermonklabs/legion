@@ -6,8 +6,9 @@ import Cores.Workflow.Progress
 The parts of guarantee 1 (`ProgressStated.lean`) that read no `Kept`: every event keeps the invariant within a fact
 (`AllEventsKeep`, and `allEventsKeep_step` for the copy's `step` from each kind it reads), so with every write of the
 engine (`WriteKeeps`) a fact's acts keep it (`acts_keep`), and so does its close (`close_inv`): the `Settle`, the
-engine's acts at the end of its apply (`mid`), `AgentAvailable`, then the engine's acts after it (`post`; `closeFact`,
-`Fact.lean`), whose acts meet the same contract as a fact's, the starts owed running from `mid` into `post`.
+engine's acts at the end of its apply and the hand-offs they queued (`mid`), `AgentAvailable`, then the engine's acts
+after it (`post`; `closeFact`, `Fact.lean`), whose acts meet the same contract as a fact's, the starts owed running
+from `mid` into `post`.
 `CloseProgress` is the close's next move without `Kept`, which `ProgressCloseCx` refutes; the guarantee's close part is
 `Close.CloseProgressKept` (`ProgressCloseWhole.lean`), and `ProgressFact.lean` puts the parts together.
 -/
