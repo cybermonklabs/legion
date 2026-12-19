@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -51,8 +51,12 @@ const argument = process.argv.find((word) => word.startsWith('--message=')).slic
 
 /** A stand-in `codex` in `directory` that answers `codex queue` as Codex does once it has stored
  *  the message, which writes no transcript row, and keeps what its run wrote (`STAND_IN_RUN`),
- *  which `run` reads back, and `made` reads as the time of its client id where a run kept one. */
-async function storingCodex(directory: string): Promise<{
+ *  which `run` reads back, and `made` reads as the time of its client id where a run kept one.
+ *  With `exitCode`, the run keeps that and then exits with it, as a failed `codex queue` does. */
+async function storingCodex(
+  directory: string,
+  exitCode = 0,
+): Promise<{
   readonly command: CodexCommand
   readonly run: () => Promise<{ readonly argument: string; readonly clientId: string }>
   readonly made: () => number | undefined
@@ -65,6 +69,7 @@ async function storingCodex(directory: string): Promise<{
 import { writeFileSync } from 'node:fs';
 ${STAND_IN_RUN}
 writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId }));
+process.exit(${exitCode});
 `,
     { mode: 0o700 },
   )
@@ -160,18 +165,20 @@ test("a queue's return is no take: each run's own row takes its message, among i
   }
 })
 
-test("a queue settles though the wall clock stops after its run: no later write waits on it", async () => {
+test("a queue settles within a second though the wall clock stops after its run: no later write waits on it", async () => {
   const directory = scratch()
   const codex = await storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const realNow = Date.now
   const stopped = realNow()
   Date.now = () => stopped
+  const took: number[] = []
   try {
     for (const [messageId, content] of [
       ["first", "the first words"],
       ["second", "the second words"],
     ] as const) {
+      const started = performance.now()
       await settled(
         `the queue of the ${messageId} message with the wall clock stopped`,
         takes.queue(
@@ -181,11 +188,48 @@ test("a queue settles though the wall clock stops after its run: no later write 
           join(directory, "rollout.jsonl"),
         ),
       )
+      took.push(performance.now() - started)
     }
   } finally {
     Date.now = realNow
   }
   expect((await codex.run()).argument).toBe("the second words")
+  // Each queue is one stand-in run, a Bun start, and the wait's bound.
+  for (const ms of took) expect(ms).toBeLessThan(1000)
+})
+
+test("a queue whose run fails still starts the next record after that run's millisecond", async () => {
+  const directory = scratch()
+  const failing = await storingCodex(scratch(), 1)
+  const codex = await storingCodex(directory)
+  const takes = codexTakes(directory, refuseWarnings)
+  const journal = join(directory, "rollout.jsonl")
+  const realNow = Date.now
+  let heldReads = 0
+  Date.now = () => {
+    const made = failing.made()
+    if (made === undefined || heldReads === RUN_MILLISECOND_READS) return realNow()
+    heldReads++
+    return made
+  }
+  try {
+    const item = (messageId: string) => ({
+      content: "identical body",
+      take: { sessionId: "recipient", messageId },
+    })
+    await expect(takes.queue(failing.command, "thread", item("first"), journal)).rejects.toThrow(
+      "queue exited 1",
+    )
+    await takes.queue(codex.command, "thread", item("second"), journal)
+  } finally {
+    Date.now = realNow
+  }
+  const sentDirectory = join(codexInboxDirectory(directory, "thread"), "sent")
+  const [file] = readdirSync(sentDirectory)
+  if (file === undefined) throw new Error("no record of the queued words")
+  const records = JSON.parse(readFileSync(join(sentDirectory, file), "utf8")).sent
+  expect(records).toHaveLength(2)
+  expect(records[1].at).toBeGreaterThan(failing.made() ?? Number.POSITIVE_INFINITY)
 })
 
 test("a fitted long queue's row takes the message of the recipient it was sent for, across /new, and the whole words take nothing", async () => {
