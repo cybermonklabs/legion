@@ -6,9 +6,11 @@
 # The fixture origin's main: a root that holds the lint file (packages/envoy/.golangci-boundaries.yml,
 # a rule written by hand and nothing between its markers, as it is committed), write's outputs (two
 # lint package markers in packages/envoy/internal/dispatch/tables/lint-packages, and the baseline),
-# a module note that claims one of the two Go packages; a commit that adds a marker, as main moves
-# on under an open pull request; one that adds tools/moves/registry/registry_test.go; and a pushed
-# commit that adds another marker.
+# two module notes, one with its claims in a block list and one with them on one line,
+# packages/envoy/go.mod and the nested module packages/envoy/infra, a Go file in each directory of
+# the code that makes write's outputs, and two Go packages; a commit that adds a marker, as main
+# moves on under an open pull request; one that adds tools/moves/registry/registry_test.go; and a
+# pushed commit that adds another marker.
 # Each pull request's branch forks at the root, and the commit a run checks out for it is a merge
 # commit onto main, its first parent main and its second the branch, as GitHub makes
 # refs/pull/<n>/merge: so the diff from the second parent, or from the merge base, holds main's own
@@ -18,7 +20,8 @@
 # (over file://, so git honours --depth), and then .github/scripts/fetch-main-history.sh in it,
 # the step every job of ci.yaml that reads history runs after its checkout, which leaves the
 # checkout whole and the older files out of it. The script fetches nothing of its own: one case
-# runs it with the checkout's origin gone and reads the same answer. The last cases run it in a
+# runs it with the checkout's origin gone, on a change to a module note whose older copy the
+# checkout lacks, and reads the same answer. The last cases run it in a
 # checkout the history step did not reach, one commit deep, where it refuses the pull request
 # whose first parent it cannot read and answers every other event; at a commit that has no first
 # parent; and with the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which it
@@ -115,27 +118,67 @@ swap_markers() {
 }
 edit_lint_file() { lint_file '            - "**/cmd/dispatch/**"'; }
 note=.dispatch/architecture/dispatch-asks.md
+inline_note=.dispatch/architecture/dispatch-issues.md
 baseline=packages/envoy/cmd/dispatch-modules/baseline.txt
-# asks_note <depends_on> <claim>...: the module note of asks.
+envoy_mod=packages/envoy/go.mod
+tables_code=packages/envoy/internal/dispatch/tables/modules.go
+notes_code=packages/envoy/internal/dispatch/architecture/notes/parse.go
+modules_code=packages/envoy/cmd/dispatch-modules/write.go
+issues=packages/envoy/internal/dispatch/issues/issues.go
+# asks_note <depends_on> <claim>...: the module note of asks, its claims a block list.
 asks_note() {
   local depends=$1
   shift
   put "$note" '---' 'parent: dispatch-server' "depends_on: [$depends]" 'paths:' "${@/#/  - }" '---'
 }
+# issues_note <claims>: the module note of issues, its claims a list on one line.
+issues_note() { put "$inline_note" '---' 'parent: dispatch-server' 'depends_on: [dispatch-lib]' "paths: [$1]" '---'; }
 add_claim() { asks_note dispatch-lib packages/envoy/internal/dispatch/asks packages/envoy/internal/dispatch/feed; }
+add_inline_claim() { issues_note 'packages/envoy/internal/dispatch/issues, packages/envoy/internal/dispatch/feed'; }
+delete_note() { rm "$seed/$inline_note"; }
 edit_depends() { asks_note 'dispatch-lib, dispatch-graph' packages/envoy/internal/dispatch/asks; }
 add_baseline_line() { printf '%s\n' 'internal/dispatch/issues internal/dispatch/model dispatch-module-order-issues INFRA-2' >> "$seed/$baseline"; }
+add_ignore_line() { printf '%s\n' 'ignore ./internal/dispatch/issues' >> "$seed/$envoy_mod"; }
+add_nested_module() { put packages/envoy/tools/scratch/go.mod 'module example.com/scratch'; }
+# edit_code <file>: a new function in the Go file.
+edit_code() { printf '%s\n' '' 'func Added() {}' >> "$seed/$1"; }
+edit_tables_code() { edit_code "$tables_code"; }
+edit_notes_code() { edit_code "$notes_code"; }
+edit_modules_code() { edit_code "$modules_code"; }
+edit_generator_test() { edit_code packages/envoy/internal/dispatch/tables/modules_test.go; }
 add_package() { put packages/envoy/internal/dispatch/feed/feed.go 'package feed'; }
+empty_package() { rm "$seed/$issues"; }
 add_test_package() { put packages/envoy/internal/dispatch/feedtest/feed_test.go 'package feedtest'; }
+add_file() { put packages/envoy/internal/dispatch/asks/more.go 'package asks'; }
+# add_unloaded_packages: a package in each kind of directory that go's ... wildcard does not load
+# from packages/envoy: under testdata, under a directory whose name starts with _ or ., under a
+# vendor directory that is not the last element, and in the nested module packages/envoy/infra,
+# where it also empties one.
+add_unloaded_packages() {
+  put packages/envoy/internal/dispatch/asks/testdata/fixture/fixture.go 'package fixture'
+  put packages/envoy/internal/dispatch/_scratch/scratch.go 'package scratch'
+  put packages/envoy/internal/dispatch/.hidden/hidden.go 'package hidden'
+  put packages/envoy/internal/dispatch/vendor/lib/lib.go 'package lib'
+  put packages/envoy/infra/buckets/buckets.go 'package buckets'
+  rm "$seed/packages/envoy/infra/old/old.go"
+}
 
 lint_file
 put "$markers/internal--dispatch--asks" ./internal/dispatch/asks/...
 put "$markers/internal--dispatch--issues" ./internal/dispatch/issues/...
 asks_note dispatch-lib packages/envoy/internal/dispatch/asks
+issues_note packages/envoy/internal/dispatch/issues
 put "$baseline" 'internal/dispatch/asks internal/dispatch/model dispatch-module-order-asks INFRA-1'
+put "$envoy_mod" 'module github.com/sjawhar/envoy' '' 'go 1.26.0'
+put packages/envoy/infra/go.mod 'module github.com/sjawhar/envoy/infra'
+put packages/envoy/infra/old/old.go 'package old'
 put "$asks" 'package asks'
-put packages/envoy/internal/dispatch/issues/issues.go 'package issues'
-root=$(commit 'the root: the outputs and two packages')
+put "$issues" 'package issues'
+put "$tables_code" 'package tables'
+put packages/envoy/internal/dispatch/tables/modules_test.go 'package tables'
+put "$notes_code" 'package notes'
+put "$modules_code" 'package main'
+root=$(commit 'the root: the outputs, the notes, the modules, the generator and two packages')
 put "$markers/internal--dispatch--notes" ./internal/dispatch/notes/...
 listed=$(commit 'main adds a marker under the open pull requests')
 put "$registry_test" 'package registry_test'
@@ -173,16 +216,17 @@ pull_request pr-neither "$registry" edit_go
 neither_merge=$merge
 pull_request pr-lint "$registry" edit_lint_file
 lint_merge=$merge
-pull_request pr-claim "$registry" add_claim
-claim_merge=$merge
-pull_request pr-depends "$registry" edit_depends
-depends_merge=$merge
-pull_request pr-baseline "$registry" add_baseline_line
-baseline_merge=$merge
-pull_request pr-package "$registry" add_package
-package_merge=$merge
-pull_request pr-test-package "$registry" add_test_package
-test_package_merge=$merge
+# The pull requests onto main whose cases below only choose a check: name, then change.
+declare -A merges=()
+for pr in pr-claim:add_claim pr-inline-claim:add_inline_claim pr-note-deleted:delete_note \
+  pr-depends:edit_depends pr-baseline:add_baseline_line pr-ignore-line:add_ignore_line \
+  pr-nested-module:add_nested_module pr-tables-code:edit_tables_code pr-notes-code:edit_notes_code \
+  pr-modules-code:edit_modules_code pr-generator-test:edit_generator_test pr-package:add_package \
+  pr-empty-package:empty_package pr-test-package:add_test_package pr-added-file:add_file \
+  pr-unloaded-packages:add_unloaded_packages; do
+  pull_request "${pr%%:*}" "$registry" "${pr#*:}"
+  merges[${pr%%:*}]=$merge
+done
 
 # The commit the queue builds for a group's one entry: pr-list's change on main.
 git_fixture -C "$seed" checkout -q --detach "$registry"
@@ -306,7 +350,7 @@ choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
-  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes no input of write's outputs: no marker of $markers, not $baseline, no claim of a note under .dispatch/architecture, and no package that it adds or empties\$")"
+  "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes no input of write's outputs: no marker of $markers, not $baseline, no module note under .dispatch/architecture, no go.mod under packages/envoy, no non-test Go file of the code that makes write's outputs, and no package that it adds or empties\$")"
 
 echo "case: a pull_request that changes only $config runs check: the lint file is no output of write"
 dir=$(checkout pr-lint)
@@ -317,36 +361,47 @@ check "it prints check" "$(is "$out" check)"
 check "it names why" \
   "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $lint_merge, changes no input of write's outputs: ")"
 
-# exact_case <branch> <what it does> <merge> <named>: a pull request whose change is an input of
-# write's outputs runs check --exact and names that input.
+# exact_case <branch> <what it does> <named>: a pull request whose change is an input of write's
+# outputs runs check --exact and names that input.
 exact_case() {
-  local branch=$1 does=$2 merge=$3 named=$4
+  local branch=$1 does=$2 named=$3
   echo "case: $branch, which $does, runs check --exact"
   dir=$(checkout "$branch")
   choose "$dir" pull_request
   check "it answers" "$(is "$status" 0)"
   check "it prints check --exact" "$(is "$out" 'check --exact')"
   check "it names the change and why" \
-    "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $merge, changes $named, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
+    "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of ${merges[$branch]}, changes $named, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
 }
-exact_case pr-claim 'adds a claim to a module note' "$claim_merge" "$note (a claim)"
-exact_case pr-baseline 'adds a line to the baseline' "$baseline_merge" "$baseline"
-exact_case pr-package 'adds a package' "$package_merge" "packages/envoy/internal/dispatch/feed (a package it adds)"
+exact_case pr-claim 'adds a claim to a block list of a module note' "$note"
+exact_case pr-inline-claim 'adds a claim to a module note whose list is on one line' "$inline_note"
+exact_case pr-note-deleted 'deletes a module note' "$inline_note"
+exact_case pr-depends "changes a module note's depends_on and no claim" "$note"
+exact_case pr-baseline 'adds a line to the baseline' "$baseline"
+exact_case pr-ignore-line 'adds an ignore line to packages/envoy/go.mod' "$envoy_mod"
+exact_case pr-nested-module 'adds a go.mod, a module of its own, under packages/envoy' packages/envoy/tools/scratch/go.mod
+exact_case pr-tables-code 'changes a non-test Go file of internal/dispatch/tables' "$tables_code"
+exact_case pr-notes-code 'changes a non-test Go file of the notes parser' "$notes_code"
+exact_case pr-modules-code 'changes a non-test Go file of cmd/dispatch-modules' "$modules_code"
+exact_case pr-package 'adds a package' 'packages/envoy/internal/dispatch/feed (a package it adds)'
+exact_case pr-empty-package 'empties a package' 'packages/envoy/internal/dispatch/issues (a package it empties)'
 
-# check_case <branch> <what it does> <merge>: a pull request whose change is no input of write's
-# outputs runs check.
+# check_case <branch> <what it does>: a pull request whose change is no input of write's outputs
+# runs check.
 check_case() {
-  local branch=$1 does=$2 merge=$3
+  local branch=$1 does=$2
   echo "case: $branch, which $does, runs check"
   dir=$(checkout "$branch")
   choose "$dir" pull_request
   check "it answers" "$(is "$status" 0)"
   check "it prints check" "$(is "$out" check)"
   check "it names why" \
-    "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $merge, changes no input of write's outputs: ")"
+    "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of ${merges[$branch]}, changes no input of write's outputs: ")"
 }
-check_case pr-depends "changes a module note's depends_on and no claim" "$depends_merge"
-check_case pr-test-package 'adds a directory of test files alone' "$test_package_merge"
+check_case pr-test-package 'adds a directory of test files alone'
+check_case pr-added-file 'adds a non-test Go file to a package that holds one'
+check_case pr-generator-test 'changes a test file of internal/dispatch/tables'
+check_case pr-unloaded-packages "adds and empties packages that go's ... wildcard does not load from packages/envoy"
 
 echo "case: a workflow_dispatch and a schedule run check, in a checkout one commit deep: no event but a pull request reads history"
 dir=$(shallow_checkout main)
@@ -376,9 +431,11 @@ check "and prints no check" "$(is "$out" "")"
 check "and names the commit" \
   "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$root, the commit this pull_request run checked out, has no first parent this checkout can read, ")"
 
-echo "case: the script reads the checkout alone, with nothing of its origin"
-dir=$(checkout pr-list)
+echo "case: the script reads the checkout alone, with nothing of its origin, on a change to a module note"
+dir=$(checkout pr-inline-claim)
 git -C "$dir" remote set-url origin "file://$work/gone.git"
+check "the checkout holds no copy of the note at the merge's first parent, which a read of the note's lines would fetch" \
+  "$(is "$(git -C "$dir" cat-file -e "${merges[pr-inline-claim]}^1:$inline_note" 2> /dev/null && echo held)" "")"
 choose "$dir" pull_request
 check "it answers with its origin gone" "$(is "$status" 0)"
 check "it prints check --exact, as it does with the origin in reach" "$(is "$out" 'check --exact')"

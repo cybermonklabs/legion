@@ -20,9 +20,11 @@
 // its marker comments, and every other byte as committed, and runs golangci-lint run -c <that
 // file> from packages/envoy over the patterns that patterns prints. It takes golangci-lint from
 // --golangci-lint, else builds the pinned release as build-golangci-lint does, and refuses one
-// whose release is not the pinned one, as prove does. It lints nothing where the notes have an
-// order problem or the fill fails, fails where check fails or golangci-lint reports a finding or
-// fails, and writes nothing in the checkout. The committed file holds nothing between its markers.
+// whose release is not the pinned one, as prove does. It lints nothing where check gives it no
+// filled file: where check cannot read the notes, the tree or the markers, where the fill fails, or
+// where the notes have an order problem. It fails where check fails or golangci-lint reports a
+// finding or fails, and writes nothing in the checkout. The committed file holds nothing between
+// its markers.
 //
 // check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
 // on a Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module holds; where
@@ -49,8 +51,9 @@
 // prints the rows and runs neither go list nor golangci-lint. prove writes nothing in the checkout.
 //
 // build-golangci-lint builds golangci-lint from tools/pinned/golangci-lint at the path it names,
-// outside the repository's Go workspace, and refuses one whose release is not GolangciVersion:
-// the build that //.github/scripts:dispatch_boundary passes to lint and prove.
+// outside the repository's Go workspace: the build that //.github/scripts:dispatch_boundary passes
+// to lint and prove. Before it builds, it refuses a tools/pinned/golangci-lint/go.mod that requires
+// another release than GolangciVersion, and after, an executable whose release is not that one.
 package main
 
 import (

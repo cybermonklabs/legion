@@ -56,6 +56,60 @@ func lintRepo(t *testing.T) string {
 	return root
 }
 
+func TestTheBuildHoldsThePinnedModuleToTheReleaseItPins(t *testing.T) {
+	t.Parallel()
+	pinnedGoMod := func(require string) string {
+		return "module github.com/sjawhar/legion/tools/pinned/golangci-lint\n\ngo 1.26.0\n" + require
+	}
+	for _, tc := range []struct {
+		name, goMod string
+		// want is what the refusal holds, none where the release is the pinned one.
+		want []string
+	}{
+		{"the pinned release", pinnedGoMod("\nrequire " + golangciModulePath + " v2.15.0\n"), nil},
+		{"another release", pinnedGoMod("\nrequire (\n\t" + golangciModulePath + " v2.14.0\n\tgithub.com/example/other v1.0.0\n)\n"),
+			[]string{golangciModule + "/go.mod builds golangci-lint v2.14.0", golangciPinFile + " pins v2.15.0", "move the two together"}},
+		{"no requirement of golangci-lint", pinnedGoMod(""),
+			[]string{golangciModule + "/go.mod builds golangci-lint no release", golangciPinFile + " pins v2.15.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := lintRepo(t)
+			putFiles(t, root, map[string]string{golangciModule + "/go.mod": tc.goMod})
+			repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = pinnedGolangci(repo)
+			if tc.want == nil {
+				if err != nil {
+					t.Errorf("pinnedGolangci: %v; want nil for the pinned release", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("pinnedGolangci gives nil; want a refusal holding %q", tc.want)
+			}
+			for _, part := range tc.want {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("pinnedGolangci says %q; want it to hold %q", err, part)
+				}
+			}
+			// build-golangci-lint and lint, with no --golangci-lint, refuse before they build.
+			exe := filepath.Join(t.TempDir(), golangciName)
+			for _, args := range [][]string{{"build-golangci-lint", exe}, {"lint"}} {
+				status, stdout, stderr := runCommandOutput(t, root, args...)
+				if status != 1 || !strings.Contains(stderr, tc.want[0]) || strings.Contains(stdout, "building golangci-lint") {
+					t.Errorf("%q exits %d, prints %q and says %q; want 1, %q, and no build", args, status, stdout, stderr, tc.want[0])
+				}
+			}
+			if _, err := os.Stat(exe); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("build-golangci-lint left %s (%v); want no executable", exe, err)
+			}
+		})
+	}
+}
+
 func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 	t.Parallel()
 

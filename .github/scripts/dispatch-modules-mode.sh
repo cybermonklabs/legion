@@ -13,13 +13,19 @@
 #     a head adds to its map applied to its merge base (tools/moves/README.md). check: a move's map
 #     renames the markers' patterns and runs no write, so the markers' bytes may differ from write's
 #     where what they cover does not.
-#   * pull_request, no move, and that diff changes one of the inputs that decide write's outputs: a
-#     marker of packages/envoy/internal/dispatch/tables/lint-packages, the baseline
-#     packages/envoy/cmd/dispatch-modules/baseline.txt, a claim of a note under .dispatch/architecture
-#     (a list item of its front matter: a note holds no body, and its depends_on is one line), or a
-#     package under packages/envoy that it adds or empties (a directory that holds a non-test Go
-#     file at one end of the change and none at the other): check --exact. So a pull request that
-#     adds a claim or a package, or removes one, without running write fails in its own run.
+#   * pull_request, no move, and that diff changes a path that can change write's outputs: a marker
+#     of packages/envoy/internal/dispatch/tables/lint-packages; the baseline
+#     packages/envoy/cmd/dispatch-modules/baseline.txt; a module note, .dispatch/architecture/*.md,
+#     whatever line of it changes, since a claim in either YAML list form or a parent decides what
+#     write claims; a go.mod under packages/envoy, since packages/envoy/go.mod's ignore lines and
+#     each nested module decide which packages go loads; a non-test Go file of the code that makes
+#     write's outputs, packages/envoy/internal/dispatch/tables,
+#     packages/envoy/internal/dispatch/architecture/notes and packages/envoy/cmd/dispatch-modules;
+#     or a package that it adds or empties: a directory that holds a non-test Go file at one end of
+#     the change and none at the other, which go's ... wildcard loads from packages/envoy (no element
+#     of its path starts with . or _ or is testdata, or is vendor but for its last, and no directory
+#     on its way holds a go.mod of its own). check --exact. So a pull request that changes one of
+#     these without running write fails in its own run.
 #   * pull_request, any other change: check.
 #   * merge_group and every other event: check.
 #   * a run with no base (the no-base fact CI_COMPARISON_KIND=none): check, whatever the event.
@@ -28,15 +34,16 @@
 # to the map, and a pull request that adds a manifest would skip check --exact.
 #
 # On a pull request the commit the run checked out is GitHub's merge commit, whose first parent is
-# the base it merges onto. The script fetches nothing: it reads the first parent from the
-# repository it runs in, which holds HEAD's whole history. In CI that repository is the job's
-# checkout after the step that runs .github/scripts/fetch-main-history.sh, the one fetch of that
-# history, without file contents, that every job of .github/workflows/ci.yaml that reads history
-# makes after actions/checkout; a developer's whole clone holds it too. A repository with no first
-# parent to read, a checkout one commit deep as actions/checkout leaves it among them, makes the
-# script print an ::error and exit 2, a choice that could not be made: it never falls back to
-# check, which would let a change to an output pass on its decisions alone. Any other command that
-# fails exits with that command's status, so the check fails closed.
+# the base it merges onto. The script fetches nothing: it reads the first parent's and HEAD's
+# trees, and no file's contents, from the repository it runs in, which holds HEAD's whole history.
+# In CI that repository is the job's checkout after the step that runs
+# .github/scripts/fetch-main-history.sh, the one fetch of that history, without file contents, that
+# every job of .github/workflows/ci.yaml that reads history makes after actions/checkout; a
+# developer's whole clone holds it too. A repository with no first parent to read, a checkout one
+# commit deep as actions/checkout leaves it among them, makes the script print an ::error and exit
+# 2, a choice that could not be made: it never falls back to check, which would let a change to an
+# output pass on its decisions alone. Any other command that fails exits with that command's
+# status, so the check fails closed.
 #
 # Its inputs: CI_COMPARISON_KIND, the no-base fact, of which any value but none exits 2; and
 # GITHUB_EVENT_NAME, the event, as Actions sets it. Stdout holds `check --exact` or `check` and
@@ -67,10 +74,16 @@ fi
 
 # The paths below are the repository's, whichever directory of the checkout the script runs from.
 cd "$(git rev-parse --show-toplevel)"
-markers=packages/envoy/internal/dispatch/tables/lint-packages
-baseline=packages/envoy/cmd/dispatch-modules/baseline.txt
+envoy=packages/envoy
+markers=$envoy/internal/dispatch/tables/lint-packages
+baseline=$envoy/cmd/dispatch-modules/baseline.txt
 notes=.dispatch/architecture
 registry_test=tools/moves/registry/registry_test.go
+# inputPaths are the pathspecs of the paths whose change can change write's outputs, in the order of
+# the header's list: the markers, the baseline, the notes, each go.mod and the generator's code.
+inputPaths=("$markers" "$baseline" ":(glob)$notes/*.md" ":(glob)$envoy/**/go.mod"
+  ":(glob)$envoy/internal/dispatch/tables/*.go" ":(glob)$envoy/internal/dispatch/architecture/notes/*.go"
+  ":(glob)$envoy/cmd/dispatch-modules/*.go" ':(glob,exclude)**/*_test.go')
 
 head=$(git rev-parse --verify 'HEAD^{commit}')
 unknown="so whether the change is a move, or changes an input of write's outputs, is unknown"
@@ -79,23 +92,43 @@ if ! parent=$(git rev-parse --verify --quiet "$head^1^{commit}"); then
   exit 2
 fi
 
-manifests=$(git diff --name-only --no-renames --diff-filter=A "$parent" "$head" -- ':(glob)tools/moves/registry/*/manifest.json')
+# names: the paths that a git command printed with -z, which quotes none, one on each line.
+names() { tr '\0' '\n'; }
+manifests=$(git diff -z --name-only --no-renames --diff-filter=A "$parent" "$head" -- ':(glob)tools/moves/registry/*/manifest.json' | names)
 # nonTestGo <commit> <dir>: the count of non-test Go files directly in dir at commit.
-nonTestGo() { git ls-tree --name-only "$1" -- "$2/" | awk '/\.go$/ && !/_test\.go$/ { n++ } END { print n + 0 }'; }
-outputs=$(git diff --name-only --no-renames "$parent" "$head" -- "$markers" "$baseline")
-claims=$(git diff -U0 --no-renames "$parent" "$head" -- ":(glob)$notes/*.md" | awk '
-  /^--- a\// { name = substr($0, 7) }
-  /^\+\+\+ b\// { name = substr($0, 7) }
-  /^[-+][[:space:]]+- / { print name " (a claim)" }' | sort -u)
-packages=$(git diff --name-only --no-renames --diff-filter=AD "$parent" "$head" -- ':(glob)packages/envoy/**/*.go' |
-  awk '!/_test\.go$/ { sub(/\/[^\/]*$/, ""); print }' | sort -u | while IFS= read -r dir; do
+nonTestGo() { git --literal-pathspecs ls-tree -z --name-only "$1" -- "$2/" | names | awk '/\.go$/ && !/_test\.go$/ { n++ } END { print n + 0 }'; }
+# loaded <commit> <dir>: whether go's ... wildcard loads dir, a directory at or under packages/envoy,
+# as a package of that module at commit: no element of its path below packages/envoy starts with .
+# or _ or is testdata, or is vendor but for its last, and no directory below packages/envoy on its
+# way holds a go.mod of its own (internal/dispatch/tables: Packages and sourceTree.loads).
+loaded() {
+  local commit=$1 dir=$2 rel i
+  local -a elems=()
+  rel=${dir#"$envoy"}
+  IFS=/ read -r -a elems <<< "${rel#/}"
+  for i in "${!elems[@]}"; do
+    case ${elems[i]} in
+      .* | _* | testdata) return 1 ;;
+      vendor) [ "$i" = $((${#elems[@]} - 1)) ] || return 1 ;;
+    esac
+  done
+  while [ "$dir" != "$envoy" ]; do
+    [ -z "$(git --literal-pathspecs ls-tree --name-only "$commit" -- "$dir/go.mod")" ] || return 1
+    dir=${dir%/*}
+  done
+}
+paths=$(git diff -z --name-only --no-renames "$parent" "$head" -- "${inputPaths[@]}" | names)
+dirs=$(git diff -z --name-only --no-renames --diff-filter=AD "$parent" "$head" -- ":(glob)$envoy/**/*.go" | names |
+  awk '!/_test\.go$/ { sub(/\/[^\/]*$/, ""); print }' | sort -u)
+packages=$(while IFS= read -r dir; do
+  [ -n "$dir" ] || continue
   before=$(nonTestGo "$parent" "$dir")
   after=$(nonTestGo "$head" "$dir")
-  if [ "$before" = 0 ] && [ "$after" != 0 ]; then echo "$dir (a package it adds)"; fi
-  if [ "$before" != 0 ] && [ "$after" = 0 ]; then echo "$dir (a package it empties)"; fi
-done)
-inputs=$(printf '%s\n' "$outputs" "$claims" "$packages" | awk 'NF')
-held=$(git ls-tree --name-only "$head" -- "$registry_test")
+  if [ "$before" = 0 ] && [ "$after" != 0 ] && loaded "$head" "$dir"; then echo "$dir (a package it adds)"; fi
+  if [ "$before" != 0 ] && [ "$after" = 0 ] && loaded "$parent" "$dir"; then echo "$dir (a package it empties)"; fi
+done <<< "$dirs")
+inputs=$(printf '%s\n' "$paths" "$packages" | awk 'NF')
+held=$(git --literal-pathspecs ls-tree --name-only "$head" -- "$registry_test")
 change="this pull_request run's change from $parent, the first parent of $head,"
 
 if [ -n "$manifests" ] && [ -n "$held" ]; then
@@ -110,6 +143,6 @@ elif [ -n "$inputs" ]; then
   echo "dispatch-modules mode: check --exact: $change changes ${inputs//$'\n'/ and }, and $move" >&2
   echo check --exact
 else
-  echo "dispatch-modules mode: check: $change changes no input of write's outputs: no marker of $markers, not $baseline, no claim of a note under $notes, and no package that it adds or empties" >&2
+  echo "dispatch-modules mode: check: $change changes no input of write's outputs: no marker of $markers, not $baseline, no module note under $notes, no go.mod under $envoy, no non-test Go file of the code that makes write's outputs, and no package that it adds or empties" >&2
   echo check
 fi

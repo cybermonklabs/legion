@@ -24,8 +24,8 @@ import (
 var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it wrote or removed (the markers of " +
 	lintPackagesDir + " and " + baselineFile + ")"
 
-// oldListFile is the list that the markers of lintPackagesDir replace, under packages/envoy.
-var oldListFile, _ = tables.EnvoyRel(path.Join(tables.PackageDir, "lint-packages.txt"))
+// oldListFile is the list that the markers of lintPackagesDir replace, from the repository's root.
+const oldListFile = tables.PackageDir + "/lint-packages.txt"
 
 // runCheck is check and check --exact. check writes nothing: it compares what the committed
 // markers and baseline decide with what write makes, holds the committed lint file's two sections
@@ -50,15 +50,15 @@ func runCheck(dir string, args []string, stdout io.Writer) error {
 }
 
 // checkRepository runs check, or check --exact, over the repository: each warning goes to stdout,
-// and the error names each failure. It returns the checker, whose lintConfig lint lints with.
-func checkRepository(repo repository, exact bool, stdout io.Writer) (*checker, error) {
+// and the error names each failure. It returns lint's input, nil where check cannot give one.
+func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput, error) {
 	c := &checker{repo: repo, fsys: os.DirFS(repo.root)}
-	c.run(exact)
+	input := c.run(exact)
 	for _, warning := range c.warnings {
 		fmt.Fprintln(stdout, "warning: "+warning)
 	}
 	if len(c.failures) == 0 {
-		return c, nil
+		return input, nil
 	}
 	count := fmt.Sprintf("%d failures", len(c.failures))
 	if len(c.failures) == 1 {
@@ -68,7 +68,7 @@ func checkRepository(repo repository, exact bool, stdout io.Writer) (*checker, e
 	if c.differs {
 		text += "\nthe remedy: " + remedy
 	}
-	return c, errors.New(text)
+	return input, errors.New(text)
 }
 
 // checker holds what check found: each failure and each warning, in the order of its steps.
@@ -81,10 +81,6 @@ type checker struct {
 	// --exact found a byte of a marker or of the baseline that differs from write's, or a marker
 	// that is absent or that write does not write: running write is the remedy.
 	differs bool
-	// committed is the markers' patterns, and lintConfig the lint file with its two sections filled,
-	// nil where the notes have an order problem, which write refuses, or the fill fails.
-	committed  []string
-	lintConfig []byte
 }
 
 func (c *checker) fail(format string, args ...any) {
@@ -104,13 +100,16 @@ type decided struct {
 	files    map[string]bool
 }
 
-// run runs check's five steps, and with exact the comparison of bytes.
-func (c *checker) run(exact bool) {
+// run runs check's five steps, and with exact the comparison of bytes. It returns lint's input: the
+// markers' patterns and the lint file filled from write's model, nil where a step could not read
+// what it needs, where the fill fails, or where the notes have an order problem, which write
+// refuses.
+func (c *checker) run(exact bool) *lintInput {
 	// 1. The notes: the reader's load error, then OrderProblems.
 	set, err := tables.ReadModules(c.fsys)
 	if err != nil {
 		c.fail("read the module notes: %v", err)
-		return
+		return nil
 	}
 	orderProblems := set.OrderProblems()
 	for _, p := range orderProblems {
@@ -122,20 +121,19 @@ func (c *checker) run(exact bool) {
 	m, err := makeModel(c.repo, set)
 	if err != nil {
 		c.fail("%v", err)
-		return
+		return nil
 	}
 	pol, err := newPolicy(set, c.fsys, c.repo.modulePath)
 	if err != nil {
 		c.fail("walk %s: %v", tables.EnvoyTree, err)
-		return
+		return nil
 	}
 	committedList, err := tables.ReadLintPackages(c.fsys)
 	if err != nil {
 		c.fail("%v", err)
-		return
+		return nil
 	}
-	c.committed = committedList
-	if _, err := os.Stat(filepath.Join(c.repo.envoy, filepath.FromSlash(oldListFile))); err == nil {
+	if _, err := fs.Stat(c.fsys, oldListFile); err == nil {
 		c.fail("%s: no program reads it, since each pattern is a marker of %s: git rm it and run write", oldListFile, lintPackagesDir)
 	}
 
@@ -147,7 +145,7 @@ func (c *checker) run(exact bool) {
 	c.lists(committedList, m.Patterns)
 
 	// 4. The lint file, whose two sections lint fills in the copy it lints with.
-	c.lintSections(m, len(orderProblems) == 0)
+	filled := c.lintSections(m)
 
 	// 5. The baseline, against the refused imports.
 	c.baseline(m, written, files, imports)
@@ -155,6 +153,10 @@ func (c *checker) run(exact bool) {
 	if exact {
 		c.bytes(m)
 	}
+	if filled == nil || len(orderProblems) > 0 {
+		return nil
+	}
+	return &lintInput{patterns: committedList, config: filled}
 }
 
 // files gives the non-test Go files that check reads (sourceFiles, with the roots of the committed
@@ -233,13 +235,13 @@ func (c *checker) decide(rules []rule, files []string) []*decided {
 // lintSections holds the committed lint file to what lint needs: each of its two sections holds
 // nothing but blank lines, since lint fills them in the copy it lints with, and that fill of the
 // file with write's model succeeds (lintConfigOf), which fails on a marker line that is absent,
-// repeated or out of order and on a fill that does not read back. It keeps the fill for lint where
-// the notes have no order problem (ordered).
-func (c *checker) lintSections(m *model, ordered bool) {
+// repeated or out of order and on a fill that does not read back. It returns the fill, nil where
+// it fails.
+func (c *checker) lintSections(m *model) []byte {
 	data, err := os.ReadFile(filepath.Join(c.repo.envoy, lintFile))
 	if err != nil {
 		c.fail("%v", err)
-		return
+		return nil
 	}
 	texts, _ := sectionTexts(lintFile, data) // Its error is lintConfigOf's, which fails below.
 	for _, s := range []section{rulesSection, exclusionsSection} {
@@ -250,11 +252,9 @@ func (c *checker) lintSections(m *model, ordered bool) {
 	filled, err := lintConfigOf(c.repo, m)
 	if err != nil {
 		c.fail("%v", err)
-		return
+		return nil
 	}
-	if ordered {
-		c.lintConfig = filled
-	}
+	return filled
 }
 
 // refusedPair is one refused import of a package: the importing package as its path under

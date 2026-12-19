@@ -17,12 +17,8 @@
 # end when any failed; the build and the mode script fail it at once.
 #
 # The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
-# the first parent of the commit the run checked out from the checkout, which the leg's step
-# "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
-# `dispatch-modules build-golangci-lint` builds golangci-lint into this run's own scratch
-# directory from tools/pinned/golangci-lint, whose go.mod and go.sum hold its version and its
-# modules, and refuses a release that is not GolangciVersion: the same build that a local `lint`
-# makes.
+# the trees of the commit the run checked out and of its first parent from the checkout, which the
+# leg's step "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
 #
 # Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
 set -euo pipefail

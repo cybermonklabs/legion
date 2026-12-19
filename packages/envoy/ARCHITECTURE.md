@@ -75,7 +75,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion or `cmd/dispatch-modules/baseline.txt` holds a line: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other.
-  Run `go run ./cmd/dispatch-modules write` after a change that adds or removes a claim, a package or a baseline line: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline, and CI fails such a change whose markers or baseline differ from write's.
+  Run `go run ./cmd/dispatch-modules write` after a change to a module note, a `go.mod` under `packages/envoy`, the baseline, the code of `internal/dispatch/tables`, `internal/dispatch/architecture/notes` or `cmd/dispatch-modules`, or a package added or emptied: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline, and CI fails such a pull request whose markers or baseline differ from write's.
   The committed `.golangci-boundaries.yml` holds nothing between the markers of its module rules and its baseline exclusions, so two pull requests that add a package do not both edit it.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
