@@ -119,6 +119,12 @@ func facetCases() map[string]facetCase {
 		"a gh projection with no pairs file": {edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
 			projectGhItems(t, g, r, loc.Sandbox.Name, ownerRoutedItems(staticDirs...))
 		}, kind: runtime.DriftGhNoPairs},
+		// A pod built before the deployment put the tester's GitHub behind the broker's proxy: its
+		// tester keeps the App tokens its gh volume projects, refreshed in place, so the drift
+		// drains.
+		"a role now behind the proxy": {before: enrolled, now: func(o *Options) {
+			o.AgentSecrets, o.GitHubRoute = proxiedSecrets(), routeOver(servingSmoke)
+		}, kind: runtime.DriftGhProxy},
 		"a contract below the floor": {now: func(o *Options) {
 			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
 		}, kind: runtime.DriftFloor},

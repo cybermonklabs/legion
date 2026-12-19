@@ -137,6 +137,10 @@ type Credential struct {
 	// TokenID and TokenName name a personal token, and are empty for every other credential.
 	TokenID   string
 	TokenName string
+	// TokenExpiresAt is a personal token's expires_at, in UTC, and the zero time for every other
+	// credential. Each answer to a request the token makes names it (api's tokenExpiresHeader),
+	// so its holder reads when it stops working from any answer.
+	TokenExpiresAt time.Time
 	// ReadOnly is a credential that may only read. Two credentials set it: a broker-issued token
 	// its verifier decided is read-only (ciphertoken.Caller.ReadOnly), which the secrets broker
 	// minted from a read entry or narrowed to reading because its trade asked for read; and a
@@ -205,6 +209,11 @@ type Credential struct {
 	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
 	// other credential, the deployment's shared agent token included.
 	ServiceAccount bool
+	// ServiceAccountIssuer is the name DISPATCH_OIDC_ISSUER gives the issuer that signed a
+	// ServiceAccount credential's token, and empty for its one bare issuer URL and for every other
+	// credential. A subject (Actor.Service) is one service account only beside its issuer: two
+	// trusted clusters can each run a service account of one name.
+	ServiceAccountIssuer string
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -297,6 +306,12 @@ func (a Actor) Reader() Actor {
 	a.Credential = nil
 	return a
 }
+
+// DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
+// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// the one rule and a process of the release before, which ranked each project by its own setting,
+// answers no decision.
+var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
 
 // MemberKind is how a person belongs to the deployment: a full member signed in under the
 // sign-in domain, and a restricted member signed in because a project's access list names them.
@@ -420,7 +435,8 @@ type ActorOrigin struct {
 }
 
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
-// OAuth scopes the token holds, the set its bearer may act within.
+// OAuth scopes the token holds, the set its bearer may act within. ExpiresAt is the moment the
+// token stops working: from then on every request with it is refused 401 TOKEN_EXPIRED.
 type AgentToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
@@ -429,6 +445,7 @@ type AgentToken struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
 }
 
 // Anchor identifies a document mark at a particular named version.
@@ -550,14 +567,10 @@ type Project struct {
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
 	ProvenSessions bool `json:"proven_sessions"`
-	// RankOrder is the project's delivery-rank setting: priority_first uses an issue's
-	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
-	// A project with no stored value reads priority_first. A reader treats an absent
-	// rank_order from an older release as priority_first.
-	RankOrder string `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
-	// RankRevision is the project's delivery-rank revision, which a change of its rank setting or
-	// its visibility advances; a project whose setting and visibility never changed is at 0. The
-	// project reads answer it, and project.created and project.updated carry it as their row.
+	// RankRevision is the project's delivery-rank revision, which a change of its visibility, or
+	// of the rank setting that the delivery-rank cutover stores, advances; a project whose setting
+	// and visibility never changed is at 0. The project reads answer it, and project.created and
+	// project.updated carry it as their row.
 	RankRevision *int64    `json:"rank_revision,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
@@ -1198,9 +1211,13 @@ type SearchIssue struct {
 // wrote none. A caller showing a person what was done with their words reads it rather than
 // parsing them again. Mirrors contracts' SearchQueryReading.
 //
-// Broadened is false in every answer: search runs no second, broadened statement. The answer
-// still carries it because a client that requires it can still be running when the server deploys
-// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
+// Broadened is whether the answer came from the query's words read with no condition: a search of
+// the present whose query writes an operator (a phrase, an OR, an exclusion), and whose conditions
+// no item the search keeps meets, drops those conditions and reads the query's words as plain
+// words, ranked as a query of those words ranks them, where any item holds one (api.readBM25). Its
+// keyword hits each hold one of the words, and its meaning hits are held to no word. It is false
+// for every other answer: one whose words no item holds either, one whose second read ran out of
+// its bound, and a search at a past time's, which runs no such read.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
@@ -2233,10 +2250,9 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
-// CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
-// `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
-// release appends none and stores each state alone, since its rollback target does not know the
-// type (api's check states settler, publish).
+// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
+// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
+// changes.
 const CheckStateChangedEventType = "check.state_changed"
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
@@ -2275,6 +2291,13 @@ type CheckStateChangedEventPayload struct {
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`
+	// Quiet marks an event that publishes a state a release that withheld check.state_changed
+	// stored before this process's settler started, unchanged since: the backlog the first start
+	// of a release that appends the event publishes (api's checkStatesBacklog). events.Quiet reads
+	// it, so the event wakes nobody and no follower of the issue is shown it as a card; the
+	// stream, the event log and the Legion daemon read it as every other. A change of state never
+	// sets it.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
@@ -2624,6 +2647,17 @@ func StateFileTokens(kind string, versions []Version) {
 // nor reads its markdown, out of TOAST or otherwise.
 const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 
+// KeptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
+// under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
+// keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
+// counted only where the artifact has no row there: one whose versions were all written before
+// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// version written since its creation. Postgres reads the count's subquery only for such an
+// artifact, so a kept count reads no version. At a cut the table answers no row (asof's
+// noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
+// newest version's number: an import that keeps the numbers its events name can skip one.
+const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id))`
+
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
 	ID         string  `json:"id"`
@@ -2956,6 +2990,23 @@ type IssueEventPayload struct {
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// Cause is present only on an issue.updated that another issue's write appended on this one: a
+	// board move between equal neighbours rewrites the rank of each issue of their run, in any
+	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
+	// move's writer and whose Cause is {kind: "rank", issue: the moved issue}. The rewrite keeps the
+	// issue's place, so such an event asks nobody anything (events.Quiet).
+	Cause *IssueEventCause `json:"cause,omitempty"`
+}
+
+// IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
+// equal neighbours appended on an issue of their run.
+const IssueEventCauseRank = "rank"
+
+// IssueEventCause is IssueEventPayload.Cause: the kind of write that changed the issue, and the
+// issue that write was of.
+type IssueEventCause struct {
+	Kind  string `json:"kind"`
+	Issue string `json:"issue"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -3193,6 +3244,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	}
 	*a = AskAnswer(value)
 	return nil
+}
+
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
 }
 
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
@@ -3843,8 +3918,8 @@ const (
 // them and read the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
 // TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a guard reading a statement's SQL can read it (the keyed-write guard of
-// internal/dispatch/api).
+// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
+// keyedwrite, internal/lint/keyedwrite).
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -3896,7 +3971,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
 // internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call
-// (TestOnlyHolderReadsTheCopyRule).
+// (the code-rule analyzer copyrule, internal/lint/copyrule).
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all
@@ -4548,12 +4623,12 @@ type MessageWithdrawnEventPayload struct {
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
-// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
-// release appends no such event and stores none (api.recordHandoff), so every handoff it writes
-// omits it. StepSession is the session of the step the handoff reports, which the Legion daemon of
-// the issue's own project names when it writes the handoff a step's completion carries as itself
-// (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of its own step holds
-// none, since there Author is that session, and omits it.
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
+// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
+// Legion daemon of the issue's own project names when it writes the handoff a step's completion
+// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`

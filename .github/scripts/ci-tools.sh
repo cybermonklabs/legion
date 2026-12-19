@@ -54,13 +54,13 @@
 # the three proofs are theirs, and neither writes this rule a second time.
 #
 # Every exit names the source that served the bytes — `github-release`, `ghcr-mirror`, `npm`,
-# `pypi`, `pulumi-releases` or `helm-releases` — except the one curl answers with exit 23, which
-# names none, because no source is what failed. ci_tools_extract's unwritable destination is that
-# same fault of this run and not that exit, and its callers do name a source, as the rule above
-# says. A failure leaves no file at the destination, so a call site that checks the exit
-# status never runs a half-written or unverified file, and one that does not check it finds
-# nothing to run.
-# Those six words are the whole vocabulary of a source, and a row writes one of them on each of
+# `pypi`, `pulumi-releases`, `helm-releases` or `nodejs-dist` — except the one curl answers with
+# exit 23, which names none, because no source is what failed. ci_tools_extract's unwritable
+# destination is that same fault of this run and not that exit, and its callers do name a
+# source, as the rule above says. A failure leaves no file at the destination, so a call site
+# that checks the exit status never runs a half-written or unverified file, and one that does not
+# check it finds nothing to run.
+# Those seven words are the whole vocabulary of a source, and a row writes one of them on each of
 # its two sides, in `primary_source` and in `second_source`, so a line, a refusal and the
 # manifest say one word for one source. A call site takes the word from the row with
 # ci_tools_source_name below and writes none of its own: a row that moved to another source
@@ -76,12 +76,12 @@
 #                           It is most rows' primary, and it is a second source as well: Pulumi
 #                           publishes the CLI tarball as a release asset and serves those same
 #                           bytes from get.pulumi.com.
-#   pypi, pulumi-releases,  the same two URL fields, through the CI_TOOLS_URL_BASE seam. Three
-#   helm-releases           words for the one fetch ci_tools__fetch_url makes, because the word
-#                           is the service a line and a refusal name, and PyPI, get.pulumi.com
-#                           and get.helm.sh are three services: PyPI serves uv's wheel,
+#   pypi, pulumi-releases,  the same two URL fields, through the CI_TOOLS_URL_BASE seam. Four
+#   helm-releases,          words for the one fetch ci_tools__fetch_url makes, because the word
+#   nodejs-dist             is the service a line and a refusal name, and PyPI, get.pulumi.com,
+#                           get.helm.sh and nodejs.org are four services: PyPI serves uv's wheel,
 #                           get.pulumi.com serves the docker provider plugin's tarball and the
-#                           CLI's, and get.helm.sh serves helm's.
+#                           CLI's, get.helm.sh serves helm's, and nodejs.org serves Node's.
 #   ghcr-mirror             the row's blob in the package `registry:` names.
 #   npm                     the row's `npm_package` and `npm_member`.
 #
@@ -237,12 +237,14 @@
 #                          writes — its `primary`, its `second_url` — and a row's `mirror_from`
 #                          where that is a release asset begin with that string, and this file
 #                          replaces exactly that prefix. A `mirror_from` at another host, which
-#                          the helm row's is, does not begin with it and is fetched as written.
+#                          the helm and node rows' are, does not begin with it and is fetched as
+#                          written.
 #   CI_TOOLS_GHCR_BASE     default https://ghcr.io, read by ci_tools__ghcr alone, so every
 #                          address of the package is built the one way.
 #   CI_TOOLS_NPM_BASE      default https://registry.npmjs.org.
-#   CI_TOOLS_URL_BASE      default empty, which fetches the URL a `pypi`, `pulumi-releases` or
-#                          `helm-releases` side of a row writes exactly as the row wrote it.
+#   CI_TOOLS_URL_BASE      default empty, which fetches the URL a `pypi`, `pulumi-releases`,
+#                          `helm-releases` or `nodejs-dist` side of a row writes exactly as the
+#                          row wrote it.
 #                          Set, it replaces that URL's scheme and host and keeps its path, so a
 #                          row written at files.pythonhosted.org whose path is /packages/u/uv.whl
 #                          is fetched under CI_TOOLS_URL_BASE=http://127.0.0.1:9/url at
@@ -459,11 +461,11 @@ PY
 # the places ci_tools__source_fetch below names, which that one comment lists.
 #
 # Neither side is a constant. Most rows' primary is a GitHub release asset, the pulumi CLI's
-# is get.pulumi.com and helm's is get.helm.sh, and a third party fetches the primary bytes of Bun
-# (oven-sh/setup-bun), which is why the bun rows carry an empty `primary` and a `primary_source`
-# all the same: the word is what that action says about bytes it did not fetch here. The row is
-# read either way, so a call site that names no row of the manifest is refused here rather than
-# answered with a word about a tool this file knows nothing of.
+# is get.pulumi.com, helm's is get.helm.sh and Node's is nodejs.org, and a third party fetches the
+# primary bytes of Bun (oven-sh/setup-bun), which is why the bun rows carry an empty `primary` and a
+# `primary_source` all the same: the word is what that action says about bytes it did not fetch
+# here. The row is read either way, so a call site that names no row of the manifest is refused
+# here rather than answered with a word about a tool this file knows nothing of.
 ci_tools_source_name() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_source_name takes a row and primary or second, and this call gave $#"
@@ -599,21 +601,12 @@ ci_tools__tempfile() {
 # `timeout-minutes: 10`.
 # Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it buys almost
 # nothing: the back-off alone reaches the minute, so the ladder is one attempt shorter.
-# This issue's tester measured both shapes at the manifest's `max_time` of 60. Against a source
-# that refuses at once, as a 504 does, the bound makes 7 attempts. Their back-off is
-# 1+2+4+8+16+32, so that ladder costs 63 s. Without the bound the same source makes 8 attempts,
-# which is that back-off plus 64 s, or 127 s. The 63 s was measured twice. One such ladder
-# against a port that refuses at once took 1m3.064s and exited 7. And in job 129743677408, the
-# tool-fallback job of a run of ci.yaml then, the two kinds of step are apart by a factor of two: seven of the
-# eight negative controls each drive two ladders, because their primary meets the fault and
-# their second source is a dead port, and measured 126 to 127 s, while seven of the head's own
-# installs and seven of the second-source cases each drive one and measured 63 to 65 s (73 s
-# and 72 s for jj, whose install then ran mise as well, 10 s of it). So 126 s is two ladders and
-# not one.
-# The eighth of each is Bun, whose primary oven-sh/setup-bun fetches as a Node action and not
-# through this function: its negative control drives one ladder, against the dead port, after
-# that action's own failed download, and measured 104 s, while its head install and its
-# second-source case drive none, because npm answers, and measured 23 s and 30 s.
+# At the manifest's `max_time` of 60, a source that refuses at once, as a 504 does, makes 7 attempts
+# with the bound, whose back-off is 1+2+4+8+16+32, so the ladder costs 63 s; without the bound it
+# makes 8, that back-off plus 64 s, or 127 s. A step whose primary meets the fault and whose second
+# source is a dead port drives two ladders, so 126 s is two ladders and not one. Bun's primary,
+# oven-sh/setup-bun, fetches as a Node action and not through this function, so its install drives
+# at most the one ladder of its second source.
 # The hang is the other shape. It costs 124 s with the bound, where the ladder without the
 # bound costs about ten minutes. So a row's primary costs about one minute before the second
 # source is read against a source that refuses at once, and about two minutes against a host
@@ -1246,15 +1239,15 @@ ci_tools__source_fetch() {
   local row=$1 side=$2 word=$3 __variable=$4
   case "$side/$word" in
     */github-release) printf -v "$__variable" '%s' ci_tools__fetch_release ;;
-    */pypi | */pulumi-releases | */helm-releases) printf -v "$__variable" '%s' ci_tools__fetch_url ;;
+    */pypi | */pulumi-releases | */helm-releases | */nodejs-dist) printf -v "$__variable" '%s' ci_tools__fetch_url ;;
     second/ghcr-mirror) printf -v "$__variable" '%s' ci_tools__fetch_ghcr ;;
     second/npm) printf -v "$__variable" '%s' ci_tools__fetch_npm ;;
     primary/*)
-      ci_tools__error "$row: the manifest's primary_source is '$word', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary"
+      ci_tools__error "$row: the manifest's primary_source is '$word', and this file reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary"
       return 1
       ;;
     *)
-      ci_tools__error "$row: the manifest's second_source is '$word', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases"
+      ci_tools__error "$row: the manifest's second_source is '$word', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases, helm-releases and nodejs-dist"
       return 1
       ;;
   esac

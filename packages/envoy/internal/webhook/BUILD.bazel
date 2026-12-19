@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "webhook",
     srcs = [
-        "budget.go",
         "ci_lane.go",
         "config.go",
         "github.go",
@@ -14,6 +13,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/webhook",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
@@ -28,6 +29,7 @@ go_library(
 
 go_test(
     name = "webhook_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
@@ -40,22 +42,28 @@ go_test(
         "github_payload_digest_test.go",
         "github_test.go",
         "main_test.go",
+        "sha256_commits_test.go",
         "slack_test.go",
         "subject_not_deployed_test.go",
         "suite_request_test.go",
+        "typed_body_test.go",
         "verdict_suite_filter_test.go",
         "webhook_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
-        "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+        "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
+        "//packages/envoy/topology:testdata/ci-events-readings.json",  # keep
     ],
     embed = [":webhook"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
+        "//packages/envoy/internal/contracts/fixturetest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/logging",

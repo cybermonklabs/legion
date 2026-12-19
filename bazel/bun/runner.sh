@@ -7,7 +7,7 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
@@ -29,8 +29,17 @@
 #   --git-index PATH      make the copy a git repository whose index holds each path the runfiles
 #                         file PATH lists that the copy holds: the target's declared source files
 #                         (bazel/bun/defs.bzl's <name>_tracked), for tests that ask git which files
-#                         the checkout tracks (`git ls-files`), where a copy is no repository. The
-#                         checkout's own index is never read
+#                         the checkout tracks (`git ls-files`), where a copy is no repository, and
+#                         for a $BUN_RUNNER_BEFORE that commits the copy (git add writes each file's
+#                         object). The checkout's own index is never read
+#   --git-index-ids       with --git-index, index each file by its object id and stat data alone
+#                         and write no object (git update-index --add --info-only): what git reads
+#                         from the index and the copy's files (ls-files, ls-files -s, a work-tree
+#                         grep, status, diff-files) works; what reads a blob back (show, cat-file,
+#                         diff of a changed file in any form, grep --cached, which exits 1 as for
+#                         no match, stash, write-tree, a commit) fails. For a target that only
+#                         lists or greps a large tree, where git add's compressed object of each
+#                         file is the setup's largest cost (INFRA-7852)
 #   --runfile-kinds PATH  the runfiles file PATH lists, a line each, `<rlocationpath>\t<kind>` of
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
@@ -61,6 +70,7 @@ check=
 tmpdir_left_empty=false
 checkout=false
 git_index=
+git_index_ids=false
 runfile_kinds=
 store_in_copy=false
 output_files=()
@@ -89,6 +99,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       shift
       git_index=$TEST_SRCDIR/$1
       ;;
+    --git-index-ids) git_index_ids=true ;;
     --runfile-kinds)
       [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --runfile-kinds needs a runfiles path" >&2; exit 2; }
       shift
@@ -113,6 +124,10 @@ done
 [ "$#" -gt 1 ] || { echo "runner.sh: no command after --" >&2; exit 2; }
 if [ -n "$check" ] && [ "$junit" != true ]; then
   echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
+  exit 2
+fi
+if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
+  echo "runner.sh: --git-index-ids says how --git-index indexes the copy, so it takes --git-index" >&2
   exit 2
 fi
 shift
@@ -169,6 +184,10 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  # With nothing to leave out, one cp of the tree. With something, tar, whose --exclude names each
+  # path literally (--no-wildcards): the declared tar, which bazel/bun/defs.bzl gives every target
+  # whose copy leaves a path out, so its bytes are in the test's key (the runner image's own tar
+  # refuses there: bazel/rc/ci-test-env.bazelrc's test:ci PATH).
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
@@ -184,20 +203,40 @@ fi
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
+  # A linked worktree's .git is a file naming the checkout's own git directory: `git init` here
+  # would reinitialize that repository and the index below would be the checkout's. //:all_files
+  # leaves it out; a copy that holds one anyway is refused.
+  if [ -e "$ws/.git" ] || [ -L "$ws/.git" ]; then
+    echo "runner.sh: --git-index: the copy holds .git, which would make it the checkout's own repository" >&2
+    exit 2
+  fi
   git -C "$ws" init -q
   tr '\n' '\0' < "$git_index" |
     (cd "$ws" && while IFS= read -r -d '' path; do
       if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
     done) |
-    git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
+    if [ "$git_index_ids" = true ]; then
+      git -C "$ws" update-index --add --info-only -z --stdin
+    else
+      git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
+    fi
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
-# the store (node_modules/.bun) reach the install through the one link below, and the links of
-# workspace packages land on the copy, which holds a workspace's files only where the target
-# declares them.
+# node_modules of the install (bazel/bun/repositories.bzl), which the target's runfiles hold, each
+# of its files and links (@bun_deps//:install). Its links are relative: those into the store
+# (node_modules/.bun) reach the install through the one link below, and the links of workspace
+# packages land on the copy, which holds a workspace's files only where the target declares them.
+# The hermetic sandbox hard-links each declared file into the runfiles and makes each declared link
+# again, so the runfiles hold the install's own tree. A runfiles tree of links (a target outside
+# that sandbox) links each file, package.json among them, to the same file in the install's
+# repository: there the runner reads the install where those links lead, one tree of files and
+# relative links, so a program that resolves a module's real path (Bun, omp's extension loader)
+# finds each module of the store at one path, and a store copied into the copy holds files.
 if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
+  deps=$(dirname "$TEST_SRCDIR/$deps_manifest")
+  if [ -L "$deps/package.json" ]; then
+    deps=$(dirname "$(readlink -f "$deps/package.json")")
+  fi
   mkdir -p "$ws/node_modules"
   if [ "$store_in_copy" = true ]; then
     cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {

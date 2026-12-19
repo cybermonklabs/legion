@@ -1,25 +1,30 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdirSync, readFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import type { OpenAsk, OpenAsksResponse } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { STALE_ASK_LEDGER_FILE } from "@legion/envoy-client/stale-asks"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
+import { buildPlugin } from "./plugin-build"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The turn-end stale-ask check (`hooks/session-hook.ts stop-open-asks`) on the real Claude Code
-// binary: Claude Code runs with this package as `--plugin-dir` (whose `dist/` CI extracts from
-// `verify-build` before the tests), with an isolated HOME, CLAUDE_CONFIG_DIR and
-// DISPATCH_STATE_DIR, against one stand-in serving both the Messages API (`ANTHROPIC_BASE_URL`)
-// and Dispatch (`DISPATCH_URL`). LEGION_TEST_CLAUDE names the pinned binary; without it the file
-// skips, except on GitHub Actions, where a skip would hide the only run of the check
-// (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`).
+// binary: Claude Code runs with a plugin built from this tree into a temporary directory outside
+// the repository before the first row (the source package has no dist/, and an old one would run
+// old hooks), with an isolated HOME, CLAUDE_CONFIG_DIR and DISPATCH_STATE_DIR, against one
+// stand-in serving both the Messages API (`ANTHROPIC_BASE_URL`) and Dispatch (`DISPATCH_URL`).
+// LEGION_TEST_CLAUDE names the pinned binary; without it the file skips, except on GitHub Actions,
+// where a skip would hide the only run of the check (`GITHUB_ACTIONS`, not `CI`: agent harnesses
+// export `CI=true`).
 const claude = process.env["LEGION_TEST_CLAUDE"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = claude === undefined && !onActions
@@ -28,7 +33,6 @@ const binary = (): string => {
   return claude
 }
 
-const packageRoot = resolve(import.meta.dir, "..")
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
 /** The Messages API's server-sent events for one plain `end_turn` text reply. */
@@ -134,6 +138,9 @@ interface Standin {
 
 describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => {
   const makeScratch = temporaryDirectories("claude-envoy-stop-claude-")
+  // Made and removed with the describe's hooks, so a skipped file makes nothing.
+  const plugin = temporaryDirectory("claude-envoy-stop-plugin")
+  beforeAll(() => buildPlugin(plugin))
 
   const cleanup: (() => Promise<void>)[] = []
   afterEach(async () => {
@@ -233,7 +240,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
       [
         binary(),
         "--plugin-dir",
-        packageRoot,
+        plugin,
         "--permission-mode",
         "bypassPermissions",
         "-p",

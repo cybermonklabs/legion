@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,14 +26,15 @@ import (
 // The repository's pinned Bazel fetches modules of a fixture registry with the ~/.bazelrc and the
 // downloader config that home-rc.sh writes, in a fixture repository's checkout and in a detached
 // worktree of its older commit, as .github/scripts/ci-targets/impacted.sh hashes the base. Each
-// case has a repository cache and an output base of its own, so every byte is downloaded in that
-// case.
+// case has a repository cache, a repo contents cache and an output base of its own, so every byte
+// is downloaded in that case.
 //
 // The registry names each archive by an http URL, so Bazel sends that URL, and each rewrite of it,
 // to the stand-in proxy that http_proxy names (Bazel's ProxyHelper), which plays mirror.bazel.build
 // and github.com and records each URL asked. The rewrites keep the URL's scheme, so the lines that
-// reach Bazel here are the job's own. The rest of the module graph (bazel_tools' dependencies)
-// resolves from the Bazel Central Registry over https, which the proxy does not see.
+// reach Bazel here are the job's own. The rest of the module graph, bazel_tools' dependencies,
+// resolves from stubs in the same registry (stubBazelTools), so no case reaches the Bazel Central
+// Registry and the test needs no network beyond its own loopback.
 //
 // Each archive's path is written once, and both its addresses are composed from it as the
 // rewrites compose them: .github/scripts/check-ci-tools.sh reads a whole release-asset address
@@ -162,8 +164,9 @@ type fixture struct {
 }
 
 // env is the test's environment for Bazel, with the fixture home and no proxy but the stand-in.
-// Bazelisk keeps BAZELISK_HOME and BAZELISK_VERIFY_SHA256, which setup-bazel exports, and reads
-// the version from the workspace's .bazelversion.
+// The bazel it runs is the release .bazelversion pins (the target's declared bazel tool), or
+// bazelisk, which keeps BAZELISK_HOME and BAZELISK_VERIFY_SHA256, as setup-bazel exports them, and
+// reads the version from the workspace's .bazelversion.
 func (f *fixture) env() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -185,14 +188,18 @@ func (f *fixture) run(workspace string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fetch runs `bazel fetch` of repos with the case's own output base and repository cache; every
-// other option comes from the fixture home's ~/.bazelrc, which --announce_rc prints.
+// fetch runs `bazel fetch` of repos with the case's own output base, repository cache and repo
+// contents cache, the fixture registry the only one; every other option comes from the fixture
+// home's ~/.bazelrc, which --announce_rc prints. The case names its own repo contents cache so that
+// no case's repository comes from an earlier case's fetch without a download, whether or not the
+// home rc names one.
 func (f *fixture) fetch(workspace, caseDir string, repos ...string) (string, error) {
 	args := []string{
 		"--batch", "--output_base=" + filepath.Join(caseDir, "output-base"),
 		"fetch", "--announce_rc", "--lockfile_mode=off",
 		"--repository_cache=" + filepath.Join(caseDir, "repository-cache"),
-		"--registry=" + f.registry, "--registry=https://bcr.bazel.build",
+		"--repo_contents_cache=" + filepath.Join(caseDir, "repository-cache", "contents"),
+		"--registry=" + f.registry,
 	}
 	for _, repo := range repos {
 		args = append(args, "--repo=@"+repo)
@@ -226,14 +233,128 @@ func git(t *testing.T, dir string, args ...string) string {
 // addModule writes one module of the fixture registry, its source at url.
 func addModule(t *testing.T, registry, name, version, url, prefix string, a archive) {
 	t.Helper()
-	dir := filepath.Join(registry, "modules", name)
-	write(t, filepath.Join(dir, "metadata.json"), fmt.Sprintf(`{"versions": [%q], "yanked_versions": {}}`, version))
-	write(t, filepath.Join(dir, version, "MODULE.bazel"), fmt.Sprintf("module(name = %q, version = %q)\n", name, version))
+	dir := addStub(t, registry, name, version)
 	source, err := json.Marshal(map[string]string{"url": url, "integrity": a.integrity(), "strip_prefix": prefix})
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(dir, version, "source.json"), string(source))
+	write(t, filepath.Join(dir, "source.json"), string(source))
+}
+
+// addStub writes one module version of the fixture registry: a MODULE.bazel that declares it at
+// version and depends on nothing, a source.json whose source is that version's own directory
+// (local_path), since Bazel reads a repository spec for every module of the graph, and the version
+// in the module's metadata.json. It returns the directory of that version, where addModule writes
+// an archive's source.json in place of the stub's.
+func addStub(t *testing.T, registry, name, version string) string {
+	t.Helper()
+	dir := filepath.Join(registry, "modules", name)
+	metadata := struct {
+		Versions       []string          `json:"versions"`
+		YankedVersions map[string]string `json:"yanked_versions"`
+	}{YankedVersions: map[string]string{}}
+	if body, ok := readFile(filepath.Join(dir, "metadata.json")); ok {
+		if err := json.Unmarshal([]byte(body), &metadata); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Contains(metadata.Versions, version) {
+		metadata.Versions = append(metadata.Versions, version)
+	}
+	body, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "metadata.json"), string(body))
+	versionDir := filepath.Join(dir, version)
+	write(t, filepath.Join(versionDir, "MODULE.bazel"), fmt.Sprintf("module(name = %q, version = %q)\n", name, version))
+	source, err := json.Marshal(map[string]string{"type": "local_path", "path": versionDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(versionDir, "source.json"), string(source))
+	return versionDir
+}
+
+// bazelDep is one bazel_dep call of a module file, whose arguments depName and depVersion read;
+// missingModule is Bazel's error for a module version that no registry holds.
+var (
+	bazelDep      = regexp.MustCompile(`(?ms)^bazel_dep\((.*?)\)`)
+	depName       = regexp.MustCompile(`\bname\s*=\s*"([^"]*)"`)
+	depVersion    = regexp.MustCompile(`\bversion\s*=\s*"([^"]*)"`)
+	missingModule = regexp.MustCompile(`module (\S+)@(\S+) not found in registries`)
+)
+
+// stubBazelTools writes into registry a stub (addStub) of each module version that the pinned
+// Bazel's built-in modules depend on. Bazel resolves the whole module graph, the built-ins'
+// dependencies among it, before it fetches any repository, and no case fetches a stub's
+// repository; with the stubs the fixture registry holds every module the graph reads, so no case
+// reaches the Bazel Central Registry. Both lists come from the pinned Bazel when the test runs, so
+// a Bazel whose built-ins name other modules gets their stubs:
+//   - bazel_tools' bazel_deps, read from the MODULE.bazel at the root of the install base's
+//     embedded_tools, which `bazel version` extracts into an install base of the test's own;
+//   - those of local_config_platform, whose module file Bazel writes itself, so no file of the
+//     install base holds it: in a probe workspace that depends on nothing, Bazel fetches
+//     bazel_tools, as a case fetches a fixture module, after it resolves the module graph against
+//     the fixture registry alone, and each module version it finds in no registry gets a stub,
+//     until the fetch passes. A fetch, unlike `bazel mod graph`, evaluates no module extension,
+//     so it fetches no stub's repository.
+//
+// It returns the stubs, each name@version.
+func stubBazelTools(t *testing.T, f *fixture, work, registry, pinned string) []string {
+	t.Helper()
+	installBase := filepath.Join(work, "install-base")
+	outside := filepath.Join(work, "outside-any-workspace")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(f.bazel, "--batch", "--ignore_all_rc_files", "--install_base="+installBase,
+		"--output_base="+filepath.Join(work, "install-base-output"), "version")
+	cmd.Dir = outside
+	// Bazelisk finds no .bazelversion outside a workspace and takes the pinned version from
+	// USE_BAZEL_VERSION; a Bazel release reads no such variable.
+	cmd.Env = append(f.env(), "USE_BAZEL_VERSION="+pinned)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "Build label: "+pinned+"\n") {
+		t.Fatalf("bazel version, which extracts the pinned Bazel's install base: %v\n%s\nwant Build label: %s", err, out, pinned)
+	}
+	moduleFile := filepath.Join(installBase, "embedded_tools", "MODULE.bazel")
+	body, err := os.ReadFile(moduleFile)
+	if err != nil {
+		t.Fatalf("the module file of the pinned Bazel's bazel_tools: %v", err)
+	}
+	var stubs []string
+	for _, call := range bazelDep.FindAllStringSubmatch(string(body), -1) {
+		name, version := depName.FindStringSubmatch(call[1]), depVersion.FindStringSubmatch(call[1])
+		if name == nil || version == nil || name[1] == "" || version[1] == "" {
+			t.Fatalf("%s holds a bazel_dep without a name and a version, which no stub can stand in for: %s", moduleFile, call[0])
+		}
+		addStub(t, registry, name[1], version[1])
+		stubs = append(stubs, name[1]+"@"+version[1])
+	}
+	if len(stubs) == 0 {
+		t.Fatalf("%s names no bazel_dep, so no stub stands in for the Bazel Central Registry; it reads:\n%s", moduleFile, body)
+	}
+
+	probe := filepath.Join(work, "probe")
+	write(t, filepath.Join(probe, ".bazelversion"), pinned+"\n")
+	write(t, filepath.Join(probe, "MODULE.bazel"), "module(name = \"probe\")\n")
+	for {
+		cmd := exec.Command(f.bazel, "--batch", "--ignore_all_rc_files", "--install_base="+installBase,
+			"--output_base="+filepath.Join(work, "probe-output-base"), "fetch", "--lockfile_mode=off",
+			"--registry="+f.registry, "--repo=@bazel_tools")
+		cmd.Dir, cmd.Env = probe, f.env()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return stubs
+		}
+		missing := missingModule.FindStringSubmatch(string(out))
+		if missing == nil || slices.Contains(stubs, missing[1]+"@"+missing[2]) {
+			t.Fatalf("in a workspace that depends on nothing, bazel fetch of bazel_tools fails with the fixture registry and the stubs %s: %v\n%s", strings.Join(stubs, ", "), err, out)
+		}
+		addStub(t, registry, missing[1], missing[2])
+		stubs = append(stubs, missing[1]+"@"+missing[2])
+	}
 }
 
 func readFile(path string) (string, bool) {
@@ -274,6 +395,24 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
 		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
 	}
+	// A job names the repo contents cache only when it asks for it (setup-bazel's repo-contents:
+	// true, or name for the fill); any other job names an empty path, which turns it off.
+	const contentsLine = "common --repo_contents_cache=/tmp/legion-bazel/repo-contents\n"
+	const offLine = "common --repo_contents_cache=\n"
+	if home, _ := readFile(filepath.Join(f.home, ".bazelrc")); strings.Contains(home, contentsLine) || !strings.Contains(home, offLine) {
+		t.Errorf("home-rc.sh with no REPO_CONTENTS: want %q and not %q:\n%s", offLine, contentsLine, home)
+	}
+	for _, value := range []string{"true", "name"} {
+		asking := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
+		askingHome := t.TempDir()
+		asking.Env = append(os.Environ(), "HOME="+askingHome, "RUNNER_TEMP="+runnerTemp, "REPO_CONTENTS="+value)
+		if out, err := asking.CombinedOutput(); err != nil {
+			t.Fatalf("home-rc.sh with REPO_CONTENTS=%s: %v\n%s", value, err, out)
+		}
+		if home, _ := readFile(filepath.Join(askingHome, ".bazelrc")); !strings.Contains(home, contentsLine) || strings.Contains(home, offLine) {
+			t.Errorf("home-rc.sh with REPO_CONTENTS=%s: want %q and not %q:\n%s", value, contentsLine, offLine, home)
+		}
+	}
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
 	relativeHome := t.TempDir()
@@ -313,6 +452,8 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	server := httptest.NewServer(proxy)
 	defer server.Close()
 	f.proxy = server.URL
+	stubs := stubBazelTools(t, f, work, registry, version)
+	t.Logf("the fixture registry stands in for the Bazel Central Registry with stubs of %s", strings.Join(stubs, ", "))
 
 	// The fixture repository: an older commit with no downloader config of its own, as the real
 	// base has none, and a newer one; the base is checked out as impacted.sh checks it out.
