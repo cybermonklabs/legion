@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -244,7 +245,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload")); err != nil {
+				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload"), natsgo.Context(testwait.Context(t))); err != nil {
 					t.Fatal(err)
 				}
 				candidate := r.durable + "~PRECREATEDUPDATABLE"

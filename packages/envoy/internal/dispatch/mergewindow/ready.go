@@ -47,33 +47,47 @@ func queuedAndRead(pr PullRequest) bool {
 // not ready by its approval, a draft and a conflicting one included, answers Unread while its
 // queue place was not read, since it may be queued.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
+	return ReadyWithChecks(pr, required, required, approval)
+}
+
+// ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness.
+func ReadyWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
 	if !pr.Draft {
-		readiness = ApprovalReadiness(pr, required, approval)
+		readiness = ApprovalReadinessWithChecks(pr, rules, checks, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
-		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number), Fact: UnreadQueue}
+		return pr.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", pr.Number))
 	}
 	return readiness
+}
+
+func (pr PullRequest) unreadAs(fact, text string) Readiness {
+	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
 }
 
 // ApprovalReadiness is Ready's rule without its queued basis, which the merge bot also uses:
 // the head's state and GitHub's conflict answer, the approval of the repository's mode, then
 // the checks at Head. Fact identifies an unread fact and Failed a required check that did not pass.
 func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
+	return ApprovalReadinessWithChecks(pr, required, required, approval)
+}
+
+// ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
+func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
-		return Readiness{Unread: fmt.Sprintf("the state of #%d at %s", pr.Number, short), Fact: UnreadState}
+		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
 	}
 	if pr.Mergeable == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
 	var approved Readiness
 	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
-	if approval.CheckMode(required) {
+	if approval.CheckMode(rules) {
 		approved, approvalCheck = checkApproval(pr, approval, short), approval.Name
 	} else {
 		approved = reviewApproval(pr)
@@ -82,9 +96,9 @@ func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 		return approved
 	}
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
-		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short), Fact: UnreadChecks}
+		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
-	if name, refusal := requiredChecksRefusal(pr, required, approvalCheck); refusal != "" {
+	if name, refusal := requiredChecksRefusal(pr, checks, approvalCheck); refusal != "" {
 		return Readiness{Reason: refusal + " at " + short, Failed: name}
 	}
 	return approved
@@ -96,7 +110,7 @@ func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 // why an approval of an earlier head counts.
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
-		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number), Fact: UnreadReviews}
+		return pr.unreadAs(UnreadReviews, fmt.Sprintf("the reviews of #%d", pr.Number))
 	}
 	var approved, reason, unread string
 	var since time.Time
@@ -138,7 +152,7 @@ func reviewApproval(pr PullRequest) Readiness {
 // for any other.
 func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readiness {
 	if slices.Contains(pr.Unread, UnreadApprovalCheck) {
-		return Readiness{Unread: fmt.Sprintf("the approval check of #%d at %s", pr.Number, short), Fact: UnreadApprovalCheck}
+		return pr.unreadAs(UnreadApprovalCheck, fmt.Sprintf("the approval check of #%d at %s", pr.Number, short))
 	}
 	run := pr.ApprovalCheck
 	if run == nil || run.Head != pr.Head || run.AppID != approval.AppID {
