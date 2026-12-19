@@ -126,9 +126,7 @@ call	graphcensus/backfill.go	writeOwedRun	graphstore.WriteRun#1	W50	`writeOwedRu
 call	graphcensus/backfill.go	writeRunFrames	graphstore.Write#1	W50	`writeRunFrames` (`graphcensus/backfill.go:475-509`)
 call	graphcensus/backfill.go	writeRunFrames	graphstore.WriteRun#1	W50	`writeRunFrames` (`graphcensus/backfill.go:475-509`)
 call	graphcensus/backfill_asks.go	writeAskBatch	graphstore.Write#1	W50	`backfillAsks` (`graphcensus/backfill_asks.go:153`), batch `writeAskBatch :190`
-sql	graphcensus/backfill_asks.go	writeAskBatch	update asks#1	W50	`backfillAsks` (`graphcensus/backfill_asks.go:153`), batch `writeAskBatch :190`
 call	graphcensus/backfill_asks.go	writeAskFollowerBatch	graphstore.Write#1	W50	`backfillAskFollowers` (`graphcensus/backfill_asks.go:337`), batch `writeAskFollowerBatch`
-sql	graphcensus/backfill_asks.go	writeAskFollowerBatch	update ask_followers#1	W50	`backfillAskFollowers` (`graphcensus/backfill_asks.go:337`), batch `writeAskFollowerBatch`
 call	graphcensus/backfill_block_refs.go	writeBlockRefBatch	graphstore.Write#1	W50	`writeBlockRefBatch` (`graphcensus/backfill_block_refs.go:162-211`)
 sql	graphcensus/backfill_blocks.go	BlockBatchMarkStatement	update document_block_versions#1	W50	`BlockBatchMarkStatement` (`graphcensus/backfill_blocks.go:276-280`, updating `document_block_versions.store_owed_at`)
 call	graphcensus/backfill_blocks.go	writeBlockBatch	graphstore.Write#1	W50	`writeBlockBatch` (`graphcensus/backfill_blocks.go:207-268`)

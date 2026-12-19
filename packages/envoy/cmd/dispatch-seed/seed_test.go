@@ -1873,7 +1873,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 // that name no node (20261125163553): the seed names the node of every asks and ask_followers row
 // it writes (writeAsks, as the server's create and follow do), so over the seed's rows alone those
 // arms answer nothing, while a database a release before wrote holds such rows until
-// `backfill-graph-store` marks them (graphcensus.BackfillAsks). The asks are the first by id of each
+// `backfill-graph-store` marks them (graphcensus.Backfill). The asks are the first by id of each
 // shape the three arms join on: anchored on a document, owned by one, and followed by a session;
 // one ask can be all three. Over a cleared ask the store's own arm answers none of its edges, since
 // its probes of asks and ask_followers find no row that names the ask's node, so the view answers

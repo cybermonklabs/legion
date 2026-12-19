@@ -119,36 +119,6 @@
 # approval (spec_a and spec_b), three reviews the second count must leave out (an approval of
 # notes.md, which holds no ask block; spec_c's request for changes; and spec_d's approval, which a
 # newer version superseded), and two collisions, one of each shape.
-#
-# seed_decisions_further_kinds adds to issue A a fifth document, questions.md (questions_a),
-# holding six asks: ask_shelf (#q-shelf), left open, and ask_two_store (#q-two-store),
-# ask_two_format (#q-two-format), ask_body (#q-body), ask_first_store (#q-first-store) and
-# ask_first_format (#q-first-format), each answered; an issue-level ask (ask_issue_level), asked
-# through the issue's own ask route, so no block holds it, and answered; and five sections at the
-# end of decisions_a:
-#   - under `## Replaced`, after "Files held the corpus once", the `###` section "The census read
-#     its store and its format from files", citing ask_first_store and ask_first_format
-#     (section_replaced_two_asks): planSection takes a section about two answered asks before the
-#     replaced rule, so it stays one decision, replaced, with uncertainty high, citing both asks
-#     and taking no from_ask;
-#   - "Which shelf holds the printed corpus", holding a copy of the block #q-shelf, which the
-#     server settles as a copy of questions.md's ask, so no row names it, and words of its own
-#     (section_held);
-#   - "The store and its format go together", citing ask_two_store and ask_two_format and
-#     linking r-format (section_two_asks);
-#   - "The printed corpus stays on the top shelf", citing ask_issue_level and linking r-reader
-#     (section_issue_level);
-#   - "The census counts in one pass", citing ask_body, linking r-store, and holding a list beside
-#     its paragraph, which no reading holds (section_body).
-#
-# and issue E (issue_e), whose spec (spec_e) held ask_e_removed (#q-e-removed), which the person
-# answered and then, as themselves through the base release's edit route, removed from the spec;
-# the version that left it out (spec_e_removal_version) names the person, so the restore declines
-# to write it back. Its decisions.md (decisions_e) holds two sections that cite that ask: "The
-# printed corpus stands on the top shelf", which adds words of its own (section_removed), and,
-# under `## Replaced`, the `###` section "The printed corpus stood on the bottom shelf"
-# (section_replaced_removed), which planSection takes by the removed ask's rule before the replaced
-# rule. R9 deletes both, and each heading takes one moved_to to the ask's node.
 
 # What the functions below read of their caller, named here so that a reader of this file sees
 # it, as does shellcheck, which reads one file at a time: lib.sh's work_dir sets `work`, and

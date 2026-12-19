@@ -78,7 +78,7 @@ type projection struct {
 	pastBound string
 	// unmarked counts the rows of the kind's table that name no node and are no difference: an
 	// asks or ask_followers row a process of the release before wrote, which graph_edges' old
-	// arms answer until the asks backfill (BackfillAsks) marks it. It is a full
+	// arms answer until the asks backfill (Backfill, which `envoy-dispatch backfill-graph-store` runs) marks it. It is a full
 	// `select count(*)` of the rows of the kind's own population - an ask's
 	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
 	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).

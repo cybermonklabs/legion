@@ -3,7 +3,7 @@ body: |-
   The decisions step is gone. It ran at boot and on a 30 s tick, stated the asks and ask
   followers a release before v35.76.0 wrote, caught up the ask events another build appended
   during a roll, restored answered asks into their spec and converted each `decisions.md` into
-  decision nodes. Production finished that work (`/healthz` answered `decisions_step_owed` 0), so
+  decision nodes. Production owes the restore and the conversion nothing (`/healthz` answered `decisions_step_owed` 0) and holds no ask whose row and node disagree, so
   `/healthz` no longer answers `decisions_step_owed`, the subcommands `restore-answered-asks` and
   `convert-decisions` are gone, `DISPATCH_TEST_HOLD_DECISIONS_STEP` is read by nothing, and
   `census --store` no longer prints the step's restore work, its dangling-citation counter or

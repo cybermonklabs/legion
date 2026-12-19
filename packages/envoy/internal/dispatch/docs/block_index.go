@@ -953,9 +953,8 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // owes: the block index's owed-document pass leaves it out and writes nothing for it
 // (indexOwedDocument, which reads the retirement again under the owner's lock for one that commits
 // after this read), so any debt its document_block_versions row holds stays there, where no reader
-// of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts), until the decisions
-// step's restore ends it in the transaction that takes the document out of its retirement
-// (restoreIssueDecisions). The window pass windows a retired document that holds block rows or an
+// of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts): no write takes a
+// document out of its retirement. The window pass windows a retired document that holds block rows or an
 // indexed version, from its latest version, and settles the window marker of one with neither,
 // writing nothing else for it (windowDocument, refs.DocumentsOwedWindows). Each arm reads the
 // retirement as one keyed probe of artifact_retirements' primary key for each row it takes

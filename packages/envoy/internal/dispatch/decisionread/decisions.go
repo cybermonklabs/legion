@@ -873,7 +873,7 @@ func blockWords(tree *pmdoc.Node, isType func(blockType string) bool, blockID st
 // T8): the blocks of its content rendered alone, with no attribute of the block at all - neither
 // the server's state, answered_by, answered_at, selected, answer, copied_from and
 // copied_from_document, which the roll window and the first write on one build write or drop, nor
-// the `shaped` pointers the conversion gives it, nor its urgency - and none of the readings it
+// the `shaped` pointers an earlier release's conversion gave it, nor its urgency - and none of the readings it
 // closes with. So a version that changes none of those words changes no ask's words. A decision's
 // are the block rendered alone with the readings it closes with left out (refs.DecisionWords); its
 // markdown carries none of its server attributes (decided_by, kept_by and kept_text_sum are
