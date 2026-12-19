@@ -442,10 +442,10 @@ export class ClaudeSessionRecords {
    * only once the next call of the agent that stopped it returns. The session's result says so in
    * its record (`toolUseResult`, `task_type: local_agent`), which only a stop that succeeded has:
    * Claude Code 2.1.310 writes the record of a refused call as the words `Error: <message>`
-   * (binary bytes 250784626, 250785242 and 250796002), of a call that threw as
-   * `Error calling tool…` (byte 250786040), and of a stop as `{message, task_id, task_type,
-   * command}` (byte 255626524). A subagent's rows carry no record, so its result says so wherever
-   * it is no error, the task it names being a child this session started.
+   * (binary bytes 250784626, 250785242 and 250796002), of a call that threw as `Error calling
+   * tool…` (byte 250785881, written to the record at 250786040), and of a stop as `{message,
+   * task_id, task_type, command}` (byte 255626524). A subagent's rows carry no record, so its
+   * result says so wherever it is no error, the task it names being a child this session started.
    */
   #taskStopped(call: CallRecord, failed: boolean, at: number | undefined, agent: boolean): void {
     if (call.name !== "TaskStop") return

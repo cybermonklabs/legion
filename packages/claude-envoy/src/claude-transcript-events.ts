@@ -713,7 +713,7 @@ export function claudeTimelineRow(
 
 /** The stop reasons of a response that end its turn: `end_turn`, and the `refusal` of the message
  *  Claude Code writes in place of a response it refused. Claude Code 2.1.310 runs the calls a
- *  response holds whatever its stop reason (binary byte 256092127), so `max_tokens` and the others
+ *  response holds whatever its stop reason (binary byte 256092233), so `max_tokens` and the others
  *  end no turn that a call is left open in. */
 const TURN_END_STOP_REASONS: Readonly<Record<string, true>> = { end_turn: true, refusal: true }
 
