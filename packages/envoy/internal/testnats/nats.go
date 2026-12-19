@@ -40,6 +40,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,13 +66,16 @@ import (
 // the scratch image of the release this module links and the clustered hub runs. CI's test-arm64
 // and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
 // (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
-// mid-run; keep it a single-line string constant.
+// mid-run; keep it a single-line string constant. A requires-docker target loads each of the three
+// from //bazel/images instead and starts it by the tag its env gives (image.go, imageEnvs): this
+// one is //bazel/images:ci_nats_2_15_4, in LEGION_TEST_TESTNATS_IMAGE.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
 // copy of nats:2.15.4-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
 // this declaration and pull the image before each leg's bazel test; keep it a single-line string
-// constant.
+// constant. A requires-docker target loads //bazel/images:ci_nats_2_15_4_alpine and passes its tag
+// in LEGION_TEST_TESTNATS_HUB_IMAGE.
 const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
 // LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
@@ -81,7 +85,9 @@ const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd
 // (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
 // consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
 // change of MaxConsumers on a stream it already holds. CI's test-arm64 job reads this declaration
-// and pulls the image before each leg's bazel test; keep it a single-line string constant.
+// and pulls the image before each leg's bazel test; keep it a single-line string constant. A
+// requires-docker target loads //bazel/images:ci_nats_2_10 and passes its tag in
+// LEGION_TEST_TESTNATS_LEGACY_IMAGE.
 const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
 // Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
@@ -1286,14 +1292,23 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	// answers or its authorization timeout passes (nats-server v2.15.1 server/auth_callout.go:457-464),
 	// and it starts that client's first PING timer before it asks (client.go:2352-2353): two seconds
 	// plus up to a fifth of that (client.go:7136-7142), against the callout's two. So a client the
-	// service never answers is now and then sent a PING before its refusal, and nats.go fails the
-	// connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization, which a test
-	// that waits out the hub's timeout for the refusal reads as a failure. The rig turns the short
-	// first PING off on such a server, so its first PING waits for the ping interval, two minutes,
-	// unless the test keeps it on because that PING racing the callout is what it checks.
+	// service never answers is now and then sent a PING before its refusal, and nats.go v1.56.0 and
+	// earlier failed the connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization,
+	// which a test that waits out the hub's timeout for the refusal read as a failure. The nats.go
+	// this module pins answers that PING and waits for the refusal (nats-io/nats.go#2301). The rig
+	// still turns the short first PING off on such a server, so its first PING waits for the ping
+	// interval, two minutes, unless the test keeps it on because that PING racing the callout is
+	// what it checks.
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
+	// nats-server's diffOptions (v2.15.1 through v2.15.4, which this module links) sorts the live
+	// old Routes by URL.String() while routeStillValid reads them without a lock. Order each fresh
+	// parse before the server owns it so the later sort of the rig's small route lists needs no
+	// swaps.
+	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
+		return strings.Compare(a.String(), b.String())
+	})
 	return opts, nil
 }
 

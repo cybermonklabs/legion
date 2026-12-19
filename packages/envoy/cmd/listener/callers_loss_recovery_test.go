@@ -100,8 +100,8 @@ func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 // connection is back; durableProbe treats the unclassified loss as success while still disconnected
 // so the self-health monitor does not falsely rebuild; listenerDurable and
 // startListenerSubscription's AddConsumer and UpdateConsumer answer the loss so bindListenerDurable
-// logs it and binds on the new connection; and edgeStreamPresent answers the loss while still
-// disconnected and succeeds on a fresh read once reconnected.
+// logs it and binds on the new connection; and an edge listener's streamReader.present answers the
+// loss while still disconnected and succeeds on a fresh read once reconnected.
 func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T) {
 	t.Parallel()
 	noop := func(msg *nats.Msg) { _ = msg.Ack() }
@@ -252,7 +252,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}
 	})
 
-	t.Run("edgeStreamPresent", func(t *testing.T) {
+	t.Run("streamReader.present", func(t *testing.T) {
 		t.Parallel()
 		// Create the stream through a direct owning client, then connect a non-owning edge client
 		// through the hold so no owning-stream ensure interferes with the STREAM.INFO hold.
@@ -269,11 +269,11 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 			t.Fatalf("connect the edge client through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
-		listenerLostWhileCut(t, hold, client, "edgeStreamPresent", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
-			return edgeStreamPresent(client, clock.Real(), edgeStreamRead)
+		listenerLostWhileCut(t, hold, client, "streamReader.present", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
+			return edgeReader.present(client, clock.Real(), streamRead)
 		})
-		if err := edgeStreamPresent(client, clock.Real(), edgeStreamRead); err != nil {
-			t.Fatalf("edgeStreamPresent once reconnected = %v, want nil", err)
+		if err := edgeReader.present(client, clock.Real(), streamRead); err != nil {
+			t.Fatalf("streamReader.present once reconnected = %v, want nil", err)
 		}
 	})
 }

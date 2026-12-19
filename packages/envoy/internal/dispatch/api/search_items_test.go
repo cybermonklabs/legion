@@ -292,19 +292,23 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 	return queued
 }
 
-// startSearchItemsWorker runs the worker loop as the boot runs it, until the test ends.
-func startSearchItemsWorker(t *testing.T, database *store.Store) {
+// startSearchItemsWorker runs run, the worker loop (RunSearchItemsWorker) or one drain of its
+// (drainSearchItemsQueue), on database in the background, as the boot runs the loop, until stop is
+// called or the test ends; stop returns once run has.
+func startSearchItemsWorker(t *testing.T, database *store.Store, run func(context.Context, *store.Store)) (stop func()) {
 	t.Helper()
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunSearchItemsWorker(ctx, database)
+		run(ctx, database)
 	}()
-	testcleanup.Add(t, func() {
-		stop()
+	stop = func() {
+		cancel()
 		<-stopped
-	})
+	}
+	testcleanup.Add(t, stop)
+	return stop
 }
 
 // Every write of a searched item stays off search_items, and the worker brings the table to it:
@@ -330,7 +334,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	startSearchItemsWorker(t, database)
+	startSearchItemsWorker(t, database, RunSearchItemsWorker)
 
 	issue := searchItemKey{"issue", "SRCH-2"}
 	spec := uuid.NewString()
@@ -425,10 +429,11 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	}
 }
 
-// The latency the search items worker is held to: with the real worker loop running, 210 writes
-// one after another, cycling through the five kinds and through an insert, a change of text and a
-// deletion of each item, each timed from its commit to the moment a read of the table every 10 ms
-// shows it (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
+// The latency the search items worker is held to: with two server processes' worker loops running
+// on one database, as two processes of a deployment run them, 210 writes one after another,
+// cycling through the five kinds and through an insert, a change of text and a deletion of each
+// item, each timed from its commit to the moment a read of the table every 10 ms shows it
+// (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
 //
 // Negative control: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
 // its p95 near 5 s.
@@ -437,7 +442,8 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 	// test's load would be in it.
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	startSearchItemsWorker(t, database)
+	startSearchItemsWorker(t, database, RunSearchItemsWorker)
+	startSearchItemsWorker(t, storetest.SecondProcess(t, database), RunSearchItemsWorker)
 	followWritesWithinTheLatency(t, database)
 }
 
@@ -591,14 +597,20 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 	if len(latencies) != 3*items {
 		t.Fatalf("timed %d writes, want %d", len(latencies), 3*items)
 	}
-	slices.Sort(latencies)
-	rank := func(p float64) time.Duration { return latencies[int(math.Ceil(p*float64(len(latencies))))-1] }
-	p50, p95, worst := rank(0.50), rank(0.95), latencies[len(latencies)-1]
-	t.Logf("%d writes from commit to search_items, with the worker draining every %v: p50 %v, p95 %v, max %v",
+	p50, p95, worst := latencyPercentiles(latencies)
+	t.Logf("%d writes from commit to search_items, with each worker ticking every %v: p50 %v, p95 %v, max %v",
 		len(latencies), searchItemsWorkerInterval, p50, p95, worst)
 	if p95 > 2*time.Second {
 		t.Errorf("the 95th percentile of a write's way to search_items is %v, past the bound of 2 s", p95)
 	}
+}
+
+// latencyPercentiles sorts latencies and answers their 50th and 95th percentiles, nearest rank,
+// and the largest.
+func latencyPercentiles(latencies []time.Duration) (p50, p95, worst time.Duration) {
+	slices.Sort(latencies)
+	rank := func(p float64) time.Duration { return latencies[int(math.Ceil(p*float64(len(latencies))))-1] }
+	return rank(0.50), rank(0.95), latencies[len(latencies)-1]
 }
 
 // The fill is one pass over every searchable item, and the two processes of a roll must not both

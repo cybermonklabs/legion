@@ -154,6 +154,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": givesNone("a Google account's projects"),
 
 	"BROKER_API_ACCOUNTS":                   givesARole("a BROKER_API_ACCOUNTS entry names it"),
+	"BROKER_EXCHANGE_INTROSPECTORS":         givesNone("narrows which BROKER_API_ACCOUNTS callers read an exchange entry's tokens back, naming accounts other settings list already, and gives none a role"),
 	"BROKER_EXCHANGE_GITHUB_ISSUER":         givesNone("an issuer"),
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE":       givesNone("an audience"),
 	"BROKER_EXCHANGE_K8S_AUDIENCE":          givesNone("an audience"),
@@ -184,8 +185,9 @@ var settingRoles = map[string]settingRole{
 	"BROKER_NATS_HOLD_READ":         givesNone("a switch"),
 	"BROKER_NATS_HOLD_SIGNING_KEYS": givesNone("public keys"),
 	// Load's int.
-	"BROKER_NATS_HOLD_POOL_SIZE": givesNone("a number of connections"),
-	"BROKER_NATS_ACCOUNT":        givesNone("the hub account admitted clients are placed in"),
+	"BROKER_NATS_HOLD_POOL_SIZE":    givesNone("a number of connections"),
+	"BROKER_NATS_ACCOUNT":           givesNone("the hub account admitted clients are placed in"),
+	"BROKER_NATS_CLICKHOUSE_ISSUER": givesNone("a public key, which admits a NATS user JWT it signed and no Kubernetes account"),
 
 	"BROKER_POD_REGISTRARS":            givesARole("a BROKER_POD_REGISTRARS entry names it as its registrar"),
 	"BROKER_POD_REGISTRATION_AUDIENCE": givesNone("an audience"),

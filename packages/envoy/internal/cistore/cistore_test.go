@@ -44,8 +44,14 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
-	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
+	return openStoreLogging(t, conn, logging.New("test"), append([]Option{WithTTL(ttl)}, options...)...)
+}
+
+// openStoreLogging is openStore whose store logs through logger.
+func openStoreLogging(t testing.TB, conn *natsgo.Conn, logger *logging.Logger, options ...Option) *Store {
+	t.Helper()
+	defaults := []Option{WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
+	st, err := Open(t.Context(), conn, logger, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
@@ -466,7 +472,11 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	if !claimed {
 		t.Fatal("claim settlement did not claim completed state")
 	}
-	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState)
+	digest, err := settlementDigest(SummaryOf(claimedState))
+	if err != nil {
+		t.Fatalf("digest the settlement: %v", err)
+	}
+	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState, digest, true)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
@@ -997,7 +1007,11 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 		},
 	})
 
-	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState)
+	digest, err := settlementDigest(SummaryOf(claimedState))
+	if err != nil {
+		t.Fatalf("digest the settlement: %v", err)
+	}
+	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState, digest, true)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}

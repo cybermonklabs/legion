@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/logtest"
 )
 
@@ -69,7 +70,7 @@ func writeSentinelState(family, cutover string) func(t *testing.T, conn *natsgo.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := js.Publish("$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, data, natsgo.ExpectLastSequencePerSubject(0)); err != nil {
+		if _, err := js.Publish("$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, data, natsgo.ExpectLastSequencePerSubject(0), natsgo.Context(testwait.Context(t))); err != nil {
 			t.Fatal(err)
 		}
 	}

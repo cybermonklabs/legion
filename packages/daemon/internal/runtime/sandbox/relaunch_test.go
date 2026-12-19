@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,9 +42,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "run",
-// "create secret", "update secret", "delete secret", and "record addresses", the role's address
-// record written before its generation starts (recordAddresses).
+// steps names each write as the relaunch sequence reads: "create sandbox", "suspend", "write
+// template" (the whole pod template a launch writes while its Sandbox is Suspended,
+// writeLaunchTemplate), "write mark" (a write of the gateway-class mark alone), "run", "create
+// secret", "update secret", "delete secret", and "record addresses", the role's address record
+// written before its generation starts (recordAddresses).
 func steps(t *testing.T, writes []action, sandboxName string) []string {
 	t.Helper()
 	var out []string
@@ -54,6 +57,10 @@ func steps(t *testing.T, writes []action, sandboxName string) []string {
 		switch {
 		case w.resource == "sandboxes" && w.verb == "patch" && modePatched(t, w.patch, modeRunning):
 			out = append(out, "run")
+		case w.resource == "sandboxes" && w.verb == "patch" && templatePatched(w.patch):
+			out = append(out, "write template")
+		case w.resource == "sandboxes" && w.verb == "patch" && markPatched(w.patch):
+			out = append(out, "write mark")
 		case w.resource == "sandboxes" && w.verb == "patch" && modePatched(t, w.patch, modeSuspended):
 			out = append(out, "suspend")
 		case w.resource == "sandboxes" && w.verb == "patch" && addressRecordPatch(w.patch):
@@ -96,7 +103,7 @@ func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 			spec := workerSpec(t)
 			loc := g.spawn(spec)
 			name := SandboxName(workerToken)
-			expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
+			expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
 			for _, w := range g.writes() {
 				if w.verb == "create" && w.resource == "sandboxes" {
 					if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
@@ -212,7 +219,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 	t.Run("suspended", func(t *testing.T) {
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-kept", modeSuspended, labels)})
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "create secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "create secret", "write template", "run", "record addresses")
 		if g.sandbox(name).UID != "uid-sandbox-kept" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("locator %+v over sandbox %s", loc, g.sandbox(name).UID)
 		}
@@ -224,7 +231,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		})
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "create secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "suspend", "create secret", "write template", "run", "record addresses")
 		if loc.Sandbox.PodUID == "uid-pod-old" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("returned %s; the old pod was uid-pod-old, the pod now is %s", loc.Sandbox.PodUID, g.pod(name).UID)
 		}
@@ -242,7 +249,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 			_ = g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name)
 		}()
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
 		if s := g.sandbox(name); s.UID == "uid-sandbox-going" || deletedAt.IsZero() {
 			t.Fatalf("spawned into sandbox %s, before the old one was deleted", s.UID)
 		}
@@ -363,7 +370,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
 	loc := g.spawn(workerSpec(t))
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
 	s := g.sandbox(name)
 	if s == nil || s.UID == "uid-sandbox-superseded" || len(s.Spec.VolumeClaimTemplates) != 0 {
 		t.Fatalf("the issue's Sandbox = %+v, want one this launch created, owning no volume claim template", s)
@@ -962,7 +969,7 @@ func TestResumeAfterAFailedPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
 	if loc.Sandbox.PodUID == "uid-pod-dead" || loc.Sandbox.PodUID != string(g.pod(name).UID) || loc.Sandbox.Generation != 2 {
 		t.Fatalf("resumed at %+v; the pod now is %s", loc.Sandbox, g.pod(name).UID)
 	}
@@ -1103,7 +1110,7 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	expectSteps(t, steps(t, g.writes(), name), "create secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "create secret", "write template", "run", "record addresses")
 	if g.sandbox(name).UID != "uid-sandbox-kept" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 		t.Fatalf("locator %+v over sandbox %s", loc, g.sandbox(name).UID)
 	}
@@ -1119,6 +1126,127 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 	}
 	if !slices.Contains(start.Argv, envoyPlugin) || !slices.Contains(start.Argv, legionPlugin) {
 		t.Fatalf("a replaced pod's Resume argv %q names no image root", start.Argv)
+	}
+}
+
+// A Resume of an Oh My Pi role whose spec carries no pair of its own — its claim records the
+// daemon's contract — into a pod it keeps whose plugins speak another contract than the daemon's
+// installs the pair the daemon pins (Options.Plugins): that pod's image
+// carries the plugins of the release that made it, and a process that loaded them would register
+// on that release's contract and be refused. The kept pod's template records the contract of the
+// daemon that made it (contractAnnotation), which decides: a record older than the daemon's, one
+// newer than it, which a pin moved back leaves, or one that does not read as a number, gets the
+// pair, on the configured image too, and a record of the daemon's own contract gets nothing, on
+// another image too. A template that records no contract is decided by the pod's image: the pair
+// on another image than the configured one, and nothing on the configured image, the boot's image
+// probe holding that image to the daemon's contract
+// (TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots). Every other launch installs
+// what it installed before, into a pod recorded at an older contract too: a spec that carries a
+// pair, a stale claim's, installs that pair; a replaced pod comes up on the configured image and
+// gets nothing; a Spawn gets nothing; a daemon that knows no pair installs nothing; and a Claude
+// Code launch gets nothing, its plugin being the image's own claude-envoy.
+func TestARelaunchIntoAKeptPodOnAnotherImageInstallsThePinnedPair(t *testing.T) {
+	t.Parallel()
+	pinned := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
+	own := &runtime.PluginInstall{PiLegion: "9.7.1", PiEnvoy: "9.6.2", Contract: 24}
+	// The contracts a kept pod's template records its maker at (contractAnnotation), against the
+	// daemon's own (testContracts, which the restarted daemon speaks); "" is no record, the
+	// template of a pod a daemon before the record made.
+	daemons, older, newer, unreadable := strconv.Itoa(testContracts.Daemon), strconv.Itoa(testContracts.Daemon-1), strconv.Itoa(testContracts.Daemon+1), "v300"
+	for name, tc := range map[string]struct {
+		spec      func(*testing.T) runtime.SpawnSpec
+		session   string                 // the session the launch resumes; "" is a Spawn
+		image     string                 // the image the restarted daemon is configured with
+		contract  string                 // the contract the kept pod's template records; "" for none
+		known     *runtime.PluginInstall // the pair it pins (Options.Plugins)
+		plugins   *runtime.PluginInstall // the pair the launch's spec carries
+		suspended bool                   // the Sandbox is suspended before the launch, as a stopped issue's is
+		replaced  bool
+		installs  *runtime.PluginInstall // the pair the start installs, nil for none
+	}{
+		"a kept pod on another image whose template records an older contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, installs: pinned},
+		"a kept pod on the configured image whose template records an older contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: older, known: pinned, installs: pinned},
+		"a kept pod on another image whose template records a newer contract, which a pin moved back leaves, no pair in the spec": {spec: workerSpec,
+			session: resumeSession, image: nextImage, contract: newer, known: pinned, installs: pinned},
+		"a kept pod on the configured image whose template records a contract that does not read as a number, no pair in the spec": {spec: workerSpec,
+			session: resumeSession, image: testImage, contract: unreadable, known: pinned, installs: pinned},
+		"a kept pod on another image whose template records the daemon's contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: daemons, known: pinned},
+		"a kept pod on the configured image whose template records the daemon's contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: daemons, known: pinned},
+		"a kept pod on another image whose template records no contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: nextImage, known: pinned, installs: pinned},
+		"a kept pod on the configured image whose template records no contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: testImage, known: pinned},
+		"a pair in the spec, a stale claim's": {spec: workerSpec, session: resumeSession, image: nextImage, contract: older, known: pinned,
+			plugins: own, installs: own},
+		"a replaced pod": {spec: workerSpec, session: resumeSession, image: nextImage, contract: older, known: pinned, suspended: true,
+			replaced: true},
+		"a Spawn":                          {spec: workerSpec, image: nextImage, contract: older, known: pinned},
+		"no pair known, the degraded mode": {spec: workerSpec, session: resumeSession, image: nextImage, contract: older},
+		"a Claude Code launch into a kept pod on another image whose template records an older contract": {spec: claudeWorkerSpec,
+			session: claudeTranscript(claim.RoleTester), image: nextImage, contract: older, known: pinned},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := tc.spec(t)
+			loc := g.spawn(spec)
+			r2 := secondRuntime(t, g, func(o *Options) { o.Image, o.Plugins = tc.image, tc.known })()
+			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
+			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
+				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				return connected && state.Child != nil
+			})
+			holdContract(t, g, r2, loc.Sandbox.Name, tc.contract)
+			if tc.suspended {
+				suspendSandbox(t, g, r2, loc.Sandbox.Name)
+			}
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-g2", tc.session, tc.plugins
+			var newLoc runtime.Locator
+			var err error
+			if tc.session == "" {
+				newLoc, err = r2.Spawn(g.ctx, spec)
+			} else {
+				newLoc, err = r2.Resume(g.ctx, &loc, spec)
+			}
+			if err != nil {
+				t.Fatalf("the launch: %v", err)
+			}
+			if replaced := newLoc.Sandbox.PodUID != loc.Sandbox.PodUID; replaced != tc.replaced {
+				t.Fatalf("the launch replaced the pod: %t, want %t (pod %s, then %s)", replaced, tc.replaced, loc.Sandbox.PodUID, newLoc.Sandbox.PodUID)
+			}
+			start := lastStart(t, g, spec.Claim)
+			if start.Generation != 2 {
+				t.Fatalf("the last start sent is generation %d's, want the launch's generation 2", start.Generation)
+			}
+			i := slices.Index(start.Argv, "--")
+			if i < 0 {
+				t.Fatalf("the start %q carries no -- before the agent's command", start.Argv)
+			}
+			agent := start.Argv[i+1:]
+			script := ""
+			if len(agent) > 2 && agent[0] == "/bin/sh" && agent[1] == "-c" {
+				script = agent[2]
+			}
+			slot, _ := spec.Claim.Slot()
+			_, installed := pluginRoots(pluginGenDir(roleStateHome(slot), spec.Generation))
+			if tc.installs == nil {
+				if strings.Contains(script, "bun add") || slices.Contains(agent, installed) {
+					t.Fatalf("the start %q installs a plugin pair, want none", agent)
+				}
+				return
+			}
+			for _, source := range []string{bunSpec(runtime.PiLegionPackage, tc.installs.PiLegion), bunSpec(runtime.PiEnvoyPackage, tc.installs.PiEnvoy)} {
+				if !strings.Contains(script, source) {
+					t.Errorf("the start's install wrapper names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
+				}
+			}
+			if !slices.Contains(agent, installed) {
+				t.Errorf("the start's agent argv %q loads no installed pi-legion at %s", agent, installed)
+			}
+		})
 	}
 }
 
@@ -1243,7 +1371,7 @@ func TestASecretOwnedByAnEarlierSandboxIsReplaced(t *testing.T) {
 		}}},
 	}})
 	g.spawn(workerSpec(t))
-	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "delete secret", "create secret", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "delete secret", "create secret", "write template", "run", "record addresses")
 	if secret := g.secret(secretName(name)); secret.UID == "uid-secret-old" || secret.OwnerReferences[0].UID != g.sandbox(name).UID {
 		t.Fatalf("secret %s owned by %+v", secret.UID, secret.OwnerReferences)
 	}
@@ -1392,7 +1520,7 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	if err := testwait.Receive(t, "the launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("Spawn: %v, want the new pod's timeout", err)
 	}
-	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "suspend")
+	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "suspend")
 	if mode := g.sandbox(name).mode(); mode != modeSuspended {
 		t.Fatalf("the failed launch left its sandbox %s", mode)
 	}

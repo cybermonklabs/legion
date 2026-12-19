@@ -1,8 +1,9 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_test.go
 //
 // The GitHub stand-in (github.go) does what it says it does, driven through the broker's own
-// GitHub App minter. The other stand-ins' rows, and the service helpers both files use, are in
-// airlocktest_test.go.
+// GitHub App minter. Its routes that leave the API, git and a job log's redirect, are in
+// github_routes_test.go, and a token's expiry on every route in github_expiry_test.go; the other
+// stand-ins' rows, and the service helpers these files use, are in airlocktest_test.go.
 package proxyrulestest
 
 import (

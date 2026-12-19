@@ -199,6 +199,35 @@ type Config struct {
 	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
 	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
+	// BROKER_EXCHANGE_INTROSPECTORS: the listed callers (BROKER_API_ACCOUNTS) that alone read back
+	// the tokens an exchange entry mints, as whitespace-separated
+	// <account>=<API account>[,<API account>…] entries, each account written as
+	// BROKER_API_ACCOUNTS writes one: first the account of a BROKER_EXCHANGE_ACCOUNTS,
+	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS or
+	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS entry, then the listed accounts that may read its tokens back
+	// (system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:dispatch,
+	// system:serviceaccount:example-ns:listener with no space after the comma).
+	// A token the exchange mints for a bound entry records those accounts, and POST
+	// /v1/oauth/introspect answers it live to them alone: to every other listed caller it is
+	// {"active":false}, as a token the broker never issued is, and the broker logs that answer
+	// at WARN naming the caller's account, the accounts the token is bound to and its session,
+	// never the token. So two Dispatches that share one broker each read back their own
+	// deployment's tokens and not the other's, which nothing in a token names otherwise: its holder
+	// signs the URL its DPoP proof names. List every resource server that reads the entry's
+	// tokens, since a Dispatch and the Envoy listener its sessions call each introspect them. An
+	// entry the setting names no account for mints tokens every listed caller reads back, as before
+	// the setting, and a workflow's token, a person's sign-in and a machine login's own token are
+	// bound to no account. The NATS auth service reads a token inside the broker, through no listed
+	// account, and is held to no binding. A token records its binding when it is minted, so a
+	// change reaches the tokens minted after it, every earlier one ending within
+	// BROKER_ACCESS_TOKEN_SECONDS, and a broker of a build older than this setting neither records
+	// nor checks one: the binding holds once every replica runs this build. The boot refuses,
+	// naming the entry: an entry of another form; an account no exchange entry lists; an API account
+	// BROKER_API_ACCOUNTS does not list, or lists under a name that reads no token back
+	// (access-review); an account bound twice; and an API account named twice for one account.
+	// Introspectors is keyed by the account whose tokens it binds, each answering the listed
+	// accounts that read them back, in the order given. Unset, no token is bound.
+	Introspectors map[identity.Account][]identity.Account
 	// BROKER_SIGNIN_ISSUER, BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE,
 	// BROKER_SIGNIN_DOMAIN, BROKER_SIGNIN_SESSION_SECONDS: the broker's own OpenID Connect client,
 	// through which a person signs in to the broker's approval page to approve a secret request:
@@ -1060,8 +1089,9 @@ type Config struct {
 	EnvoyAccountTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
-	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_HOLD_READ,
-	// BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS auth service the broker
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
+	// auth service the broker
 	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1075,13 +1105,14 @@ type Config struct {
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown,
-	// ossv-find or ossv-find-consumers; webhook-listener is the listener that receives GitHub's
-	// webhook, the one listener whose grant publishes GitHub's lane; jsread is the JetStream
-	// reader, whose grant reads every stream's and consumer's names and infos and no message
-	// (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment lists one
-	// for each account its Legion pods run under; proof-frontier reads only the Dispatch consumers
-	// for its listed projects (natsgrant.ProofFrontier). List at most one
+	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
+	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
+	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
+	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
+	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
+	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
 	// stepdown is the leader step-down service, whose grant only publishes the leader
@@ -1104,6 +1135,10 @@ type Config struct {
 	// stream of the account, so the deployment runs that account only in that Job, under an
 	// account that holds no other entry for the CONNECT user service; its entry takes no machine
 	// id and refuses -;
+	// consumer-age, the job that measures the age of the oldest message each of ClickHouse's
+	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
+	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
+	// takes no machine id and refuses -;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1142,7 +1177,22 @@ type Config struct {
 	// broker names it, since a hub refuses every client placed in an account it does not have. Any
 	// value but $G or one subject token of at most 64 letters, digits, '_' and '-' that holds no
 	// nkey seed in any spelling refuses the start, naming the setting and never the value
-	// (ParseNATSAccount). All unset, or
+	// (ParseNATSAccount). BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that
+	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
+	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
+	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
+	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
+	// already admitted, and from then every JWT the old key signed is refused, the reader's
+	// included: once the reader connects again or restarts, it is refused until a JWT the new key
+	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
+	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
+	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
+	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
+	// ended either way connects again and is refused unless it presents a JWT the new key signed.
+	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
+	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
+	// natscallout Start); unset, no JWT is admitted. All unset, or
 	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
 	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
@@ -1394,6 +1444,9 @@ type NATSCallout struct {
 	HoldPoolSize int
 	// Account is BROKER_NATS_ACCOUNT as ParseNATSAccount reads it, GlobalNATSAccount when unset.
 	Account string
+	// ClickHouseIssuer is BROKER_NATS_CLICKHOUSE_ISSUER as ParseNATSClickHouseIssuer reads it, ""
+	// when unset.
+	ClickHouseIssuer string
 }
 
 // Enabled reports whether the broker runs the auth service.
@@ -1946,6 +1999,80 @@ func apiAccountForm(setting, text string) error {
 		forms = append(forms, "<caller>="+form)
 	}
 	return fmt.Errorf("%s must be %s entries, each caller lowercase letters, digits and hyphens, at most 64, got %q", setting, strings.Join(forms, " or "), text)
+}
+
+// parseIntrospectors reads setting's whitespace-separated <account>=<API account>[,<API account>…]
+// entries, BROKER_EXCHANGE_INTROSPECTORS, keyed by the account whose tokens each binds, each
+// answering the listed accounts that read them back, in the order given. Every account is written
+// as BROKER_API_ACCOUNTS writes one (ParseAccount). It refuses, naming setting and the entry: one
+// with no "=", nothing after it or an empty account among the accounts (introspectorsForm); an
+// account no provider reads, or one its provider refuses; a bound account no exchange setting of
+// its provider lists (identities.Mentions), whose tokens no binding could reach; an API account
+// callers, BROKER_API_ACCOUNTS, does not list, which reads no token back at all; one whose caller
+// name reads no token back (api.Account.ReadsTokensBack), which would leave the entry's tokens
+// live to nobody; an account bound twice; and an API account named twice for one account. No entry
+// answers a nil map, as an unset setting does.
+func parseIntrospectors(setting, value string, identities boot.Settings, callers map[identity.Account]api.Account) (map[identity.Account][]identity.Account, error) {
+	var bindings map[identity.Account][]identity.Account
+	for _, text := range strings.Fields(value) {
+		head, list, ok := strings.Cut(text, "=")
+		if !ok || list == "" {
+			return nil, introspectorsForm(setting, text)
+		}
+		account, err := introspectorAccount(setting, text, head)
+		if err != nil {
+			return nil, err
+		}
+		if len(identities.Mentions(account)) == 0 {
+			return nil, fmt.Errorf("%s binds the tokens of %s, which no exchange entry lists, got %q: name the account of a BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_VM_EXCHANGE_ACCOUNTS or BROKER_VM_EXCHANGE_JOB_ACCOUNTS entry", setting, head, text)
+		}
+		if _, twice := bindings[account]; twice {
+			return nil, fmt.Errorf("%s binds the tokens of %s twice, got %q again; name it once, with every account that reads its tokens back", setting, head, text)
+		}
+		var readers []identity.Account
+		for _, name := range strings.Split(list, ",") {
+			if name == "" {
+				return nil, introspectorsForm(setting, text)
+			}
+			reader, err := introspectorAccount(setting, text, name)
+			if err != nil {
+				return nil, err
+			}
+			caller, listed := callers[reader]
+			if !listed {
+				return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS does not list, got %q: only a listed caller reads a token back, so list it there or name a listed one", setting, head, name, text)
+			}
+			if !caller.ReadsTokensBack() {
+				return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS lists as the caller %q, and that caller reads no token back, got %q: name a dispatch or listener caller", setting, head, name, caller.Name, text)
+			}
+			if slices.Contains(readers, reader) {
+				return nil, fmt.Errorf("%s names %s twice for the tokens of %s, got %q; name each account once", setting, name, head, text)
+			}
+			readers = append(readers, reader)
+		}
+		if bindings == nil {
+			bindings = map[identity.Account][]identity.Account{}
+		}
+		bindings[account] = readers
+	}
+	return bindings, nil
+}
+
+// introspectorAccount reads account, one side of setting's entry text, as BROKER_API_ACCOUNTS
+// reads one (ParseAccount): an account of no provider's form is introspectorsForm's refusal, and
+// one its provider refuses is that provider's.
+func introspectorAccount(setting, text, account string) (identity.Account, error) {
+	parsed, err := ParseAccount(setting, text, account)
+	if errors.Is(err, boot.ErrAccountForm) {
+		return identity.Account{}, introspectorsForm(setting, text)
+	}
+	return parsed, err
+}
+
+// introspectorsForm is the refusal of a BROKER_EXCHANGE_INTROSPECTORS entry not of its form, which
+// names every account form this build reads (boot.AccountForms).
+func introspectorsForm(setting, text string) error {
+	return fmt.Errorf("%s must be <account>=<API account>[,<API account>…] entries, each account written as BROKER_API_ACCOUNTS writes one (%s), got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
 }
 
 // podAccountRefusal refuses, naming setting and the entry text, an account no BROKER_POD_OPERATORS
@@ -3448,6 +3575,11 @@ func Load(getenv func(string) string) (Config, error) {
 		if err := cfg.Identity.Serves(kind, identity.UseAPI, identity.Site{Setting: "BROKER_API_ACCOUNTS"}); err != nil {
 			return Config{}, err
 		}
+	}
+	// Read after BROKER_API_ACCOUNTS and every provider's exchange entries, the two lists each of
+	// its entries names an account of.
+	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
+		return Config{}, err
 	}
 	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
 		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)

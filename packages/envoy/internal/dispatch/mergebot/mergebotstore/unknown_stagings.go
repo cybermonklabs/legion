@@ -106,7 +106,7 @@ func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid
 		if err != nil {
 			return false, err
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7 where repo=$1 and id=$2`, repo, id, verdict, reason, holdCount, cooldownCount, mode)
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7 where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, reason, holdCount, cooldownCount, mode)
 		return tag.RowsAffected() == 1, err
 	})
 }

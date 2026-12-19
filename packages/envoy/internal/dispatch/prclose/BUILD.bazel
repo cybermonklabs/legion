@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "prclose_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 94.8 s
     srcs = [
         "close_answer_test.go",
         "close_test.go",
@@ -50,6 +51,7 @@ go_test(
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

@@ -339,7 +339,7 @@ func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
 	t.Helper()
 	lines := p.logLines(parts...)
 	if len(lines) == 0 {
-		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
+		t.Fatalf("the process logged no line holding %v:\n%s", parts, printOutput(p))
 	}
 	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
 	at, err := time.Parse(time.RFC3339Nano, stamp)
@@ -362,34 +362,35 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 			if p.logged(parts...) {
 				return
 			}
-			t.Fatalf("the process exited without a line holding %v:\n%s", parts, p.Output.String())
+			t.Fatalf("the process exited without a line holding %v:\n%s", parts, printOutput(p))
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no line holding %v within %v:\n%s", parts, within, p.Output.String())
+			t.Fatalf("no line holding %v within %v:\n%s", parts, within, printOutput(p))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// awaitLog is waitForLog with no bound of its own.
+// awaitLog is waitForLog with no bound of its own. A process that exits without the line ends the
+// wait at once, and the test fails at the caller's line: the read inside the wait only notes the
+// exit, since a t.Fatalf there would name this file instead (as cmdtest.WaitForOutput does).
 func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
 	t.Helper()
+	exited := false
 	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*logtest.Buffer, bool) {
-		if p.logged(parts...) {
-			return nil, true
-		}
 		select {
 		case <-p.Exited:
 			// Exited closes only once the output is whole, so this read is final.
-			if p.logged(parts...) {
-				return nil, true
-			}
-			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+			exited = !p.logged(parts...)
+			return nil, true
 		default:
 		}
-		return p.Output, false
+		return p.Output, p.logged(parts...)
 	})
+	if exited {
+		t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, printOutput(p))
+	}
 }
 
 // readStreamFrom is every envelope the stream retains past head, in sequence order

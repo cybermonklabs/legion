@@ -5,8 +5,11 @@
 # detached worktree of its older commit, each case with a repository cache of its own: the mirror
 # serving the rules_jvm_external 6.3 archive, its fallback to the GitHub URL, neither serving it,
 # other bytes under its name, and other URLs fetched from their own source alone.
-# It needs `bazel` on PATH (setup-bazel's bazelisk, which reads the fixture's .bazelversion) and the
-# Bazel Central Registry over https for the rest of the module graph.
+# It needs `bazel` on PATH: the declared release .bazelversion pins (the bazel tool of
+# //.github/actions/setup-bazel:downloader_config_test), or setup-bazel's bazelisk, which reads the
+# fixture's .bazelversion. It needs no network beyond its own loopback: the fixture's registry holds
+# a stub of each module the pinned Bazel's built-in modules depend on, so no case reads the Bazel
+# Central Registry.
 # The file-only test imports the standard library alone, so it builds outside every module
 # (GOWORK=off). Its go test bound is under the target's deadline (deadline = 900 in this
 # directory's BUILD.bazel), so a stalled case is named by go's timeout rather than lost with it.

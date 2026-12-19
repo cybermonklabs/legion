@@ -17,13 +17,16 @@ go_library(
 
 go_test(
     name = "conflicts_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 82.3 s
     srcs = [
+        "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
         "main_test.go",
         "maintain_test.go",
         "method_test.go",
+        "sha256_test.go",
         "stage_test.go",
         "worker_test.go",
     ],
@@ -31,6 +34,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",

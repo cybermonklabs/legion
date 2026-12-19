@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,6 +41,36 @@ const imageConfigPath = "/etc/nats/nats-server.conf"
 // port as in use: something took the probed port first (testport.LoopbackPorts), or, on a Docker
 // daemon on another machine, every port Docker tried was held.
 const imageStartTries = 5
+
+// imageEnvs names, for each image nats.go declares, the variable that gives the tag a
+// requires-docker target's Docker holds it under (bazel/images/tags.bzl, which the target's env
+// passes): a loaded tarball records no registry digest, so the digest would make that Docker
+// pull, which it cannot.
+var imageEnvs = map[string]string{
+	Image:       "LEGION_TEST_TESTNATS_IMAGE",
+	HubImage:    "LEGION_TEST_TESTNATS_HUB_IMAGE",
+	LegacyImage: "LEGION_TEST_TESTNATS_LEGACY_IMAGE",
+}
+
+// loadedImage is the reference startImage runs image by: the tag image's variable gives, or image
+// itself where that is unset, as on a run outside Bazel. A loaded tag ends in the first eight hex
+// of its row's digest (bazel/images/tags.bzl). One that does not end in image's means the target
+// loads another image than image, so its cached pass says nothing of image.
+func loadedImage(t testing.TB, image string) string {
+	t.Helper()
+	env, ok := imageEnvs[image]
+	if !ok {
+		t.Fatalf("start NATS on %s: nats.go declares no such image, so no variable gives the tag a requires-docker target loads it under; start Image, HubImage or LegacyImage", image)
+	}
+	loaded := os.Getenv(env)
+	if loaded == "" {
+		return image
+	}
+	if want := "-" + image[strings.LastIndex(image, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
+		t.Fatalf("%s is %s, which does not end in %s, the start of the digest of %s: the target loads another image than that one", env, loaded, want, image)
+	}
+	return loaded
+}
 
 // StartImageConfig runs image as a NATS test container whose whole configuration is config, at
 // /etc/nats/nats-server.conf, with the arguments -c /etc/nats/nats-server.conf and then serverArgs
@@ -100,8 +131,9 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 	}
 }
 
-// startImage runs the container StartImageConfig runs and returns it with its client URL, before
-// any wait for the server to answer a client: each caller waits the way its configuration admits.
+// startImage runs the container StartImageConfig runs, on image's loaded tag where its target gives
+// one (loadedImage), and returns it with its client URL, before any wait for the server to answer
+// a client: each caller waits the way its configuration admits.
 // Where the Docker daemon is this machine (localDaemon), the client port is published on a
 // loopback address of its own and a port the kernel chose there (testport.LoopbackPorts), as every
 // other server of this package listens, and the URL names that address rather than localhost
@@ -113,6 +145,7 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 // a failure names every refusal before it.
 func startImage(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
+	image = loadedImage(t, image)
 	local, err := localDaemon(context.Background())
 	if err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)

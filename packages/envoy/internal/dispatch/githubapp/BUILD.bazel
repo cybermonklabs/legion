@@ -26,6 +26,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/clock",
@@ -44,6 +45,7 @@ go_library(
 
 go_test(
     name = "githubapp_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 47.9 s
     srcs = [
         "artifact_test.go",
         "branch_test.go",
@@ -67,7 +69,6 @@ go_test(
         "limit_record_context_test.go",
         "limits_classify_test.go",
         "limits_test.go",
-        "merge_base_test.go",
         "native_receipts_test.go",
         "objects_test.go",
         "pages_test.go",
@@ -78,6 +79,7 @@ go_test(
         "repository_token_cancel_test.go",
         "request_counter_test.go",
         "request_endpoint_test.go",
+        "sha256_commits_test.go",
         "shared_fetch_deadline_test.go",
         "shown_body_test.go",
         "shown_err_test.go",

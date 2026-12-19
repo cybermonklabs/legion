@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "shim",
@@ -6,10 +7,13 @@ go_library(
         "agentsecrets.go",
         "commands.go",
         "config.go",
+        "forwarder.go",
+        "freshness.go",
         "outbox.go",
         "shim.go",
         "start_at_branch.go",
         "totals.go",
+        "workspace_lock.go",
         "workspace_work.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
@@ -30,13 +34,24 @@ go_library(
 
 go_test(
     name = "shim_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 220.2 s
     srcs = [
+        "adopt_task_copy_test.go",
         "adopt_task_test.go",
+        "adoption_again_test.go",
+        "adoption_large_test.go",
+        "adoption_lost_test.go",
+        "adoption_overlap_test.go",
+        "adoption_pod_test.go",
+        "adoption_stale_test.go",
         "agentpreload_test.go",
         "agentsecrets_test.go",
         "childstarts_test.go",
         "config_test.go",
         "drain_test.go",
+        "export_test.go",
+        "forwarder_test.go",
+        "freshness_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
         "shim_test.go",
@@ -47,18 +62,28 @@ go_test(
         "unpushed_read_test.go",
         "workspace_work_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
+        # The sources startwalk's child-start walk loads with the declared go: this package and
+        # workspace, and every package of this repository they import (childstarts_test.go).
+        ":shim_walk_go_srcs",  # keep
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":shim"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # Its child-start walk loads this package's source in the tree of its declared files
+    # (source_tree) with the declared go (tools); its adoption tests and its TestMain's guard
+    # (fixtureenv.MustGuard) run the declared jj (tools), and the platform's git, which
+    # LEGION_PLATFORM keys (.github/scripts/platform-identity.sh). No test of this package opens a
+    # database. So it runs in the sandbox under block-network, reads no server a job runs, and its
+    # passes are cached.
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "jj",
+        "source_tree",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
@@ -77,5 +102,17 @@ go_test(
         "//packages/envoy/logtest",
         "//packages/envoy/testexec",
         "//packages/envoy/testtmp",
+    ],
+)
+
+# The sources of this package and of workspace, with every package of this repository they import,
+# which the declared go reads when the child-start walk loads them from that tree
+# (startwalk.Walk, over the shim's Run and workspace's WarmCodegraphIndex).
+# keep
+go_srcs(
+    name = "shim_walk_go_srcs",
+    deps = [
+        ":shim",
+        "//packages/daemon/internal/workspace",
     ],
 )

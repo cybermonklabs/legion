@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
@@ -33,10 +35,6 @@ import (
 
 // TestMain removes the PULUMI_HOME the live tests share once they have run.
 func TestMain(m *testing.M) { os.Exit(pulumitest.Main(m)) }
-
-// healthWindow is how long a listener has to answer "healthy", and how long a negative control
-// watches one that must not.
-const healthWindow = 60 * time.Second
 
 // dockerProvider is the explicit docker provider each program passes its listener, at the version
 // the first consumer pins, the one the test binary installs (pulumitest.DockerPluginVersion).
@@ -63,50 +61,118 @@ func containerName(t *testing.T) string {
 	return "envoy-listener-live-" + hex.EncodeToString(b)
 }
 
-// health returns the status /healthz answers on port, or the error that kept it from answering.
-func health(port int) (string, error) {
-	client := http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", port))
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	var body struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return "", err
-	}
-	return body.Status, nil
+// healthResult is one read of a listener's /healthz: the HTTP code, and the status and error its
+// body names (listenerwire.Health), or err, what kept the read or the decode of its body from
+// ending. code is 0 when no answer came.
+type healthResult struct {
+	code    int
+	status  string
+	errText string
+	err     error
 }
 
-// requireHealthy waits up to healthWindow for /healthz on port to answer "healthy".
+// healthAnswer reads url, a listener's /healthz, once, with a 3-s client, and decodes the status
+// and the error of its body whatever the HTTP code: the answer that names a refusal of the
+// listener's NATS credential is a 503 with the body every answer has (natsStart.healthz in
+// cmd/listener).
+func healthAnswer(url string) healthResult {
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return healthResult{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body listenerwire.Health
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return healthResult{code: resp.StatusCode, err: err}
+	}
+	return healthResult{code: resp.StatusCode, status: body.Status, errText: body.Error}
+}
+
+// healthVerdict is what one /healthz answer tells the negative control of a listener whose NATS
+// credential the server refuses (requireRefused).
+type healthVerdict int
+
+const (
+	// verdictWait: the answer proves neither outcome, so the control reads /healthz again.
+	verdictWait healthVerdict = iota
+	// verdictRefused: the answer names the server's refusal of the credential, so the control ends.
+	verdictRefused
+	// verdictHealthy: the listener answers healthy, so the control fails at once.
+	verdictHealthy
+)
+
+// natsCredentialRefused opens the error of the 503 a listener answers while its start waits out a
+// refusal of its NATS credential (natsStart.healthz in cmd/listener).
+const natsCredentialRefused = "nats credential refused: "
+
+// refusalVerdict reads one /healthz answer of a listener whose NATS credential the server refuses.
+// An answer whose status is healthy fails the control whatever its code: a listener answers
+// healthy only once its NATS connection is up. A 503 unhealthy whose error names the refusal of
+// the credential ends it. Every other answer, a dial or read that failed and a body that does not
+// decode prove neither, so the control reads again: starting comes before the first refusal, and
+// a degraded answer or an unhealthy one that names another fault is no proof that NATS refused
+// the credential.
+func refusalVerdict(r healthResult) healthVerdict {
+	switch {
+	case r.err != nil:
+		return verdictWait
+	case r.status == listenerwire.HealthHealthy:
+		return verdictHealthy
+	case r.code == http.StatusServiceUnavailable && r.status == listenerwire.HealthUnhealthy &&
+		strings.HasPrefix(r.errText, natsCredentialRefused):
+		return verdictRefused
+	}
+	return verdictWait
+}
+
+// healthLogger returns a function that logs a /healthz reading of the listener on port when it
+// differs from the reading before it, so the output names the last one, which Eventually's failure
+// does not, without a line for each of Eventually's 10-ms questions.
+func healthLogger(t *testing.T, port int) func(healthResult) {
+	var last string
+	return func(r healthResult) {
+		reading := fmt.Sprintf("listener on port %d: /healthz code %d, status %q, error %q, read error %v", port, r.code, r.status, r.errText, r.err)
+		if reading != last {
+			t.Logf("%s", reading)
+			last = reading
+		}
+	}
+}
+
+// requireHealthy waits until /healthz on port answers 200 "healthy". It gives up after
+// Eventually's one minute and logs each new reading (healthLogger).
 func requireHealthy(t *testing.T, port int) {
 	t.Helper()
-	deadline := time.Now().Add(healthWindow)
-	var status string
-	var err error
-	for time.Now().Before(deadline) {
-		if status, err = health(port); err == nil && status == "healthy" {
-			return
-		}
-		time.Sleep(time.Second)
-	}
-	t.Fatalf("listener on port %d did not answer \"healthy\" within %s: last status %q, error %v",
-		port, healthWindow, status, err)
+	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
+	logReading := healthLogger(t, port)
+	testwait.Eventually(t, fmt.Sprintf("listener on port %d to answer healthy", port), func() bool {
+		r := healthAnswer(url)
+		logReading(r)
+		return r.code == http.StatusOK && r.status == listenerwire.HealthHealthy
+	})
 }
 
-// requireNeverHealthy watches /healthz on port for healthWindow and fails the test if it ever
-// answers "healthy".
-func requireNeverHealthy(t *testing.T, port int) {
+// requireRefused waits until /healthz on port answers that the NATS server refused the listener's
+// credential (refusalVerdict), and fails the test at once on a healthy answer. The listener's start
+// waits out such a refusal (listenerCredentialWait in cmd/listener, 180 s) and answers 503 naming
+// it the whole time, so the wait ends at the first refusal, long before Docker restarts the
+// container. It gives up after Eventually's one minute and logs each new reading (healthLogger).
+func requireRefused(t *testing.T, port int) {
 	t.Helper()
-	deadline := time.Now().Add(healthWindow)
-	for time.Now().Before(deadline) {
-		if status, err := health(port); err == nil && status == "healthy" {
-			t.Fatalf("listener on port %d answered \"healthy\"", port)
+	url := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
+	logReading := healthLogger(t, port)
+	testwait.Eventually(t, fmt.Sprintf("unseeded listener on port %d to report NATS credential refusal", port), func() bool {
+		r := healthAnswer(url)
+		logReading(r)
+		switch refusalVerdict(r) {
+		case verdictHealthy:
+			t.Fatalf("unseeded listener on port %d answered healthy: status %q, code %d, error %q", port, r.status, r.code, r.errText)
+		case verdictRefused:
+			return true
 		}
-		time.Sleep(time.Second)
-	}
+		return false
+	})
 }
 
 // dockerCLI runs the docker CLI and returns its combined output and error.
@@ -129,6 +195,7 @@ func listener(properties map[string]any) map[string]any {
 // again once Docker restarts its container (the wrapper takes the held socket anew), and is gone
 // after destroy.
 func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
+	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
@@ -177,9 +244,16 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 // TestLiveAdoptionPreviewsClean applies the Docker-host program's two root-level resources, then
 // previews the same values as a listener that adopts them.
 func TestLiveAdoptionPreviewsClean(t *testing.T) {
+	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
+	// The container renders the host role, whose listener owns no stream and ends its start on a
+	// server without one, so a client that owns the stream makes it first, as a hub's own listener
+	// does.
+	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1))
+	require.NoError(t, err, "make %s", bus.Stream)
+	owner.Close()
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
@@ -269,7 +343,12 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	}
 }
 
+// The seeded listener reaches NATS and answers healthy. The unseeded one connects with no
+// credential to a server that admits only the seed's user, so it answers /healthz 503 naming the
+// server's refusal of its credential and never healthy (requireRefused), and its log shows the
+// authorization violation.
 func TestLiveSeedReachesNATS(t *testing.T) {
+	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	seed, public := testnkeys.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
@@ -291,8 +370,8 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 			"containerName": seeded,
 			"seed":          map[string]any{"fn::secret": seed},
 		}),
-		// The negative control: Docker restarts it while NATS refuses it, so nothing waits on its
-		// health.
+		// The negative control: NATS refuses it, so it never answers healthy, and the resource does
+		// not wait for that (waitForHealthy false); requireRefused reads its /healthz instead.
 		"unseeded": listener(map[string]any{
 			"machineId":      "live-unseeded",
 			"natsUrls":       []string{natsURL},
@@ -305,11 +384,21 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	s.Up()
 
 	requireHealthy(t, ports[0])
-	requireNeverHealthy(t, ports[1])
-	logs, err := dockerCLI("logs", unseeded)
-	require.NoError(t, err, "docker logs %s:\n%s", unseeded, logs)
-	require.Contains(t, strings.ToLower(logs), "authorization violation",
-		"the unseeded listener's log shows NATS refusing it:\n%s", logs)
+	requireRefused(t, ports[1])
+	// Docker may hand over the log a moment after /healthz names the refusal, so the log is read
+	// until it shows the violation, up to Eventually's one minute. Eventually's failure prints no
+	// reading, so each read logs what the log gained since the read before, or the whole log when it
+	// does not extend that one.
+	var logged string
+	testwait.Eventually(t, fmt.Sprintf("the unseeded listener's log (docker logs %s) to show NATS refusing it", unseeded), func() bool {
+		logs, err := dockerCLI("logs", unseeded)
+		require.NoError(t, err, "docker logs %s:\n%s", unseeded, logs)
+		if gained, _ := strings.CutPrefix(logs, logged); gained != "" {
+			t.Logf("docker logs %s, new since the read before:\n%s", unseeded, gained)
+		}
+		logged = logs
+		return strings.Contains(strings.ToLower(logs), "authorization violation")
+	})
 }
 
 // pulumiSDK is the module of the Pulumi Go SDK, which the SDK consumer resolves at the version
@@ -391,6 +480,7 @@ func writeConsumerModule(t *testing.T, dir string) string {
 // TestLiveGoConsumersCanUseTheSDK generates the Go SDK from the plugin, as a consumer's
 // `pulumi package add` does, and builds a program that constructs a listener through it.
 func TestLiveGoConsumersCanUseTheSDK(t *testing.T) {
+	// Not parallel: it sets GOWORK=off on the test process with t.Setenv for pulumi package add and go build.
 	plugin := pulumitest.Plugin(t)
 	dir := t.TempDir()
 	pinned := writeConsumerModule(t, dir)

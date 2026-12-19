@@ -145,9 +145,10 @@ var errDeleteContended error = &apiError{
 // ranks the post's search_items row, which the search items worker rewrites from the cleared body
 // only a tick after the delete commits, so it leaves out a post whose row stamps the delete
 // (searchBM25OwnerFilter), and the deleted post stops matching a keyword search as the delete
-// commits. None of the columns it sets is a column a tuple of the store projects, since the
-// anchor's quote key keeps the artifact its anchored_to tuple names, so the clear writes no node
-// and no tuple. (A delete that rejects a
+// commits. Each form of that update is one literal statement, so every column it sets is read
+// where it is written (the code-rule analyzer projectionwrites): none is a column a tuple of the
+// store projects, since the anchor's quote key keeps the artifact its anchored_to tuple names, so
+// the clear writes no node and no tuple. (A delete that rejects a
 // pending insert suggestion also settles the document's version in its transaction, which writes
 // the document's block nodes and tuples: comment_delete.go.) The post's embedding
 // windows go in this transaction too (refs.TombstoneItem): the cleared body splits into no block,

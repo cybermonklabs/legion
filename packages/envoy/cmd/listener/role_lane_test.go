@@ -133,12 +133,22 @@ func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs .
 }
 
 // claimRoleThrough registers a session as Oh My Pi does, asking for the consumer its messages are
-// relayed from, through listener, has it claim role, and returns its id.
+// relayed from, through listener, has it claim role, and returns its id. Each post is sent again
+// as a deployed client sends it again (registerAsTheClientDoes, postAsTheClientDoes: a 5xx or a
+// 408, paced as the client paces it). The listener keeps production's bounds, and on a loaded
+// runner one try spent one of them before its bus work was done: in CI the known-session record
+// write's own 1 s (knownRecordWriteBound), and the row failed at its setup with
+// "/v1/interests/subscribe: status 503 … the message bus did not answer: … context deadline
+// exceeded". A slow bus can end a try in other 503s too: a session consumer call past the
+// registration's budget is answered consumer_error, and a principal check past its bound
+// ErrPrincipalUnrecorded. Both posts write again what a first post that landed wrote: the
+// registration is the session's heartbeat (holderRegistration), and the claim is the same
+// session's.
 func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) string {
 	t.Helper()
 	sessionID := "ses_role_lane_" + id.New()
-	postListener(t, listener.port, "/v1/interests/subscribe", holderRegistration(sessionID))
-	postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
+	registerAsTheClientDoes(t, listener.port, holderRegistration(sessionID))
+	postAsTheClientDoes(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`, "the claim of "+role+" by "+sessionID)
 	return sessionID
 }
 
@@ -175,7 +185,10 @@ func holderRegistration(sessionID string) string {
 // A caller calls it once the listeners have started, so that cleanup runs before theirs (cleanups
 // run last in, first out) and no renewal is posted to a listener being stopped. A renewal that
 // fails is reported with t.Errorf, naming the session and the error, unless the cleanup has
-// stopped the loop, which is then what ended the renewal's request.
+// stopped the loop, which is then what ended the renewal's request. A renewal answered with what a
+// deployed client sends again (sentAgainByAClient) is a missed heartbeat, not a failure: such a
+// client registers again, and so does the loop at its next tick, and a renewal that lands within
+// session.LiveWindow keeps the holder live.
 func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -202,8 +215,10 @@ func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 }
 
 // renewRegistration posts sessionID's registration (holderRegistration) to listener's
-// /v1/interests/subscribe once, as the test's shared-token caller, and returns why it was not
-// answered 200. ctx is the request's, which keepRegistered's cleanup cancels.
+// /v1/interests/subscribe once, as the test's shared-token caller. It returns nil for a 200 and
+// for an answer a deployed client sends again (sentAgainByAClient), which is a missed heartbeat the
+// next renewal makes up, and otherwise why the renewal failed: the request's error or the answer.
+// ctx is the request's, which keepRegistered's cleanup cancels.
 func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID string) error {
 	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/v1/interests/subscribe"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(holderRegistration(sessionID)))
@@ -221,7 +236,7 @@ func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID
 	if err != nil {
 		return fmt.Errorf("read the answer: %w", err)
 	}
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusOK && !sentAgainByAClient(response.StatusCode) {
 		return fmt.Errorf("status %d: %s", response.StatusCode, answer)
 	}
 	return nil

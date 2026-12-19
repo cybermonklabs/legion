@@ -21,5 +21,6 @@ go_test(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/bus",
     ],
 )

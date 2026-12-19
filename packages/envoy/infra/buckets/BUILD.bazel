@@ -9,25 +9,32 @@ go_library(
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
 go_test(
     name = "buckets_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 96.0 s
     srcs = [
         "break_glass_test.go",
         "buckets_test.go",
+        "create_test.go",
+        "recreate_test.go",
         "restore_test.go",
     ],
     deadline = 1800,  # keep
     embed = [":buckets"],
     race = "on",  # keep
     deps = [
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/logtest",
         "//packages/envoy/testnkeys",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

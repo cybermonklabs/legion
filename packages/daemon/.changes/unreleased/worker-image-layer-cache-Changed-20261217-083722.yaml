@@ -1,0 +1,15 @@
+kind: Changed
+body: >-
+  The worker image builds its Go binaries in cached steps. A go-deps stage compiles every package
+  outside the workspace's own modules from a `go list -deps` list. A go-build stage compiles the
+  workspace's own packages with no commit stamp. The go stage then links `legion` with the commit
+  stamp and builds `agent-secrets` and `legion-carry` from the entries go-build left, so a commit
+  that changes no Go input compiles nothing. The binaries are byte for byte the ones the single go
+  stage built. The published build on main also writes every stage's layers to the public registry
+  cache `ghcr.io/cybermonklabs/legion/worker-image-cache`, which it never reads itself, and saves
+  the digest of that export in main's Actions cache scope. CI's image target
+  `//packages/daemon:worker_image` reads the cache at that digest and never by a tag, so a merge
+  group runs only the stages its change reaches, and builds every step when no digest is saved.
+time: 2026-12-17T08:37:22Z
+custom:
+    Issue: INFRA-6469
