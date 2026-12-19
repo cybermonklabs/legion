@@ -1,8 +1,8 @@
 -- R37's views (LINUX-2194): the one engine of R37's figures, which R37's panel reads alone. They
 -- give each hour's calls of each program and caller by rate resource and status class, each
--- installation's and App's quota readings, and each hold, from the github_rate messages of
--- events.github_rate (INFRA-3663's intake plan v17, section W1-I). No view and no reader calls
--- GitHub.
+-- hour's calls each caller had refused under a hold, each installation's and App's quota readings,
+-- and each hold, from the github_rate messages of events.github_rate (INFRA-3663's intake plan
+-- v23, section W1-I). No view and no reader calls GitHub.
 --
 -- The views do not read events.github_rate's rows: a read of them grows with every minute of every
 -- process, and at the intake plan's rate one day of them is past the 200 MB a read of
@@ -17,7 +17,7 @@
 --   - events.github_rate_hour_callers: for each program's scope and hour, every caller its messages
 --     list and whether its last message carried leaving;
 --   - events.github_rate_listed_callers: for each program's scope, every caller it ever listed;
---   - events.github_rate_holds: each hold each process reported;
+--   - events.github_rate_holds: each hold each process reported, a row for each end it reported;
 --   - events.github_rate_readings: each quota reading of an installation or an App.
 -- A materialized view of events.github_rate fills each as a message is written, so each holds the
 -- last message written. Each keeps the project, and the views leave out the rows of a project not
@@ -51,8 +51,14 @@
 -- exact while the hour spans fewer than 256 (60 at one message a minute); an hour of a process's
 -- scope that spans more reads "not collected", and its calls are read by seq. A read_at that steps
 -- back across an hour can make both hours "not collected".
+-- A call of status class refused (the plan's v23) is one the program refused locally under a
+-- hold: it never reached GitHub. events.github_use_hourly counts it in no call and no status
+-- class; events.github_refused_hourly gives it apart, for each caller and hour that
+-- events.github_use_hourly gives, with the same state.
 -- events.github_quota gives each installation's and App's windows at each reading, and
--- events.github_holds each hold once, by its program and hold_id.
+-- events.github_holds each hold once, by its program and hold_id, with its earliest start, its
+-- latest end and the detail written with that end (argMax(detail, until)): a hold whose end a
+-- later write moved keeps its id, <scope>@<started_at, unix ms>, and comes again with a new detail.
 
 CREATE TABLE IF NOT EXISTS events.github_rate_hour_cells (
     hour DateTime('UTC'),
@@ -244,17 +250,17 @@ CREATE TABLE IF NOT EXISTS events.github_rate_holds (
     project LowCardinality(String),
     process String,
     process_started DateTime64(9, 'UTC'),
+    until DateTime64(9, 'UTC'),
     hold_scope_kind SimpleAggregateFunction(any, String),
     hold_scope_id SimpleAggregateFunction(any, String),
     stops SimpleAggregateFunction(any, String),
     stops_name SimpleAggregateFunction(any, String),
     started_at SimpleAggregateFunction(min, DateTime64(9, 'UTC')),
-    until SimpleAggregateFunction(max, DateTime64(9, 'UTC')),
     cause SimpleAggregateFunction(any, String),
     detail SimpleAggregateFunction(any, String),
     first_reported_at SimpleAggregateFunction(min, DateTime64(9, 'UTC'))
 ) ENGINE = ReplicatedAggregatingMergeTree
-ORDER BY (program, hold_id, project, process, process_started)
+ORDER BY (program, hold_id, project, process, process_started, until)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.github_rate_holds_mv TO events.github_rate_holds
@@ -265,19 +271,19 @@ SELECT
     project,
     process,
     assumeNotNull(process_started_at) AS process_started,
+    assumeNotNull(tupleElement(h, 'until')) AS until,
     any(tupleElement(h, 'scope_kind')) AS hold_scope_kind,
     any(tupleElement(h, 'scope_id')) AS hold_scope_id,
     any(tupleElement(h, 'stops')) AS stops,
     any(tupleElement(h, 'stops_name')) AS stops_name,
     min(assumeNotNull(tupleElement(h, 'started_at'))) AS started_at,
-    max(assumeNotNull(tupleElement(h, 'until'))) AS until,
     any(tupleElement(h, 'cause')) AS cause,
     any(tupleElement(h, 'detail')) AS detail,
     min(assumeNotNull(read_at)) AS first_reported_at
 FROM events.github_rate
 ARRAY JOIN holds_set AS h
 WHERE empty(malformed)
-GROUP BY program, hold_id, project, process, process_started;
+GROUP BY program, hold_id, project, process, process_started, until;
 
 CREATE TABLE IF NOT EXISTS events.github_rate_readings (
     reading_at DateTime64(9, 'UTC'),
@@ -377,6 +383,7 @@ WITH
                 SELECT hour, scope_kind, scope_id, program, CAST(caller AS String) AS caller, CAST(resource AS String) AS resource,
                     CAST(status_class AS String) AS status_class, calls
                 FROM cells
+                WHERE status_class != 'refused'
                 UNION ALL
                 SELECT hour, scope_kind, scope_id, program, caller, '' AS resource, '' AS status_class, toUInt64(0) AS calls
                 FROM events.github_rate_hour_callers
@@ -455,6 +462,30 @@ INNER JOIN listed USING (program, scope_kind, scope_id)
 ARRAY JOIN listed_callers AS caller
 WHERE state = 'not collected';
 
+CREATE VIEW IF NOT EXISTS events.github_refused_hourly
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH
+    least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers)) - INTERVAL 35 DAY AS first_hour,
+    refused_cells AS (
+        SELECT hour, scope_kind, scope_id, program, caller, resource, sum(by_process) AS attempts, toUInt8(1) AS collected
+        FROM (
+            SELECT hour, scope_kind, CAST(scope_id AS String) AS scope_id, program, CAST(caller AS String) AS caller,
+                CAST(resource AS String) AS resource, arraySum(tupleElement(maxMap(calls_by_seq), 2)) AS by_process
+            FROM events.github_rate_hour_cells
+            WHERE hour >= first_hour AND row_kind = 1 AND status_class = 'refused'
+                AND (project = '' OR project IN (SELECT project_key FROM events.public_projects))
+            GROUP BY hour, scope_kind, scope_id, program, project, deployment, process, process_started, caller, resource
+        )
+        GROUP BY hour, scope_kind, scope_id, program, caller, resource
+    )
+SELECT hour, scope_kind, scope_id, program, caller, ifNull(resource, '') AS resource,
+    CAST(if(collected = 1, ifNull(attempts, 0), NULL) AS Nullable(UInt64)) AS refused, state
+FROM (
+    SELECT DISTINCT hour, scope_kind, scope_id, program, caller, state, toUInt8(state = 'collected') AS collected
+    FROM events.github_use_hourly
+) AS caller_hours
+LEFT JOIN refused_cells USING (hour, scope_kind, scope_id, program, caller, collected);
+
 CREATE VIEW IF NOT EXISTS events.github_quota
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
@@ -487,7 +518,7 @@ SELECT
     min(started) AS started_at,
     max(ended) AS until,
     any(hold_cause) AS cause,
-    any(hold_detail) AS detail,
+    argMax(hold_detail, ended) AS detail,
     min(reported_at) AS first_reported_at,
     uniqExact(reporter, reporter_started) AS processes
 FROM (
@@ -565,14 +596,15 @@ GROUP BY scope_kind, scope_id, program, project;
 INSERT INTO events.github_rate_holds
 SELECT
     program, tupleElement(h, 'hold_id') AS hold_id, project, process, assumeNotNull(process_started_at) AS process_started,
+    assumeNotNull(tupleElement(h, 'until')) AS until,
     any(tupleElement(h, 'scope_kind')) AS hold_scope_kind, any(tupleElement(h, 'scope_id')) AS hold_scope_id,
     any(tupleElement(h, 'stops')) AS stops, any(tupleElement(h, 'stops_name')) AS stops_name,
-    min(assumeNotNull(tupleElement(h, 'started_at'))) AS started_at, max(assumeNotNull(tupleElement(h, 'until'))) AS until,
+    min(assumeNotNull(tupleElement(h, 'started_at'))) AS started_at,
     any(tupleElement(h, 'cause')) AS cause, any(tupleElement(h, 'detail')) AS detail, min(assumeNotNull(read_at)) AS first_reported_at
 FROM events.github_rate
 ARRAY JOIN holds_set AS h
 WHERE empty(malformed)
-GROUP BY program, hold_id, project, process, process_started;
+GROUP BY program, hold_id, project, process, process_started, until;
 
 INSERT INTO events.github_rate_readings
 SELECT
@@ -586,6 +618,8 @@ WHERE empty(malformed)
     AND scope_kind IN ('installation', 'app');
 
 GRANT ON CLUSTER events SELECT ON events.github_use_hourly TO legion_reader, legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.github_refused_hourly TO legion_reader, legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.github_quota TO legion_reader, legion_dispatch_reader;
 

@@ -247,9 +247,9 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // readerWithheld are the tables legion_reader may not read: the raw rows, which hold every
 // project's; every typed table but the version table, which it reads only through the views that
 // leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
-// dispatch_records_public, bus_freshness, and R37's github_use_hourly, github_quota and
-// github_holds); each project's visibility; and the sets of public projects and private
-// repositories those views read. events.github_rate's malformed count,
+// dispatch_records_public, bus_freshness, and R37's github_use_hourly, github_refused_hourly,
+// github_quota and github_holds); each project's visibility; and the sets of public projects and
+// private repositories those views read. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
