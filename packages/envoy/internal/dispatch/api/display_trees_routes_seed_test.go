@@ -103,7 +103,12 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	write("the answer the guide's ask block carries", http.MethodPost, "/api/v1/asks/"+guideBlockAsk+"/answer",
 		map[string]any{"selected": []string{"This one"}, "text": "This **guide**, first of all.", "expected_edited_at": nil},
 		http.StatusOK)
-	editSpec(t, w.rig.handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": specAskBlock}})
+	// The spec also cites the project's guide, so the document references reads of the spec (which
+	// the drive names) answer a cited row: a cited document is built from its artifact columns
+	// alone (noTextOnACitedDocument), and a read that started filling its approval's reason, which
+	// the guide's review below gives, would answer that text there.
+	editSpec(t, w.rig.handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": "The drive runs as the **guide** at dispatch://" +
+		driveProject + "/artifact/" + w.values["guideSlug"] + " says.\n\n" + specAskBlock}})
 	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
 	w.seedStoredTextRewrite(t, specAsk)
 
