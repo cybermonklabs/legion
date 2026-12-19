@@ -955,8 +955,8 @@ test("a block's seed counts once, the harness's own hooks are no seed calls, and
     expect.arrayContaining([
       "block seeds: 1 block seeded in a target and project, 0 of them more than once",
       "duplicate seed groups: 0 of 6 rows whose seed calls are known",
-      `row ${JSON.stringify(blockRowName("reads the corpus"))} (retry 0, ${shard1}): seed phase 1400 ms, 0 seed requests; served 10 requests in 100 ms (50 ms in the database), 10 of them in 100 ms from the test's own process`,
-      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 3 requests in 30 ms (15 ms in the database), 3 of them in 30 ms from the test's own process`,
+      `row ${JSON.stringify(blockRowName("reads the corpus"))} (retry 0, ${shard1}): seed phase 1400 ms, 0 seed requests; served 7 requests in 70 ms (35 ms in the database), 7 of them in 70 ms from the test's own process`,
+      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 2 requests in 20 ms (10 ms in the database), 2 of them in 20 ms from the test's own process`,
       "budget --seed-requests 2: met, no row sends more than 2 requests before its first page",
       "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
     ])
@@ -1035,7 +1035,7 @@ test("a product write from a row's hook is still a seed call", () => {
     `budget --seed-requests 2: passed by 1 row; the most, 3, by ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0)`
   );
   expect(out).toContain(
-    `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 3 seed requests; served 7 requests in 70 ms (35 ms in the database), 7 of them in 70 ms from the test's own process`
+    `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 3 seed requests; served 6 requests in 60 ms (30 ms in the database), 6 of them in 60 ms from the test's own process`
   );
 });
 
@@ -1089,7 +1089,7 @@ test("the replay published in a block's restore step, its fakes step included, i
       "block restores: 9 calls in the restore steps of 3 rows, each in its row's seed phase and in no row's seed calls",
       "duplicate seed groups: 0 of 6 rows whose seed calls are known",
       // The restore step and its publishes lie inside the 500 ms from the hooks' end to the page.
-      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 6 requests in 60 ms (30 ms in the database), 6 of them in 60 ms from the test's own process`,
+      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 5 requests in 50 ms (25 ms in the database), 5 of them in 50 ms from the test's own process`,
       "budget --seed-requests 2: met, no row sends more than 2 requests before its first page",
       "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
     ])

@@ -409,7 +409,7 @@ async function importRunSeeds(path: string): Promise<readonly BlockSeed[]> {
  *  of the distinct states, by their order in the modules, from the `share`th on. Two seeds with
  *  one key are one state (`blockKey`), seeded once. */
 function ownShare(seeds: readonly BlockSeed[], share: number, shares: number): BlockSeed[] {
-  const distinct = new Map(seeds.map((seed) => [blockKey(seed).template, seed]));
+  const distinct = new Map(seeds.map((seed) => [blockKey(seed).schema, seed]));
   return [...distinct.values()].filter((_, at) => at % shares === share);
 }
 

@@ -810,7 +810,8 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
     "BEGIN ISOLATION LEVEL REPEATABLE READ",
     `DO $$
       DECLARE
-        entry record;
+        -- Not \`entry\`, which names a row source of the set's own SQL (\`restoreStatements\`).
+        snap record;
         position int := 0;
         held bigint;
         sequence_name regclass;
@@ -825,24 +826,24 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
           rows bigint NOT NULL);
         CREATE TABLE ${at}.e2e_sequences (
           seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
-        FOR entry IN
+        FOR snap IN
           SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name
             FROM (${setQuery}) member JOIN pg_class c ON c.oid = member.rel
             GROUP BY member.rel, c.relname ORDER BY c.relname
         LOOP
           position := position + 1;
-          EXECUTE format('SELECT count(*) FROM %s', entry.rel) INTO held;
+          EXECUTE format('SELECT count(*) FROM %s', snap.rel) INTO held;
           IF held > 0 THEN
-            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s', '${at}', entry.name, entry.rel);
+            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s', '${at}', snap.name, snap.rel);
           END IF;
           INSERT INTO ${at}.e2e_tables
-            SELECT position, entry.rel::text, entry.name,
-                   CASE WHEN held > 0 THEN format('%I.%I', '${at}', entry.name) END,
-                   entry.row_locked,
+            SELECT position, snap.rel::text, snap.name,
+                   CASE WHEN held > 0 THEN format('%I.%I', '${at}', snap.name) END,
+                   snap.row_locked,
                    string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
                    coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held
               FROM pg_attribute a
-              WHERE a.attrelid = entry.rel AND a.attnum > 0 AND NOT a.attisdropped
+              WHERE a.attrelid = snap.rel AND a.attnum > 0 AND NOT a.attisdropped
                 AND a.attgenerated = '';
         END LOOP;
         -- The sequences the set's own columns own (pg_depend's 'a' for a serial, 'i' for an
@@ -892,27 +893,30 @@ export function restoreStatements(
   const at = snapshotSchema(schema);
   return {
     body: `
-        FOR entry IN SELECT rel FROM ${at}.e2e_tables ORDER BY ord LOOP
-          EXECUTE format('DELETE FROM %s', entry.rel);
+        FOR snap IN SELECT rel FROM ${at}.e2e_tables ORDER BY ord LOOP
+          EXECUTE format('DELETE FROM %s', snap.rel);
         END LOOP;
         RAISE LOG 'restore: delete % ms', ${elapsed};
         phase_start := clock_timestamp();
-        FOR entry IN
+        FOR snap IN
           SELECT rel, copy, columns, identity FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
         LOOP
-          EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', entry.rel, entry.columns,
-            CASE WHEN entry.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
-            entry.columns, entry.copy);
+          EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', snap.rel, snap.columns,
+            CASE WHEN snap.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
+            snap.columns, snap.copy);
         END LOOP;
         RAISE LOG 'restore: reload % ms', ${elapsed};
         phase_start := clock_timestamp();
-        FOR sequence_entry IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
-          PERFORM setval(sequence_entry.seq::regclass, sequence_entry.last_value,
-            sequence_entry.is_called);
+        FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
+          PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
+            snap_sequence.is_called);
         END LOOP;
         RAISE LOG 'restore: sequences % ms', ${elapsed};
         phase_start := clock_timestamp();`,
-    declare: "entry record;\n        sequence_entry record;",
+    // Not `entry`: the reset's own SQL of its ROW EXCLUSIVE tables names a row source so
+    // (`recordedMigrationRegclassSql`, e2e/migration-tables.ts), and a variable of that name would
+    // take its place.
+    declare: "snap record;\n        snap_sequence record;",
     prelude: `
         PERFORM set_config('session_replication_role', 'replica', true);
         SELECT array_agg(rel::regclass ORDER BY ord) INTO locked

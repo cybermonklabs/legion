@@ -187,6 +187,8 @@ test("a worker asks the run for its stack's states and gets the run's failure wh
   const answering = await answerWorkers(free);
   try {
     ok.resolve(states);
+    // The run itself never leaves a stack's failure unheard (`seedRunBlockStates`).
+    failed.promise.catch(() => undefined);
     failed.reject(new Error("the seed of stack 1 failed"));
     expect(Object.fromEntries(await askRunStates(answering.address, 0))).toEqual(states);
     await expect(askRunStates(answering.address, 1)).rejects.toThrow("the seed of stack 1 failed");
@@ -248,8 +250,16 @@ test.skipIf(!live)(
       );
     }
     expect(await sql("select unread from threads")).toBe("t");
-    expect(await sql("insert into events (note) values ('next') returning id")).toBe("2");
-    expect(await sql("insert into steps (note) values ('next') returning id")).toBe("2");
+    expect(
+      await sql(
+        "with added as (insert into events (note) values ('next') returning id) select id from added"
+      )
+    ).toBe("2");
+    expect(
+      await sql(
+        "with added as (insert into steps (note) values ('next') returning id) select id from added"
+      )
+    ).toBe("2");
     expect(await sql("select beat from kept_server")).toBe("2");
   }
 );
