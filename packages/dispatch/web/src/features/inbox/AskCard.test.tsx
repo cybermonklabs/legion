@@ -375,6 +375,50 @@ test("with no IntersectionObserver, a card counts as on screen and reads its thr
   }
 });
 
+// The Inbox lists a private project's document ask to readers who are no party to it, and the
+// ask's own read answers such a reader as an id no ask holds (404 NOT_FOUND). A reply's event
+// refreshes both reads: the card the Inbox draws from the row then shows the thread as the row
+// holds it, the new reply included, and no failure.
+test("a card drawn from its Inbox row shows the row's thread when a refresh of its own read answers 404", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const first = askReply("reply-1", "2026-10-08T03:00:00Z");
+  const second = askReply("reply-2", "2026-10-08T04:00:00Z");
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "not found" })
+  );
+  const listed = (replies: Comment[]) => (
+    <AskCard
+      ask={open}
+      initialThread={{ ...thread(open), replies }}
+      initialThreadUpdatedAt={Date.now()}
+    />
+  );
+  const { queryClient, rerender, view } = renderCard(
+    listed([first]),
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    })
+  );
+  try {
+    const card = within(view.getByTestId("ask-ask-1"));
+    await card.findByText("Reply reply-1");
+    await act(async () => refreshQueries(queryClient, [{ queryKey: ["ask-thread", open.id] }]));
+    await waitFor(() => expect(getAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    rerender(listed([first, second]));
+
+    expect(await card.findByText("Reply reply-2")).toBeTruthy();
+    expect(card.getByText("Reply reply-1")).toBeTruthy();
+    expect(card.getByText("Which release path?")).toBeTruthy();
+    expect(card.getByRole("radio", { name: "Ship" })).toBeTruthy();
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.container.textContent).not.toMatch(/unavailable|Could not|not found/i);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
 test("Change answer is offered only to the person who gave a non-approval answer", async () => {
   const bob = renderCard(
     <AskCard

@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The Inbox opens one thread by a read of that thread alone: a comment thread through GET
@@ -25,7 +28,10 @@ import (
 // both reads. An agent credential is held to what it reads itself (access.Resolve), as a browser
 // is: a personal token lists no project, so a person's token reads none of the private project's
 // document threads, the owner's included, and the owner's broker token reads them only where its
-// list names the project.
+// list names the project. The one exception is an ask's parties, read by the credentials the
+// Inbox's lists answer (TestAPartyReadsAPrivateDocumentsAskByItsIDAsBefore): the document ask
+// waits on its owner, so the owner's personal token, which holds the person scope, reads it by
+// its id where the document's own list refuses that token.
 func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -86,6 +92,9 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		// hidden says that the thread lives on the private project's document, which a reader that
 		// cannot see the project is refused once it is private.
 		hidden bool
+		// parties are the people a credential holding the person scope reads the thread for by its
+		// id where the owner's read refuses it: an ask's parties.
+		parties []string
 	}
 	unheld := uuid.NewString()
 	read := func(name, owner, focused, id, missing, holds string, hidden bool) focusedRead {
@@ -97,6 +106,7 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		read("a reply in a document's thread", documentPath+"/comments", "/api/v1/comments/"+documentReply, documentReply, unheld, documentReply, true),
 		read("a document ask", documentPath+"/asks", "/api/v1/asks/"+documentAsk, documentAsk, unheld, documentAsk, true),
 	}
+	documentThreads[2].parties = []string{brokerTestPerson}
 	reads := append([]focusedRead{
 		read("an issue comment", "/api/v1/issues/"+issue+"/comments", "/api/v1/comments/"+issueComment, issueComment, unheld, issueComment, false),
 		read("an issue message", "/api/v1/issues/"+issue+"/messages", "/api/v1/issues/"+issue+"/messages/"+message, message, unheld, message, false),
@@ -109,27 +119,29 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		send func(path string) *httptest.ResponseRecorder
 		// readsPrivate is whether access.Resolve lets it read the private project once it is private.
 		readsPrivate bool
+		// person is the person it acts for where it holds the person scope, "" where it holds none.
+		person string
 	}
 	browser := func(login string) reader {
 		return reader{login + " at a browser", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
-		}, login != unlistedPerson}
+		}, login != unlistedPerson, login}
 	}
 	ownerToken := mintPersonalToken(t, rig.handler, brokerTestPerson, "the owner's token", nil).Token
 	unlistedToken := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
 	agents := []reader{
 		{"a broker token listing the private project", func(path string) *httptest.ResponseRecorder {
 			return rig.send(t, namingToken, http.MethodGet, path, nil)
-		}, true},
+		}, true, ""},
 		{"the owner's broker token listing another project", func(path string) *httptest.ResponseRecorder {
 			return rig.send(t, scopedToken, http.MethodGet, path, nil)
-		}, false},
+		}, false, ""},
 		{"the owner's personal token", func(path string) *httptest.ResponseRecorder {
 			return agentRequest(t, rig.handler, http.MethodGet, path, nil, ownerToken)
-		}, false},
+		}, false, brokerTestPerson},
 		{"the unlisted person's personal token", func(path string) *httptest.ResponseRecorder {
 			return agentRequest(t, rig.handler, http.MethodGet, path, nil, unlistedToken)
-		}, false},
+		}, false, unlistedPerson},
 	}
 	same := func(state string, who reader, pairs []focusedRead) {
 		t.Helper()
@@ -144,6 +156,11 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 			case pair.hidden && !answered && owner.Code != http.StatusNotFound:
 				t.Errorf("%s, %s as %s: the owner's read answers %d, not the 404 of a document the reader cannot see, so this row compares nothing hidden",
 					state, pair.name, who.name, owner.Code)
+			case pair.hidden && !answered && slices.Contains(pair.parties, who.person):
+				if focused.Code != http.StatusOK || !strings.Contains(focused.Body.String(), pair.holds) {
+					t.Errorf("%s, %s as %s, a party of it: the focused read answers %d (%s), want 200 with %s",
+						state, pair.name, who.name, focused.Code, focused.Body.String(), pair.holds)
+				}
 			case owner.Code != focused.Code:
 				t.Errorf("%s, %s as %s: the owner's read answers %d (%s) but the focused read answers %d (%s)",
 					state, pair.name, who.name, owner.Code, owner.Body.String(), focused.Code, focused.Body.String())
@@ -215,4 +232,104 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 			}
 		}
 	}
+}
+
+// outsiderPerson is a full member who is neither on the private project's access list nor a party
+// to any of its asks.
+const outsiderPerson = "dana@example.com"
+
+// The parties of a private project's document ask read it by its id as they did while the project
+// was public, though the document's own lists refuse them: the person it waits on, who answers
+// from it, and a person whose own thread row the server holds (the rows GET /api/v1/me/replies
+// lists), who already received the thread. bob is both, on two asks: he replied on the first,
+// which alice then answered, and the second waits on him. Each party read is held to the bytes
+// the same read answered bob with the project public, the one difference being its visibility.
+// dana, whose Inbox lists the open ask but who is no party to either, gets the answer of an id no
+// ask holds.
+func TestAPartyReadsAPrivateDocumentsAskByItsIDAsBefore(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	seedMember(t, rig.database, rig.deps, outsiderPerson, "full", "")
+	document := createProjectDocument(t, rig.handler, privateTestProject, "Notes that turn private", "# Notes\n\nDesign.\n")
+	documentPath := "/api/v1/artifacts/" + document.ID
+	send := func(login, method, path string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, method, path, body, login)
+		if response.Code != want {
+			t.Fatalf("%s %s as %s: status=%d body=%s, want %d", method, path, login, response.Code, response.Body.String(), want)
+		}
+		return response
+	}
+	askID := func(response *httptest.ResponseRecorder) string {
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, response).ID
+	}
+	replied := askID(send(brokerTestPerson, http.MethodPost, documentPath+"/asks", map[string]any{"question": "Ready?"}, http.StatusCreated))
+	send(unlistedPerson, http.MethodPost, documentPath+"/comments", map[string]any{"body": "Not yet.", "ask_id": replied}, http.StatusCreated)
+	send(brokerTestPerson, http.MethodPost, "/api/v1/asks/"+replied+"/answer", map[string]any{"text": "Ready now."}, http.StatusOK)
+	waiting := askID(send(brokerTestPerson, http.MethodPost, documentPath+"/asks", map[string]any{
+		"question": "Ship it?", "asked_of": unlistedPerson,
+	}, http.StatusCreated))
+
+	setVisibility := func(visibility string) {
+		t.Helper()
+		ctx := context.Background()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the visibility write: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, visibility, model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+			t.Fatalf("make %s %s: %v", privateTestProject, visibility, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the visibility write: %v", err)
+		}
+	}
+	read := func(login, id string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+id, nil, login)
+	}
+	asBefore := func(t *testing.T, what, id string, public, private *httptest.ResponseRecorder) {
+		t.Helper()
+		if public.Code != http.StatusOK || !strings.Contains(public.Body.String(), id) {
+			t.Fatalf("%s with the project public: status=%d body=%s, want the ask", what, public.Code, public.Body.String())
+		}
+		got, want := readTimeField.ReplaceAllString(private.Body.String(), ""), readTimeField.ReplaceAllString(public.Body.String(), "")
+		if private.Code != public.Code || got != want {
+			t.Errorf("%s with the project private answers %d %s, want what it answers with the project public: %d %s",
+				what, private.Code, private.Body.String(), public.Code, public.Body.String())
+		}
+	}
+
+	repliedBefore, waitingBefore := read(unlistedPerson, replied), read(unlistedPerson, waiting)
+	rig.makePrivate(t)
+	send(unlistedPerson, http.MethodGet, documentPath+"/asks", nil, http.StatusNotFound)
+	if !listsThread(getMyReplies(t, rig.handler, unlistedPerson, "?state=inbox"), replied) {
+		t.Fatalf("bob's Inbox holds no Reply row of the answered ask %s he replied on", replied)
+	}
+	if !strings.Contains(send(outsiderPerson, http.MethodGet, "/api/v1/inbox", nil, http.StatusOK).Body.String(), waiting) {
+		t.Fatalf("dana's Inbox does not list the open ask %s, so her read below is no list reader's", waiting)
+	}
+
+	t.Run("a party's Reply row: the answered ask he replied on", func(t *testing.T) {
+		asBefore(t, "bob's read of the answered ask he replied on", replied, repliedBefore, read(unlistedPerson, replied))
+	})
+	t.Run("the asked person: the open ask, then once he answers it", func(t *testing.T) {
+		asBefore(t, "bob's read of the open ask that waits on him", waiting, waitingBefore, read(unlistedPerson, waiting))
+		send(unlistedPerson, http.MethodPost, "/api/v1/asks/"+waiting+"/answer", map[string]any{"text": "Ship it."}, http.StatusOK)
+		answered := read(unlistedPerson, waiting)
+		setVisibility(model.ProjectPublic)
+		defer setVisibility(model.ProjectPrivate)
+		asBefore(t, "bob's read of the ask he answered", waiting, read(unlistedPerson, waiting), answered)
+	})
+	t.Run("a non-party gets the answer of an id no ask holds", func(t *testing.T) {
+		missing := uuid.NewString()
+		for _, id := range []string{replied, waiting} {
+			for _, difference := range answerDifferences(read(outsiderPerson, id), read(outsiderPerson, missing), strings.NewReplacer(missing, id)) {
+				t.Errorf("dana's read of ask %s %s", id, difference)
+			}
+		}
+	})
 }
