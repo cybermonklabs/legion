@@ -48,7 +48,7 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetIsApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: log, alerts: alerts, dispatchProject: "LEGION",
-		failed: make(chan error, 1), limits: replayLimits}
+		limits: replayLimits}
 	token, err := claim.NewToken("legion", "LEGION-1001", claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)

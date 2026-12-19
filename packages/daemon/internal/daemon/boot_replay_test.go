@@ -222,8 +222,7 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	pool := isolatedOutboxPool(t)
 	handler := &slowFactHandler{delay: 20 * time.Millisecond, seen: map[intake.Fact]int{}}
 	logged := &testlog.Buffer{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil)), failed: make(chan error, 1),
-		limits: replayLimits}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil)), limits: replayLimits}
 	replayed := terminalClaims(t, "legion", 800)
 	failing := make([]supervise.Claim, 100)
 	for i := range failing {

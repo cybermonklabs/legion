@@ -82,7 +82,7 @@ func terminalUnappliedRuntime(t *testing.T, fails string) (*workflowRuntime, *fa
 	}
 	handler := &failingTerminalHandler{fails: fails}
 	return &workflowRuntime{pool: isolatedOutboxPool(t), handlers: []intake.Handler{handler}, log: log, alerts: alerts,
-		dispatchProject: "LEGION", failed: make(chan error, 1)}, handler, logged
+		dispatchProject: "LEGION"}, handler, logged
 }
 
 // A boot's replay of the stored claims' terminal facts goes on past one that fails to apply, as
@@ -163,19 +163,14 @@ func TestABootReplayGoesOnPastATerminalFactThatFailsAndLeavesItUnapplied(t *test
 	}
 }
 
-// The live apply of a claim's ready that fails no longer ends the workflow (w.failed): the fact
-// stays unapplied for the next boot, and the daemon logs it at ERROR and raises its alert, as the
-// replay does.
+// The live apply of a claim's ready that fails leaves the workflow running: the fact stays
+// unapplied for the next boot, and the daemon logs it at ERROR and raises its alert, as the replay
+// does.
 func TestALiveTerminalFactThatFailsLeavesTheWorkflowRunning(t *testing.T) {
 	t.Parallel()
 	w, _, logged := terminalUnappliedRuntime(t, "LEGION-1")
 	c := terminalClaims(t, "legion", 1)[0]
 	w.terminal(c, supervise.StateReady)
-	select {
-	case err := <-w.failed:
-		t.Fatalf("the failed live apply ended the workflow with %v, want it to go on", err)
-	default:
-	}
 	if got := len(jsonLines(t, logged, unappliedLine)); got != 1 {
 		t.Errorf("the ERROR lines number %d, want 1", got)
 	}

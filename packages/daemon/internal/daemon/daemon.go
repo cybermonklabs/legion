@@ -888,7 +888,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The settle's four steps (the restore of the held catch-ups, the replay of unapplied launch
 	// rows, replayLaunches, the replay of terminal facts, replayTerminal, and the recovery of the
 	// late counts, recoverLateCounts) run on ctx, each on a bound of its own: starting carries no
-	// deadline, and each fails the boot. The restore, replayLaunches and replayTerminal are bounded
+	// deadline, and each fails the boot. A replayed fact that fails for a cause of its own does not:
+	// the replay goes on without it (factUnapplied). The restore, replayLaunches and replayTerminal are bounded
 	// as each read and fact of a replay is: each waits at most replayAcquire for a connection of the
 	// pool, and each transaction it opens runs at most bootTimeout from the moment it holds one
 	// (pg.BoundAfterAcquire; the restore's is a test's bootCall where one is set,

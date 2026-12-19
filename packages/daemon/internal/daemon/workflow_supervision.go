@@ -147,42 +147,73 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 	}
 }
 
-// terminalUnappliedLine is the line at ERROR of a claim's ready or failure the daemon could not
-// apply (terminalUnapplied).
-const terminalUnappliedLine = "legion daemon left a claim's terminal fact unapplied; the next boot applies it again"
+// terminalUnappliedLine and launchUnappliedLine are the lines at ERROR of a claim's ready or
+// failure, and of its launch, that the daemon could not apply (factUnapplied).
+const (
+	terminalUnappliedLine = "legion daemon left a claim's terminal fact unapplied; the next boot applies it again"
+	launchUnappliedLine   = "legion daemon left a claim's launch fact unapplied; the next boot applies it again"
+)
 
-// terminalFactFailedAlert is the kind of the alert terminalUnapplied raises (alertline.Alert.Kind).
-const terminalFactFailedAlert = "terminal-fact-failed"
+// terminalFactFailedAlert and launchFactFailedAlert are the kinds of the alerts factUnapplied
+// raises (alertline.Alert.Kind).
+const (
+	terminalFactFailedAlert = "terminal-fact-failed"
+	launchFactFailedAlert   = "launch-fact-failed"
+)
 
-// terminalUnapplied is what the daemon does with a claim's ready or failure (state) whose apply
-// failed with cause, live (terminal) or at the boot's replay (replayTerminal): it goes on without
-// it. One stored fact that fails to apply must not stop a project's daemon at every start, as the
-// ready of INFRA-8856's planner stopped INFRA's on 2026-12-19. The fact's transaction rolled back,
-// so it holds no processed_events row, and the next boot's replay applies it again. The daemon logs
-// it at ERROR (terminalUnappliedLine) with the claim, its launch and the error each time, and raises
-// one alert of it for each boot (alertedTerminal) to the deployment's alert route
-// (alertline.Route): a fact that fails is a defect of the daemon, which the people who run it file,
-// and no work of the controller's. An alert the route cannot deliver is logged at ERROR too.
+// supervisionFact is one fact a claim's machine reports, as factUnapplied names it: its claim,
+// issue, role ("" where the fact names none), launch (the claim's generation), what it is (the
+// claim's state, or "launch") and its event id, the one ApplyFact records it under.
+type supervisionFact struct {
+	claim  claim.Token
+	issue  string
+	role   claim.Role
+	launch uint64
+	what   string
+	event  string
+}
+
+// terminalUnapplied is factUnapplied for a claim's ready or failure (state), live (terminal) or at
+// the boot's replay (replayTerminal).
 func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
-	id := terminalEventID(c, state)
-	w.log.Error(terminalUnappliedLine, "claim", c.Token, "issue", c.Issue, "role", c.Role, "launch", c.Generation, "state", state,
-		"event", id, "error", cause)
-	if _, raised := w.alertedTerminal.LoadOrStore(id, struct{}{}); raised {
+	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, supervisionFact{claim: c.Token, issue: c.Issue, role: c.Role,
+		launch: c.Generation, what: string(state), event: terminalEventID(c, state)}, cause)
+}
+
+// launchUnapplied is factUnapplied for a claim's launch (fact), live (launchStarted, which names its
+// role) or at the boot's replay (replayLaunches, which names none).
+func (w *workflowRuntime) launchUnapplied(ctx context.Context, fact intake.ClaimLaunched, role claim.Role, cause error) {
+	w.factUnapplied(ctx, launchUnappliedLine, launchFactFailedAlert, supervisionFact{claim: fact.Claim, issue: fact.Issue, role: role,
+		launch: fact.Generation, what: "launch", event: launchEventID(fact.Claim, fact.Generation)}, cause)
+}
+
+// factUnapplied is what the daemon does with a fact of a claim's machine whose apply failed with
+// cause: it goes on without it. One stored fact that fails to apply must not stop a project's
+// daemon at every start, as the ready of INFRA-8856's planner stopped INFRA's on 2026-12-19. The
+// fact's transaction rolled back, so it holds no processed_events row, and the next boot's replay
+// applies it again. The daemon logs it at ERROR (line) with the claim, its launch and the error
+// each time, and raises one alert of kind for each fact and boot (alertedFacts) to the deployment's
+// alert route (alertline.Route): a fact that fails is a defect of the daemon, which the people who
+// run it file, and no work of the controller's. An alert the route cannot deliver is logged at
+// ERROR too.
+func (w *workflowRuntime) factUnapplied(ctx context.Context, line, kind string, f supervisionFact, cause error) {
+	w.log.Error(line, "claim", f.claim, "issue", f.issue, "role", f.role, "launch", f.launch, "state", f.what, "event", f.event, "error", cause)
+	if _, raised := w.alertedFacts.LoadOrStore(f.event, struct{}{}); raised {
 		return
 	}
-	issue := c.Issue
+	issue := f.issue
 	if issue == "" {
 		issue = w.dispatchProject
 	}
 	at := time.Now().UTC()
-	alert := alertline.Alert{Project: w.dispatchProject, Kind: terminalFactFailedAlert, Issue: issue, Role: string(c.Role),
-		Key: id + "/" + at.Format(time.RFC3339Nano),
-		Text: fmt.Sprintf("The daemon could not apply the %s of claim %s at launch %d: %v. It goes on without it: the fact stays "+
+	alert := alertline.Alert{Project: w.dispatchProject, Kind: kind, Issue: issue, Role: string(f.role),
+		Key: f.event + "/" + at.Format(time.RFC3339Nano),
+		Text: fmt.Sprintf("The daemon could not apply the %s fact of claim %s at launch %d: %v. It goes on without it: the fact stays "+
 			"unapplied, and the next boot applies it again. A fact that fails at each boot is a defect of the daemon: file it with "+
-			"this text and the daemon's log around the line %q.", state, c.Token, c.Generation, cause, terminalUnappliedLine)}
+			"this text and the daemon's log around the line %q.", f.what, f.claim, f.launch, cause, line)}
 	if err := w.alerts.Deliver(ctx, alert); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-		w.log.Error("legion daemon could not raise the alert of a claim's terminal fact it left unapplied", "claim", c.Token,
-			"event", id, "error", err)
+		w.log.Error("legion daemon could not raise the alert of a claim's fact it left unapplied", "claim", f.claim,
+			"event", f.event, "error", err)
 	}
 }
 

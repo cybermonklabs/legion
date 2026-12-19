@@ -3980,7 +3980,7 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
 	logged := &testlog.Buffer{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil)), failed: make(chan error, 1)}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil))}
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
 		controller.State = state

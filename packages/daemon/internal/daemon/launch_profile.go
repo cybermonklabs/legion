@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,18 +18,16 @@ import (
 // launchStarted records a process that Runtime.Spawn/Resume actually started. It runs inside the
 // machine's decision, before the locator write and before registration or ready can be handled.
 // The fact inserts the immutable launch row and splits any changed-profile step run together.
-// A failed fact stops the workflow (w.failed); boot replays recorded launches.
+// A fact that fails leaves the workflow running (launchUnapplied) and answers that the launch row
+// is not durable; the boot replays recorded launches whose fact no daemon applied.
 func (w *workflowRuntime) launchStarted(c supervise.Claim) bool {
 	if c.Role == claim.RoleController || c.Issue == "" {
 		return false
 	}
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
-	if err := w.applyLaunch(ctx, intake.ClaimLaunched{Issue: c.Issue, Claim: c.Token, Generation: c.Generation, Profile: c.LaunchProfile}); err != nil {
-		w.log.Error("apply actual launch fact", "claim", c.Token, "generation", c.Generation, "error", err)
-		select {
-		case w.failed <- err:
-		default:
-		}
+	fact := intake.ClaimLaunched{Issue: c.Issue, Claim: c.Token, Generation: c.Generation, Profile: c.LaunchProfile}
+	if err := w.applyLaunch(ctx, fact); err != nil {
+		w.launchUnapplied(ctx, fact, c.Role, err)
 		return false
 	}
 	return true
@@ -54,6 +53,9 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 // including unknown. Boot runs it before it launches any claim again (supervision.start), so a
 // launch row the stop left unapplied splits its run before the relaunch's own fact applies.
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
+// A launch whose fact fails does not end the boot, as a claim's ready does not (replayTerminal):
+// the daemon goes on without it (launchUnapplied) and the replay goes on to the launches after it,
+// unless the daemon is stopping or the fact's budget ran out.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
@@ -83,7 +85,10 @@ func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Durati
 		err := w.applyLaunch(applying, fact)
 		stop()
 		if err != nil {
-			return fmt.Errorf("replay actual launch %s/%d: %w", fact.Claim, fact.Generation, err)
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("replay actual launch %s/%d: %w", fact.Claim, fact.Generation, err)
+			}
+			w.launchUnapplied(ctx, fact, "", err)
 		}
 	}
 	return nil

@@ -273,14 +273,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		<-running.Done()
 		return sub.Unsubscribe()
 	})
-	group.Go(func() error {
-		select {
-		case err := <-w.failed:
-			return fmt.Errorf("workflow supervision fact: %w", err)
-		case <-running.Done():
-			return nil
-		}
-	})
 	return group.Wait()
 }
 

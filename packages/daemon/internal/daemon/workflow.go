@@ -408,14 +408,10 @@ type workflowRuntime struct {
 	// goroutine of its own (reviewRefused).
 	readMemoMu     sync.Mutex
 	refusedReviews map[int64]bool
-	// failed carries the first launch fact that could not be applied (launchStarted). serve stops
-	// the daemon with it: the launch is durable, so the next boot's replay applies the fact the
-	// failed callback lost. A claim's ready or failure that cannot be applied stops nothing
-	// (terminalUnapplied).
-	failed chan error
-	// alertedTerminal is the event id (terminalEventID) of each claim's ready or failure this boot
-	// raised an alert of (terminalUnapplied), so a fact raises one alert for each boot.
-	alertedTerminal sync.Map
+	// alertedFacts is the event id of each fact of a claim's machine, a ready, a failure or a
+	// launch, this boot raised an alert of (factUnapplied), so a fact raises one alert for each
+	// boot. A fact that cannot be applied stops nothing: the next boot's replay applies it again.
+	alertedFacts sync.Map
 	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
 	// released yet.
 	readied *wakeSet[claim.Token]
@@ -600,7 +596,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
-		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
