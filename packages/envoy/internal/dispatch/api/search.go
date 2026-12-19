@@ -3826,8 +3826,8 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 // none is configured. Of 731 pairs of production's query embeddings that began within 200 ms of
 // each other, both were in the slow group in 19.2%, where one alone is in it 38.1% of the time,
 // so two calls halve the searches that searchEmbedBudget answers by keywords. It costs a second
-// call per query, at most 200 a minute at production's busiest minute, of the deployment's 1,000
-// a minute.
+// call per query: production's busiest minute of the 24 hours to 2026-12-18T20:15Z held 100
+// embedded searches, so 200 calls instead of 100.
 func (s *server) queryEmbedders() []embed.Embedder {
 	return []embed.Embedder{s.deps.Embedder, cmp.Or(s.deps.HedgeEmbedder, s.deps.Embedder)}
 }

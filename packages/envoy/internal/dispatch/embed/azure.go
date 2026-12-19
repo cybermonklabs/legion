@@ -56,7 +56,8 @@ const (
 )
 
 // errAzureCallPanicked is the error a call's record ends with where its exchange panicked (send),
-// so the call is listed as failed while the panic goes on to its caller.
+// so the call is listed failed, unless its caller's context had ended, while the panic goes on to
+// its caller.
 var errAzureCallPanicked = errors.New("embed: azure call panicked")
 
 // TokenSource hands AzureClient a bearer token for each call. EntraTokenSource is the one
@@ -276,7 +277,8 @@ func (c *AzureClient) send(ctx context.Context, body []byte, n int) ([][]float32
 		request.Header.Set("api-key", c.apiKey)
 	}
 	// The call ends in a defer, so a panic of the transport or of the answer's decoding still ends
-	// it, as failed: otherwise the host's record would count it in flight for good, which holds the
+	// it, as failed, or canceled or timed_out where its caller's context had already ended
+	// (callOutcome): otherwise the host's record would count it in flight for good, which holds the
 	// keep-warm off and every later idle_us at 0, and the search record would wait for it.
 	call := c.begin(ctx)
 	var header http.Header

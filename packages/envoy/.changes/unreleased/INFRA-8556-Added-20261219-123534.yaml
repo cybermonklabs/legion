@@ -7,7 +7,8 @@ body: |-
   `azureEmbedKeepWarmDeployment` renders DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT. Each renders on the
   app's envoy-dispatch container only when set, so a deployment that sets none renders the pod it
   rendered before, and each window of the keep-warm and second-deployment rollout is one change of
-  the stack's configuration. The component refuses an `azureEmbedKeepWarmInterval` that Dispatch
+  the inputs a stack's program passes the component, once that program reads them. The component
+  refuses an `azureEmbedKeepWarmInterval` that Dispatch
   would refuse at boot (no Go duration as written, negative, or above 0 and below 1s) and an empty
   one, before anything registers. It refuses a seed in either deployment once the value resolves,
   and a seed in the interval before anything registers.

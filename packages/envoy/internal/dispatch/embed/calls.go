@@ -46,8 +46,9 @@ const (
 // CallDeploymentMax is how many bytes of the deployment's name a Call keeps (Call.Deployment): four
 // times the longest name Dispatch is set to call, eval-embed-v-4-0. Dispatch sets no bound on
 // DISPATCH_AZURE_EMBED_DEPLOYMENT or the hedge's, and a call to a deployment Azure refuses is listed
-// too, so the cut is what bounds the worst search record (the api package's
-// TestTheWorstSearchRecordRowFitsNineThousandBytes).
+// too, so the cut is what bounds the calls' part of the worst search record (the api package's
+// TestTheWorstSearchRecordRowFitsNineThousandBytes). The record's embedder column holds the
+// primary's whole identity, as it did before calls were listed.
 const CallDeploymentMax = 64
 
 // Call is one HTTP call an embedding sent to its model service, as a CallLog lists it.

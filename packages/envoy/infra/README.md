@@ -2375,8 +2375,11 @@ deployments are Pulumi inputs and may be another resource's outputs. Each of the
 the app's `envoy-dispatch` container only when set, so with all three unset the keep-warm is off,
 both calls of a query embedding go to one deployment, and the app's pod renders as it did before
 the three existed. Each window of the bench (keep-warm off, warm-same, warm-other, and the second
-deployment on or off) is therefore one change of the stack's configuration, which rolls the app's
-pods as any change of their environment does.
+deployment on or off) is then one change of the inputs a stack gives the component, which rolls the
+app's pods as any change of their environment does. A stack's program passes the component only
+the inputs it reads: theorem-labs/agent-infra's `dispatch/main.go` reads the five older Azure
+embedder keys, so production's windows take a release of this component carrying the three and
+that program reading and passing them.
 
 The answerer's inputs are a fourth optional group, which names the model Dispatch generates text
 with and reaches the app's `envoy-dispatch` container alone. Either of its two endpoints turns it
