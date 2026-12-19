@@ -418,6 +418,41 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	}
 }
 
+// TestTheBackfillReadsTheNewestFilesFirst: the migration owes each file stored before it at the
+// time its latest version was created, so the extractor's first batch over more files than one
+// batch claims takes the newest of them and leaves the oldest owed, whatever their key order: here
+// the oldest files come first in key order, and a backfill owed all at one time would take them.
+func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, fileTextTableVersion-1)
+	objects := filestest.NewMemory()
+	seedFileTextIssue(t, store)
+	backfill := FileTextBatch + 4
+	ids := make([]string, backfill)
+	for index := range backfill {
+		// Key order is age order: the first id is the oldest file, created backfill hours ago.
+		ids[index] = fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
+		seedFileTextFileWithID(t, store, ids[index], fmt.Sprintf("stored-%02d.txt", index))
+		insertFileVersion(t, store, objects, ids[index], 1, []byte(fmt.Sprintf("a file stored before the change, number %d\n", index)), true)
+		seedSearchItemsExec(t, store, "the version's age", `update artifact_versions set created_at = now() - make_interval(hours => $2) where artifact_id = $1`, ids[index], backfill-index)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
+	}
+
+	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
+		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill)
+	}
+	oldest := backfill - FileTextBatch
+	for index, id := range ids {
+		row, _ := readFileTextRow(t, store, id)
+		if read := row.state != "pending"; read != (index >= oldest) {
+			t.Errorf("file %d of %d by age (oldest first) is %s after the first batch, want the %d oldest still pending", index+1, backfill, row.state, oldest)
+		}
+	}
+}
+
 // TestAFileAnAgentSessionOwnsHasNoFileText: search reads the files of issues and projects alone
 // (INFRA-9261's decision d-scope), so a file an agent session owns is owed no file text, neither
 // by the migration, for one stored before it, nor by the trigger, for a version inserted after it,

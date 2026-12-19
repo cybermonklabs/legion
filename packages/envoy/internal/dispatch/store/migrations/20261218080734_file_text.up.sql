@@ -15,8 +15,8 @@
 --   text         the file text, in state text alone (file_text_text_in_state_text). It is not
 --                put in artifact_versions.markdown, which other readers take as a document's
 --                (api's serveArtifactVersion).
---   owed_at      when the row last became owed: the transaction that inserted its version, or
---                20261218080735's for the files stored before it (the column's default).
+--   owed_at      when the row last became owed: the transaction that inserted its version, or,
+--                for a file stored before 20261218080735, when its latest version was created.
 --   claimed_at   when an extractor last claimed the row to read its version's bytes; null where
 --                none has, or where a write since moved the row. After a read that failed, a
 --                time ahead of now, so that no batch claims the row again before its backoff

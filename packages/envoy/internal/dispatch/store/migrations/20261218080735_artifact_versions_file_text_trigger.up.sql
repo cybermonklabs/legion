@@ -17,20 +17,22 @@
 -- new version is text.
 --
 -- Then the migration owes the latest version of each file stored before it: one pending row for
--- each artifact of kind file that an issue or a project owns and that has a version, owed at this
--- transaction's time (file_text.owed_at's default), which the extractor reads as it reads any
--- other. It claims the rows owed latest first, so a version inserted while it reads these is read
--- at the next batch. The insert comes after the trigger in this one transaction, so a version
+-- each artifact of kind file that an issue or a project owns and that has a version, owed at the
+-- time that version was created (artifact_versions.created_at), which the extractor reads as it
+-- reads any other. It claims the rows owed latest first, so the files stored before this migration
+-- are read newest first, and every version inserted while it reads them, owed at its insert, comes
+-- before them all. The insert comes after the trigger in this one transaction, so a version
 -- committed before the trigger's lock was granted is the insert's to read, and every version after
 -- it the trigger's.
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on artifact_versions, which waits for the
 -- version writes in flight and holds every later one until this transaction commits. The insert
 -- reads the artifacts of kind file, and each one's latest version is one probe of
--- artifact_versions' unique (artifact_id, number) index, so it reads no other version while the
--- version writes wait. Its foreign key takes a key share of each file's artifacts row, which no
--- write of an artifact's columns waits on; but a writer that holds such a row's lock for update
--- while it waits to insert a version closes a cycle with this transaction. So lock_timeout is half
+-- artifact_versions' unique (artifact_id, number) index, read backward, so it reads no other
+-- version while the version writes wait. Its foreign key takes a key share of each file's
+-- artifacts row, which no write of an artifact's columns waits on; but a writer that holds such a
+-- row's lock for update while it waits to insert a version closes a cycle with this transaction.
+-- So lock_timeout is half
 -- a second here, below deadlock_timeout: this migration gives up first, with 55P03 and having
 -- applied nothing, and the runner applies it again (20261201082432_search_items_queue's header).
 --
@@ -56,10 +58,13 @@ end $$;
 create trigger artifact_versions_file_text after insert on artifact_versions
   for each row when (new.markdown is null) execute function artifact_versions_file_text();
 
-insert into file_text (artifact_id, number, state)
-select latest.artifact_id, latest.number, 'pending'
-  from (select a.id as artifact_id,
-               (select max(v.number) from artifact_versions v where v.artifact_id = a.id) as number
-          from artifacts a
-         where a.kind = 'file' and a.session_id is null) latest
- where latest.number is not null;
+insert into file_text (artifact_id, number, state, owed_at)
+select a.id, latest.number, 'pending', latest.created_at
+  from artifacts a
+  cross join lateral (
+    select v.number, v.created_at
+      from artifact_versions v
+     where v.artifact_id = a.id
+     order by v.number desc
+     limit 1) latest
+ where a.kind = 'file' and a.session_id is null;
