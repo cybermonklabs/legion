@@ -112,14 +112,20 @@ func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 	}
 }
 
-// reportLatencyPercentiles sorts latencies and reports p50, p90, p99 and p100 in milliseconds on b.
-func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) {
+// reportLatencyPercentiles sorts latencies, reports p50, p90, p99 and p100 in milliseconds on b,
+// and returns p50.
+func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) time.Duration {
 	b.Helper()
 	slices.Sort(latencies)
 	for _, percentile := range []int{50, 90, 99, 100} {
-		at := min(len(latencies)*percentile/100, len(latencies)-1)
-		b.ReportMetric(float64(latencies[at])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
+		b.ReportMetric(float64(percentileOf(latencies, percentile))/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
 	}
+	return percentileOf(latencies, 50)
+}
+
+// percentileOf is the percentile'th percentile of sorted, which holds at least one value.
+func percentileOf(sorted []time.Duration, percentile int) time.Duration {
+	return sorted[min(len(sorted)*percentile/100, len(sorted)-1)]
 }
 
 // keystrokeFixtureRoom is one row's room: the service that serves it, its document, and the two
