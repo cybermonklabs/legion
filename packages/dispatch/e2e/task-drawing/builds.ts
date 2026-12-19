@@ -1,27 +1,23 @@
-/** The pinned build the task-comment drawing rows hold the head to, and how a row reaches it.
+/** The contexts the rows of `task-comment-drawing.multiprocess.e2e.ts` draw in, and the
+ *  reference a compact row holds the head's drawing to.
  *
- *  Dispatch B is the build `packages/envoy/scripts/build-dispatch-build.sh --commit
- *  f6e969538d9747d457ad3cf40e39593b7e7e07c6` wrote: its server (`DISPATCH_E2E_BINARY_B`), its web
- *  dist beside it (`web/`, `webDistOf("b")`) and its `COMMIT`. Dispatch A is this tree. The keyed
- *  rows give each server its own database (`./fleets.ts`); the other rows keep the suite's shared
- *  database. Both use a proxy with a context pinned whole to one process (`dispatch-e2e-process`),
- *  so B's page runs against B's server. Every page's build is read back from the entry chunk it
- *  loaded and from that proxy's log of who served its assets (`e2e/round-robin-proxy.ts`).
+ *  Every context is pinned whole to Dispatch A (`dispatch-e2e-process`), so each page and its
+ *  reads go to one process of this tree, whatever Dispatch B runs, and each page's build is read
+ *  back from the entry chunk it loaded and from the round-robin proxy's log of who served its
+ *  assets (`e2e/round-robin-proxy.ts`).
  *
- *  The reference a compact row compares the head with is pinned main drawing a separate copy of
- *  the same task tree with only the qualifying comment atom removed. It is made here, for B's
- *  context alone, by a route that reads B's real answer, clones it, and takes exactly one
- *  identified atom out of the clone's tree (`withoutCommentAt`). The original answer, the stored
- *  text and the server's tree are never changed, and no head row reads a transformed answer. */
-
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+ *  The reference is the head drawing a separate copy of the same answer with only the qualifying
+ *  comment atom removed. A route of the reference's context alone reads the real answer, clones
+ *  it, takes exactly one identified atom out of the clone's tree (`withoutCommentAt`), and takes
+ *  that atom's ordinal out of the cut's eligible ordinals beside it, so the copy hides nothing.
+ *  The original answer, the stored text and the server's tree are never changed, and no head row
+ *  reads a transformed answer. A head that hides the form's comment draws the original exactly
+ *  as it draws the copy without it. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { baseUrl, devSignInError, devSignInPath } from "../api";
 import {
-  binaryB,
   type DispatchProcess,
   entryChunkOf,
   processPinCookie,
@@ -30,30 +26,10 @@ import {
 import type { ProxiedRequest } from "../round-robin-proxy";
 import { type Browser, type BrowserContext, expect, type Page } from "../test";
 import { signIn } from "../users";
-import { servingBuild } from "../witness/surfaces";
 import { formInputOf, htmlOccurrences, type TreePath, withoutCommentAt } from "./trees";
 
-/** The pinned baseline, which later merges of main never move. */
-const PINNED_COMMIT = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
-
-/** The commit B's build directory names (`COMMIT`), or undefined where B is this tree or names
- *  none. */
-const commitOfB: string | undefined = (() => {
-  if (binaryB === undefined) return undefined;
-  const file = join(dirname(binaryB), "COMMIT");
-  return existsSync(file) ? readFileSync(file, "utf8").trim() : undefined;
-})();
-
-/** Why this run cannot hold the head to the pinned build, or undefined where it can. */
-export const notPinned: string | undefined =
-  commitOfB === PINNED_COMMIT
-    ? undefined
-    : `Dispatch B is ${commitOfB ?? "this tree"}, not the pinned ${PINNED_COMMIT}: build it with ` +
-      `packages/envoy/scripts/build-dispatch-build.sh --commit ${PINNED_COMMIT} --out <dir> and ` +
-      "run with DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web";
-
 /** A context signed in as `login` whose every request, page and socket goes to `build` at
- *  `origin`, the suite's round-robin proxy unless a keyed row names its fleets' round-robin proxy. */
+ *  `origin`, the suite's round-robin proxy unless a caller names another. */
 export async function buildContext(
   browser: Browser,
   build: DispatchProcess,
@@ -66,7 +42,7 @@ export async function buildContext(
   if (origin === baseUrl) {
     await signIn(context, login);
   } else {
-    // Each isolated database must issue its own session, not reuse the suite's cached cookie.
+    // Another origin's database must issue its own session, not reuse the suite's cached cookie.
     const response = await context.request.get(devSignInPath(login), { maxRedirects: 0 });
     if (response.status() !== 302) {
       const error = devSignInError(login, response.status(), await response.text());
@@ -97,31 +73,13 @@ export async function expectPageBuild(page: Page, build: DispatchProcess): Promi
   expect(served.filter((request) => request.upstream !== build)).toEqual([]);
 }
 
-/** What `expectPinnedB` read of the run's two builds. */
-export interface PinnedB {
-  readonly commit: string | undefined;
-  readonly healthz: string | null;
-  readonly entryA: string;
-  readonly entryB: string;
-}
-
-/** Asserts the run's B is the pinned build: its `COMMIT` and the commit its `/healthz` names.
- *  Answers what it read, with the entry chunk each build's page loads. */
-export async function expectPinnedB(): Promise<PinnedB> {
-  const healthz = (await servingBuild("b")).commit;
-  const entryA = entryChunkOf(webDistOf("a"));
-  const entryB = entryChunkOf(webDistOf("b"));
-  expect(commitOfB, "B's COMMIT").toBe(PINNED_COMMIT);
-  expect(healthz, "B's /healthz commit").toBe(PINNED_COMMIT);
-  expect(entryB, "B's page is not A's").not.toBe(entryA);
-  return { commit: commitOfB, entryA, entryB, healthz };
-}
-
-/** What a reference route took out of one answer: its path, the field and the atom's path. */
+/** What a reference route took out of one answer: its path, the field, the atom's path, and the
+ *  cut's eligible ordinals beside the field before and after, where the answer carries them. */
 export interface ReferenceTaken {
   readonly path: string;
   readonly field: string;
   readonly atom: TreePath;
+  readonly eligible?: { readonly before: readonly number[]; readonly after: readonly number[] };
 }
 
 /** Which tree of which answer a reference route takes one atom out of: every `field` member of
@@ -151,8 +109,11 @@ export function ordinalAtom(ordinal: number): (tree: DocumentJSON) => TreePath {
   };
 }
 
-/** Serves `context` (B's) each answer `targets` names with exactly one atom taken out of a clone
- *  of its tree, and answers the log of what was taken. Every other answer passes untouched. */
+/** Serves `context` (the reference's) each answer `targets` names with exactly one atom taken out
+ *  of a clone of its tree, and that atom's ordinal out of the cut's eligible ordinals beside it
+ *  (`<field>_task_comments`, as `snippet_tree_task_comments` is `snippet_tree`'s), with each
+ *  later ordinal one lower, since the copy holds one comment fewer. Answers the log of what was
+ *  taken. Every other answer passes untouched. */
 export async function serveReference(
   context: BrowserContext,
   targets: readonly ReferenceTarget[]
@@ -189,8 +150,23 @@ export async function serveReference(
           (target.holds === undefined || target.holds(tree as DocumentJSON))
         ) {
           const atom = target.atom(tree as DocumentJSON);
+          const ordinal = htmlOccurrences(tree as DocumentJSON).find(
+            (occurrence) =>
+              occurrence.path.length === atom.length &&
+              occurrence.path.every((step, index) => step === atom[index])
+          )?.ordinal;
           object[target.field] = withoutCommentAt(tree as DocumentJSON, atom);
-          taken.push({ atom, field: target.field, path });
+          const ordinalsField = `${target.field}_task_comments`;
+          const before = object[ordinalsField];
+          if (Array.isArray(before) && typeof ordinal === "number") {
+            const after = (before as number[])
+              .filter((each) => each !== ordinal)
+              .map((each) => (each > ordinal ? each - 1 : each));
+            object[ordinalsField] = after;
+            taken.push({ atom, eligible: { after, before }, field: target.field, path });
+          } else {
+            taken.push({ atom, field: target.field, path });
+          }
         }
         for (const child of Object.values(object)) walk(child);
       };

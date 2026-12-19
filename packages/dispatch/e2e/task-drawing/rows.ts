@@ -1,4 +1,4 @@
-/** What the one-process rows and the pinned-build rows of the task-comment drawing share: the
+/** What the one-process rows and the multiprocess rows of the task-comment drawing share: the
  *  seeds every surface draws, the check that the tree a production drawing function was handed is
  *  the tree its response carried (actual-input preservation), and the checks of a response's tree
  *  and of a search hit's contract. */

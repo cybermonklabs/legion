@@ -35,11 +35,11 @@
  *   (`keepDocumentView`, Chromium's DevTools protocol), and hold each `html` node's drawing to the
  *   predicate read off that very tree.
  *
- * The rows compare nothing with pinned main: `task-comment-drawing.multiprocess.e2e.ts` runs the
- * same mounts against the pinned build f6e969538d9747d457ad3cf40e39593b7e7e07c6 and holds the head
- * to it. Each row attaches its evidence (`RowEvidence`): each fixture, its mount, its input mode,
- * tree and policy, its render mode, the words it showed, its projected words and its source
- * evidence.
+ * The rows draw one surface at a time: `task-comment-drawing.multiprocess.e2e.ts` holds compact
+ * surfaces to the head's own drawing of the same answer with the form's comment taken out, and
+ * reads the live editor after every key and input method step. Each row attaches its evidence
+ * (`RowEvidence`): each fixture, its mount, its input mode, tree and policy, its render mode, the
+ * words it showed, its projected words and its source evidence.
  */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";

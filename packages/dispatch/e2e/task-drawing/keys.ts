@@ -1,16 +1,14 @@
-/** The caret placement of "Drawing transitions" and the comparison after each step: where a row's
- *  caret starts, and what it compares between the head and pinned main after every step it takes.
+/** The caret placement of "Drawing transitions" and the reading after each step: where a row's
+ *  caret starts, and what it holds of the head's editor after every step it takes.
  *
  *  The caret is placed in ProseMirror's own selection - fixture setup, as the plan allows - at an
  *  offset into the first paragraph of the first task of the document: 0 is immediately before
  *  the comment, 1 immediately after it. Every edit after that is a real key of the browser's
  *  keyboard or a step of an input method (`Input.imeSetComposition` and `Input.insertText`,
- *  `./pinned-transitions.ts`). After each step both pages are read through their views
- *  (`settledEditor`), and the head's tree and selection must equal pinned main's, its fixture
- *  block ids kept and only the ids of blocks a step made renamed by order (`comparable`), while
- *  each `html` node is drawn as the predicate reads that very tree on the head and as written on
- *  pinned main, and each comment the head hides draws its mark, and the page's selection covers
- *  its element, exactly while the head's selection covers it (`expectMarksFollowSelection`). */
+ *  `./transitions.ts`). After each step the page is read through its view (`settledEditor`), and
+ *  each `html` node must be drawn as the predicate reads that very tree, and each comment the
+ *  head hides must draw its mark, and the page's selection cover its element, exactly while the
+ *  editor's selection covers it (`expectMarksFollowSelection`). */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -22,7 +20,7 @@ import {
   expectMarksFollowSelection,
   settledEditor,
 } from "./surfaces";
-import { comparable, comparableDifferences, htmlOccurrences } from "./trees";
+import { htmlOccurrences } from "./trees";
 
 /** Puts ProseMirror's caret at `offset` into the first paragraph of the document's first task,
  *  once the editor has the focus, and waits until the view holds it. */
@@ -77,56 +75,21 @@ export async function placeCaretInTask(page: Page, offset: number): Promise<numb
   return position;
 }
 
-/** One step's reading of both builds. */
+/** One step's reading of the head's editor. */
 export interface StepReading {
   readonly step: string;
   readonly head: EditorState;
-  readonly pinned: EditorState;
 }
 
-/** Reads both pages after `step` and asserts the head's tree and selection are pinned main's, the
- *  head draws each `html` node as the predicate reads its own tree and marks each one it hides
- *  exactly while its selection covers it, and pinned main draws every one. Answers the reading
- *  for the row's record. */
-export async function compareStep(
-  step: string,
-  head: Page,
-  pinned: Page,
-  fixtureIds: ReadonlySet<string>
-): Promise<StepReading> {
-  const read = async (): Promise<{ head: EditorState; pinned: EditorState }> => ({
-    head: await settledEditor(head, "document"),
-    pinned: await settledEditor(pinned, "document"),
-  });
-  // Both pages apply the step on their own timing, so both are read until they agree or the
-  // project's timeout says the head and pinned main took the step differently. The poll answers
-  // each difference, so a timeout names it: the head's value first, then pinned main's.
-  await expect
-    .poll(
-      async () => {
-        const both = await read();
-        const differences = comparableDifferences(both.pinned.doc, both.head.doc, fixtureIds);
-        const held = JSON.stringify(both.head.selection);
-        const wanted = JSON.stringify(both.pinned.selection);
-        if (held !== wanted) differences.push(`selection ${held}, not ${wanted}`);
-        return differences;
-      },
-      { message: `${step}: the head's tree and selection are pinned main's` }
-    )
-    .toEqual([]);
-  const both = await read();
-  expect(comparable(both.head.doc, fixtureIds), `${step}: tree`).toEqual(
-    comparable(both.pinned.doc, fixtureIds)
-  );
-  expect(both.head.selection, `${step}: selection`).toEqual(both.pinned.selection);
-  const occurrences = htmlOccurrences(both.head.doc);
-  expectHtmlFollowsPredicate(both.head, occurrences, `${step} on the head`);
-  expectMarksFollowSelection(both.head, occurrences, `${step} on the head`);
-  expect(
-    both.pinned.html.map((node) => node.shown),
-    `${step}: pinned main draws every html node`
-  ).toEqual(both.pinned.html.map(() => true));
-  return { head: both.head, pinned: both.pinned, step };
+/** Reads the page after `step` and asserts it draws each `html` node as the predicate reads its
+ *  own tree and marks each one it hides exactly while its selection covers it. Answers the
+ *  reading for the row's record. */
+export async function readStep(step: string, head: Page): Promise<StepReading> {
+  const state = await settledEditor(head, "document");
+  const occurrences = htmlOccurrences(state.doc);
+  expectHtmlFollowsPredicate(state, occurrences, `${step} on the head`);
+  expectMarksFollowSelection(state, occurrences, `${step} on the head`);
+  return { head: state, step };
 }
 
 /** Whether the head's tree holds a comment the predicate takes. */

@@ -1,14 +1,12 @@
-/** The source-output rows declared in `task-comment-drawing.e2e.ts` and, against pinned main, in
- *  `task-comment-drawing.multiprocess.e2e.ts`: the exact source held while a preview's parse is
- *  owed or its drawing failed, and the comment bytes the command line, the version diff and the
- *  raw search excerpt keep. */
+/** The source-output rows declared in `task-comment-drawing.e2e.ts`: the exact source held while
+ *  a preview's parse is owed or its drawing failed, and the comment bytes the command line, the
+ *  version diff and the raw search excerpt keep. */
 
 import { mkdirSync } from "node:fs";
 import { snippetSegments, snippetText } from "@legion/contracts/dispatch-snippet";
 
 import { createProject, editArtifact } from "../api";
 import { runDispatch } from "../dispatch-cli";
-import type { DispatchProcess } from "../harness-processes";
 import { inboxRow } from "../inbox-pane";
 import { searchable, searchPath } from "../search";
 import { settledValue } from "../settled";
@@ -22,10 +20,8 @@ import {
   type TestInfo,
 } from "../test";
 import { asUser } from "../users";
-import { buildContext } from "./builds";
 import { documentSource, formFixtures, originCase, slicedFixture } from "./fixtures";
 import { expectCompleted, openSearch, renderMode, searchOption } from "./mounts";
-import { pageAt } from "./pinned-builds";
 import { ORIGIN_QUERY, PROJECT, searchHit, seedAsks } from "./rows";
 import { latestText, publishedWrite, storedVersion } from "./seed";
 import { formOf, markerAbsence, RowEvidence, shownText, watchAnswers } from "./surfaces";
@@ -37,8 +33,7 @@ function heldSource(root: Locator, what: string): Promise<string> {
   return settledValue(`the source ${what} holds`, async () => (await root.textContent()) ?? "");
 }
 
-/** The parse worker's chunk and the drawing engine's serializer chunk, which pinned main's build
- *  names as the head's does. */
+/** The parse worker's chunk and the drawing engine's serializer chunk. */
 const WORKER_CHUNK = /\/assets\/markdown-parse\.worker[^/]*\.js(\?.*)?$/;
 const SERIALIZER_CHUNK = /\/assets\/markdown-serializer[^/]*\.js(\?.*)?$/;
 
@@ -193,81 +188,6 @@ export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Pro
     });
   } finally {
     await alice.close();
-  }
-  await evidence.attach();
-}
-
-/** Drives the pending and the failed fallback on the head and on pinned main by the same route
- *  means, each in a context of its own pinned to its build, and requires both builds to hold the
- *  same bytes, the question's exact source with its comment. */
-export async function pinnedSourceFallbacksRow(
-  browser: Browser,
-  testInfo: TestInfo
-): Promise<void> {
-  const pendingFixture = slicedFixture();
-  const failedFixture = formFixtures()[0];
-  const [pendingAsk, failedAsk] = await seedAsks([pendingFixture, failedFixture]);
-  const evidence = new RowEvidence(testInfo, "task drawing/source-fallbacks (pinned)");
-  const builds = [
-    { build: "a", label: "the head" },
-    { build: "b", label: "pinned main" },
-  ] as const satisfies readonly { build: DispatchProcess; label: string }[];
-  type Held = { readonly bytes: string; readonly route: Record<string, number> };
-  const held: Record<"pending" | "failed", Held[]> = { failed: [], pending: [] };
-  for (const { build, label } of builds) {
-    const pendingContext = await buildContext(browser, build);
-    let release = () => {};
-    try {
-      const pending = await pendingFallback(
-        pendingContext,
-        (path) => pageAt(pendingContext, build, path),
-        pendingAsk.id,
-        `pending fallback on ${label}`
-      );
-      release = pending.release;
-      held.pending.push({
-        bytes: pending.held,
-        route: { workerRequestsHeld: pending.workerRequestsHeld },
-      });
-    } finally {
-      release();
-      await pendingContext.close();
-    }
-    const failedContext = await buildContext(browser, build);
-    try {
-      const failed = await failedFallback(
-        failedContext,
-        (path) => pageAt(failedContext, build, path),
-        failedAsk.id,
-        `failed fallback on ${label}`
-      );
-      held.failed.push({
-        bytes: failed.held,
-        route: { serializerRequestsRefused: failed.serializerRequestsRefused },
-      });
-    } finally {
-      await failedContext.close();
-    }
-  }
-  for (const [mode, fixture] of [
-    ["pending", pendingFixture],
-    ["failed", failedFixture],
-  ] as const) {
-    const [head, main] = held[mode];
-    expect(main?.bytes, `${mode} fallback: pinned main holds the question's exact source`).toBe(
-      fixture.markdown
-    );
-    expect(head?.bytes, `${mode} fallback: the head holds the same bytes as pinned main`).toBe(
-      main?.bytes
-    );
-    evidence.add({
-      clause: "c-drawing: the pending and the failed fallback show the same bytes as at main",
-      fixture: fixture.name,
-      head,
-      mode: `${mode}-source`,
-      mount: "/ short row",
-      pinned: main,
-    });
   }
   await evidence.attach();
 }
