@@ -135,9 +135,9 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 		}
 	}
 	// The control's probe text is each lexeme in place of its token, wherever the probe reads one.
-	lexemes := strings.Replace(strings.ReplaceAll(probe, "d.token", "d.lexemes[1]"),
-		"d.lexemes[1] as lexeme, d.lexemes[1],", "d.lexemes[1] as lexeme, d.lexemes[1] as token,", 1)
-	if !strings.Contains(lexemes, "d.lexemes[1] as token,") {
+	lexemes := strings.Replace(strings.ReplaceAll(probe, "probe_debug.token", "probe_debug.lexemes[1]"),
+		"probe_debug.lexemes[1] as lexeme, probe_debug.lexemes[1],", "probe_debug.lexemes[1] as lexeme, probe_debug.lexemes[1] as token,", 1)
+	if !strings.Contains(lexemes, "probe_debug.lexemes[1] as token,") {
 		t.Fatal("the probe names its token in no place the control knows, so the control plants nothing")
 	}
 	reread := termsScores(t, ctx, w.database, lexemes)
@@ -192,8 +192,8 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 	}
 	probe := searchBM25Probe()
 	requireTextOnly(t, "the probe", termsScores(t, ctx, w.database, probe))
-	check := "case when (select i.config from indexed i) = config.config then search_items_bm25_fingerprint(config.config) end"
-	unchecked := strings.Replace(probe, check, "search_items_bm25_fingerprint(config.config)", 1)
+	check := "case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end"
+	unchecked := strings.Replace(probe, check, "search_items_bm25_fingerprint(probe_config.config)", 1)
 	if unchecked == probe {
 		t.Fatal("the probe holds no test of the index's configuration the control knows, so the control plants nothing")
 	}

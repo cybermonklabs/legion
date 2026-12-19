@@ -376,8 +376,13 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	}
 	return with + `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
+ ` + searchBM25ReadOrder, titles && len(scans) > 0
 }
+
+// searchBM25ReadOrder is the order the BM25 read answers its rows in, the last clause of its
+// statement (searchBM25ReadSQL) whatever CTEs it opens with, by which the tests know the read
+// among a search's statements (isBM25ReadSQL).
+const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
 
 // searchBM25Label is the test of a row's own project label each scan of the read, and the capped
 // count (searchBM25Counted), makes before its owner probes (searchBM25OwnerFilter): the projects the
@@ -799,46 +804,57 @@ func searchBM25Probe() string {
 	score := func(text, query string) string {
 		return `abs(bm25_text_bm25query_score(` + text + `, to_bm25query(` + query + `, ` + index + `)))`
 	}
-	factor := func(tf, length string) string { return searchBM25TermWeight(tf, length, "a.avgdl") }
+	factor := func(tf, length string) string { return searchBM25TermWeight(tf, length, "probe_avgdl.avgdl") }
+	// Every alias here is the probe's own (probe_*): EXPLAIN names a relation an alias already took
+	// with a number (i_1), and the probe stands first in the read, so an alias it shared with the
+	// read's scans (i, s, t, v) would rename theirs in every plan the tests read.
 	return fmt.Sprintf(`%[1]s as materialized (
-  with config as (select search_items_bm25_config() as config),
-       indexed as (select o.option_value::regconfig as config
-                      from pg_catalog.pg_class i cross join lateral pg_catalog.pg_options_to_table(i.reloptions) o
-                     where i.oid = pg_catalog.to_regclass(%[7]s) and o.option_name = 'text_config'),
-       words as (select t.lexeme, coalesce(array_length(t.positions, 1), 1) as qf
-                   from config cross join lateral unnest(to_tsvector(config.config, $1)) t),
-       tokens as (select distinct on (d.lexemes[1]) d.lexemes[1] as lexeme, d.token, v.parts, v.length,
-                         %[2]s as s
-                    from config cross join lateral ts_debug(config.config, $1) d
-                   cross join lateral (select array_agg(u.lexeme) as parts, sum(coalesce(array_length(u.positions, 1), 1)) as length
-                                         from unnest(to_tsvector(config.config, d.token)) u) v
-                   where array_length(d.lexemes, 1) = 1 and d.lexemes[1] in (select lexeme from words)
-                   order by d.lexemes[1], length(d.token)),
-       average as (select 0.9 * (40 / nullif(p.s1, 0) - 1 / nullif(p.s2, 0))
-                          / nullif(1.3 * (1 / nullif(p.s2, 0) - 1 / nullif(p.s1, 0)), 0) as avgdl
-                     from (select t.s as s1, %[3]s as s2
-                             from tokens t where t.parts = array[t.lexeme] and t.s > 0 order by t.s desc limit 1) p),
-       a as (select (select avgdl from average) as avgdl),
-       single as (select t.lexeme, t.s / %[4]s as idf
-                    from tokens t cross join a where t.parts = array[t.lexeme]),
-       solved as (select t.lexeme,
-                         coalesce(s.idf, (t.s - (select coalesce(sum(o.idf * %[5]s * u.n), 0)
-                                                   from (select v.lexeme, coalesce(array_length(v.positions, 1), 1) as n
-                                                           from config cross join lateral unnest(to_tsvector(config.config, t.token)) v) u
-                                                   join single o on o.lexeme = u.lexeme
-                                                  where u.lexeme <> t.lexeme))
-                                         / nullif(%[6]s * own.n, 0)) as idf
-                    from tokens t cross join a
-                    left join single s on s.lexeme = t.lexeme
-                   cross join lateral (select coalesce(array_length(v.positions, 1), 1) as n
-                                         from config cross join lateral unnest(to_tsvector(config.config, t.token)) v
-                                        where v.lexeme = t.lexeme) own)
-  select q.lexeme, q.qf, solved.idf, a.avgdl,
-         (select case when (select i.config from indexed i) = config.config then search_items_bm25_fingerprint(config.config) end
-            from config) as stamp
-    from words q cross join a left join solved on solved.lexeme = q.lexeme)`,
-		searchBM25ProbeName, score("d.token", "d.token"), score("t.token || repeat(' zzqxzz', 39)", "t.token"),
-		factor("1", "1"), factor("u.n", "t.length"), factor("own.n", "t.length"), store.QuoteLiteral("public."+searchBM25Index))
+  with probe_config as (select search_items_bm25_config() as config),
+       probe_indexed as (select probe_option.option_value::regconfig as config
+                           from pg_catalog.pg_class probe_class
+                          cross join lateral pg_catalog.pg_options_to_table(probe_class.reloptions) probe_option
+                          where probe_class.oid = pg_catalog.to_regclass(%[7]s) and probe_option.option_name = 'text_config'),
+       probe_words as (select probe_word.lexeme, coalesce(array_length(probe_word.positions, 1), 1) as qf
+                         from probe_config cross join lateral unnest(to_tsvector(probe_config.config, $1)) probe_word),
+       probe_tokens as (select distinct on (probe_debug.lexemes[1]) probe_debug.lexemes[1] as lexeme, probe_debug.token,
+                               probe_parts.parts, probe_parts.length, %[2]s as s
+                          from probe_config cross join lateral ts_debug(probe_config.config, $1) probe_debug
+                         cross join lateral (select array_agg(probe_part.lexeme) as parts,
+                                                    sum(coalesce(array_length(probe_part.positions, 1), 1)) as length
+                                               from unnest(to_tsvector(probe_config.config, probe_debug.token)) probe_part) probe_parts
+                         where array_length(probe_debug.lexemes, 1) = 1 and probe_debug.lexemes[1] in (select lexeme from probe_words)
+                         order by probe_debug.lexemes[1], length(probe_debug.token)),
+       probe_average as (select 0.9 * (40 / nullif(probe_pair.s1, 0) - 1 / nullif(probe_pair.s2, 0))
+                                / nullif(1.3 * (1 / nullif(probe_pair.s2, 0) - 1 / nullif(probe_pair.s1, 0)), 0) as avgdl
+                           from (select probe_token.s as s1, %[3]s as s2
+                                   from probe_tokens probe_token
+                                  where probe_token.parts = array[probe_token.lexeme] and probe_token.s > 0
+                                  order by probe_token.s desc limit 1) probe_pair),
+       probe_avgdl as (select (select avgdl from probe_average) as avgdl),
+       probe_single as (select probe_token.lexeme, probe_token.s / %[4]s as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                         where probe_token.parts = array[probe_token.lexeme]),
+       probe_solved as (select probe_token.lexeme,
+                               coalesce(probe_known.idf,
+                                        (probe_token.s - (select coalesce(sum(probe_other.idf * %[5]s * probe_piece.n), 0)
+                                                            from (select probe_vector.lexeme, coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                                                    from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector) probe_piece
+                                                            join probe_single probe_other on probe_other.lexeme = probe_piece.lexeme
+                                                           where probe_piece.lexeme <> probe_token.lexeme))
+                                        / nullif(%[6]s * probe_own.n, 0)) as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                          left join probe_single probe_known on probe_known.lexeme = probe_token.lexeme
+                         cross join lateral (select coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                               from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector
+                                              where probe_vector.lexeme = probe_token.lexeme) probe_own)
+  select probe_query.lexeme, probe_query.qf, probe_solved.idf, probe_avgdl.avgdl,
+         (select case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end
+            from probe_config) as stamp
+    from probe_words probe_query cross join probe_avgdl left join probe_solved on probe_solved.lexeme = probe_query.lexeme)`,
+		searchBM25ProbeName, score("probe_debug.token", "probe_debug.token"),
+		score("probe_token.token || repeat(' zzqxzz', 39)", "probe_token.token"),
+		factor("1", "1"), factor("probe_piece.n", "probe_token.length"), factor("probe_own.n", "probe_token.length"),
+		store.QuoteLiteral("public."+searchBM25Index))
 }
 
 // searchBM25TermsScore is the score of the candidate whose kind and id are kind and id, SQL
@@ -850,16 +866,18 @@ func searchBM25Probe() string {
 // arrays where the text score tokenizes the whole text. It is null where the candidate has no counts
 // of the probe's stamp (a text of 4,096 bytes or less, an item the fill has not reached, or counts
 // of another configuration), or the probe solved no idf or average length, so that the read scores
-// it from its text (TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout).
+// it from its text (TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout). Its aliases are
+// its own, for the reason the probe's are (searchBM25Probe).
 func searchBM25TermsScore(kind, id string) string {
-	return fmt.Sprintf(`(select -coalesce((select sum(p.idf * %[4]s * p.qf)
-                             from %[3]s p cross join lateral (select t.counts[array_position(t.lexemes, p.lexeme)] as n) w
-                            where w.n is not null), 0)
-   from search_items_bm25_terms t
-  where t.kind = %[1]s and t.id = %[2]s
-    and t.stamp = (select p.stamp from %[3]s p limit 1)
-    and (select bool_and(p.idf is not null and p.avgdl is not null) from %[3]s p))`,
-		kind, id, searchBM25ProbeName, searchBM25TermWeight("w.n", "t.length", "p.avgdl"))
+	return fmt.Sprintf(`(select -coalesce((select sum(probe_stat.idf * %[4]s * probe_stat.qf)
+                             from %[3]s probe_stat
+                            cross join lateral (select stored_terms.counts[array_position(stored_terms.lexemes, probe_stat.lexeme)] as n) stored_count
+                            where stored_count.n is not null), 0)
+   from search_items_bm25_terms stored_terms
+  where stored_terms.kind = %[1]s and stored_terms.id = %[2]s
+    and stored_terms.stamp = (select probe_stamp.stamp from %[3]s probe_stamp limit 1)
+    and (select bool_and(probe_solved_all.idf is not null and probe_solved_all.avgdl is not null) from %[3]s probe_solved_all))`,
+		kind, id, searchBM25ProbeName, searchBM25TermWeight("stored_count.n", "stored_terms.length", "probe_stat.avgdl"))
 }
 
 // searchBM25TermWeight is BM25's weight of a term tf times in a text of length dl against the
