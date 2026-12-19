@@ -45,15 +45,19 @@
  * time is a usage error.
  *
  * Last, it reads each stand-in's links again, every 10 s until each source kind and stand-in
- * project holds at least production's count or `--settle` seconds (600) have passed, reads the
+ * project holds at least production's count or `--settle` seconds (600) have passed, and reads the
  * blocks of each stand-in document that holds a production source document's blocks (`GET
- * /api/v1/artifacts/{id}/blocks` on the preview), prints one line a person reads for each
- * stand-in, and then one line `PREVIEW-LINKS-SEEDED <json>`: for each stand-in, by the position of
- * its production key, its key; for each source kind and stand-in project production's count, the
- * preview's before and after, what the seeder added, and `met` or `short`; for each production
- * source document, in the order a first run writes them, its stand-in project, production's blocks
- * and the preview's of its stand-in document, and `met` or `short`; the same of production's
- * issue's own spec against the stand-in's own spec (`GET /api/v1/issues/<stand-in>`); and its
+ * /api/v1/artifacts/{id}/blocks` on the preview) and of the stand-in's own spec (`GET
+ * /api/v1/issues/<stand-in>`). Since production moves after a run writes, it brings each that
+ * holds fewer blocks than production's up to them, appending the blocks it lacks (`POST
+ * /api/v1/artifacts/{id}/edits`), and writes a stand-in document, with its links and blocks, for a
+ * production document that has none, and then reads them again. It prints one line a person reads
+ * for each stand-in, and then one line `PREVIEW-LINKS-SEEDED <json>`: for each stand-in, by the
+ * position of its production key, its key; for each source kind and stand-in project production's
+ * count, the preview's before and after, what the seeder added, and `met` or `short`; for each
+ * production source document, in the order a first run writes them, its stand-in project,
+ * production's blocks and the preview's of its stand-in document, and `met` or `short`; the same of
+ * production's issue's own spec against the stand-in's own spec; what this run topped up; and its
  * tuples: the target, the count before this run's first round and the last, and what each round
  * wrote, removed and retargeted. Every key in it is a stand-in's: the map of projects stays in
  * this process, so no production project's key is printed. A rerun against a preview that holds
@@ -410,6 +414,15 @@ export interface SpecCount {
   readonly verdict: "met" | "short";
 }
 
+/** What this run did to bring a stand-in document up to its production document's blocks: `added`
+ *  blocks appended to the stand-in document `document`, or, where `written`, the stand-in document
+ *  it wrote, holding `added` blocks. */
+export interface TopUp {
+  readonly document: string;
+  readonly added: number;
+  readonly written: boolean;
+}
+
 /** One stand-in's report on the `PREVIEW-LINKS-SEEDED` line; its `spec` is null where production's
  *  links into the issue hold no spec of the issue's own. */
 export interface StandInReport {
@@ -418,6 +431,7 @@ export interface StandInReport {
   readonly kinds: Record<string, Record<string, KindCount>>;
   readonly documents: readonly DocumentCount[];
   readonly spec: SpecCount | null;
+  readonly topped_up: readonly TopUp[];
 }
 
 /** Whether every source kind of every stand-in project holds production's count. */
@@ -462,8 +476,8 @@ export function seededLine(report: {
 }
 
 /** The line a person reads of one stand-in's report: its links by source kind and project, its
- *  source documents' and its spec's blocks and its tuples, each against production's, naming what
- *  is short. */
+ *  source documents' and its spec's blocks, what this run topped up, and its tuples, each against
+ *  production's, naming what is short. */
 export function standInSummary(issue: StandInReport): string {
   const rows = Object.entries(issue.kinds).flatMap(([kind, projects]) =>
     Object.entries(projects).map(([project, row]) => ({ kind, project, row }))
@@ -491,6 +505,11 @@ export function standInSummary(issue: StandInReport): string {
           )
           .join(", ")})`
   }`;
+  const appended = issue.topped_up.filter(({ written }) => !written);
+  const toppedUp =
+    issue.topped_up.length === 0
+      ? ""
+      : `topped up ${appended.length} documents with ${appended.reduce((sum, { added }) => sum + added, 0)} blocks, wrote ${issue.topped_up.length - appended.length}; `;
   const spec =
     issue.spec === null
       ? ""
@@ -499,7 +518,7 @@ export function standInSummary(issue: StandInReport): string {
     target === 0
       ? "no tuple target"
       : `tuples ${last ?? "unread"} of target ${target} ${(last ?? 0) >= target ? "met" : "short"}, ${rounds.length} rounds this run (${total("written")} block links written, ${total("removed")} removed, ${total("retargeted")} retargeted)`;
-  return `stand-in ${issue.stand_in}: ${links}; ${documents}; ${spec}${tuples}`;
+  return `stand-in ${issue.stand_in}: ${links}; ${documents}; ${toppedUp}${spec}${tuples}`;
 }
 
 /** The stand-in keys a previous run's `PREVIEW-LINKS-SEEDED` line in `text` names, in order. */
@@ -622,15 +641,15 @@ export function createdSpec(answer: unknown): string {
   throw new Error("the issue's answer names no spec");
 }
 
-/** The id of the document an upload answered with (`{artifact, version}`). */
-function createdDocument(answer: unknown): string {
+/** The id and the slug of the document an upload answered with (`{artifact, version}`). */
+function createdDocument(answer: unknown): { id: string; slug: string } {
   const artifact =
     typeof answer === "object" && answer !== null && "artifact" in answer
       ? answer.artifact
       : undefined;
-  if (typeof artifact === "object" && artifact !== null && "id" in artifact) {
-    const { id } = artifact;
-    if (typeof id === "string") return id;
+  if (typeof artifact === "object" && artifact !== null && "id" in artifact && "slug" in artifact) {
+    const { id, slug } = artifact;
+    if (typeof id === "string" && typeof slug === "string") return { id, slug };
   }
   throw new Error("the upload's answer names no document");
 }
@@ -826,18 +845,16 @@ export async function writePlan(
   return seeding;
 }
 
-/** Each of `documents`, production's source documents of the stand-in `standIn` in the order a
- *  first run writes them, against the stand-in document that holds its blocks on the preview,
- *  whose blocks it reads. Within each stand-in project, the issue's own documents apart from the
- *  others, the `n`th of `documents` is the `n`th document `writePlan` wrote among the sources of
- *  `edges`, the links into the stand-in, in the order it wrote them: a rerun writes none of them,
- *  so it finds them by their names. */
-export async function documentCounts(
-  preview: Preview,
+/** The stand-in document among the sources of `edges`, the links into the stand-in `standIn`, that
+ *  holds the blocks of each of `documents`, production's source documents in the order a first run
+ *  writes them; undefined where none does. Within each stand-in project, the issue's own documents
+ *  apart from the others, the `n`th of `documents` is the `n`th document the seeder wrote, in the
+ *  order it wrote them: a rerun writes none of them, so it finds them by their names. */
+function pairDocuments(
   standIn: string,
   documents: readonly SourceDocument[],
   edges: readonly GraphEdge[]
-): Promise<DocumentCount[]> {
+): (LinkSource | undefined)[] {
   // The preview names a document by its name's slug, so `writePlan`'s
   // `seeded-<stand-in>-<run>-<n>.md` reads back as `…/artifact/seeded-<stand-in>-<run>-<n>-md`,
   // with `-<k>` after it where that slug was taken.
@@ -857,9 +874,22 @@ export async function documentCounts(
     queue.push(source);
     mirrors.set(group, queue);
   }
+  return documents.map((document) => mirrors.get(`${document.project}\n${document.own}`)?.shift());
+}
+
+/** Each of `documents`, production's source documents of the stand-in `standIn` in the order a
+ *  first run writes them, against the stand-in document that holds its blocks on the preview
+ *  (`pairDocuments`), whose blocks it reads. */
+export async function documentCounts(
+  preview: Preview,
+  standIn: string,
+  documents: readonly SourceDocument[],
+  edges: readonly GraphEdge[]
+): Promise<DocumentCount[]> {
+  const mirrors = pairDocuments(standIn, documents, edges);
   const counts: DocumentCount[] = [];
-  for (const document of documents) {
-    const mirror = mirrors.get(`${document.project}\n${document.own}`)?.shift();
+  for (const [index, document] of documents.entries()) {
+    const mirror = mirrors[index];
     const held = mirror?.document === undefined ? null : await preview.blocks(mirror.document);
     counts.push({
       document: mirror?.key ?? null,
@@ -872,6 +902,90 @@ export async function documentCounts(
     });
   }
   return counts;
+}
+
+/** Appends `count` paragraphs that name no issue to the end of the preview's document `id`. */
+async function appendBlocks(preview: Preview, id: string, count: number): Promise<void> {
+  await preview.send("POST", `artifacts/${id}/edits`, {
+    ops: [
+      {
+        after: "end",
+        markdown: Array.from(
+          { length: count },
+          (_, index) => `Added paragraph ${index + 1}, which names no issue.`
+        ).join("\n\n"),
+        op: "insert",
+      },
+    ],
+    summary: "Blocks the production document this one stands in for gained since it was written.",
+  });
+}
+
+/** Brings each of `documents` that `counts`, read from `edges`, finds short of production's blocks
+ *  up to them, since production moves after a run writes: a stand-in document that holds too few
+ *  gets the blocks it lacks at its end, and a production document with none gets one, with its
+ *  links and blocks, where a first run writes it, named after the `from` documents this run wrote
+ *  so it sorts after every earlier one and the record pairs it. A refusal is said and passed over,
+ *  and the record shows that document short. */
+export async function topUpDocuments(options: {
+  readonly preview: Preview;
+  readonly standIn: string;
+  readonly documents: readonly SourceDocument[];
+  readonly counts: readonly DocumentCount[];
+  readonly edges: readonly GraphEdge[];
+  readonly sourceIssue: (project: string) => Promise<string>;
+  readonly run: string;
+  readonly from: number;
+  readonly say: (line: string) => void;
+}): Promise<TopUp[]> {
+  const { preview, standIn } = options;
+  const mirrors = pairDocuments(standIn, options.documents, options.edges);
+  const toppedUp: TopUp[] = [];
+  let n = options.from;
+  for (const [index, count] of options.counts.entries()) {
+    if (count.verdict === "met") continue;
+    const wanted = Math.max(count.production ?? count.links, count.links);
+    const mirror = mirrors[index];
+    try {
+      if (mirror?.document !== undefined) {
+        const added = wanted - (count.preview ?? 0);
+        await appendBlocks(preview, mirror.document, added);
+        toppedUp.push({ added, document: mirror.key, written: false });
+        continue;
+      }
+      n += 1;
+      const on = count.own ? standIn : await options.sourceIssue(count.project);
+      const { slug } = createdDocument(
+        await preview.send("POST", `issues/${on}/artifacts`, {
+          content: documentText(linkParagraphs(standIn, count.links), wanted),
+          name: `seeded-${standIn.toLowerCase()}-${options.run.toLowerCase()}-${n}.md`,
+        })
+      );
+      toppedUp.push({
+        added: wanted,
+        document: `dispatch://${on}/artifact/${slug}`,
+        written: true,
+      });
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      options.say(`refused ${error.message}`);
+    }
+  }
+  return toppedUp;
+}
+
+/** Brings the stand-in `standIn`'s own spec up to production's spec blocks where `spec`, read
+ *  before, finds it short; undefined where it is met. */
+export async function topUpSpec(
+  preview: Preview,
+  standIn: string,
+  spec: SpecCount
+): Promise<TopUp | undefined> {
+  if (spec.verdict === "met") return undefined;
+  const added = (spec.production ?? 0) - spec.preview;
+  const id = createdSpec(await preview.send("GET", `issues/${standIn}`));
+  await appendBlocks(preview, id, added);
+  return { added, document: `dispatch://${standIn}/spec`, written: false };
 }
 
 /** Makes each of `projects` the preview lacks. */
@@ -1428,6 +1542,7 @@ async function main(argv: readonly string[]): Promise<number> {
       readonly specBlocks: number | null | undefined;
     })[] = [];
     let seeded = true;
+    const say = (line: string) => console.error(`preview-links-seed: ${line}`);
     for (const [position, { edges, key, sources }] of readings.entries()) {
       const spec = sources.find((source) => source.key === `dispatch://${key}/spec`);
       const specBlocks =
@@ -1462,7 +1577,7 @@ async function main(argv: readonly string[]): Promise<number> {
         preview,
         production,
         run,
-        say: (line) => console.error(`preview-links-seed: ${line}`),
+        say,
         sourceIssue,
         sources: mapped,
         standIn,
@@ -1495,16 +1610,61 @@ async function main(argv: readonly string[]): Promise<number> {
       if (countsMet(reads) || Date.now() >= deadline) break;
       await Bun.sleep(Math.min(10_000, Math.max(0, deadline - Date.now())));
     }
+    // Production moves after a run writes, so each stand-in document and spec short of production's
+    // blocks is brought up to them, and the record reads the preview again once its links hold
+    // every document this wrote.
     const issues: StandInReport[] = [];
-    for (const { edges, kinds, stand } of reads) {
+    for (const read of reads) {
+      const { stand } = read;
+      let { edges, kinds } = read;
+      let documents = await documentCounts(preview, stand.standIn, stand.documents, edges);
+      const toppedUp = await topUpDocuments({
+        counts: documents,
+        documents: stand.documents,
+        edges,
+        // Each document `writePlan` wrote this run left one entry holding a document's links.
+        from: stand.seeding.written.filter(
+          ({ links }) =>
+            links["attached document"] !== undefined || links["document block"] !== undefined
+        ).length,
+        preview,
+        run,
+        say,
+        sourceIssue,
+        standIn: stand.standIn,
+      });
+      if (toppedUp.length > 0) {
+        const until = Date.now() + options.settleMs;
+        for (;;) {
+          edges = await preview.references(stand.standIn);
+          const held = new Set(linkSources(edges, stand.standIn).map(({ key }) => key));
+          const indexed = toppedUp.every(({ document, written }) => !written || held.has(document));
+          if (indexed || Date.now() >= until) break;
+          await Bun.sleep(Math.min(10_000, Math.max(0, until - Date.now())));
+        }
+        kinds = compareCounts(stand.production, stand.before, linkCounts(edges));
+        documents = await documentCounts(preview, stand.standIn, stand.documents, edges);
+      }
+      let spec: SpecCount | null = null;
+      if (stand.specBlocks !== undefined) {
+        spec = await specCount(preview, stand.standIn, stand.specBlocks);
+        try {
+          const specTopUp = await topUpSpec(preview, stand.standIn, spec);
+          if (specTopUp !== undefined) {
+            toppedUp.push(specTopUp);
+            spec = await specCount(preview, stand.standIn, stand.specBlocks);
+          }
+        } catch (error) {
+          if (!(error instanceof Refused)) throw error;
+          say(`refused ${error.message}`);
+        }
+      }
       issues.push({
-        documents: await documentCounts(preview, stand.standIn, stand.documents, edges),
+        documents,
         kinds,
-        spec:
-          stand.specBlocks === undefined
-            ? null
-            : await specCount(preview, stand.standIn, stand.specBlocks),
+        spec,
         stand_in: stand.standIn,
+        topped_up: toppedUp,
         tuples: stand.tuples,
       });
     }

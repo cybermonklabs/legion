@@ -29,6 +29,8 @@ import {
   standInSummary,
   TuplesLog,
   throughRateLimit,
+  topUpDocuments,
+  topUpSpec,
   waitUntilPrivate,
   writePlan,
 } from "../preview-links-seed";
@@ -246,7 +248,14 @@ beforeAll(() => {
       }
       if (request.method === "POST" && url.pathname.endsWith("/artifacts")) {
         return Response.json(
-          { artifact: { id: `00000000-0000-4000-8000-${String(made).padStart(12, "0")}` } },
+          {
+            artifact: {
+              id: `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`,
+              slug: String(body?.name)
+                .toLowerCase()
+                .replaceAll(/[^a-z0-9]+/g, "-"),
+            },
+          },
           { status: 201 }
         );
       }
@@ -708,6 +717,7 @@ describe("the seeder's closing comparison and its line", () => {
           documents: [],
           kinds: compareCounts(production, {}, after),
           spec: null,
+          topped_up: [],
           stand_in: "ACME-12",
           tuples,
         },
@@ -733,6 +743,7 @@ describe("the seeder's closing comparison and its line", () => {
           documents: [],
           kinds: compareCounts(production, {}, production),
           spec: null,
+          topped_up: [],
           stand_in: "ACME-12",
           tuples,
         },
@@ -934,6 +945,7 @@ describe("the seeder's record of each stand-in against production", () => {
       documents,
       kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
       spec: null,
+      topped_up: [],
       stand_in: "ACME-12",
       tuples: seeded.tuples,
     };
@@ -993,6 +1005,7 @@ describe("the seeder's record of each stand-in against production", () => {
       documents: await documentCounts(stand(), "ACME-12", seeded.documents, edges()),
       kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
       spec: null,
+      topped_up: [],
       stand_in: "ACME-12",
       tuples: seeded.tuples,
     };
@@ -1158,6 +1171,7 @@ describe("the seeder's record of each stand-in against production", () => {
       documents: [],
       kinds: compareCounts(RERUN_COUNTS, RERUN_COUNTS, RERUN_COUNTS),
       spec,
+      topped_up: [],
       stand_in: "ACME-12",
       tuples: { before: null, last: null, rounds: [], target: 0 },
     };
@@ -1169,6 +1183,149 @@ describe("the seeder's record of each stand-in against production", () => {
     expect(standInSummary(issue)).toBe(
       "stand-in ACME-12: links 4 of 4 met; documents 0 of 0 met; spec 30 of 49 blocks short; no tuple target"
     );
+  });
+
+  test("a paired stand-in document short of production's blocks gets the blocks it lacks, added at its end", async () => {
+    held.edges = SEEDED_EDGES;
+    held.blocks = { "pv-notes": 2, "pv-plan": 6 };
+    const documents = [
+      { blocks: 6, links: 2, own: true, project: "ACME" },
+      { blocks: 4, links: 1, own: false, project: PRIVATE_STAND_IN },
+    ];
+    const counts = await documentCounts(stand(), "ACME-12", documents, edges());
+    seen.length = 0;
+    const toppedUp = await topUpDocuments({
+      counts,
+      documents,
+      edges: edges(),
+      from: 0,
+      preview: stand(),
+      run: "20261219T060000Z",
+      say: () => undefined,
+      sourceIssue: async () => "ACME-90",
+      standIn: "ACME-12",
+    });
+    expect(toppedUp).toEqual([{ added: 2, document: PRIVATE_DOCUMENT, written: false }]);
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /api/v1/artifacts/pv-notes/edits",
+    ]);
+    expect(seen[0]?.body).toMatchObject({
+      ops: [
+        {
+          after: "end",
+          markdown:
+            "Added paragraph 1, which names no issue.\n\nAdded paragraph 2, which names no issue.",
+          op: "insert",
+        },
+      ],
+    });
+    const issue = {
+      documents: counts,
+      kinds: compareCounts(RERUN_COUNTS, RERUN_COUNTS, RERUN_COUNTS),
+      spec: null,
+      stand_in: "ACME-12",
+      topped_up: toppedUp,
+      tuples: { before: null, last: null, rounds: [], target: 0 },
+    };
+    expect(
+      JSON.parse(seededLine({ issues: [issue], reader: "r", seconds: 1, writer: "s" }).slice(21))
+    ).toMatchObject({ issues: [{ topped_up: [{ added: 2, document: PRIVATE_DOCUMENT }] }] });
+    expect(standInSummary(issue)).toContain("; topped up 1 documents with 2 blocks, wrote 0; ");
+  });
+
+  test("a production source document with no stand-in document gets one, with its links and blocks, where a first run puts it, which the record then pairs", async () => {
+    held.edges = SEEDED_EDGES;
+    held.blocks = { "pv-notes": 4, "pv-plan": 6 };
+    const documents = [
+      { blocks: 6, links: 2, own: true, project: "ACME" },
+      { blocks: 4, links: 1, own: false, project: PRIVATE_STAND_IN },
+      { blocks: 50, links: 1, own: false, project: "ACME" },
+    ];
+    const counts = await documentCounts(stand(), "ACME-12", documents, edges());
+    expect(counts[2]).toMatchObject({ document: null, verdict: "short" });
+    seen.length = 0;
+    const sourceIssues: string[] = [];
+    const toppedUp = await topUpDocuments({
+      counts,
+      documents,
+      edges: edges(),
+      from: 0,
+      preview: stand(),
+      run: "20261219T060000Z",
+      say: () => undefined,
+      sourceIssue: async (project) => {
+        sourceIssues.push(project);
+        return "ACME-90";
+      },
+      standIn: "ACME-12",
+    });
+    const written = "dispatch://ACME-90/artifact/seeded-acme-12-20261219t060000z-1-md";
+    expect(toppedUp).toEqual([{ added: 50, document: written, written: true }]);
+    expect(sourceIssues).toEqual(["ACME"]);
+    expect(seen.map(({ body, method, path }) => `${method} ${path} ${String(body?.name)}`)).toEqual(
+      ["POST /api/v1/issues/ACME-90/artifacts seeded-acme-12-20261219t060000z-1.md"]
+    );
+    const paragraphs = String(seen[0]?.body?.content).split("\n\n");
+    expect([paragraphs.length, paragraphs[0], paragraphs[1]]).toEqual([
+      50,
+      "Link 1: dispatch://ACME-12",
+      "Seeded paragraph 1, which names no issue.",
+    ]);
+    // Once the preview has indexed it, the written document pairs with the document it stands in
+    // for.
+    const id = `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`;
+    held.edges = [...SEEDED_EDGES, blockEdge(written, id, "b1", "ACME-90")];
+    held.blocks = { ...held.blocks, [id]: 50 };
+    const after = await documentCounts(
+      stand(),
+      "ACME-12",
+      documents,
+      parseReferencesAnswer({ edges: held.edges })
+    );
+    expect(after[2]).toMatchObject({ document: written, preview: 50, verdict: "met" });
+  });
+
+  test("a rerun whose stand-in documents all hold production's blocks tops up nothing", async () => {
+    held.edges = SEEDED_EDGES;
+    held.blocks = { "pv-notes": 4, "pv-plan": 6 };
+    const documents = [
+      { blocks: 6, links: 2, own: true, project: "ACME" },
+      { blocks: 4, links: 1, own: false, project: PRIVATE_STAND_IN },
+    ];
+    const counts = await documentCounts(stand(), "ACME-12", documents, edges());
+    const toppedUp = await topUpDocuments({
+      counts,
+      documents,
+      edges: edges(),
+      from: 0,
+      preview: stand(),
+      run: "20261219T060000Z",
+      say: () => undefined,
+      sourceIssue: async () => "ACME-90",
+      standIn: "ACME-12",
+    });
+    expect(toppedUp).toEqual([]);
+    expect(seen.filter(({ method }) => method !== "GET")).toEqual([]);
+  });
+
+  test("a stand-in's own spec short of production's spec blocks gets the blocks it lacks, and a met one nothing", async () => {
+    held.specs = { "ACME-12": "pv-spec" };
+    expect(
+      await topUpSpec(stand(), "ACME-12", { preview: 49, production: 49, verdict: "met" })
+    ).toBeUndefined();
+    expect(seen).toEqual([]);
+    const toppedUp = await topUpSpec(stand(), "ACME-12", {
+      preview: 46,
+      production: 49,
+      verdict: "short",
+    });
+    expect(toppedUp).toEqual({ added: 3, document: "dispatch://ACME-12/spec", written: false });
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/issues/ACME-12",
+      "POST /api/v1/artifacts/pv-spec/edits",
+    ]);
+    const ops = (seen[1]?.body?.ops ?? []) as { markdown: string }[];
+    expect(ops[0]?.markdown.split("\n\n")).toHaveLength(3);
   });
 });
 
