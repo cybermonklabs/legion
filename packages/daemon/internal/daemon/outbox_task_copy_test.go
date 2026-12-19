@@ -183,8 +183,8 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 // A removal waits while the process that worked in the working copy may still run: while an older
 // step_stop row of the issue, the stop of the removed task's step, is still queued; and while a
 // claim of the issue holds a pending delivery on the branch, whose turn works in that copy and whose
-// send would make it again. A step_stop queued after the removal, one of another issue and a
-// suspend hold nothing back. Once the claim's delivery is retired, the copy goes.
+// send would make it again. A step_stop queued after the removal, one of another issue and an
+// end_session of another role hold nothing back. Once the claim's delivery is retired, the copy goes.
 //
 // The fault it catches is a working copy removed under the agent that works in it (its controls:
 // the executor without the step_stop's read, and without the read of the claims' deliveries; each
@@ -196,7 +196,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	stop := record.SuperviseRequest{Op: "step_stop", Tree: copyIssue.Tree, Role: claim.RoleImplementer, Generation: 1, Reason: "task b was stopped"}
 	older := rig.enqueue(t, copyIssue.Key, stop)
 	rig.enqueue(t, "LEGION-209", stop)
-	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "suspend", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
+	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "end_session", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
 	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
 	rig.enqueue(t, copyIssue.Key, stop)
 	if err := rig.runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
@@ -234,7 +234,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 		t.Fatalf("close the implementer's claim: %v", err)
 	}
 	if held := machine.Claim(); held.State != supervise.StateQueued {
-		t.Fatalf("premise: the implementer's claim is retired by its tree's close, claim %+v", held)
+		t.Fatalf("premise: the implementer's claim is queued, its session ended by its tree's close, claim %+v", held)
 	}
 	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the removal once the delivery is retired: %v", err)
