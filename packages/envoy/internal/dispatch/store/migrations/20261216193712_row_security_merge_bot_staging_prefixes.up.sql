@@ -1,0 +1,31 @@
+-- 20261216193712_row_security_merge_bot_staging_prefixes.up.sql — row security on public.merge_bot_staging_prefixes, admitting every row.
+--
+-- public.merge_bot_staging_prefixes is class R-repo of store.RowSecurityClasses.
+-- Its policies call public.dispatch_rule_r_repo(repo) and
+-- public.dispatch_limited_rule_r_repo(repo), each `select true`, so every row is
+-- admitted and no answer changes; slice rm3 drops the table.
+--
+-- viewer names dispatch_app alone, so no other role ever evaluates a request's rule, and a function
+-- in a policy expression is checked for EXECUTE against the querying role. other_roles admits every
+-- statement that is not the request role's, so the owner, the release before this one and the read
+-- login read and write as they do. limited_reader is restrictive and for select alone, to
+-- dispatch_row_limited, the role the read login is a member of.
+--
+-- One table per migration: `alter table … enable row level security` and `create policy` each take
+-- ACCESS EXCLUSIVE on the table, so a wait is bounded to this one table, held at most
+-- pgmigrate.LockTimeout and tried again within the run's budget
+-- (store/README.md; store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation).
+--
+-- This enables row security and makes three policies. It reads, rewrites and refuses no row: every
+-- predicate is true for every row and every role in this release. The release before this one runs as
+-- the table's owner, which row security does not hold, so it reads and writes as it did. Rollback is
+-- an image rollback.
+alter table public.merge_bot_staging_prefixes enable row level security;
+create policy viewer on public.merge_bot_staging_prefixes for all to dispatch_app
+	using (public.dispatch_rule_r_repo(repo))
+	with check (public.dispatch_rule_r_repo(repo));
+create policy other_roles on public.merge_bot_staging_prefixes for all to public
+	using (not public.dispatch_request_role())
+	with check (not public.dispatch_request_role());
+create policy limited_reader on public.merge_bot_staging_prefixes as restrictive for select to dispatch_row_limited
+	using (public.dispatch_limited_rule_r_repo(repo));

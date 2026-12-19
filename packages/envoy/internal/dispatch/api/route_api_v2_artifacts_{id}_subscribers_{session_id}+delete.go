@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Unsubscribe a session from a project document's topics: a session removes its own subscription " +
 			"with no scope, a bearer that proves no session naming itself in actor, and removing another session's " +
 			"needs the person scope, 403 OAUTH_SCOPE_REQUIRED. The topics scoped to this " +
