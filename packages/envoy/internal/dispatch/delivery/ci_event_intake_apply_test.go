@@ -405,9 +405,11 @@ func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 }
 
 // A second read whose answer equals the stored run, under a message id of its own, still records
-// its read: read_at moves to its read time and read_status is GitHub's, and nothing else of the run
-// changes (plan D7): not its state, its stream position, its claim or its read boundary. Mutant: an
-// equal answer writes no read facts (read_at stays the first read's; fails).
+// its read: read_at moves to its read time and read_status is GitHub's, and its read point (its
+// boundary) becomes the run's, since it is the newest read that found the state; nothing else of
+// the run changes: not its state, its stream position or its claim. Mutants: an equal answer writes
+// no read facts (read_at stays the first read's; fails); an equal answer takes the run as its own
+// (the claim moves; fails).
 func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
@@ -425,11 +427,12 @@ func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 		t.Errorf("after the second equal answer the run reads read_at %v, read_status %v; want %s and 200", after.readAt, after.readStatus, secondRead)
 	}
 	if after.conclusion != before.conclusion || after.unresolved != before.unresolved || after.streamSeq != before.streamSeq ||
-		after.epoch != before.epoch || after.delivery != before.delivery || (after.readBoundary == nil) != (before.readBoundary == nil) ||
-		after.readBoundary != nil && *after.readBoundary != *before.readBoundary {
+		after.epoch != before.epoch || after.delivery != before.delivery {
 		t.Errorf("the equal answer changed the run beyond its read from %+v to %+v", before, after)
 	}
-	if before.delivery != "delivery-run" || before.readBoundary != nil {
-		t.Errorf("the first equal answer took the run as its own (claim %q, read boundary %v), want the delivery's and none", before.delivery, before.readBoundary)
+	if before.delivery != "delivery-run" || before.readBoundary == nil || *before.readBoundary != 1 ||
+		after.readBoundary == nil || *after.readBoundary != 2 {
+		t.Errorf("the equal answers left the claim %q and the read boundaries %v then %v; want the delivery's claim and 1 then 2",
+			before.delivery, before.readBoundary, after.readBoundary)
 	}
 }

@@ -31,26 +31,34 @@ func init() { Register(CheckRunHandler()) }
 //   - The run's state (GitHub's fields of it) moves only where cievidence.CompareRun says the
 //     incoming state is newer, computed in Go on the row read for update; a repair answer is
 //     ordered as a read answer with its boundary, the stream's (epoch, sequence) when its read
-//     began. Two completed deliveries that differ leave the run unresolved from the second
-//     message's publish time; a read answer that settles it takes its state.
+//     began, and settles the run only where no delivery published after that boundary holds the
+//     state it differs from (D19). Two completed deliveries that differ leave the run unresolved
+//     from the second message's publish time; a read answer that settles it takes its state.
 //   - A payload's explicit null clears a stored value; a member it does not carry keeps it. The
 //     output's title and summary are cut together to 2,000 characters (cievidence.CutOutput),
-//     and every string loses its U+0000 bytes and any tail that is no UTF-8 before it is written.
-//   - A marker stores the run body_omitted; a read answer begun after the row's message clears it.
+//     and every string loses its U+0000 bytes before it is written. A byte that is not UTF-8
+//     reaches the handler already written as U+FFFD by Go's JSON decoding, and is stored so.
+//   - A marker stores the run body_omitted; a read answer begun after the marker clears it.
 //   - Every message writes the run's facts: first_stored_at on insert, last_message_at, a GitHub
 //     delivery's first and last delivery times, and a repair answer's read time, status and phase.
 //     GitHub's 404 or 410 to the run's own read marks it gone; a delivery or a 200 answer clears it.
 //
-// The row's stream position (stream_epoch, stream_seq) and delivery are those of the message whose
-// state it holds: a replay keeps the parked message's own (Message.Replayed).
+// The row's stream position (stream_epoch, stream_seq) is where the run's state was last observed:
+// the newest delivery that gave or confirmed it (a replay keeps the parked message's own position,
+// Message.Replayed), or the boundary of the read answer it was taken from; while the run is
+// body_omitted, never before the marker's. delivery is the claim of the message that set it. The
+// read point (read_boundary, read_boundary_epoch, read_boundary_at) is the newest read answer that
+// took the state or found it equal.
 func CheckRunHandler() Handler {
 	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 1, Apply: applyCheckRun, Lock: lockCheckRuns}
 }
 
 // lockCheckRuns locks, for update, the held row of each check run msgs name, in check_run_id order
-// (plan W2-E1 Step 3), so two batches that share runs take their locks in one order and never
-// deadlock; each message's apply then reads its row under the lock it holds. A message the handler
-// cannot read names no run here, and its apply parks it.
+// (plan W2-E1 Step 3), so two batches that share runs the record holds take those locks in one
+// order and do not deadlock on them; each message's apply then reads its row under the lock it
+// holds. A run neither batch's record holds yet has no row to lock: two batches that insert it can
+// still meet at its unique key, where Postgres ends one with a deadlock error the intake retries.
+// A message the handler cannot read names no run here, and its apply parks it.
 func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	ids := make([]int64, 0, len(msgs))
 	for _, msg := range msgs {
@@ -131,6 +139,7 @@ type runRow struct {
 	ReadStatus                      *int32
 	ReadPhase                       *string
 	ReadBoundary, ReadBoundaryEpoch *int64
+	ReadBoundaryAt                  *time.Time
 	StreamSeq, StreamEpoch          int64
 	Delivery                        string
 }
@@ -139,14 +148,14 @@ type runRow struct {
 const runColumns = `check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status,
 	conclusion, started_at, completed_at, html_url, output_title, output_summary, unresolved, unresolved_at,
 	body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at,
-	read_status, read_phase, read_boundary, read_boundary_epoch, stream_seq, stream_epoch, delivery`
+	read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery`
 
 // upsertRun writes a row whole. Its last argument says whether the apply read the row it computed
 // from, for update: only then does a held row take the write, so a row another transaction inserted
 // after the read is never overwritten by a state computed without it.
 const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
 	on conflict (check_run_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, name = excluded.name, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		check_suite_id = excluded.check_suite_id, status = excluded.status, conclusion = excluded.conclusion,
@@ -157,16 +166,16 @@ const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 		first_delivery_at = excluded.first_delivery_at, last_delivery_at = excluded.last_delivery_at,
 		last_message_at = excluded.last_message_at, read_at = excluded.read_at, read_status = excluded.read_status,
 		read_phase = excluded.read_phase, read_boundary = excluded.read_boundary,
-		read_boundary_epoch = excluded.read_boundary_epoch, stream_seq = excluded.stream_seq,
-		stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
-	where $32::boolean`
+		read_boundary_epoch = excluded.read_boundary_epoch, read_boundary_at = excluded.read_boundary_at,
+		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
+	where $33::boolean`
 
 func (r *runRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug, &r.CheckSuiteID,
 		&r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle, &r.OutputSummary,
 		&r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt, &r.FirstDeliveryAt,
 		&r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase, &r.ReadBoundary,
-		&r.ReadBoundaryEpoch, &r.StreamSeq, &r.StreamEpoch, &r.Delivery}
+		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery}
 }
 
 func (r *runRow) values() []any {
@@ -174,7 +183,7 @@ func (r *runRow) values() []any {
 		r.Status, r.Conclusion, r.StartedAt, r.CompletedAt, r.HTMLURL, r.OutputTitle, r.OutputSummary,
 		r.Unresolved, r.UnresolvedAt, r.BodyOmitted, r.Gone, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.ReadBoundary,
-		r.ReadBoundaryEpoch, r.StreamSeq, r.StreamEpoch, r.Delivery}
+		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
 }
 
 // lockRun reads run id's row for update, and whether the record holds one.
@@ -199,7 +208,7 @@ func (r *runRow) checkRun() cievidence.CheckRun {
 		Unresolved: r.Unresolved, Seq: uint64(r.StreamSeq), Epoch: r.StreamEpoch,
 	}
 	if r.ReadBoundary != nil {
-		point := cievidence.ReadPoint{Boundary: uint64(*r.ReadBoundary), ReadAt: utc(r.ReadAt)}
+		point := cievidence.ReadPoint{Boundary: uint64(*r.ReadBoundary), ReadAt: utc(r.ReadBoundaryAt)}
 		if r.ReadBoundaryEpoch != nil {
 			point.BoundaryEpoch = *r.ReadBoundaryEpoch
 		}
@@ -379,9 +388,7 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 	switch {
 	case in.marker:
 		next.BodyOmitted = true
-		if !found || positionAfter(in.epoch, in.seq, held.StreamEpoch, held.StreamSeq) {
-			in.takePosition(&next)
-		}
+		in.observe(&next, !found)
 	case in.fields != nil:
 		state := merge(held.runState, in.fields)
 		if !found || held.Status == "" {
@@ -391,18 +398,31 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 		}
 		incomingRun := (&runRow{ID: in.id, runState: state, StreamSeq: in.seq, StreamEpoch: in.epoch}).checkRun()
 		incomingRun.Read = in.read
-		switch cievidence.CompareRun(held.checkRun(), incomingRun) {
+		order := cievidence.CompareRun(held.checkRun(), incomingRun)
+		if order == cievidence.Newer && in.read != nil && held.ReadBoundary != nil && !held.Unresolved &&
+			held.Status == string(cievidence.RunCompleted) && in.readBeganBefore(held) {
+			// A read newer than the one the state was read by still settles nothing a delivery
+			// published after it began holds (D19): it differs from that delivery.
+			order = cievidence.Unresolved
+		}
+		switch order {
 		case cievidence.Newer:
 			in.takeState(&next, state)
 		case cievidence.Equal:
-			// A read answer of the same observation records its read (the facts above) and
-			// changes nothing else of the run (plan D7): its state, its stream position and its
-			// claim stay the message's that took the state.
+			if in.read != nil {
+				// A read answer of the same observation records its read (the facts above) and its
+				// read point, and leaves the state, the position and the claim.
+				in.notePoint(&next)
+			} else {
+				// A delivery of the same observation takes its position, not its state: a read
+				// settles the run only once it began after the state was last observed.
+				in.observe(&next, false)
+			}
 		case cievidence.Unresolved:
 			next.Unresolved, next.UnresolvedAt = true, &in.publishedAt
-			if in.read == nil && positionAfter(in.epoch, in.seq, held.StreamEpoch, held.StreamSeq) {
+			if in.read == nil {
 				// A read settles the run only once it began after every differing completion.
-				in.takePosition(&next)
+				in.observe(&next, false)
 			}
 		}
 	}
@@ -410,21 +430,54 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 	return &next, changed
 }
 
-// takeState gives next the message's state, its stream position and claim, and, for a read
-// answer, its read point; a run whose state is taken is settled.
+// takeState gives next the message's state and, for a read answer, its read point; it observes the
+// state at the message (observe), and a run whose state is taken is settled.
 func (in incoming) takeState(next *runRow, state runState) {
 	next.runState = state
 	next.Unresolved, next.UnresolvedAt = false, nil
-	next.ReadBoundary, next.ReadBoundaryEpoch = nil, nil
+	next.ReadBoundary, next.ReadBoundaryEpoch, next.ReadBoundaryAt = nil, nil, nil
 	if in.read != nil {
-		boundary, epoch := int64(in.read.Boundary), in.read.BoundaryEpoch
-		next.ReadBoundary, next.ReadBoundaryEpoch = &boundary, &epoch
+		in.setPoint(next)
 	}
-	in.takePosition(next)
+	// While the run is body_omitted, its position stays at or after the marker's.
+	in.observe(next, !next.BodyOmitted)
 }
 
-func (in incoming) takePosition(next *runRow) {
-	next.StreamEpoch, next.StreamSeq, next.Delivery = in.epoch, in.seq, in.claim
+// observed is the stream position at which the message observed the run: a delivery's own, or a
+// read answer's boundary, the stream's position when the read began (D19).
+func (in incoming) observed() (epoch, seq int64) {
+	if in.read != nil {
+		return in.read.BoundaryEpoch, int64(in.read.Boundary)
+	}
+	return in.epoch, in.seq
+}
+
+// observe moves next's stream position, and its claim with it, to where the message observed the
+// run: always where back is true, else only where that is later than the position held.
+func (in incoming) observe(next *runRow, back bool) {
+	epoch, seq := in.observed()
+	if back || positionAfter(epoch, seq, next.StreamEpoch, next.StreamSeq) {
+		next.StreamEpoch, next.StreamSeq, next.Delivery = epoch, seq, in.claim
+	}
+}
+
+// readBeganBefore reports whether the read answer's read began before held's state was last
+// observed: its boundary before held's position.
+func (in incoming) readBeganBefore(held runRow) bool {
+	return positionAfter(held.StreamEpoch, held.StreamSeq, in.read.BoundaryEpoch, int64(in.read.Boundary))
+}
+
+// setPoint makes the read answer next's read point: its boundary pair and its read time.
+func (in incoming) setPoint(next *runRow) {
+	boundary, epoch, readAt := int64(in.read.Boundary), in.read.BoundaryEpoch, in.readAt
+	next.ReadBoundary, next.ReadBoundaryEpoch, next.ReadBoundaryAt = &boundary, &epoch, &readAt
+}
+
+// notePoint makes the read answer next's read point where next holds none or one read earlier.
+func (in incoming) notePoint(next *runRow) {
+	if next.ReadBoundary == nil || next.ReadBoundaryAt == nil || in.readAt.After(*next.ReadBoundaryAt) {
+		in.setPoint(next)
+	}
 }
 
 // merge is held with the members fields carries: a member's value replaces it, an explicit null
@@ -589,9 +642,10 @@ func instant(t *time.Time) int64 {
 	return t.UnixMicro()
 }
 
-// clean is s as Postgres text takes it (plan D6, "Text Postgres refuses"): cut to its valid UTF-8
-// prefix where a byte is no UTF-8, and with every U+0000 removed, which text refuses (SQLSTATE
-// 22021), so a body holding one is stored, never parked.
+// clean is s as Postgres text takes it (plan D6, "Text Postgres refuses"): with every U+0000
+// removed, which text refuses (SQLSTATE 22021), so a body holding one is stored, never parked. A
+// string decoded from JSON holds no byte that is not UTF-8 (Go's decoding writes such a byte as
+// U+FFFD); a string that holds one anyway is cut to its valid prefix.
 func clean(s string) string {
 	if !utf8.ValidString(s) {
 		for i, r := range s {
