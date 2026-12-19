@@ -174,8 +174,6 @@ func needsAddWaits(adds []string) issueWaitsInput {
 // answered 503 DOC_SERVICE_UNAVAILABLE with its transaction rolled back when that bound ends the
 // wait.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	ctx, cancel := store.BoundCallerLockWait(ctx)
-	defer cancel()
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {

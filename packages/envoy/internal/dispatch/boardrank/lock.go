@@ -80,8 +80,6 @@ func TryRankKeys(ctx context.Context, tx pgx.Tx, projects []string) error {
 // 503 DOC_SERVICE_UNAVAILABLE for a caller's write, and the move, whose attempt has rolled back,
 // has changed nothing.
 func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error {
-	ctx, cancel := store.BoundCallerLockWait(ctx)
-	defer cancel()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
