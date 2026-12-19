@@ -143,24 +143,26 @@ func TestAHeadGitHubAnswersNothingForIsStampedUntilItsRecordWouldHaveExpired(t *
 	}
 }
 
-// Beside a listener that marks records, of four heads whose records no webhook marked, each with
+// Beside a listener that marks records, of five heads whose records no webhook marked, each with
 // one completed check run, the pass stamps from its read only those whose answer shows the
 // listener's webhook route of the repository it read naming their pull request: a run that lists
 // the head's own pull request (#7), or a suite whose head branch is refs/pull/<number>/head with
 // its run in it (#10).
-// A fork's head, whose run and suite list no pull request (#8), and a head whose run lists another
-// pull request of the repository (#9) are left unread, read again after the wait, and a rerun of
-// the fork's head reaches its record at that read. The controls are a rule that stamps every head
-// whose record waits on no end, under which the fork's rerun never reaches its record; one that
-// counts any listed pull request, which stamps #9; and one with no head branch rule, which leaves
-// #10 unread.
+// A fork's head, whose run and suite list no pull request (#8), a head whose run lists another
+// pull request of the repository (#9), and a head whose only suite, with its run in it, lists no
+// pull request and is on refs/pull/41/head, another pull request's ref (#11), are left unread,
+// read again after the wait, and a rerun of the fork's head reaches its record at that read. The
+// controls are a rule that stamps every head whose record waits on no end, under which the fork's
+// rerun never reaches its record; one that counts any listed pull request, which stamps #9; one
+// with no head branch rule, which leaves #10 unread; and one that counts a suite on any
+// refs/pull/ branch, which stamps #11.
 func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
-	named, fork, other, branch := fakePull{number: 7, sha: headSHA}, head(8), head(9), head(10)
-	h.listHeads(named, fork, other, branch)
+	named, fork, other, branch, elsewhere := fakePull{number: 7, sha: headSHA}, head(8), head(9), head(10), head(11)
+	h.listHeads(named, fork, other, branch, elsewhere)
 	h.github.setCheckRuns(gitHubRepository, named.sha,
 		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"), gitHubRepository, 7))
 	forkSuite := atHead(gitHubRepository, fork.sha, checkSuite(908, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
@@ -169,18 +171,23 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, fork.sha, forkSuite)
 	h.github.setCheckRuns(gitHubRepository, other.sha,
 		listsPulls(runAt(other, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), gitHubRepository, 41))
-	branchSuite := atHead(gitHubRepository, branch.sha, checkSuite(910, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
-	branchSuite["pull_requests"] = []any{}
-	branchSuite["head_branch"] = "refs/pull/10/head"
-	// The run is in that suite, which GitHub's listing names by its id alone.
-	branchRun := runAt(branch, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
-	branchRun["check_suite"] = object{"id": 910}
-	h.github.setCheckRuns(gitHubRepository, branch.sha, branchRun)
-	h.github.setCheckSuites(gitHubRepository, branch.sha, branchSuite)
+	// onRef is the head of pull's one suite, id, on ref and listing no pull request, and its one
+	// run in it, which GitHub's listing names by the suite's id alone.
+	onRef := func(pull fakePull, id int64, ref string) {
+		suite := atHead(gitHubRepository, pull.sha, checkSuite(id, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
+		suite["pull_requests"] = []any{}
+		suite["head_branch"] = ref
+		run := runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
+		run["check_suite"] = object{"id": id}
+		h.github.setCheckRuns(gitHubRepository, pull.sha, run)
+		h.github.setCheckSuites(gitHubRepository, pull.sha, suite)
+	}
+	onRef(branch, 910, "refs/pull/10/head")
+	onRef(elsewhere, 911, "refs/pull/41/head")
 
 	h.pass()
 
-	for _, pull := range []fakePull{named, fork, other, branch} {
+	for _, pull := range []fakePull{named, fork, other, branch, elsewhere} {
 		if asked := len(h.github.sincePath(0, runsOf(pull))); asked != 1 {
 			t.Errorf("the pass read the check runs of #%d %d times, want once", pull.number, asked)
 		}
@@ -191,13 +198,13 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	if read := h.ciRow(gitHubRepository, branch.number).read; read != branch.sha {
 		t.Errorf("the head whose suite's head branch is refs/pull/10/head is stamped at %q, want %q", read, branch.sha)
 	}
-	for _, pull := range []fakePull{fork, other} {
+	for _, pull := range []fakePull{fork, other, elsewhere} {
 		if read := h.ciRow(gitHubRepository, pull.number).read; read != "" {
 			t.Errorf("the head of #%d, whose read names no pull request of its own, is stamped at %q, want it unread", pull.number, read)
 		}
 	}
-	if line := h.passLine(); number(t, line, "heads_answered") != 2 || number(t, line, "heads_waiting") != 2 {
-		t.Errorf("the pass line is %v, want two heads answered and two waiting", line)
+	if line := h.passLine(); number(t, line, "heads_answered") != 2 || number(t, line, "heads_waiting") != 3 {
+		t.Errorf("the pass line is %v, want two heads answered and three waiting", line)
 	}
 	wantStampLines(t, h, map[int64]string{7: "names_pull_request", 10: "names_pull_request"})
 
@@ -205,7 +212,7 @@ func TestOnlyAHeadWhoseReadNamesItsPullRequestIsStamped(t *testing.T) {
 	advance(UnrecordedRetry)
 	h.pass()
 
-	for _, pull := range []fakePull{fork, other} {
+	for _, pull := range []fakePull{fork, other, elsewhere} {
 		if asked := len(h.github.sincePath(0, runsOf(pull))); asked != 2 {
 			t.Errorf("the head of #%d was read %d times once its wait passed, want twice", pull.number, asked)
 		}

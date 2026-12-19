@@ -94,3 +94,50 @@ func TestAHeadWhoseCheckOnItsPullRefListsAnotherPullRequestIsReadAgain(t *testin
 		t.Errorf("the record of #7 after the wait is %+v (held %t), want the green rerun, run 3", state, ok)
 	}
 }
+
+// A check run names its head's pull request through a head branch only by its own suite, found by
+// id among the answer's suites: the listener attributes a run that lists no pull request by its
+// own suite's head branch (check_run.check_suite.head_branch). A head whose one run lists no pull
+// request and names suite 900, which the answer's suites do not hold, beside another App's suite
+// on refs/pull/7/head that lists no pull request, is not stamped from its read, since nothing in
+// the answer shows that run's suite on the pull request's ref; it is read again after the wait.
+// The control is a rule that counts a run as named where any suite of the answer is on the pull
+// request's ref, under which the head is stamped (names_pull_request) and not read again before
+// the bucket's MaxAge.
+func TestARunNamesItsPullRequestOnlyThroughItsOwnSuite(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	h.besideAListenerThatMarksRecords()
+	h.listHead()
+	// checkRun names suite 900, which the suites listed below do not hold.
+	run := checkRun(1, "test", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")
+	run["pull_requests"] = []any{}
+	suite := checkSuite(902, "completed", "success", otherApp, "2026-11-05T03:01:00Z")
+	suite["head_branch"] = "refs/pull/7/head"
+	suite["pull_requests"] = []any{}
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
+
+	h.pass()
+
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
+		t.Fatalf("the first pass read the head's check runs %d times, want once", len(asked))
+	}
+	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
+		t.Errorf("the head whose run's own suite the answer does not show on refs/pull/7/head is stamped at %q, want it unread to read again", read)
+	}
+	wantStampLines(t, h, map[int64]string{})
+	if line := h.passLine(); number(t, line, "heads_answered") != 0 || number(t, line, "heads_waiting") != 1 {
+		t.Errorf("the pass line is %v, want no head answered and one waiting", line)
+	}
+
+	advance(UnrecordedRetry)
+	sent := h.github.count()
+	h.pass()
+
+	if asked := h.github.sincePath(sent, checkRunsPath); len(asked) != 1 {
+		t.Errorf("the pass after UnrecordedRetry read the head's check runs %d times, want once (ci_read_sha %q)",
+			len(asked), h.ciReadSHA(gitHubRepository, 7))
+	}
+}
