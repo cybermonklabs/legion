@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { RELAY_ATTEMPTS_BEFORE_FAILED } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
@@ -235,10 +236,10 @@ interface Handover {
 
 /**
  * How many failed deliveries of one frame a session's relay takes before it shows the frame's
- * failure notice in place of the frame and settles it: `RELAY_ATTEMPTS_BEFORE_FAILED` in
- * packages/envoy-client/src/consumer-delivery.ts, which that module does not export.
+ * failure notice in place of the frame and settles it, as
+ * packages/envoy-client/src/consumer-delivery.ts counts them.
  */
-const RELAY_FAILURES_BEFORE_NOTICE = 3;
+const RELAY_FAILURES_BEFORE_NOTICE = RELAY_ATTEMPTS_BEFORE_FAILED;
 
 /** Envoy's one-line summary of a message (contracts.OneLineSummary in packages/envoy). */
 function oneLineSummary(text: string): string {

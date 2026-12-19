@@ -63,14 +63,19 @@ A file `prompt-check-<uuid>` that the driver leaves in the case's directory has 
 - Case 3 delivers case 1's two bodies to the pinned Claude Code, through its tap (`claude-bridge-stop-probe.ts tap`).
   The bridge runs a script in the case's directory that starts the tap, so the bridge's `--version` probe reads the pinned Claude Code's version, not Bun's, and `trace.jsonl` records that probe's answer too.
   Each must be answered as taken, written to Claude Code once in its 30 s with no echo, and sent with its UUID, and Claude Code's transcript must hold exactly one row of that UUID.
-  The bridge's journal must hold one take of it, on its own row or on a `result` that names it alone.
+  The bridge's journal must hold one take of it, on its own row or on a `result` that names it alone, and that take's `row`, which names the row a take rests on where that is not the delivery's own, must be absent or the delivery's UUID.
   Its answer may come before its step's `result`: Claude Code reports the frame started, so the bridge reads the transcript for its row while the step is open, about once a second, and takes the frame once a read finds that row, since a take's own evidence decides it whenever that evidence arrives and the step's end is only the latest the answer may come.
   The bridge may also take it on Claude Code's `result` that names it alone, before any read of the transcript finds that row.
+  Either way the answer comes after that evidence.
+  A take on its row is answered after the bridge's write of the delivery to Claude Code and no earlier than the row's own `timestamp` in the transcript: the driver's times and that `timestamp` read one clock to the millisecond, that of the machine the driver, the bridge and Claude Code run on.
+  A take on a `result` is answered after Claude Code wrote a `result` whose `user_message_uuids` is exactly the delivery's UUID, by the order of the lines of `trace.jsonl`, since the answer can come in the same millisecond as that `result`.
+  The journal rewrites itself after every 256 appends, dropping each record of a delivery settled for good, and nothing bounds the records a model's answers make, so a run can reach that rewrite.
+  Where the journal holds no record of a delivery and its `seq` numbers skip some, the driver reads the delivery's takes from the bridge's log line `Envoy delivery <id> is taken: its <evidence>`, which names no row.
   The pin is the one `packages/daemon/docker/claude-code/package.json` names; to run case 3 on another release, change that pin in the checkout first.
 
 The script prints the private evidence directory and keeps it on exit, then one `PASS` or `FAIL` line for each case.
 `build-inputs.txt` records the binary, its sha256 and, for case 3, the Claude Code pin.
-`evidence.json` records each case's verdict and reasons, and for each delivery its sends, its answers, the evidence of each take of it the bridge's journal holds, its receipts lines, each user message the bridge wrote with the UUID it carried, the echoes of it, and the transcript rows of it with their `uuid`, `type`, `role` and `isMeta`.
+`evidence.json` records each case's verdict and reasons, and for each delivery its sends, its answers and the line of the first in `trace.jsonl`, the time and line of the first `result` that names it alone, each take of it the bridge's journal holds with its evidence and `row` (or, after a rewrite, each its log names, `takesFrom` saying which), its receipts lines, each user message the bridge wrote with the UUID it carried, the echoes of it, and the transcript rows of it with their `uuid`, `type`, `role`, `isMeta` and `timestamp`.
 It also records each read of the transcript the bridge logged, with the bytes it read and how long it took; for case 2, the time the driver asked for the `prompt_check` result, the unmarked path's directory and reads under `agent…` fields, and the bound path's under `bound…` fields.
 Each case's directory holds `trace.jsonl` (the timestamped stream to and from Claude Code, the inbox and receipts lines, the bridge's log and each redelivery) and copies of the session's transcript; case 2's unmarked path has its own directory, `case-2-agent`, and its bound path `case-2-bound`.
 Exit 0 means every case passed, 1 means a case failed, and 2 means a prerequisite was refused.
@@ -89,3 +94,6 @@ There case 2 fails: on the bound path the first line gets no `transcript_unread`
 
 Case 3's journal clause's control is a `legion` built from a head whose bridge answers a delivery taken without recording its take (for example, one whose `answerTaken`, in `packages/daemon/internal/claudebridge/evidence.go`, answers every delivery at once).
 There case 3 fails: each delivery is answered taken, but the bridge's journal holds no take of it.
+
+Case 3's time tie's control is a `legion` built from a head whose bridge answers a delivery taken at its hand-over and records that take on its row (for example, one whose `handTo`, in `packages/daemon/internal/claudebridge/bridge.go`, takes each frame on its row as soon as it writes it).
+There case 3 fails: each delivery is answered taken, with one take on its row, before the `timestamp` of its row in the transcript.

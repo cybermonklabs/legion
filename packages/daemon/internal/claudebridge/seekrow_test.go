@@ -172,6 +172,10 @@ func appendRow(t *testing.T, r *rig, row string) {
 // has ended, which here is once the provider releases the rest of the answer.
 const stalledScript = "script queued,started,init,model:hold,row,line:row-written,readmodel,echo,assistant,completed,result:self:1"
 
+// unechoedScript is stalledScript with no echo, as Claude Code 2.1.310 and 2.1.311 run a line that
+// holds <local-command-stdout> or <bash-stdout>: its result then names it alone.
+var unechoedScript = strings.Replace(stalledScript, ",echo,", ",", 1)
+
 // A Send Claude Code started, whose row it wrote to the transcript after its model request, is
 // taken on that row while the model answer stalls, after message_start or after the first block's
 // delta: the read its start sets off a read gap (rereadDelay) later takes it, on the bridge's clock
@@ -212,7 +216,7 @@ func TestAnUnechoedAgentLineIsAnsweredTakenOnItsRowBeforeItsStepsResult(t *testi
 	provider := newStalledProvider(t, eventMessageStart)
 	r := seekRig(t, provider, clock, nil, nil)
 	agent := r.dialInbox()
-	agent.writeLine(map[string]any{"id": "agent", "uuid": dispatchUUID, "content": "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:self:1"})
+	agent.writeLine(map[string]any{"id": "agent", "uuid": dispatchUUID, "content": unechoedScript})
 	r.logged(notJSONLogged("row-written"))
 	agent.noAnswer()
 	clock.raise(rereadDelay)
@@ -336,7 +340,7 @@ func TestASendTakenOnItsRowWhileItsAnswerStallsIsSettledOnlyOnceItsRowIsSynced(t
 func TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails(t *testing.T) {
 	for _, row := range []struct{ name, script, evidence string }{
 		{name: "its echo", script: stalledScript, evidence: JournalEvidenceEcho},
-		{name: "a result naming it alone", script: "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:self:1", evidence: JournalEvidenceResult},
+		{name: "a result naming it alone", script: unechoedScript, evidence: JournalEvidenceResult},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
@@ -378,10 +382,7 @@ func TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails(t *testing
 // cannot-tell reply. A bridge that answers such a take, or sends its line, as soon as its row is
 // lost tells the client nothing of the take its echo proves a moment later.
 func TestARowLostBeforeTheEchoOfATakeByRowWaitsForThatEcho(t *testing.T) {
-	const (
-		resultAlone = "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:self:1"
-		noEcho      = "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:both:1"
-	)
+	noEcho := strings.Replace(unechoedScript, "result:self:1", "result:both:1", 1)
 	for _, row := range []struct {
 		name, script string
 		barred       bool
@@ -392,7 +393,7 @@ func TestARowLostBeforeTheEchoOfATakeByRowWaitsForThatEcho(t *testing.T) {
 			want: &takenReport{Reason: takenRowUnsaved}, takes: []string{JournalEvidenceRow, JournalEvidenceEcho}},
 		{name: "the directory's sync failed before its row", script: stalledScript, barred: true,
 			want: &takenReport{Reason: takenRowUnsaved}, takes: []string{JournalEvidenceRow, JournalEvidenceEcho}},
-		{name: "its row's sync fails before a result naming it alone", script: resultAlone,
+		{name: "its row's sync fails before a result naming it alone", script: unechoedScript,
 			want: &takenReport{Reason: takenRowUnsaved}, takes: []string{JournalEvidenceRow, JournalEvidenceResult}},
 		{name: "its row's sync fails and its step ends with no echo", script: noEcho,
 			takes: []string{JournalEvidenceRow}},

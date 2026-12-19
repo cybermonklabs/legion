@@ -27,6 +27,8 @@ type Frame = {
   isReplay?: boolean;
   isMeta?: boolean;
   request_id?: string;
+  timestamp?: string;
+  user_message_uuids?: string[];
   message?: { role?: string; content?: string | Block[] };
 };
 // The bridge's answer line (inbox.go's InboxAnswer).
@@ -85,10 +87,20 @@ const notTaken = "Claude Code ended the step without taking the delivery";
 // The evidence of a delivery's own take, as the bridge's journal records it: its own transcript
 // row, or a result that names it alone.
 const ownEvidence = ["row", "result"];
+// The bridge's log line of a take (decideTaken in packages/daemon/internal/claudebridge/evidence.go):
+// the delivery's id and the take's evidence.
+const takenLine = /Envoy delivery (\S+) is taken: its (\S+)$/;
 
 // The fields of a record of the bridge's journal that the driver reads (JournalRecord in
 // packages/daemon/internal/claudebridge/journal.go).
-type JournalRecord = { kind?: string; id?: string; uuid?: string; evidence?: string };
+type JournalRecord = {
+  seq?: number;
+  kind?: string;
+  id?: string;
+  uuid?: string;
+  evidence?: string;
+  row?: string;
+};
 
 // Every case watches each delivery this long from its first send: four of Envoy's redeliveries
 // (five sends) of a frame the session goes on refusing. Their delays are 1, 2, 4 and 8 s
@@ -533,12 +545,27 @@ type Seen = {
   // Each user message the bridge wrote to Claude Code within the window, and the uuid it carried.
   writes: { ms: number; uuid: string | null }[];
   echoes: number;
-  // The result line that ended the step the first write started, and the ms of the first answer.
+  // The result line that ended the step the first write started, and the ms of the first answer
+  // and its line in trace.jsonl.
   stepEndMs?: number;
   firstAnswerMs?: number;
-  // The evidence of each take of it the bridge's journal records, in order.
-  takes: string[];
-  transcriptRows: { uuid?: string; type?: string; role?: string; isMeta: boolean | null }[];
+  firstAnswerLine?: number;
+  // The first result Claude Code wrote whose user_message_uuids is exactly its uuid: its ms and its
+  // line in trace.jsonl, whose lines are in the order they were recorded, which two rows of one ms
+  // do not show.
+  result?: { ms: number; line: number };
+  // Each take of it the bridge's journal records, in order: its evidence, and the row it rests on
+  // where that is not its own (JournalTake's row). Where takesFrom is "log", each take the
+  // bridge's log line names instead, which names no row.
+  takes: { evidence: string; row?: string }[];
+  takesFrom: "journal" | "log";
+  transcriptRows: {
+    uuid?: string;
+    type?: string;
+    role?: string;
+    isMeta: boolean | null;
+    timestamp?: string;
+  }[];
 };
 
 // What the bridge did with message in launch, over the window from its first send: windowMs, or
@@ -566,12 +593,39 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
       (row) =>
         row.index > first.index && row.channel === "claude.out" && row.frame?.type === "result"
     );
-  const takes = launch
-    .journal()
-    .filter(
-      (entry) => entry.kind === "take" && entry.id === message.id && entry.uuid === message.uuid
-    )
-    .map((entry) => entry.evidence ?? "");
+  const answered = rows.find(
+    (row) => row.channel === "inbox.out" && parse<Answer>(row.line)?.id === message.id
+  );
+  const result = rows.find(
+    (row) =>
+      row.channel === "claude.out" &&
+      row.frame?.type === "result" &&
+      row.frame.user_message_uuids?.length === 1 &&
+      row.frame.user_message_uuids[0] === message.uuid
+  );
+  const journal = launch.journal();
+  const own = journal.filter((entry) => entry.id === message.id && entry.uuid === message.uuid);
+  // The bridge records a frame's hand-over before it writes the frame, and the journal rewrites
+  // itself after every 256 appends, dropping each record of a delivery settled for good and
+  // leaving its seq unused. Nothing bounds the records the model's answers make, so a run can
+  // reach that rewrite: a delivery the rewritten journal holds no record of is read from the
+  // bridge's log line of each take.
+  const rewritten = journal.length < Math.max(0, ...journal.map((entry) => entry.seq ?? 0));
+  const takesFrom = own.length === 0 && rewritten ? "log" : "journal";
+  const takes =
+    takesFrom === "log"
+      ? rows.flatMap((row) => {
+          const taken = row.channel === "stderr" ? takenLine.exec(row.line) : null;
+          return taken?.[1] === message.id && taken[2] !== undefined
+            ? [{ evidence: taken[2] }]
+            : [];
+        })
+      : own
+          .filter((entry) => entry.kind === "take")
+          .map((entry) => ({
+            evidence: entry.evidence ?? "",
+            ...(entry.row === undefined ? {} : { row: entry.row }),
+          }));
   const transcriptRows = launch
     .transcripts()
     .flatMap((path) => readFileSync(path, "utf8").split("\n"))
@@ -587,6 +641,7 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
       ...(frame.type === undefined ? {} : { type: frame.type }),
       ...(frame.message?.role === undefined ? {} : { role: frame.message.role }),
       isMeta: frame.isMeta ?? null,
+      ...(frame.timestamp === undefined ? {} : { timestamp: frame.timestamp }),
     }));
   return {
     name: message.name,
@@ -607,7 +662,10 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
     ).length,
     ...(stepEnd === undefined ? {} : { stepEndMs: stepEnd.ms }),
     ...(message.answers[0] === undefined ? {} : { firstAnswerMs: message.answers[0].ms }),
+    ...(answered === undefined ? {} : { firstAnswerLine: answered.index + 1 }),
+    ...(result === undefined ? {} : { result: { ms: result.ms, line: result.index + 1 } }),
     takes,
+    takesFrom,
     transcriptRows,
   };
 }
@@ -629,31 +687,70 @@ function reads(launch: Launch): Read[] {
   });
 }
 
-// Taken on its own evidence, written to Claude Code once in its window, and never echoed. Where
-// atStepEnd, the answer comes at its step's result: the fake reports no lifecycle state and makes no
-// model request, so only the read after its step finds its row. Real Claude Code reports the frame
-// started, so the bridge reads for its row while the step is open too and takes the frame once a
-// read finds it, before the result where the model's answer outlasts the read gap: its journal
-// must then hold one take of it, on its own row or a result that names it alone.
-function takenOnce(seen: Seen, atStepEnd: boolean): string[] {
-  const why: string[] = [];
+// Answered taken, written to Claude Code once in its window, and never echoed, with the answer
+// resting on what its case's clause asks: atStepEnd or onOwnEvidence.
+function takenOnce(seen: Seen, clause: (seen: Seen) => string[]): string[] {
   const answer = seen.answers[0];
-  if (!answer?.ok)
-    why.push(`${seen.name} was first answered ${JSON.stringify(answer ?? "nothing")}, not taken`);
-  else if (
-    atStepEnd &&
-    (seen.stepEndMs === undefined || (seen.firstAnswerMs ?? 0) < seen.stepEndMs)
-  )
-    why.push(`${seen.name} was answered taken before its step's result`);
-  else if (!atStepEnd && (seen.takes.length !== 1 || !ownEvidence.includes(seen.takes[0] ?? "")))
-    why.push(
-      `the bridge's journal holds the takes ${JSON.stringify(seen.takes)} of ${seen.name}, not one on its own row or a result that names it alone`
-    );
+  const why = answer?.ok
+    ? clause(seen)
+    : [`${seen.name} was first answered ${JSON.stringify(answer ?? "nothing")}, not taken`];
   if (seen.writes.length !== 1)
     why.push(
       `the bridge wrote ${seen.name} to Claude Code ${seen.writes.length} times within ${windowMs / 1000} s`
     );
   if (seen.echoes > 0) why.push(`Claude Code echoed ${seen.name} ${seen.echoes} times`);
+  return why;
+}
+
+// Case 1's clause: answered at its step's result. The fake reports no lifecycle state and makes no
+// model request, so only the read after its step finds its row.
+function atStepEnd(seen: Seen): string[] {
+  if (seen.stepEndMs === undefined || (seen.firstAnswerMs ?? 0) < seen.stepEndMs)
+    return [`${seen.name} was answered taken before its step's result`];
+  return [];
+}
+
+// Case 3's clause. Real Claude Code reports the frame started, so the bridge reads for its row while
+// the step is open too and takes the frame once a read finds it, before the result where the model's
+// answer outlasts the read gap. So the answer rests on one take, on the frame's own row or on a
+// result that names it alone, and comes after that evidence: a take on its row after the bridge
+// wrote it to Claude Code and no earlier than the row's own timestamp, a take on a result after
+// that result. The driver's ms and the row's timestamp read one clock to the millisecond: Claude
+// Code runs on the driver's machine, under the bridge the driver starts.
+function onOwnEvidence(seen: Seen): string[] {
+  const [take, ...more] = seen.takes;
+  if (take === undefined || more.length > 0 || !ownEvidence.includes(take.evidence)) {
+    const holder =
+      seen.takesFrom === "log"
+        ? "the bridge's log, its journal rewritten, names"
+        : "the bridge's journal holds";
+    return [
+      `${holder} the takes ${JSON.stringify(seen.takes)} of ${seen.name}, not one on its own row or a result that names it alone`,
+    ];
+  }
+  if (take.row !== undefined && take.row !== seen.uuid)
+    return [`the bridge's journal takes ${seen.name} on row ${take.row}, not on its own`];
+  if (take.evidence === "result") {
+    const line = seen.firstAnswerLine ?? 0;
+    if (seen.result === undefined || seen.result.line > line)
+      return [
+        `${seen.name} was answered taken on a result before Claude Code wrote a result that names it alone`,
+      ];
+    return [];
+  }
+  const why: string[] = [];
+  const answered = seen.firstAnswerMs ?? 0;
+  const written = seen.writes[0]?.ms;
+  if (written === undefined || answered <= written)
+    why.push(
+      `${seen.name} was answered taken on its row at ${answered} ms, not after the bridge wrote it to Claude Code at ${written} ms`
+    );
+  const stamp = seen.transcriptRows.find((row) => row.uuid === seen.uuid)?.timestamp;
+  const rowMs = stamp === undefined ? Number.NaN : Date.parse(stamp);
+  if (Number.isNaN(rowMs) || answered < rowMs)
+    why.push(
+      `${seen.name} was answered taken on its row at ${new Date(answered).toISOString()}, before its transcript row's timestamp ${stamp ?? "(none)"}`
+    );
   return why;
 }
 
@@ -1025,7 +1122,7 @@ async function main() {
         1,
         launch,
         seen,
-        seen.flatMap((each) => takenOnce(each, true))
+        seen.flatMap((each) => takenOnce(each, atStepEnd))
       );
     });
 
@@ -1137,7 +1234,7 @@ async function main() {
       );
       const seen = messages.map((each) => observe(launch, each));
       const why = seen.flatMap((each) => {
-        const own = takenOnce(each, false);
+        const own = takenOnce(each, onOwnEvidence);
         if (!each.writes.some((write) => write.uuid === each.uuid))
           own.push(`the bridge sent ${each.name} without its uuid ${each.uuid}`);
         const rows = each.transcriptRows.filter((row) => row.uuid === each.uuid).length;
