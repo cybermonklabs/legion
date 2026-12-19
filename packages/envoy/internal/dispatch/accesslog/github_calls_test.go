@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // githubCalls is the github_calls an access-log line writes.
@@ -82,15 +83,15 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			received: []string{"GET " + pull}},
 		{name: "an artifact's download, whose storage is no GitHub",
 			serve: func(t *testing.T, ctx context.Context, app *githubapp.Client, _ *githuboauth.Client) {
-				if body, status, _, err := app.ArtifactZip(ctx, token, "acme", "widgets", 9, limit); err != nil || status != http.StatusOK || string(body) != "zip" {
-					t.Errorf("the download answered %q, %d, %v; want storage's zip", body, status, err)
+				if body, status, _, err := app.ArtifactZip(ctx, token, "acme", "widgets", 9, limit); err != nil || status != http.StatusOK || !redact.Holds(body, func(b []byte) bool { return string(b) == "zip" }) {
+					t.Errorf("the download answered %q, %d, %v; want storage's zip", body.Words(), status, err)
 				}
 			},
 			calls: 1, received: []string{"GET /repos/acme/widgets/actions/artifacts/9/zip", "GET /storage/artifact-9"}},
 		{name: "a REST read GitHub redirects within its API",
 			serve: func(t *testing.T, ctx context.Context, app *githubapp.Client, _ *githuboauth.Client) {
-				if body, status, _, err := app.Read(ctx, token, moved); err != nil || status != http.StatusOK || string(body) != `{"number":7}` {
-					t.Errorf("the read answered %q, %d, %v; want the pull it was redirected to", body, status, err)
+				if body, status, _, err := app.Read(ctx, token, moved); err != nil || status != http.StatusOK || !redact.Holds(body, func(b []byte) bool { return string(b) == `{"number":7}` }) {
+					t.Errorf("the read answered %q, %d, %v; want the pull it was redirected to", body.Words(), status, err)
 				}
 			},
 			calls: 2, received: []string{"GET " + moved, "GET " + pull}},

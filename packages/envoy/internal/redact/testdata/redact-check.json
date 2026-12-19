@@ -263,10 +263,6 @@
         "test": "print-dispatchread.RefusalCode.refusal"
       },
       {
-        "holder": "(*github.com/sjawhar/envoy/internal/cipher/projectaccess.Client).readKind struct{MemberKind redact.RemoteText \"json:\\\"member_kind\\\"\"}",
-        "test": "print-projectaccess.Client.readKind.answer"
-      },
-      {
         "holder": "github.com/sjawhar/envoy/cmd/cipher-devrelay.cmdMachineApprove struct{RecordID string \"json:\\\"record_id\\\"\"; State redact.RemoteText \"json:\\\"state\\\"\"}",
         "test": "print-devrelay.cmdMachineApprove.lookup"
       },
@@ -3634,16 +3630,16 @@
     {
       "id": "site-gcloud-stderr",
       "requirement": "r3-each-site",
-      "package": "./cmd/cipher",
+      "package": "./internal/cipher/secretstore/gcp",
       "test": "TestAGcloudRefusalPrintsNoneOfItsWords",
-      "production": "gcpBackend.signInWithGcloud, runGcloud"
+      "production": "gcp writer.signInWithGcloud, runGcloud"
     },
     {
       "id": "site-gcp-userinfo",
       "requirement": "r3-each-site",
-      "package": "./cmd/cipher",
+      "package": "./internal/cipher/secretstore/gcp",
       "test": "TestTheUserinfoReadPrintsNoneOfGooglesWords",
-      "production": "gcpUserinfo, redact.TokenSource"
+      "production": "gcp userinfo, redact.TokenSource"
     },
     {
       "id": "site-gcp-secret-manager-token",
@@ -5475,9 +5471,9 @@
     {
       "id": "record-userinfo-echo",
       "requirement": "r3-each-site",
-      "package": "./cmd/cipher",
+      "package": "./internal/cipher/secretstore/gcp",
       "test": "TestTheUserinfoReadPrintsNoneOfGooglesWords/a_refused_userinfo_read",
-      "production": "gcpUserinfo, redact.Carried off the answer"
+      "production": "gcp userinfo, redact.Carried off the answer"
     },
     {
       "id": "record-admin-api-echo",
@@ -5965,9 +5961,9 @@
     {
       "id": "agentsecrets-answer-words-userinfo-email",
       "requirement": "r3-each-site",
-      "package": "./cmd/cipher",
+      "package": "./internal/cipher/secretstore/gcp",
       "test": "TestTheUserinfoEmailPrintsNoTokenItsReadCarried/an_email_that_echoes_the_bearer",
-      "production": "agent-secrets gcpUserinfo and personEmail: the email held as redact.RemoteText (googleUserinfo) with the read's record and taken only as RemoteText.SendBack answers it"
+      "production": "agent-secrets' gcp userinfo and writer.PersonEmail: the email held as redact.RemoteText (googleUserinfo) with the read's record and taken only as RemoteText.SendBack answers it"
     },
     {
       "id": "helper-answer-words-enrollment-id",
@@ -6031,13 +6027,6 @@
       "package": "./internal/cipher/dispatchread",
       "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/dispatchread.RefusalCode.refusal",
       "production": "github.com/sjawhar/envoy/internal/cipher/dispatchread.RefusalCode struct{Code redact.RemoteText \"json:\\\"code\\\"\"}: every printer at every placement"
-    },
-    {
-      "id": "print-projectaccess.Client.readKind.answer",
-      "requirement": "r2-held",
-      "package": "./internal/cipher/projectaccess",
-      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/projectaccess.Client.readKind.answer",
-      "production": "(*github.com/sjawhar/envoy/internal/cipher/projectaccess.Client).readKind struct{MemberKind redact.RemoteText \"json:\\\"member_kind\\\"\"}: every printer at every placement"
     },
     {
       "id": "projectaccess-answer-words-member-kind",
@@ -8353,7 +8342,7 @@
       "id": "ghbranch-decided-as-it-came",
       "requirement": "r3-each-site",
       "package": "github.com/sjawhar/legion/daemon/internal/ghbranch",
-      "test": "TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas/already_exists",
+      "test": "TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas/already_exists/Create_from_main",
       "production": "ghbranch alreadyExists: a ref GitHub has decided on its message as it came (oauth2call.GitHubRefusal)"
     },
     {
