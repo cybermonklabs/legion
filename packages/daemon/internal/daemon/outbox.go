@@ -5340,10 +5340,11 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 //
 // A release the store no longer authorizes — one whose issue has left the workflow since, or one
 // whose pod has been given work again — is cancelled: the pod stays and the claims the release
-// suspended are resumed. The authorization the
-// teardown acts on is the one the runtime took under its pod lock, not the one this row read
-// before it: a notice or a hook prompt runs on a lane of its own, and the wake it makes
-// can resume a role between the two reads. So the inner answer is what is carried out — a
+// suspended are resumed. The teardown's first read of the store is its validator's
+// (validateIssueRelease), which drops a release that is over or cancelled then and hands its read
+// here as first. The authorization the teardown acts on is the one the runtime took under its pod
+// lock, not that first read: a notice or a hook prompt runs on a lane of its own, and the wake it
+// makes can resume a role between the two reads. So the inner answer is what is carried out — a
 // cancel there cancels, and a release that is over by then does nothing — and a pod that still
 // stands is never recorded as released, nor given a backstop, nor stripped of its backstops.
 //
@@ -5410,7 +5411,7 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // an earlier attempt that came to the runtime's first write: store.ReleaseTeardown states the rule,
 // the protocol and the window it leaves. A release whose record stands took the pod. The idle
 // release's teardown records its release and logs its line whatever the runtime answered.
-func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload record.IssueRelease) error {
+func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload record.IssueRelease, first store.ReleaseDecision) error {
 	if r.supervisor == nil {
 		return errors.New("issue release executor has no claim supervisor")
 	}
@@ -5419,21 +5420,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		// A runtime with no shared issue resources has no pod to release.
 		return nil
 	}
-	releasing := store.IssueReleased{Issue: row.Issue, Tree: payload.Tree, IssueGeneration: payload.Generation,
-		TreeGeneration: payload.TreeGeneration, Row: row.ID}
-	first, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
-	if err != nil {
-		return err
-	}
-	switch first.Act {
-	case store.ReleaseOver:
-		r.log.Info("outbox release teardown finished without acting: the pod's release is over",
-			"row", row.ID, "issue", row.Issue)
-		return nil
-	case store.ReleaseCancel:
-		hold, why := releaseHold(first.Cause)
-		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
-	}
+	releasing := releaseOfRow(row, payload)
 	// The runtime reads the store again under its pod lock, which is what orders the teardown
 	// against a physical start, and that read is the one the pod is taken on: it is kept here
 	// and acted on below. A runtime that takes the pod without asking leaves this read's answer
@@ -5476,6 +5463,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	var claims store.ClaimStates
 	if decision.SuspendsNoRole {
 		sandboxName = r.issueSandboxName(row.Issue)
+		var err error
 		if claims, err = r.trees.ClaimStatesIn(ctx, r.project, row.Issue); err != nil {
 			return err
 		}
@@ -7138,20 +7126,11 @@ func (r *outbox) reopenTreeForRetro(ctx context.Context, row record.OutboxRow, i
 // retroBound is the bound of a retro after a close coming due (record.RetroBound): the retro of the
 // run the row names ends as one nobody reported (intake.RetroBoundEnded), which the workflow applies
 // only while that retro is open and its bound has come, so a retro reported in time changes
-// nothing. The record is read first, as a look's bound reads its check (checkLook): a row of a run
-// whose retro after its close is not open — its report ended it, or the run is one a later run's
-// record replaced — finishes without acting. The event is the issue and the run, so the row run
-// again is a duplicate of the fact it applied.
+// nothing. Its validator reads the record first, as a look's bound reads its check
+// (validateRetroBound, validateCheckLook): a row of a run whose retro after its close is not open —
+// its report ended it, or the run is one a later run's record replaced — finishes without acting.
+// The event is the issue and the run, so the row run again is a duplicate of the fact it applied.
 func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload record.RetroBound) error {
-	retro, err := r.runRetro(ctx, row.Issue, payload.Generation)
-	if err != nil {
-		return err
-	}
-	if retro == nil || !retro.Open() {
-		r.log.Info("retro bound finishes without acting: the retro of no phase of the run is not open", "row", row.ID, "issue", row.Issue,
-			"run", payload.Generation)
-		return nil
-	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("retro-bound:%s:%d", row.Issue, payload.Generation),
 		intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation}, r.handlers...); err != nil {
 		return fmt.Errorf("end the retro of no phase of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
@@ -7196,30 +7175,16 @@ func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payloa
 
 // checkLook is a look's bound coming due (record.CheckLook): the look it names ends as one nobody
 // reported (intake.CheckLookEnded, cause `look bound`), which the workflow applies only while the
-// named check and look are still open, so a look reported in time changes nothing. The
-// executor reads the named check first and finishes without acting if it is unknown or closed.
+// named check and look are still open, so a look reported in time changes nothing. Its
+// validator reads the named check first and drops the row if it is unknown or closed
+// (validateCheckLook), handing the check it read here.
 // The event includes the issue, the check (record.ProductionCheck.ID), and the look. The same
 // row run again is a duplicate, while look 1 of another check is a different fact. A look
 // that began before the end of the project's latest pause counts its bound from the time
 // its role could take a turn again, and the row waits
 // until then (lookBoundAfterPause).
-func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload record.CheckLook) error {
-	check, err := r.productionCheck(ctx, row.Issue, payload.OpenedAt)
-	if err != nil {
-		return err
-	}
-	var why string
-	switch {
-	case check == nil:
-		why = "the row names no recorded production check"
-	case !check.Open():
-		why = fmt.Sprintf("the check closed as %s", check.Outcome)
-	}
-	if why != "" {
-		r.log.Info("outbox check look bound finished without acting", "row", row.ID, "issue", row.Issue, "look", payload.Look, "why", why)
-		return nil
-	}
-	if err := r.lookBoundAfterPause(ctx, row, payload.Look, *check); err != nil {
+func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload record.CheckLook, check record.ProductionCheck) error {
+	if err := r.lookBoundAfterPause(ctx, row, payload.Look, check); err != nil {
 		return err
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look:%s:%s:%d", row.Issue, check.ID(), payload.Look),
@@ -7451,10 +7416,10 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 // write meets again ends the row instead, and tells its architect once (issueBranchRefused,
 // finishRefused), so the roles start without the write. A create that ends with no error clears
 // the issue's refusals (record.Store.ClearBranchRefusals), the branch made or found standing
-// ("Reference already exists"): GitHub then holds the branch under the issue's name. A row of a
-// generation the issue has left (its validator, validateGeneration, which hands it the issue it
-// read), or of a tree that lingers, finishes without acting: the starts it held back act on
-// neither. So does a row of a generation that is no next change
+// ("Reference already exists"): GitHub then holds the branch under the issue's name. Its validator
+// (validateIssueBranch, which hands it the issue it read) drops a row of a generation the issue has
+// left, or of a tree that lingers: the starts it held back act on neither. It drops a row of a
+// generation that is no next change
 // (record.OnNextChange) while the record holds the issue's own merge: a merged pull request of the
 // issue's own branch (claim.IssueBranch) in the issue's own repository, the branch the row makes
 // (recordedOwnMerge, record.IssueMerged). The merged pull request's branch is no branch any role
@@ -7471,25 +7436,6 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 // move or create GitHub took clears the refusals. A next change is new work on the branch after
 // the merge, so its row makes or moves the branch whatever merge the record holds.
 func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload record.IssueBranch, issue record.Issue) error {
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if root != nil && root.Lingers() {
-		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
-		return nil
-	}
-	if !record.OnNextChange(issue) {
-		merged, err := r.recordedOwnMerge(ctx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if merged != nil {
-			r.log.Info("outbox issue branch of a run whose own pull request merged; finished without acting", "row", row.ID, "issue", issue.Key,
-				"generation", payload.Generation, "pullRequest", merged.Number, "head", merged.HeadSHA)
-			return nil
-		}
-	}
 	if payload.From != nil {
 		return r.startBranchAtBase(ctx, row, issue, *payload.From)
 	}
@@ -7791,35 +7737,14 @@ func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 // removeWorkspace removes each task's working copy (workspace.TaskCopies), whichever generation
 // made it, then the issue's own and any legacy review clone, after the close has retired every
 // claim. The removal belongs to the tree whose linger queued it and to that linger's root
-// generation: adoption or re-admission since leaves the workspaces alone. An older row naming no
-// tree is fenced by its linger alone against the issue's current tree.
-func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payload record.WorkspaceRemove) error {
+// generation: adoption or re-admission since leaves the workspaces alone, and its validator drops
+// such a row (validateWorkspaceRemove), handing the issue it read here. An older row naming no tree
+// is fenced by its linger alone against the issue's current tree.
+func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payload record.WorkspaceRemove, issue record.Issue) error {
 	if r.supervisor == nil {
 		return errors.New("workspace removal has no claim supervisor")
 	}
 	if r.podsProvision() {
-		return nil
-	}
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if payload.Tree != "" && payload.Tree != issue.Tree {
-		r.log.Info("outbox workspace removal of a tree the issue left; finished without acting", "row", row.ID, "issue", issue.Key,
-			"tree", payload.Tree, "current", issue.Tree, "linger", payload.Linger)
-		return nil
-	}
-	// The removal belongs to the linger it expired, the root generation it names. Once
-	// re-admission ends that linger, the tree's new run may already work in the workspace again,
-	// even in a later linger of the tree, so a removal still backing off finishes without acting.
-	// Past the fence above, the tree the row names is the issue's own.
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if root == nil || !root.LingersAt(payload.Linger) {
-		r.log.Info("outbox workspace removal of a linger that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
-			"tree", issue.Tree, "linger", payload.Linger)
 		return nil
 	}
 	// The workspace goes only once the close has retired every claim of the issue: a claim whose

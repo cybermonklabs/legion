@@ -273,6 +273,7 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 			s.run(t, runner, pool, row, tc.why)
 		})
 	}
+	t.Run("lifecycle", func(t *testing.T) { t.Parallel(); staleLifecycleCases(t) })
 }
 
 // unusedDispatch is a Dispatch client no call reaches: each of its methods panics.

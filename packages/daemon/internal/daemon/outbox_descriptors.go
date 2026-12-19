@@ -47,26 +47,32 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	return []outboxkit.Entry{
 		// record.LaneLifecycle
 		validated(r, r.validateSupervise, r.superviseEffect, none),
+		// Its stale checks are atomic with its act: the runtime's pod lock, and store.IssueSuspension under the lifecycle serializer.
 		effect(r, r.suspendIssue, none),
-		effect(r, r.checkIssueWorkspace, none),
-		effect(r, r.releaseIssue, none),
+		validated(r, r.validateIssueWorkspaceCheck, unread(r.checkIssueWorkspace), none),
+		validated(r, r.validateIssueRelease, r.releaseIssue, none),
+		// No stale check here: the handler fences the fact in its own transaction (workflow's lingerExpired).
 		effect(r, r.linger, none),
-		effect(r, r.removeWorkspace, none),
+		validated(r, r.validateWorkspaceRemove, r.removeWorkspace, none),
+		// No stale check here: the handlers fence its facts in their own transactions (workflow's gate.go and gate_basis.go).
 		effect(r, r.seedGate, none),
+		// No stale check here: the handler fences the fact in its own transaction (workflow's pendingBasisRead).
 		effect(r, r.seedPendingBasis, none),
+		// No stale check here: the handler fences the fact in its own transaction (workflow's reparentRead).
 		effect(r, r.seedReparent, none),
-		validated(r, validateGeneration(r, "outbox issue branch serves an earlier generation; finished without acting",
-			func(p record.IssueBranch) uint64 { return p.Generation }), r.issueBranch, issueBranchRetry),
-		validated(r, validateGeneration(r, "outbox task branch serves an earlier generation; finished without acting",
-			func(p record.TaskBranch) uint64 { return p.Generation }, func(p record.TaskBranch) []any { return []any{"task", p.Task} }),
-			r.taskBranch, githubRetry),
+		validated(r, r.validateIssueBranch, r.issueBranch, issueBranchRetry),
+		validated(r, r.validateTaskBranch, r.taskBranch, githubRetry),
+		// Its generation is its one stale check: a pull request GitHub shows closed already is the close's own answer.
 		validated(r, validateGeneration(r, "outbox close of task pull requests serves an earlier generation; finished without acting",
 			func(p record.TaskPullRequestsClose) uint64 { return p.Generation }), r.closeTaskPullRequests, githubRetry),
-		effect(r, r.removeTaskCopy, none),
+		validated(r, r.validateTaskCopyRemove, r.removeTaskCopy, none),
+		// No stale check here: the handler reads the check in the fact's own transaction (workflow's checkWakeDue).
 		effect(r, r.checkWake, none),
-		effect(r, r.checkLook, none),
+		validated(r, r.validateCheckLook, r.checkLook, none),
+		// No stale check here: the handler fences the fact in its own transaction (workflow's checkBound).
 		effect(r, r.checkBound, none),
-		effect(r, r.retroBound, none),
+		validated(r, r.validateRetroBound, unread(r.retroBound), none),
+		// No stale check here: the handler fences the fact in its own transaction (workflow's waitDue).
 		effect(r, r.waitDue, none),
 		// record.LaneBoard
 		effect(r, r.status, dispatchWriteRetry),

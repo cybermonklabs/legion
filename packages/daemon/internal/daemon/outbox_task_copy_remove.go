@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -25,7 +22,8 @@ import (
 //
 // A task of the plan the issue runs now that holds the branch (record.StoredPlan.TaskOfBranch)
 // works in that copy: a generation gives a name to one task, but a later generation gives the
-// names of an earlier one again, so a late row finishes without acting.
+// names of an earlier one again, so its validator drops a late row (validateTaskCopyRemove), and
+// hands the issue it read here, with whether a step stop queued before the row is still queued.
 //
 // The process of the removed task's step may still work in the copy: the row waits while a
 // step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
@@ -40,7 +38,7 @@ import (
 // The removal takes the issue's turn, then the clone's store lock, which a pane's shim takes
 // across processes while it makes a task's working copy (workspace.CloneLock), as removeWorkspace
 // takes them. A copy that is not there is removed as nothing (workspace.Remove).
-func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove) error {
+func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove, validation taskCopyValidation) error {
 	if r.supervisor == nil {
 		return errors.New("the removal of a task's working copy has no claim supervisor")
 	}
@@ -49,36 +47,8 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 			"row", row.ID, "issue", row.Issue, "task", payload.Task, "branch", payload.Branch)
 		return nil
 	}
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	var stored *record.StoredPlan
-	var stopping bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if stored, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
-		stopping, err = r.records.StepStopQueued(ctx, tx, issue.Key, row.ID)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
-	}
-	if stored != nil {
-		// The copy is of the issue's own repository: GitHub's spelling of it, or the record's own for
-		// a record written before it carried GitHub's, as TaskOfBranch reads the issue's repository.
-		own := issue.GitHubRepo
-		if own == "" {
-			own = issue.Repo
-		}
-		if holder, held := stored.TaskOfBranch(issue, own, payload.Branch); held {
-			r.log.Info("outbox removal of a task's working copy whose branch a task of the plan holds; finished without acting", "row", row.ID,
-				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", holder, "generation", issue.Generation)
-			return nil
-		}
-	}
-	if stopping {
+	issue := validation.issue
+	if validation.stopping {
 		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
 	}
 	for _, machine := range r.supervisor.supervised() {
