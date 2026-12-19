@@ -33,6 +33,10 @@ type APIObservation struct {
 	// and at api-attempt-recorded, api-answer-accounted, api-raw-refusal-accounted and
 	// api-operation-settled the number copied before the count (apiEpochs).
 	Epoch uint64 `json:"epoch,omitempty"`
+	// ReportCount is a count report's serial, or a cut's watermark of every report issued before
+	// its copy. Publication can lag the copy: a reader must receive all promised serials before
+	// comparing the reports with the cut, without depending on bank totals to end that wait.
+	ReportCount uint64 `json:"report_count"`
 	// AnsweredEpoch is, at api-operation-settled, the number of cuts copied before the latest answer
 	// of the outcome's operation since its goroutine counted its last outcome, and nil for none.
 	AnsweredEpoch *uint64 `json:"answered_epoch,omitempty"`
@@ -101,11 +105,11 @@ func observeAPIControl(bank *JetStreamAPIBank, boundary, subject string, family,
 		apiEpochs.order.RLock()
 		return
 	case "api-attempt-recorded", "api-raw-refusal-accounted":
-		event.Epoch = apiCounted(bank)
+		event.Epoch, event.ReportCount = apiCounted(bank)
 	case "api-answer-accounted":
-		event.Epoch = apiAnswered(bank)
+		event.Epoch, event.ReportCount = apiAnswered(bank)
 	case "api-cut-copied":
-		event.Epoch = apiCopied(bank)
+		event.Epoch, event.ReportCount = apiCopied(bank)
 	}
 	reportAPI(event)
 }
@@ -120,8 +124,8 @@ func reportAPI(event APIObservation) {
 }
 
 func observeAPIOperationControl(bank *JetStreamAPIBank, key operationKey) {
-	epoch, answered := apiSettled(bank)
-	reportAPI(APIObservation{Bank: bank, Boundary: "api-operation-settled", Caller: callerNames[key.caller], Kind: kindNames[key.kind], Outcome: outcomeNames[key.outcome], Code: jetStreamAPICodes[key.code], Epoch: epoch, AnsweredEpoch: answered})
+	epoch, answered, reports := apiSettled(bank)
+	reportAPI(APIObservation{Bank: bank, Boundary: "api-operation-settled", Caller: callerNames[key.caller], Kind: kindNames[key.kind], Outcome: outcomeNames[key.outcome], Code: jetStreamAPICodes[key.code], Epoch: epoch, ReportCount: reports, AnsweredEpoch: answered})
 }
 
 // apiEpochs orders every count of an attempt, an answer, a raw refusal and an operation's outcome
@@ -179,6 +183,7 @@ func (h *apiHandOver) ended() bool {
 // its entry: the observation build's cost, one entry for each such goroutine.
 type apiBankEpochs struct {
 	epoch    uint64
+	reports  uint64
 	answered map[uint64]uint64
 }
 
@@ -203,12 +208,14 @@ func observeAPIAttemptBeforeAccountingControl(*JetStreamAPIBank) { apiEpochs.ord
 
 // apiCounted returns the number of bank's cuts copied before the attempt or raw refusal the calling
 // goroutine has just counted, and lets cuts go on.
-func apiCounted(bank *JetStreamAPIBank) uint64 {
+func apiCounted(bank *JetStreamAPIBank) (epoch, reports uint64) {
 	apiEpochs.mu.Lock()
-	epoch := bankEpochs(bank).epoch
+	state := bankEpochs(bank)
+	state.reports++
+	epoch, reports = state.epoch, state.reports
 	apiEpochs.mu.Unlock()
 	apiEpochs.order.RUnlock()
-	return epoch
+	return epoch, reports
 }
 
 // observeCallAsideControl hands the calling goroutine's operation over to the goroutine that runs
@@ -249,24 +256,25 @@ func observeCallAsideControl(call func()) (run, stopped func()) {
 }
 
 // apiCopied moves bank's epoch on once a cut is copied, lets counts go on, and returns the epoch.
-func apiCopied(bank *JetStreamAPIBank) uint64 {
+func apiCopied(bank *JetStreamAPIBank) (epoch, reports uint64) {
 	apiEpochs.mu.Lock()
 	state := bankEpochs(bank)
 	state.epoch++
-	epoch := state.epoch
+	epoch, reports = state.epoch, state.reports
 	apiEpochs.mu.Unlock()
 	apiEpochs.order.Unlock()
-	return epoch
+	return epoch, reports
 }
 
 // apiAnswered keeps the epoch of the answer the calling goroutine has just counted under its
 // operation's goroutine, unless the calling goroutine runs a call whose hand-over has ended, and
 // returns that epoch.
-func apiAnswered(bank *JetStreamAPIBank) uint64 {
+func apiAnswered(bank *JetStreamAPIBank) (epoch, reports uint64) {
 	op := goroutineID()
 	apiEpochs.mu.Lock()
 	state := bankEpochs(bank)
-	epoch := state.epoch
+	state.reports++
+	epoch, reports = state.epoch, state.reports
 	ended := false
 	if handOver := apiEpochs.aside[op]; handOver != nil {
 		op, ended = handOver.op, handOver.ended()
@@ -276,7 +284,7 @@ func apiAnswered(bank *JetStreamAPIBank) uint64 {
 	}
 	apiEpochs.mu.Unlock()
 	apiEpochs.order.RUnlock()
-	return epoch
+	return epoch, reports
 }
 
 // apiSettled returns the epoch of the outcome the calling goroutine has just counted, and that of
@@ -284,23 +292,23 @@ func apiAnswered(bank *JetStreamAPIBank) uint64 {
 // counted on a goroutine whose hand-over has ended returns nil and forgets nothing: an answer then
 // kept under the operation's goroutine belongs to that goroutine's next operation, whose outcome
 // takes it.
-func apiSettled(bank *JetStreamAPIBank) (uint64, *uint64) {
+func apiSettled(bank *JetStreamAPIBank) (epoch uint64, answered *uint64, reports uint64) {
 	op := goroutineID()
 	apiEpochs.mu.Lock()
 	state := bankEpochs(bank)
-	epoch := state.epoch
+	state.reports++
+	epoch, reports = state.epoch, state.reports
 	ended := false
 	if handOver := apiEpochs.aside[op]; handOver != nil {
 		op, ended = handOver.op, handOver.ended()
 	}
-	var answered *uint64
 	if at, ok := state.answered[op]; ok && !ended {
 		answered = &at
 		delete(state.answered, op)
 	}
 	apiEpochs.mu.Unlock()
 	apiEpochs.order.RUnlock()
-	return epoch, answered
+	return epoch, answered, reports
 }
 
 // goroutineID is the calling goroutine's id, read from the head of its stack trace,

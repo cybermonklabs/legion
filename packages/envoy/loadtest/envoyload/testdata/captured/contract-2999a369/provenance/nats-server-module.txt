@@ -1,0 +1,10 @@
+{
+	"Path": "github.com/nats-io/nats-server/v2",
+	"Version": "v2.15.1",
+	"Time": "2026-10-09T08:21:17Z",
+	"Dir": "/work/gomodcache/github.com/nats-io/nats-server/v2@v2.15.1",
+	"GoMod": "/work/gomodcache/cache/download/github.com/nats-io/nats-server/v2/@v/v2.15.1.mod",
+	"GoVersion": "1.26.0",
+	"Sum": "h1:fK3AeYFIji1Smng60jB0hVoAPZezA/UzsaI3BqXFNEI=",
+	"GoModSum": "h1:yeuYRtKVKIFtmMz2/YPk+6hvmNBnk+WwTUzErBdH6IE="
+}

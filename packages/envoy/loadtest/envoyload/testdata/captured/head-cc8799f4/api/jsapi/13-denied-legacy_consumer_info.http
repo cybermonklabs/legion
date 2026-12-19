@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:33:07 GMT
+Content-Length: 349
+
+{"error":"bus: NATS denied the publish to \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied\": nats: permissions violation: Permissions Violation for Publish to \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied\"","draining":false,"max_payload":false,"reconnect_buffer":false,"canceled":false,"closed":false,"deadline":false,"status":"CONNECTED"}

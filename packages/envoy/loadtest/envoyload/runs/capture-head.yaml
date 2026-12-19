@@ -1,0 +1,56 @@
+# The head capture Job (COUNTERS.md, "The checks of side B", the capture runs): capture.sh's head
+# case through side A's external_test executor, in packages/envoy of the harness checkout. The
+# run file names one build of each program, so the driver builds the listener and the probe in
+# their observation build (envoy_observation_test) and Dispatch in its normal build; capture.sh
+# builds the listener's and the probe's normal builds from the same checkout. CAPTURE_BUILDS is
+# the directory of the driver's builds, beside $RUN. Every file the capture writes is under
+# $RUN/head/, and each archive below is stored as an artifact.
+checks: [h-v-capture]
+executor: external_test
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: envoy-probe
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+external_test:
+  source_commit: head
+  argv: [bash, -c, 'bash loadtest/envoyload/capture.sh head "$RUN"']
+  env:
+    RUN: $RUN
+    CAPTURE_BUILDS: $RUN/../builds
+  max_duration: 120m
+  expected_artifacts:
+    - head.tgz
+    - head/manifest.jsonl
+    - head/commands.sh
+    - head/commands.trace
+    - head/commands.stdout
+    - head/status.json
+    - head/listener-missing-consumer.log
+    - head/listener-role-send.txt
+    - head-env.tgz
+    - head-tools.tgz
+    - head-cluster.tgz
+    - head-servers.tgz
+    - head-processes.tgz
+    - head-listener-control.tgz
+    - head-probe-control.tgz
+    - head-binding-never-relayed.tgz
+    - head-listener-relay-events.tgz
+    - head-binding-reads.tgz
+    - head-relay-frames.tgz
+    - head-relay-acks.tgz
+    - head-api.tgz
+    - head-metrics.tgz
+    - head-role-send.tgz
+    - head-recipient-row-observed.tgz
+    - head-binding-read-settled.tgz
+    - head-metric-clock.tgz
+  mode: capture
+expect_fail: []

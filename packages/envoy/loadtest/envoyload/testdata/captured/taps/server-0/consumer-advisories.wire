@@ -1,0 +1,28 @@
+INFO {"server_id":"NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL","server_name":"nats-0","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14220,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":58,"client_ip":"127.0.0.1","cluster":"envoy-spike","connect_urls":["127.0.0.1:14220","127.0.0.1:14221","127.0.0.1:14222"],"api_lvl":5,"xkey":"XCDDWOU66RJUNNGPZQHBC5JIQIYLCCZXJRPWPFPRFRJYH2EHSFTAAE2L"} 
++OK
++OK
+PONG
+PING
+MSG $JS.EVENT.ADVISORY.CONSUMER.LEADER_ELECTED.ENVOY_NOTIFICATIONS.capture_pull 1  427
+{"type":"io.nats.jetstream.advisory.v1.consumer_leader_elected","id":"n7EjJ3c6ldNlqyO3LGtmSE","timestamp":"2026-12-09T23:46:13.424966414Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_pull","leader":"nats-0","replicas":[{"name":"nats-0","current":true,"active":5055133,"peer":"S1Nunr6R"},{"name":"nats-1","current":true,"active":50816,"peer":"yrzKKRBu"},{"name":"nats-2","current":true,"active":58838,"peer":"cnrtt3eg"}]}
+MSG $JS.EVENT.ADVISORY.CONSUMER.CREATED.ENVOY_NOTIFICATIONS.capture_pull 1 206
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"n7EjJ3c6ldNlqyO3LGtmc6","timestamp":"2026-12-09T23:46:13.425207966Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_pull","action":"create"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.LEADER_ELECTED.ENVOY_NOTIFICATIONS.capture_term 1  431
+{"type":"io.nats.jetstream.advisory.v1.consumer_leader_elected","id":"n7EjJ3c6ldNlqyO3LGtmh2","timestamp":"2026-12-09T23:46:17.532415215Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","leader":"nats-0","replicas":[{"name":"nats-1","current":true,"active":5979,"peer":"yrzKKRBu"},{"name":"nats-2","current":false,"active":0,"lag":1,"peer":"cnrtt3eg"},{"name":"nats-0","current":true,"active":2243406,"peer":"S1Nunr6R"}]}
+MSG $JS.EVENT.ADVISORY.CONSUMER.CREATED.ENVOY_NOTIFICATIONS.capture_term 1 206
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"n7EjJ3c6ldNlqyO3LGtmqu","timestamp":"2026-12-09T23:46:17.532572712Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","action":"create"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.capture_term 1 230
+{"type":"io.nats.jetstream.advisory.v1.terminated","id":"n7EjJ3c6ldNlqyO3LGtmvq","timestamp":"2026-12-09T23:46:19.557300166Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","consumer_seq":1,"stream_seq":1,"deliveries":1}
+MSG $JS.EVENT.ADVISORY.CONSUMER.LEADER_ELECTED.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 431
+{"type":"io.nats.jetstream.advisory.v1.consumer_leader_elected","id":"hkiz0wMR0KDQGG74cKlf5s","timestamp":"2026-12-09T23:46:21.643742745Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","leader":"nats-2","replicas":[{"name":"nats-1","current":true,"active":9044,"peer":"yrzKKRBu"},{"name":"nats-2","current":true,"active":2074331,"peer":"cnrtt3eg"},{"name":"nats-0","current":true,"active":6700,"peer":"S1Nunr6R"}]}
+MSG $JS.EVENT.ADVISORY.CONSUMER.CREATED.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 212
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"hkiz0wMR0KDQGG74cKlf7y","timestamp":"2026-12-09T23:46:21.643933641Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","action":"create"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 219
+{"type":"io.nats.jetstream.advisory.v1.max_deliver","id":"hkiz0wMR0KDQGG74cKlf91","timestamp":"2026-12-09T23:46:24.66627958Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","stream_seq":1,"deliveries":1}
+MSG $JS.EVENT.ADVISORY.CONSUMER.DELETED.ENVOY_NOTIFICATIONS.capture_pull 1 206
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"n7EjJ3c6ldNlqyO3LGtn0m","timestamp":"2026-12-09T23:46:36.078198999Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_pull","action":"delete"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.DELETED.ENVOY_NOTIFICATIONS.capture_term 1 206
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"n7EjJ3c6ldNlqyO3LGtnAe","timestamp":"2026-12-09T23:46:38.101602588Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_term","action":"delete"}
+MSG $JS.EVENT.ADVISORY.CONSUMER.DELETED.ENVOY_NOTIFICATIONS.capture_maxdeliver 1 212
+{"type":"io.nats.jetstream.advisory.v1.consumer_action","id":"hkiz0wMR0KDQGG74cKlfA4","timestamp":"2026-12-09T23:46:40.123786107Z","stream":"ENVOY_NOTIFICATIONS","consumer":"capture_maxdeliver","action":"delete"}
+PING

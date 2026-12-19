@@ -1,0 +1,21 @@
+name|setting
+fsync|off
+full_page_writes|off
+listen_addresses|
+max_connections|1030
+max_prepared_transactions|10
+pg_textsearch.compress_segments|off
+port|55434
+shared_memory_size|199
+shared_preload_libraries|pg_textsearch
+superuser_reserved_connections|3
+synchronous_commit|off
+unix_socket_directories|/work/run/contract-work/postgres
+(12 rows)
+version
+PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+(1 row)
+extname|extversion
+plpgsql|1.0
+vector|1.0.0
+(2 rows)

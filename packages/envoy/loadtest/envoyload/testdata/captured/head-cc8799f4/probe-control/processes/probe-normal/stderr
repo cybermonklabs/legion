@@ -1,0 +1,1 @@
+envoy-probe: ENVOY_PROBE_CONTROL_ADDR is a setting of the probe's observation build (the build tag envoy_observation_test), which only tests build; this build refuses it, so unset it

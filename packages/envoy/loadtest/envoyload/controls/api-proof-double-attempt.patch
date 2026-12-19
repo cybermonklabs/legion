@@ -1,0 +1,53 @@
+api-proof-double-attempt: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J1 (J1/coded_answers).
+Changed behavior: the bank counts every API attempt twice (internal/bus/jsapi.go, countAttempt), from the first native call of the observation build's fixture on (jsapi_fixture_control.go), while that counting site reports one attempt; a wider load interval is no detection.
+Required failing step: J1 native coded answers and direct-header fixtures: exact delta
+Startup and J1's opening cut count as before. The closing cut stays valid, but the exact-delta step's fenced reconciliation sees twice as many counted attempts as attempt reports.
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -9,6 +9,7 @@
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -582,6 +583,10 @@
+ 	b.countOperation(caller, kind, outcomeReturnedError, codeNone)
+ }
+ 
++// apiFixtureCallMade leaves startup unchanged so the doubled attempts are measured inside J1's
++// fixture window, not attributed to its opening cut.
++var apiFixtureCallMade atomic.Bool
++
+ // countAttempt counts an attempt on subject of family from origin and caller.
+ func (b *JetStreamAPIBank) countAttempt(subject string, family, origin uint8, caller JetStreamCaller) {
+ 	observeAPIAttemptBeforeAccounting(b)
+@@ -590,6 +595,10 @@
+ 		totals := &b.totals[family]
+ 		totals.attempts++
+ 		wrapped := b.attempts.add(attemptKey{family: family, origin: origin, caller: uint8(caller)})
++		if apiFixtureCallMade.Load() {
++			totals.attempts++
++			wrapped = b.attempts.add(attemptKey{family: family, origin: origin, caller: uint8(caller)}) || wrapped
++		}
+ 		b.overflowed = b.overflowed || wrapped || totals.attempts == 0
+ 		b.mu.Unlock()
+ 	}
+diff --git a/packages/envoy/internal/bus/jsapi_fixture_control.go b/packages/envoy/internal/bus/jsapi_fixture_control.go
+--- a/packages/envoy/internal/bus/jsapi_fixture_control.go
++++ b/packages/envoy/internal/bus/jsapi_fixture_control.go
+@@ -71,6 +71,7 @@
+ // Call passes ctx unchanged to the native call. A request's cancellation is owned
+ // by the HTTP fixture, not by its accounting observer.
+ func (c *APIObservationClient) Call(ctx context.Context, method, stream, name string, oversized bool) APIObservationResult {
++	apiFixtureCallMade.Store(true)
+ 	var err error
+ 	description := ""
+ 	if oversized {

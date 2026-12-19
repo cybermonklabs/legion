@@ -1,0 +1,45 @@
+# The baseline capture Job (COUNTERS.md, "The checks of side B", the capture runs): capture.sh's
+# baseline case, the listener and Dispatch of the commit the render resolves for `commit:
+# baseline` (README "Builds"), beside the capture's own cluster. A build before the delivery change
+# (`before_counters: true`) has no probe: capture.sh records the probe absent from that commit's
+# tree, and each route the build does not serve as its answer. CAPTURE_BUILDS is the directory of
+# the driver's builds, beside $RUN.
+checks: [h-v-capture]
+variant: pre_counter_baseline
+executor: external_test
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: 6cece6d2631cdcae657df24b08c873a9acc6e08d
+    before_counters: true
+    baseline: true
+  - program: dispatch
+    commit: 6cece6d2631cdcae657df24b08c873a9acc6e08d
+    before_counters: true
+    baseline: true
+external_test:
+  source_commit: head
+  argv: [bash, -c, 'bash loadtest/envoyload/capture.sh baseline "$RUN"']
+  env:
+    RUN: $RUN
+    CAPTURE_BUILDS: $RUN/../builds
+  max_duration: 45m
+  expected_artifacts:
+    - baseline.tgz
+    - baseline/manifest.jsonl
+    - baseline/commands.sh
+    - baseline/commands.trace
+    - baseline/commands.stdout
+    - baseline/status.json
+    - baseline-env.tgz
+    - baseline-tools.tgz
+    - baseline-cluster.tgz
+    - baseline-servers.tgz
+    - baseline-processes.tgz
+    - baseline-metrics.tgz
+    - baseline-routes.tgz
+    - baseline-probe.tgz
+    - baseline-role-send.tgz
+  mode: capture
+expect_fail: []

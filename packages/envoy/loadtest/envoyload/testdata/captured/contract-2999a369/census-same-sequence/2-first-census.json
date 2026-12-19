@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "url": "http://127.211.131.18:36565/test/census",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "280"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:18:48 GMT"
+    ]
+  },
+  "body": "{\"served\":true,\"bucket\":\"2026-12-12T08:18:48.688844141Z\",\"record\":{\"revision\":1,\"nonce\":\"DXLNH6VJFYQDFQRCVTD2R4IKFS\",\"stream\":\"b6edbf45c9523b707785dc69d94eee5b\",\"baseline_sequence\":1,\"baseline_written_at\":\"2026-12-12T08:18:48.754058117Z\",\"frontier\":0,\"awaited\":[],\"uncounted\":0}}\n",
+  "started_at": "2026-12-12T08:18:48.933975727Z",
+  "ended_at": "2026-12-12T08:18:48.934159767Z"
+}

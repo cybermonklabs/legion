@@ -1,0 +1,34 @@
+# The contract capture Job (COUNTERS.md, "The checks of side B", the capture runs): capture.sh's
+# contract case, which runs the inherited J1 to J10 test with its API proof sink, the catalogue
+# capture, the producer's capture helpers and TestCaptureConsumerContractShapes, each with its
+# whole output, into $RUN/contract/. The tests build their own binaries from this checkout, so the
+# run names no build. The case starts its own private Postgres for the J test, with CI's settings
+# (capture.sh, contract_postgres), since the attempt's Postgres allows too few connections for it.
+checks: [h-v-capture]
+executor: external_test
+harness:
+  controls: []
+builds: []
+external_test:
+  source_commit: head
+  argv: [bash, -c, 'bash loadtest/envoyload/capture.sh contract "$RUN"']
+  env:
+    RUN: $RUN
+  max_duration: 120m
+  expected_artifacts:
+    - contract.tgz
+    - contract/manifest.jsonl
+    - contract/commands.sh
+    - contract/commands.trace
+    - contract/commands.stdout
+    - contract/status.json
+    - contract/api-proof.jsonl
+    - contract/catalogue.json
+    - contract/provenance.json
+    - contract/shapes-manifest.json
+    - contract-env.tgz
+    - contract-provenance.tgz
+    - contract-go-test.tgz
+    - contract-postgres.tgz
+  mode: capture
+expect_fail: []

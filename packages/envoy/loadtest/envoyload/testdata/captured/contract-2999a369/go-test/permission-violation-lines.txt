@@ -1,0 +1,6 @@
+=== RUN   TestCaptureThePermissionViolationLines
+=== PAUSE TestCaptureThePermissionViolationLines
+=== CONT  TestCaptureThePermissionViolationLines
+--- PASS: <removed> (0.02s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/testnats	0.022s

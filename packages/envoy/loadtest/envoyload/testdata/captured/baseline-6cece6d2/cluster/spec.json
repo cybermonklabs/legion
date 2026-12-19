@@ -1,0 +1,33 @@
+{
+  "password": "<removed>",
+  "cluster_name": "envoy-capture",
+  "listeners": [],
+  "dispatch": [],
+  "sessions": [
+    "cap-base-a",
+    "cap-base-holder"
+  ],
+  "servers": [
+    {
+      "name": "nats-0",
+      "client": 14320,
+      "cluster": 16320,
+      "monitor": 18320,
+      "prof": 19320
+    },
+    {
+      "name": "nats-1",
+      "client": 14321,
+      "cluster": 16321,
+      "monitor": 18321,
+      "prof": 19321
+    },
+    {
+      "name": "nats-2",
+      "client": 14322,
+      "cluster": 16322,
+      "monitor": 18322,
+      "prof": 19322
+    }
+  ]
+}

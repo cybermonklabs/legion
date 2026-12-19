@@ -1,0 +1,103 @@
+[16329] 2026/12/12 08:16:08.451575 [INF] Starting nats-server
+[16329] 2026/12/12 08:16:08.451763 [INF]   Version:  2.15.3
+[16329] 2026/12/12 08:16:08.451766 [INF]   Git:      [2a9066e]
+[16329] 2026/12/12 08:16:08.451768 [INF]   Cluster:  envoy-contract
+[16329] 2026/12/12 08:16:08.451770 [INF]   Name:     nats-0
+[16329] 2026/12/12 08:16:08.451772 [INF]   Node:     S1Nunr6R
+[16329] 2026/12/12 08:16:08.451774 [INF]   ID:       NDXUVAGQW3M524SFSTZUYVGCQRB42E45ZOGCAW4KKLIEYGLF6TWFUGER
+[16329] 2026/12/12 08:16:08.451777 [WRN] Plaintext passwords detected, use nkeys or bcrypt
+[16329] 2026/12/12 08:16:08.454642 [INF] profiling port: 33763
+[16329] 2026/12/12 08:16:08.454659 [INF] Using configuration file: /work/tmp/TestCaptureConsumerContractShapes958832925/001/nats-0.conf (sha256:6746abb1d8fd3852cf7c1c815729312d63e1a4ac06f4c497338c0e735e6c0cb6)
+[16329] 2026/12/12 08:16:08.455063 [INF] Starting http monitor on 127.0.0.1:42015
+[16329] 2026/12/12 08:16:08.455264 [INF] Starting JetStream
+[16329] 2026/12/12 08:16:08.455379 [INF]     _ ___ _____ ___ _____ ___ ___   _   __  __
+[16329] 2026/12/12 08:16:08.455382 [INF]  _ | | __|_   _/ __|_   _| _ \ __| /_\ |  \/  |
+[16329] 2026/12/12 08:16:08.455385 [INF] | || | _|  | | \__ \ | | |   / _| / _ \| |\/| |
+[16329] 2026/12/12 08:16:08.455388 [INF]  \__/|___| |_| |___/ |_| |_|_\___/_/ \_\_|  |_|
+[16329] 2026/12/12 08:16:08.455390 [INF] 
+[16329] 2026/12/12 08:16:08.455393 [INF]          https://docs.nats.io/jetstream
+[16329] 2026/12/12 08:16:08.455395 [INF] 
+[16329] 2026/12/12 08:16:08.455398 [INF] ---------------- JETSTREAM ----------------
+[16329] 2026/12/12 08:16:08.455401 [INF]   Strict:          true
+[16329] 2026/12/12 08:16:08.455407 [INF]   Max Memory:      256.00 MB
+[16329] 2026/12/12 08:16:08.455411 [INF]   Max Storage:     2.00 GB
+[16329] 2026/12/12 08:16:08.455414 [INF]   Store Directory: "/work/tmp/TestCaptureConsumerContractShapes958832925/001/store-0/jetstream"
+[16329] 2026/12/12 08:16:08.455417 [INF]   API Level:       5
+[16329] 2026/12/12 08:16:08.455419 [INF] -------------------------------------------
+[16329] 2026/12/12 08:16:08.455813 [INF] Starting JetStream cluster
+[16329] 2026/12/12 08:16:08.455819 [INF] Creating JetStream metadata controller
+[16329] 2026/12/12 08:16:08.456961 [INF] JetStream cluster bootstrapping
+[16329] 2026/12/12 08:16:08.461206 [INF] Took 5.936871ms to start JetStream
+[16329] 2026/12/12 08:16:08.461255 [INF] Listening for client connections on 127.0.0.1:35605
+[16329] 2026/12/12 08:16:08.461259 [INF] Server is ready
+[16329] 2026/12/12 08:16:08.461268 [INF] Cluster name is envoy-contract
+[16329] 2026/12/12 08:16:08.461282 [INF] Listening for route connections on 127.0.0.1:43377
+[16329] 2026/12/12 08:16:08.466511 [INF] 127.0.0.1:57766 - rid:10 - Route connection created
+[16329] 2026/12/12 08:16:08.466519 [INF] 127.0.0.1:57792 - rid:11 - Route connection created
+[16329] 2026/12/12 08:16:08.466571 [INF] 127.0.0.1:42257 - rid:13 - Route connection created (127.0.0.1:42257)
+[16329] 2026/12/12 08:16:08.466583 [INF] 127.0.0.1:36795 - rid:12 - Route connection created (127.0.0.1:36795)
+[16329] 2026/12/12 08:16:08.466602 [INF] 127.0.0.1:36795 - rid:14 - Route connection created (127.0.0.1:36795)
+[16329] 2026/12/12 08:16:08.466616 [INF] 127.0.0.1:42257 - rid:15 - Route connection created (127.0.0.1:42257)
+[16329] 2026/12/12 08:16:08.466911 [INF] 127.0.0.1:57758 - rid:16 - Route connection created
+[16329] 2026/12/12 08:16:08.467086 [INF] 127.0.0.1:57776 - rid:17 - Route connection created
+[16329] 2026/12/12 08:16:08.467163 [INF] 127.0.0.1:57792 - rid:11 - Router connection closed: Duplicate Route - Remote: nats-1, Host: 127.0.0.1:36795
+[16329] 2026/12/12 08:16:08.467229 [INF] 127.0.0.1:36795 - rid:12 - Router connection closed: Client Closed - Remote: nats-1, Host: 127.0.0.1:36795
+[16329] 2026/12/12 08:16:08.467448 [INF] 127.0.0.1:57776 - rid:17 - Router connection closed: Duplicate Route - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:16:08.467527 [INF] 127.0.0.1:57798 - rid:18 - Route connection created
+[16329] 2026/12/12 08:16:08.467525 [INF] 127.0.0.1:42257 - rid:13 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:16:08.467554 [INF] 127.0.0.1:36795 - rid:20 - Route connection created (127.0.0.1:36795)
+[16329] 2026/12/12 08:16:08.467545 [INF] 127.0.0.1:57814 - rid:19 - Route connection created
+[16329] 2026/12/12 08:16:08.467598 [INF] 127.0.0.1:42257 - rid:21 - Route connection created (127.0.0.1:42257)
+[16329] 2026/12/12 08:16:08.467713 [INF] 127.0.0.1:57798 - rid:18 - Router connection closed: Duplicate Route - Remote: nats-1, Host: 127.0.0.1:36795
+[16329] 2026/12/12 08:16:08.467731 [INF] 127.0.0.1:42257 - rid:21 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:16:08.467752 [INF] 127.0.0.1:57814 - rid:19 - Router connection closed: Duplicate Route - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:16:08.566620 [WRN] Waiting for routing to be established...
+[16329] 2026/12/12 08:16:08.566662 [WRN] JetStream has not established contact with a meta leader
+[16329] 2026/12/12 08:16:09.480647 [INF] 127.0.0.1:57820 - rid:22 - Route connection created
+[16329] 2026/12/12 08:16:09.480823 [INF] 127.0.0.1:57820 - rid:22 - Router connection closed: Client Closed
+[16329] 2026/12/12 08:16:09.485177 [INF] 127.0.0.1:42257 - rid:23 - Route connection created (127.0.0.1:42257)
+[16329] 2026/12/12 08:16:09.492118 [INF] 127.0.0.1:42257 - rid:24 - Route connection created (127.0.0.1:42257)
+[16329] 2026/12/12 08:16:09.510160 [INF] 127.0.0.1:36795 - rid:25 - Route connection created (127.0.0.1:36795)
+[16329] 2026/12/12 08:16:09.531855 [INF] 127.0.0.1:57824 - rid:26 - Route connection created
+[16329] 2026/12/12 08:16:09.532071 [INF] 127.0.0.1:57824 - rid:26 - Router connection closed: Client Closed
+[16329] 2026/12/12 08:16:09.539372 [INF] 127.0.0.1:57840 - rid:27 - Route connection created
+[16329] 2026/12/12 08:16:09.539527 [INF] 127.0.0.1:57840 - rid:27 - Router connection closed: Client Closed
+[16329] 2026/12/12 08:16:09.557790 [INF] 127.0.0.1:57844 - rid:28 - Route connection created
+[16329] 2026/12/12 08:16:09.557906 [INF] 127.0.0.1:57844 - rid:28 - Router connection closed: Client Closed
+[16329] 2026/12/12 08:16:13.305977 [INF] Self is new JetStream cluster metadata leader
+[16329] 2026/12/12 08:16:18.565033 [ERR] 127.0.0.1:52140 - cid:73 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-api-a" - Publish Violation - Subject "$JS.API.STREAM.INFO.CONTRACT_MISSING"
+[16329] 2026/12/12 08:16:28.568259 [ERR] 127.0.0.1:52140 - cid:73 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-api-a" - Publish Violation - Subject "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.contract-api"
+[16329] 2026/12/12 08:16:38.569789 [ERR] 127.0.0.1:52140 - cid:73 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-api-a" - Publish Violation - Subject "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.contract-none"
+[16329] 2026/12/12 08:16:58.579612 [ERR] 127.0.0.1:52148 - cid:74 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied"
+[16329] 2026/12/12 08:16:58.580087 [ERR] 127.0.0.1:52148 - cid:74 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "notifications.team.contract_denied"
+[16329] 2026/12/12 08:16:58.580492 [ERR] 127.0.0.1:52148 - cid:74 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied"
+[16329] 2026/12/12 08:17:23.739744 [ERR] 127.0.0.1:39646 - cid:106 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-api-a" - Publish Violation - Subject "$JS.API.STREAM.INFO.CONTRACT_MISSING"
+[16329] 2026/12/12 08:17:33.742141 [ERR] 127.0.0.1:39646 - cid:106 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-api-a" - Publish Violation - Subject "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.contract-api"
+[16329] 2026/12/12 08:17:43.743082 [ERR] 127.0.0.1:39646 - cid:106 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-api-a" - Publish Violation - Subject "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.contract-none"
+[16329] 2026/12/12 08:18:03.750224 [ERR] 127.0.0.1:39660 - cid:107 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied"
+[16329] 2026/12/12 08:18:03.750635 [ERR] 127.0.0.1:39660 - cid:107 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "notifications.team.contract_denied"
+[16329] 2026/12/12 08:18:03.750987 [ERR] 127.0.0.1:39660 - cid:107 - "v1.55.0:go:envoy" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied"
+[16329] 2026/12/12 08:18:15.257608 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > envoy-stream-census'
+[16329] 2026/12/12 08:18:36.815061 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_census'
+[16329] 2026/12/12 08:18:42.839561 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > envoy-stream-census'
+[16329] 2026/12/12 08:18:58.383114 [ERR] 127.0.0.1:60604 - cid:204 - "envoy-listener-denied" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied"
+[16329] 2026/12/12 08:19:02.386003 [ERR] 127.0.0.1:60616 - cid:206 - "envoy-listener-denied" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "notifications.team.contract_denied"
+[16329] 2026/12/12 08:19:06.388168 [ERR] 127.0.0.1:37148 - cid:208 - "envoy-listener-denied" - "ENVOY/user:envoy-listener-denied" - Publish Violation - Subject "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied"
+[16329] 2026/12/12 08:19:10.391250 [INF] Trapped "terminated" signal
+[16329] 2026/12/12 08:19:10.391384 [INF] JetStream cluster no metadata leader
+[16329] 2026/12/12 08:19:10.391412 [INF] Initiating Shutdown...
+[16329] 2026/12/12 08:19:10.391424 [INF] Initiating JetStream Shutdown...
+[16329] 2026/12/12 08:19:10.394609 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-contract-off' [C-R3F-7D7jX1X6]: store is closed
+[16329] 2026/12/12 08:19:10.415697 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-contract-row' [C-R3F-QEMtO0cR]: store is closed
+[16329] 2026/12/12 08:19:10.426332 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > envoy-stream-census' [C-R3F-9sL7bwEy]: store is closed
+[16329] 2026/12/12 08:19:10.436544 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-contract-census-b' [C-R3F-30Othh0Y]: store is closed
+[16329] 2026/12/12 08:19:10.451127 [INF] JetStream Shutdown
+[16329] 2026/12/12 08:19:10.451222 [INF] 127.0.0.1:57758 - rid:16 - Router connection closed: Server Shutdown - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:19:10.451270 [INF] 127.0.0.1:42257 - rid:15 - Router connection closed: Server Shutdown - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:19:10.451308 [INF] 127.0.0.1:42257 - rid:24 - Router connection closed: Server Shutdown - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:19:10.451341 [INF] 127.0.0.1:42257 - rid:23 - Router connection closed: Server Shutdown - Remote: nats-2, Host: 127.0.0.1:42257
+[16329] 2026/12/12 08:19:10.451405 [INF] 127.0.0.1:36795 - rid:25 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:36795
+[16329] 2026/12/12 08:19:10.451433 [INF] 127.0.0.1:57766 - rid:10 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:36795
+[16329] 2026/12/12 08:19:10.451442 [INF] 127.0.0.1:36795 - rid:14 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:36795
+[16329] 2026/12/12 08:19:10.451448 [INF] 127.0.0.1:36795 - rid:20 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:36795
+[16329] 2026/12/12 08:19:10.451482 [INF] Server Exiting..

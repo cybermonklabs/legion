@@ -1,0 +1,1 @@
+Linux envoy-harness-capture-contract-261212-080754-fd61-dzqhf-jgzd4 6.18.55+ #1 SMP Wed Nov  4 17:25:08 UTC 2026 x86_64 GNU/Linux

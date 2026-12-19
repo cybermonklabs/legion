@@ -1,0 +1,64 @@
+# HELP envoy_jetstream_api_lifetime_id The id of this process's lifetime as four unsigned 32-bit parts, part 0 its first 8 hexadecimal digits; made when the process starts, so a restart under the same name is a new id
+# TYPE envoy_jetstream_api_lifetime_id gauge
+envoy_jetstream_api_lifetime_id{part="0"} 2357289661
+envoy_jetstream_api_lifetime_id{part="1"} 3894275789
+envoy_jetstream_api_lifetime_id{part="2"} 3498595022
+envoy_jetstream_api_lifetime_id{part="3"} 2290680624
+# HELP envoy_jetstream_api_lifetime_start_seconds The UTC time this process's lifetime started, in Unix seconds
+# TYPE envoy_jetstream_api_lifetime_start_seconds gauge
+envoy_jetstream_api_lifetime_start_seconds 1.7970632913830245e+09
+# HELP envoy_jetstream_api_attempts_total JetStream API request attempts, A of the counter bank: each SDK trace's RequestSent (origin sdk, caller none) and each raw sender's send (origin raw, its fixed caller), each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_attempts_total counter
+envoy_jetstream_api_attempts_total{family="STREAM.INFO",origin="sdk",caller="none"} 2
+# HELP envoy_jetstream_api_answers_total Answers to counted JetStream API attempts, R of the counter bank summed over code: an answer's JSON error err_code, none with no error, a DIRECT.GET answer's Status header alone, each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_answers_total counter
+envoy_jetstream_api_answers_total{family="STREAM.INFO",origin="sdk",caller="none",code="none"} 2
+# HELP envoy_jetstream_api_raw_refusals_total Proved no-publish refusals of counted raw JetStream API attempts, F of the counter bank, by the send call's own result, each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_raw_refusals_total counter
+# HELP envoy_jetstream_operation_outcomes_total Final returned outcomes of this repository's inventoried JetStream operations, once each, apart from every request count; code describes the returned value; each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_operation_outcomes_total counter
+# HELP envoy_jetstream_api_unresolved_balance B = A - R - F of each family at the counter bank's cut: unresolved observation evidence, never requests in flight
+# TYPE envoy_jetstream_api_unresolved_balance gauge
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.PURGE"} 0
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.STREAM.CANCEL_MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.STREAM.MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.DURABLE.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.LIST"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.NAMES"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PAUSE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PEER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PEER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.RESET"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.UNPIN"} 0
+envoy_jetstream_api_unresolved_balance{family="DIRECT.GET"} 0
+envoy_jetstream_api_unresolved_balance{family="INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="META.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="META.RESCUE"} 0
+envoy_jetstream_api_unresolved_balance{family="SERVER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="SERVER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.CANCEL_MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.LIST"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.MSG.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.MSG.GET"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.NAMES"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PEER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PEER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PURGE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.RESTORE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.SNAPSHOT"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.UPDATE"} 0
+envoy_jetstream_api_unresolved_balance{family="other"} 0
+# HELP envoy_jetstream_api_cut_timestamp_seconds The UTC wall-clock time, in Unix seconds, of the counter bank's cut this scrape's JetStream API series were copied at
+# TYPE envoy_jetstream_api_cut_timestamp_seconds gauge
+envoy_jetstream_api_cut_timestamp_seconds 1.7970632913831747e+09
+# HELP envoy_jetstream_api_cut_valid 1 for a coherent cut of the counter bank; 0 for a cut with R + F > A for a family, an overflowed counter or an invalid timestamp, which a reading takes as no cut
+# TYPE envoy_jetstream_api_cut_valid gauge
+envoy_jetstream_api_cut_valid 1

@@ -1,0 +1,57 @@
+# h-v-traffic's G1 row at the head, the two-process binding (gauge_case: two_process_binding), on
+# the harness's own cluster: the listener built with envoy_observation_test and the counters
+# observer. A, machine-0-a, relays every profile session and holds the profile's roles. The case
+# starts A2, machine-0-b, with the same machine id and its own instance id, address and inbox
+# prefix: while A holds the binding with fresh evidence, A serves the stated live-session and role
+# counts and A2 serves no sample of either gauge, not a sample of 0. It then stops A with SIGTERM,
+# waits for A2's positive binding evidence and relaying=true, and A2 serves those counts.
+# COUNTERS.md, "The reader cases".
+checks: [h-v-traffic]
+variant: gauge_two_process
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 1
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  gauge_case: two_process_binding
+expect_fail: []

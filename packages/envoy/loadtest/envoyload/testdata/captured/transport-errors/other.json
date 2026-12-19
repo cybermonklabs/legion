@@ -1,0 +1,23 @@
+{
+  "row": "other",
+  "command": "cd packages/envoy \u0026\u0026 go test -count=1 -run '^TestCaptureTransportErrorObservations$' ./loadtest/envoyload/ -capture",
+  "captured_at": "2026-12-10T13:19:24.141737891Z",
+  "server": "testnats.StartWithoutJetStream: an in-process nats-server of this row's own, JetStream off",
+  "call": "(*nats.Conn).Request(\"$JS.API.STREAM.INFO.CAPTURE_TRANSPORT\", []byte(\"{\\\"capture\\\":\\\"other\\\"}\"), timeout)",
+  "subject": "$JS.API.STREAM.INFO.CAPTURE_TRANSPORT",
+  "payload": "{\"capture\":\"other\"}",
+  "timeout": "9m29.97995302s",
+  "requested_at": "2026-12-10T13:19:24.147044531Z",
+  "received_at": "2026-12-10T13:19:24.147530521Z",
+  "closed_at": "2026-12-10T13:19:24.147532381Z",
+  "returned_at": "2026-12-10T13:19:24.147630941Z",
+  "error": {
+    "text": "nats: connection closed",
+    "type": "*errors.errorString",
+    "sentinel": "nats.ErrConnectionClosed",
+    "identical": true
+  },
+  "subscriber_received": "INFO {\"server_id\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"server_name\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.8.253.178\",\"port\":49162,\"headers\":true,\"max_payload\":1048576,\"client_id\":5,\"client_ip\":\"127.8.253.178\",\"api_lvl\":5,\"xkey\":\"XDCLC3TENTZGRZL2UAWN2KZ52NGO2YGQLDVYOB254R2UCLRJTHZBLKGS\"} \r\nPONG\r\nINFO {\"server_id\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"server_name\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.8.253.178\",\"port\":49162,\"headers\":true,\"max_payload\":1048576,\"client_id\":5,\"client_ip\":\"127.8.253.178\",\"connect_info\":true,\"remote_account\":\"$G\",\"api_lvl\":5,\"xkey\":\"XDCLC3TENTZGRZL2UAWN2KZ52NGO2YGQLDVYOB254R2UCLRJTHZBLKGS\"} \r\nPONG\r\nMSG $JS.API.STREAM.INFO.CAPTURE_TRANSPORT 1 _INBOX.RD7xBUN3norLDwJsZTAw1V.FhRROJDD 19\r\n{\"capture\":\"other\"}\r\n",
+  "requester_sent": "CONNECT {\"verbose\":false,\"pedantic\":false,\"tls_required\":false,\"name\":\"transport-errors-other-requester\",\"lang\":\"go\",\"version\":\"1.55.0\",\"protocol\":1,\"echo\":true,\"headers\":true,\"no_responders\":true}\r\nPING\r\nSUB _INBOX.RD7xBUN3norLDwJsZTAw1V.*  1\r\nPUB $JS.API.STREAM.INFO.CAPTURE_TRANSPORT _INBOX.RD7xBUN3norLDwJsZTAw1V.FhRROJDD 19\r\n{\"capture\":\"other\"}\r\n",
+  "requester_received": "INFO {\"server_id\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"server_name\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.8.253.178\",\"port\":49162,\"headers\":true,\"max_payload\":1048576,\"client_id\":6,\"client_ip\":\"127.8.253.178\",\"api_lvl\":5,\"xkey\":\"XDCLC3TENTZGRZL2UAWN2KZ52NGO2YGQLDVYOB254R2UCLRJTHZBLKGS\"} \r\nPONG\r\nINFO {\"server_id\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"server_name\":\"NB5GBL3RLZNSSQPCS2K4TIPII4T3CBUUMTWVW4FLT4EOKWF5MMPE3THW\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.8.253.178\",\"port\":49162,\"headers\":true,\"max_payload\":1048576,\"client_id\":6,\"client_ip\":\"127.8.253.178\",\"connect_info\":true,\"remote_account\":\"$G\",\"api_lvl\":5,\"xkey\":\"XDCLC3TENTZGRZL2UAWN2KZ52NGO2YGQLDVYOB254R2UCLRJTHZBLKGS\"} \r\n"
+}

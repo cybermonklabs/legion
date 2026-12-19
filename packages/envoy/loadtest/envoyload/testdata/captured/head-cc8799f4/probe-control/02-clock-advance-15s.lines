@@ -1,0 +1,4 @@
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-1","result":"accepted","status":200,"sent_at":"2026-12-12T08:38:54Z"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-1","result":"accepted","status":200,"sent_at":"2026-12-12T08:38:54Z"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-1","sent_at":"2026-12-12T08:38:54Z","at":"2026-12-12T08:38:54Z","seconds":0,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-1","sent_at":"2026-12-12T08:38:54Z","at":"2026-12-12T08:38:54Z","seconds":0,"source_session":"cap-probe-sender"}

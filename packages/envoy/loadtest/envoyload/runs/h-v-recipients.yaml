@@ -1,0 +1,59 @@
+# h-v-recipients' C0 row at the head, the stable profile (census_case: stable_profile): the
+# listener's normal build and the counters observer. The case first stores the scripted set through
+# every producer (a listener publish and send, a webhook delivery, a Dispatch outbox event) to a
+# subject of every family, with session, role and service-durable recipients whose eligible count
+# the script states, then the unchanged provisional one-times profile runs for 10 minutes. The
+# census holder, its consumer and its record stay stable: the scripted recipients compare exactly
+# and the profile's family counts within 1%. COUNTERS.md, "The reader cases".
+checks: [h-v-recipients]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 10m
+settle:
+  bound: 2m
+knobs:
+  census_case: stable_profile
+expect_fail: []

@@ -1,0 +1,27 @@
+# h-v-api-accounting's saved-input copy missing-lifetime-part (COUNTERS.md, "The thirty proof
+# controls"), owned by J9/cuts_and_lifetimes: controls/api-proof-missing-lifetime-part.json. The
+# executor api_accounting runs the unmodified native command once; its finalizer then runs side B's
+# J9 completeness reader on a separate copy of that run's export whose closing cut of J9's restarted
+# lifetime lacks the sample of lifetime part 2 in its /metrics answer. The control matches when the
+# check four_parts fails on the copy while the unmodified run passed, so api-accounting.completeness
+# fails.
+checks: [h-v-api-accounting]
+executor: api_accounting
+harness:
+  controls: []
+builds: []
+knobs:
+  api_proof_control: controls/api-proof-missing-lifetime-part.json
+  api_proof_case: J9
+  api_proof_step: four_parts
+external_test:
+  source_commit: head
+  argv: [go, test, -v, -count=1, -run, '^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$', ./cmd/dispatch]
+  env:
+    DISPATCH_TEST_DATABASE_URL: $LEGION_TEST_PG_DSN
+    ENVOY_API_PROOF_DIR: $RUN/api-proof
+  max_duration: 60m
+  expected_artifacts:
+    - api-proof/api-proof.jsonl
+  mode: input_copy
+expect_fail: [api-accounting.completeness]

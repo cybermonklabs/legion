@@ -1,0 +1,68 @@
+api-proof-future-times: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J9 (J9/cuts_and_lifetimes).
+Changed behavior: only the listener whose inbox prefix ends in _restart serves its lifetime start and each cut's timestamp an hour later than its clock read them (internal/metrics/process_identity.go, RegisterProcessLifetime; internal/bus/jsapi.go, Register). Earlier lifetimes and the in-process coherent-cut bank retain their actual times, so the restart's independent host upper bound rejects both shifted served times.
+Required failing step: J9 restart: host clock bound
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index f9439aa..0dd2b9e 100644
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"math/bits"
++	"os"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -682,6 +683,10 @@ func (c *jetStreamCut) valid() bool {
+ // negative number, a wrapped count as its wrapped value, and the time the clock read, with
+ // cut_valid 0. It registers no lifetime series.
+ func (b *JetStreamAPIBank) Register(r *metrics.Registry) {
++	shift := time.Duration(0)
++	if strings.HasSuffix(os.Getenv("ENVOY_INBOX_PREFIX"), "_restart") {
++		shift = time.Hour
++	}
+ 	family := metrics.Label{Name: "family", Values: jetStreamAPIFamilies}
+ 	origin := metrics.Label{Name: "origin", Values: originNames[:]}
+ 	sdkOrRawCaller := metrics.Label{Name: "caller", Values: callerNames[:]}
+@@ -728,7 +733,8 @@ func (b *JetStreamAPIBank) Register(r *metrics.Registry) {
+ 				s.Float(balance, float64(t.attempts)-float64(t.answers)-float64(t.refusals), jetStreamAPIFamilies[f])
+ 			}
+ 		}
+-		s.Float(timestamp, float64(c.at.Unix())+float64(c.at.Nanosecond())/1e9)
++		at := c.at.Add(shift)
++		s.Float(timestamp, float64(at.Unix())+float64(at.Nanosecond())/1e9)
+ 		cutValid := uint64(0)
+ 		if c.valid() {
+ 			cutValid = 1
+diff --git a/packages/envoy/internal/metrics/process_identity.go b/packages/envoy/internal/metrics/process_identity.go
+index 4fec03c..e0d02a7 100644
+--- a/packages/envoy/internal/metrics/process_identity.go
++++ b/packages/envoy/internal/metrics/process_identity.go
+@@ -1,7 +1,9 @@
+ package metrics
+ 
+ import (
++	"os"
+ 	"strconv"
++	"strings"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -83,7 +85,11 @@ func RegisterProcessLifetime(r *Registry, p *ProcessIdentity) {
+ 	for i := range parts {
+ 		parts[i], _ = strconv.ParseUint(p.lifetime[8*i:8*i+8], 16, 32)
+ 	}
+-	start := float64(p.start.UnixNano()) / 1e9
++	started := p.start
++	if strings.HasSuffix(os.Getenv("ENVOY_INBOX_PREFIX"), "_restart") {
++		started = started.Add(time.Hour)
++	}
++	start := float64(started.UnixNano()) / 1e9
+ 	idFamily := NewSnapshotGauge(LifetimeIDMetric, "The id of this process's lifetime as four unsigned 32-bit parts, part 0 its first 8 hexadecimal digits; made when the process starts, so a restart under the same name is a new id", Label{Name: "part", Values: LifetimeParts})
+ 	startFamily := NewSnapshotGauge(LifetimeStartMetric, "The UTC time this process's lifetime started, in Unix seconds")
+ 	r.NewSnapshotCollector(func(samples *SnapshotSamples) {

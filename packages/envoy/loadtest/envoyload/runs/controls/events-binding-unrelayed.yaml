@@ -1,0 +1,90 @@
+# The never-relayed control of h-v-events, the one run of the variant unrelayed_plant and the one
+# run of plant_unrelayed_at_bind, which makes this run's rolling restart of machine-0 in place of
+# rolling_restart. Every listener generation is the head's observation build
+# (envoy_observation_test) with the relay log on from its start (before_counters: false turns on
+# ENVOY_RELAY_LOG for each). Each of the three earlier listener processes, machine-0-a, machine-1-a
+# and machine-2-a, relays ordinary sessions of its share, so each has a non-planted relay record
+# beside its arm. The maker mints the 100 planted session ids and arms relay-before-first-start for
+# the whole set at every one of those processes, waiting for each exact acknowledgement; starts the
+# unarmed replacement machine-0-b while machine-0-a holds the binding; registers each planted id
+# there alone; waits for machine-0-a's engaged report of each; takes the kill fence and sends
+# machine-0-a SIGTERM, at most 45 seconds after the replacement's start (the maker's plant bound,
+# below the listener's 135-second bind deadline). machine-0 relays about a third of the profile's
+# 2,169 sessions, so the 100 planted ids are more than a tenth of the restart's moves. The run
+# must pass every clause of h-v-events, events.unrelayed-population among them, and its record's
+# four copies are judged with envoy-judge -copy own-moves, branch-none, zero-delivered and
+# added-same, each of which must fail. COUNTERS.md, "The checks of side B".
+checks: [h-v-events]
+variant: unrelayed_plant
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+    before_counters: false
+    relay_log_setting: ENVOY_RELAY_LOG
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: listener
+    machine_id: machine-2
+    generations:
+      - instance_id: machine-2-a
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-2-a
+        nats_user: listener-machine-2-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.34
+  - machine_id: machine-1
+    share: 0.33
+  - machine_id: machine-2
+    share: 0.33
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 2m
+    duration: 20m
+    events:
+      - event: plant_unrelayed_at_bind
+        at: 10m
+        machine_id: machine-0
+        new_instance_id: machine-0-b
+        planted: 100
+settle:
+  bound: 2m
+expect_fail: []
+must_pass: true

@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:38:39 GMT
+Content-Length: 41
+
+{"now":"2026-12-12T08:32:37.274987098Z"}

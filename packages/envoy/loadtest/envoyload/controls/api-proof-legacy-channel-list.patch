@@ -1,0 +1,27 @@
+api-proof-legacy-channel-list: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J3 (J3/listing_pages, its first subtest success).
+Changed behavior: the start's migration lists the stream's consumers through the legacy context's js.ConsumerNames channel, which sends its pages with no trace and hides a page that fails or times out, in place of the counted raw pages (internal/bus/stream.go, migrateLegacyConsumerFilters).
+Required failing step: J3 actual migration success: first page counted
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/stream.go b/packages/envoy/internal/bus/stream.go
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1109,9 +1109,12 @@
+ // the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+ // fails the migration with its error.
+ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
+-	names, err := listConsumerNames(ctx, pages)
+-	if err != nil {
+-		return err
++	// The control lists the consumers through the legacy context's channel in place of the counted
++	// raw pages: nats.go sends those pages on a context of its own, with no trace, and closes the
++	// channel at a page that failed or got no answer, so the list ends there with no error.
++	var names []string
++	for name := range js.ConsumerNames(Stream, nats.Context(ctx)) {
++		names = append(names, name)
+ 	}
+ 	for _, name := range names {
+ 		info, err := js.ConsumerInfo(Stream, name)

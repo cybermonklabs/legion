@@ -1,0 +1,74 @@
+# h-v-counters' repair run at the head: the listener built with envoy_observation_test, whose
+# observation control holds the barriers registration-before-confirm and census-before-fetch, with
+# the counters observer. Its first phase, 10 minutes, is the isolated repair window:
+# repair_at_confirm makes 8 repair restarts there, above the restart rule's 5 in 10 minutes, each
+# by deleting a restart target's consumer while its registration waits at
+# registration-before-confirm. Its second phase is the uncounted window: uncounted_window holds
+# every listener at census-before-fetch, publishes 3 messages on a subject of its own and purges
+# them before any listener fetches them, then releases the holds within the census pin's TTL. No
+# session moves and none is silenced. COUNTERS.md, "The checks of side B".
+checks: [h-v-counters]
+variant: repair_window
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: repair-window
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 9m
+    events:
+      - event: repair_at_confirm
+        at: 2m
+        count: 8
+  - name: uncounted-window
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 0s
+    duration: 3m
+    events:
+      - event: uncounted_window
+        at: 1m
+        messages: 3
+settle:
+  bound: 2m
+expect_fail: []

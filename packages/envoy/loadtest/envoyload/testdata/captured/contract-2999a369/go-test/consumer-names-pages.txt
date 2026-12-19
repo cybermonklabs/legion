@@ -1,0 +1,7 @@
+=== RUN   TestCaptureConsumerNamesPages
+=== PAUSE TestCaptureConsumerNamesPages
+=== CONT  TestCaptureConsumerNamesPages
+    consumer_names_test.go:114: wrote testdata/consumer-names-v2.15.1.json
+--- PASS: <removed> (0.28s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/bus	0.299s

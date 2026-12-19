@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "url": "http://127.172.177.97:46783/test/recipient-row-observed?session_id=contract-never-registered",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "130"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:17:10 GMT"
+    ]
+  },
+  "body": "{\"session_id\":\"contract-never-registered\",\"known\":false,\"filter\":[\"notifications.agent.contract-never-registered\"],\"left_out\":[]}\n",
+  "started_at": "2026-12-12T08:17:10.294682976Z",
+  "ended_at": "2026-12-12T08:17:10.294797976Z"
+}

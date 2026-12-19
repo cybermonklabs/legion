@@ -1,0 +1,7 @@
+INFO {"server_id":"NCUKAD5Z6GBNEES2KBG6NQA4HLU6RPUA7PAWBVQCVH4KV6GLC4ZAHDM2","server_name":"nats-2","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14222,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":106,"client_ip":"127.0.0.1","cluster":"envoy-spike","connect_urls":["127.0.0.1:14222","127.0.0.1:14220","127.0.0.1:14221"],"api_lvl":5,"xkey":"XAABEBZTYCU3II4PDD5CIYFPDOYA5BQQAHHABUHOMOZS4UFH7AKSBSU6"} 
++OK
++OK
++OK
+PONG
+MSG _INBOX.capture.capture_accepted 1 1006
+{"type":"io.nats.jetstream.api.v1.consumer_create_response","stream_name":"ENVOY_NOTIFICATIONS","name":"capture_maxdeliver","created":"2026-12-09T23:54:21.185688057Z","config":{"durable_name":"capture_maxdeliver","name":"capture_maxdeliver","deliver_policy":"all","ack_policy":"explicit","ack_wait":1000000000,"max_deliver":1,"replay_policy":"instant","max_waiting":512,"max_ack_pending":1000,"num_replicas":0,"metadata":{"_nats.level":"5","_nats.req.level":"0","_nats.ver":"2.15.3"}},"delivered":{"consumer_seq":0,"stream_seq":0},"ack_floor":{"consumer_seq":0,"stream_seq":0},"num_ack_pending":0,"num_redelivered":0,"num_waiting":0,"num_pending":5,"cluster":{"name":"envoy-spike","raft_group":"C-R3F-NmxijHC4","leader":"nats-0","leader_since":"2026-12-09T23:54:21.251725303Z","system_account":true,"traffic_account":"SYS","replicas":[{"name":"nats-1","current":true,"active":59779,"peer":"yrzKKRBu"},{"name":"nats-2","current":true,"active":96464,"peer":"cnrtt3eg"}]},"ts":"2026-12-09T23:54:21.25184956Z"}

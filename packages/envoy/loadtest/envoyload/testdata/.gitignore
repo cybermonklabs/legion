@@ -1,0 +1,3 @@
+# The root .gitignore's logs and *.log would drop the servers' own logs that the captures keep and the tests read.
+!captured/**/logs/
+!captured/**/*.log

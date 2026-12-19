@@ -1,0 +1,43 @@
+api-proof-mixed-cut-negative-b: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J9 (J9/cuts_and_lifetimes).
+Changed behavior: the native cut reader reads a balance as a signed number and holds it to A - R - F in signed arithmetic, so the mixed tuple with its recomputed B=-1 reads as complete (internal/listenertest/jsapi.go, ReadAPICut and APICut.validate).
+Required failing step: J9 coherent cuts: mixed B=-1 rejected by the reader
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/listenertest/jsapi.go b/packages/envoy/internal/listenertest/jsapi.go
+--- a/packages/envoy/internal/listenertest/jsapi.go
++++ b/packages/envoy/internal/listenertest/jsapi.go
+@@ -111,6 +111,20 @@
+ 			}
+ 			continue
+ 		}
++		// The control reads a balance as a signed number and holds it to A - R - F in signed
++		// arithmetic, so a negative B recomputed from a cut that mixes an old A with a new R reads as
++		// coherent and complete.
++		if name == bus.JetStreamAPIBalanceMetric {
++			balance, err := strconv.ParseInt(fields[1], 10, 64)
++			family := labels["family"]
++			if err != nil || !slices.Contains(APIFamilies, family) {
++				return cut, fmt.Errorf("invalid balance sample %q", line)
++			}
++			total := cut.Families[family]
++			total.B = balance
++			cut.Families[family] = total
++			continue
++		}
+ 		n, err := strconv.ParseUint(fields[1], 10, 64)
+ 		if err != nil {
+ 			return cut, fmt.Errorf("invalid unsigned bank sample %q: %w", line, err)
+@@ -178,8 +192,8 @@
+ 	}
+ 	for _, family := range APIFamilies {
+ 		t, exists := c.Families[family]
+-		resolved, carry := bits.Add64(t.R, t.F, 0)
+-		if !exists || carry != 0 || resolved > t.A || t.B < 0 || uint64(t.B) != t.A-resolved {
++		_, carry := bits.Add64(t.R, t.F, 0)
++		if !exists || carry != 0 || int64(t.A)-int64(t.R)-int64(t.F) != t.B {
+ 			return fmt.Errorf("incoherent %s cut (A,R,F,B)=(%d,%d,%d,%d)", family, t.A, t.R, t.F, t.B)
+ 		}
+ 	}

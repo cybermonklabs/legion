@@ -1,0 +1,64 @@
+{
+  "server_id": "NDXUVAGQW3M524SFSTZUYVGCQRB42E45ZOGCAW4KKLIEYGLF6TWFUGER",
+  "now": "2026-12-12T08:19:10.390090558Z",
+  "num_connections": 2,
+  "total": 2,
+  "offset": 0,
+  "limit": 1024,
+  "connections": [
+    {
+      "cid": 29,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 38236,
+      "start": "2026-12-12T08:16:13.308846665Z",
+      "last_activity": "2026-12-12T08:18:54.223620181Z",
+      "rtt": "151µs",
+      "uptime": "2m57s",
+      "idle": "16s",
+      "pending_bytes": 0,
+      "in_msgs": 97,
+      "out_msgs": 99,
+      "in_bytes": 1148,
+      "out_bytes": 76863,
+      "subscriptions": 1,
+      "name": "contract capture admin",
+      "lang": "go",
+      "version": "1.55.0",
+      "authorized_user": "harness-admin",
+      "account": "ENVOY",
+      "subscriptions_list": [
+        "_INBOX.59Lu3Xg3w37ScKVEBwDEM7.*"
+      ],
+      "name_tag": "ENVOY"
+    },
+    {
+      "cid": 30,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 38248,
+      "start": "2026-12-12T08:16:13.309444555Z",
+      "last_activity": "2026-12-12T08:19:08.389139447Z",
+      "rtt": "142µs",
+      "uptime": "2m57s",
+      "idle": "2s",
+      "pending_bytes": 0,
+      "in_msgs": 60,
+      "out_msgs": 1797,
+      "in_bytes": 0,
+      "out_bytes": 56185,
+      "subscriptions": 1,
+      "name": "contract capture API recorder",
+      "lang": "go",
+      "version": "1.55.0",
+      "authorized_user": "harness-admin",
+      "account": "ENVOY",
+      "subscriptions_list": [
+        "$JS.API.\u003e"
+      ],
+      "name_tag": "ENVOY"
+    }
+  ]
+}

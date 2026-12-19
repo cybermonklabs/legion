@@ -1,0 +1,14 @@
+h-v-traffic operation control: keep the native command, its settled report and every request counter unchanged, but suppress the operation outcome increment. The measured operation delta is zero and traffic.operation-outcomes fails.
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -615,8 +615,8 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStreamOper
+ 		return
+ 	}
+ 	key := operationKey{caller: uint8(caller.raw()), kind: kind.kind(), outcome: outcome, code: code}
+ 	observeAPIOperationBeforeAccounting(b)
+-	if !apiCountsOff(b) {
++	if false {
+ 		b.mu.Lock()
+ 		wrapped := b.operations.add(key)
+ 		b.overflowed = b.overflowed || wrapped

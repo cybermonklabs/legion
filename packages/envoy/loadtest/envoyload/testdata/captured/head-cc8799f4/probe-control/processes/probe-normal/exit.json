@@ -1,0 +1,33 @@
+{
+  "signal": null,
+  "exited_at": "2026-12-12T08:39:15.509498071Z",
+  "wait_status": 2,
+  "streams": {
+    "stdout": {
+      "path": "probe-control/processes/probe-normal/stdout",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "bytes": 0,
+      "eof": true
+    },
+    "stderr": {
+      "path": "probe-control/processes/probe-normal/stderr",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 183,
+          "sha256": "0e825b9d027a98a1b3079ddc1253b3131ad092155ee95a616d85d762e2f966ce"
+        }
+      ],
+      "bytes": 183,
+      "eof": true
+    }
+  }
+}

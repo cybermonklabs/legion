@@ -1,0 +1,7 @@
+go: downloading github.com/stretchr/testify v1.12.1
+go: downloading go.yaml.in/yaml/v3 v3.0.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/kms v1.61.1
+go: downloading github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.50.4
+go: downloading cloud.google.com/go/iam v1.15.1
+go: downloading cloud.google.com/go/secretmanager v1.22.0
+go: downloading google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c

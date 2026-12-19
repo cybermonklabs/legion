@@ -1,0 +1,199 @@
+{
+  "password": "<removed>",
+  "cluster_name": "envoy-capture",
+  "listeners": [
+    {
+      "instance": "c0a",
+      "machine": "ctl-0"
+    },
+    {
+      "instance": "n0a",
+      "machine": "ctl-1"
+    },
+    {
+      "instance": "n0x",
+      "machine": "ctl-9"
+    },
+    {
+      "instance": "m0a",
+      "machine": "machine-0"
+    },
+    {
+      "instance": "m1a",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1b",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m2a",
+      "machine": "machine-2"
+    },
+    {
+      "instance": "m3a",
+      "machine": "machine-3"
+    },
+    {
+      "instance": "m3b",
+      "machine": "machine-3"
+    },
+    {
+      "instance": "m5a",
+      "machine": "machine-5"
+    },
+    {
+      "instance": "m4a",
+      "machine": "machine-4"
+    },
+    {
+      "instance": "m4b",
+      "machine": "machine-4"
+    },
+    {
+      "instance": "m6a",
+      "machine": "machine-6"
+    },
+    {
+      "instance": "r0a",
+      "machine": "role-0"
+    },
+    {
+      "instance": "m1c",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1d",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1e",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1f",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1g",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1h",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1i",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1j",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1k",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1l",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1m",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1n",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1o",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1p",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1q",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1r",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1s",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1t",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1u",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "m1v",
+      "machine": "machine-1"
+    },
+    {
+      "instance": "cdn",
+      "machine": "ctl-0",
+      "deny_publish": [
+        "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied",
+        "notifications.team.capture_denied",
+        "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied"
+      ]
+    }
+  ],
+  "dispatch": [
+    {
+      "instance": "dispatch-a",
+      "machine": "dispatch-0"
+    }
+  ],
+  "sessions": [
+    "cap-rel-a",
+    "cap-rel-b",
+    "cap-rel-c",
+    "cap-ack-done",
+    "cap-ack-received",
+    "cap-ack-nak",
+    "cap-ack-received-nak",
+    "cap-ack-received-pull-end",
+    "cap-ack-progress-pull-end-done",
+    "cap-ack-eleven",
+    "cap-ref-3",
+    "cap-ref-4",
+    "cap-ref-5",
+    "cap-role-holder",
+    "cap-row",
+    "cap-probe",
+    "cap-rel-d"
+  ],
+  "servers": [
+    {
+      "name": "nats-0",
+      "client": 14320,
+      "cluster": 16320,
+      "monitor": 18320,
+      "prof": 19320
+    },
+    {
+      "name": "nats-1",
+      "client": 14321,
+      "cluster": 16321,
+      "monitor": 18321,
+      "prof": 19321
+    },
+    {
+      "name": "nats-2",
+      "client": 14322,
+      "cluster": 16322,
+      "monitor": 18322,
+      "prof": 19322
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+HTTP/1.1 201 Created
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:32:16 GMT
+Content-Length: 71
+
+{"id":"h1","barrier":"census-before-fetch","selector":{},"reached":[]}

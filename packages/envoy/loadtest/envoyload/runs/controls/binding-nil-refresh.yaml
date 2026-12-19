@@ -1,0 +1,56 @@
+# The runtime copy of h-v-traffic's G2 row: runs/h-v-traffic-binding-expiry.yaml (gauge_case:
+# binding_evidence_expiry), whose unmodified setup must pass, with the build control
+# controls/binding-nil-refresh.patch on the head's listener, where a durable probe read that
+# failed, which durableProbe answers nil, refreshes the binding's metric evidence as a positive read
+# would. A then still contributes at the 90-second boundary, and traffic.binding-freshness fails.
+# COUNTERS.md, "The thirteen census and freshness copies".
+checks: [h-v-traffic]
+variant: gauge_binding_expiry
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    tags: [envoy_observation_test]
+    controls: [controls/binding-nil-refresh.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+      - instance_id: machine-0-b
+        address: 127.0.0.1:18082
+        inbox_prefix: _INBOX.machine-0-b
+        nats_user: listener-machine-0-b
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 1
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+settle:
+  bound: 2m
+knobs:
+  gauge_case: binding_evidence_expiry
+expect_fail: [traffic.binding-freshness]

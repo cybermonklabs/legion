@@ -1,0 +1,13 @@
+h-v-counters control (runs/controls/counters-values-nak-twice.yaml): the listener counts each session nak twice in envoy_session_delivery_outcomes_total{outcome="nak"}, so the run must fail counters.nak.
+diff --git a/packages/envoy/cmd/listener/delivery_identity.go b/packages/envoy/cmd/listener/delivery_identity.go
+index 41101fa..5b9692e 100644
+--- a/packages/envoy/cmd/listener/delivery_identity.go
++++ b/packages/envoy/cmd/listener/delivery_identity.go
+@@ -521,6 +521,7 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
+ 	}
+ 	switch reply {
+ 	case bus.RelayReplyNak:
++		m.outcomes().count(outcomeNak)
+ 		m.outcomes().count(outcomeNak)
+ 		if identity != nil {
+ 			identity.nakPending = true

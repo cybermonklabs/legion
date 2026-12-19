@@ -1,0 +1,23 @@
+h-v-traffic control (runs/controls/traffic-values-session-id-label.yaml): the listener labels envoy_registrations_total by session id as well, so its series count grows with the sessions and the run must fail traffic.cardinality.
+diff --git a/packages/envoy/cmd/listener/census_series.go b/packages/envoy/cmd/listener/census_series.go
+index 975c91a..ec9d99e 100644
+--- a/packages/envoy/cmd/listener/census_series.go
++++ b/packages/envoy/cmd/listener/census_series.go
+@@ -28,7 +28,7 @@ func newCensusSeries(met *metrics.Registry) *censusSeries {
+ 			"envoy_registrations_total",
+ 			"Admitted registrations including renewals, by plugin, version and presence of delivery.resume",
+ 			metrics.WholeLabels{
+-				Whole: []string{"plugin", "plugin_version"},
++				Whole: []string{"plugin", "plugin_version", "session_id"},
+ 				Fixed: []metrics.Label{{Name: "resume", Values: []string{"yes", "no"}}},
+ 			}),
+ 		deregistrations: met.NewFixedCounter(
+@@ -55,7 +55,7 @@ func (c *censusSeries) registered(body *listenerwire.SubscribeRequest, topics in
+ 	if body.Delivery != nil && body.Delivery.Resume != nil {
+ 		resume = "yes"
+ 	}
+-	c.registrations.Inc(strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion), resume)
++	c.registrations.Inc(strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion), body.SessionID, resume)
+ 	c.topics.Observe(float64(topics))
+ }
+ 

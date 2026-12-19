@@ -1,0 +1,16 @@
+{
+  "$comment": "A reader copy of h-v-traffic (loadtest/envoyload/COUNTERS.md, \"The ten reader copies\"). envoy-judge -copy traffic-reader-clamped-balance changes the saved fields of an immutable successful same-head h-v-traffic record's comparison.api as the transformation says, leaving every status and verdict the reader wrote; the real reader judges the copy again, and a copy that reports the changed evidence complete fails its clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "traffic-reader-clamped-balance",
+  "kind": "reader_copy",
+  "check": "h-v-traffic",
+  "expected_clause": "traffic.api-coherent",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.api"
+  },
+  "transformation": {
+    "op": "clamp_balance",
+    "description": "In the closing cut of the first interval of two complete cuts, give the first family with attempts one answer more than A - F allows and clamp its balance to 0, the totals following, its cut still reported complete: invalid evidence falsely reported complete after a clamp."
+  }
+}

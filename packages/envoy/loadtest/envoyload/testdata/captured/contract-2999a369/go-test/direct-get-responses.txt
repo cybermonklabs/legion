@@ -1,0 +1,7 @@
+=== RUN   TestCaptureDirectGetResponses
+=== PAUSE TestCaptureDirectGetResponses
+=== CONT  TestCaptureDirectGetResponses
+    jsapi_test.go:762: wrote testdata/direct-get-v2.15.1.txt
+--- PASS: <removed> (0.02s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/bus	0.035s

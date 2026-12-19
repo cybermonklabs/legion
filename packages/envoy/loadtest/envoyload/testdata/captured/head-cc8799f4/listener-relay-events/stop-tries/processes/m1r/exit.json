@@ -1,0 +1,34 @@
+{
+  "signal": "TERM",
+  "signal_sent_at": "2026-12-12T08:36:51.299509018Z",
+  "exited_at": "2026-12-12T08:36:51.387749998Z",
+  "wait_status": 1,
+  "streams": {
+    "stdout": {
+      "path": "listener-relay-events/stop-tries/processes/m1r/stdout",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "bytes": 0,
+      "eof": true
+    },
+    "stderr": {
+      "path": "listener-relay-events/stop-tries/processes/m1r/stderr",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 14128,
+          "sha256": "7dd1a7a84c22741a08c79a9289828ed7c21694853def860606a82873949ca2c5"
+        }
+      ],
+      "bytes": 14128,
+      "eof": true
+    }
+  }
+}

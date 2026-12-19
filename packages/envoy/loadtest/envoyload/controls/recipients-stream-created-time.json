@@ -1,0 +1,17 @@
+{
+  "$comment": "A reader copy of h-v-recipients' row C5 (loadtest/envoyload/COUNTERS.md, \"The thirteen census and freshness copies\"). envoy-judge -copy recipients-stream-created-time changes the saved fields of an immutable successful same-head h-v-recipients record's comparison.census as the transformation says, leaving the evidence the writer recorded; the real reader derives those fields again from that evidence and fails the copy's clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "recipients-stream-created-time",
+  "kind": "reader_copy",
+  "check": "h-v-recipients",
+  "row": "C5",
+  "expected_clause": "recipients.baseline-clock",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.census"
+  },
+  "transformation": {
+    "op": "stream_created_time",
+    "description": "State the first same-sequence segment's baseline time as the notification stream's creation time, in place of the record's writer time inside the restart's host bracket."
+  }
+}

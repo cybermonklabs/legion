@@ -1,0 +1,31 @@
+h-v-traffic control (runs/controls/traffic-late-install.yaml): every client's JetStream API bank counts nothing until ten seconds after its process started, as an observer installed after the process's first startup requests, so the fresh lifetime's startup requests cross Q_lo + D_lo <= A - F and the run must fail traffic.api-cumulative.
+diff --git a/packages/envoy/internal/bus/jsapi_observers.go b/packages/envoy/internal/bus/jsapi_observers.go
+index dbec71b..b1332c1 100644
+--- a/packages/envoy/internal/bus/jsapi_observers.go
++++ b/packages/envoy/internal/bus/jsapi_observers.go
+@@ -12,6 +12,7 @@ import (
+ 	"errors"
+ 	"slices"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+@@ -35,12 +36,16 @@ func WithJetStreamAPIBank(bank *JetStreamAPIBank) ConnectOption {
+ // a zero-value Client, and a nil one, which is what clientOwning finds for a connection no client
+ // owns.
+ func (c *Client) apiBank() *JetStreamAPIBank {
+-	if c == nil {
++	if c == nil || time.Now().Before(apiBankInstalledAt) {
+ 		return nil
+ 	}
+ 	return c.jetStreamAPIBank
+ }
+ 
++// apiBankInstalledAt is when a client's bank starts to count: ten seconds after the process
++// started, past its startup requests.
++var apiBankInstalledAt = time.Now().Add(10 * time.Second)
++
+ // JetStreamAPIBankOn is the bank of the client that owns conn (WithJetStreamAPIBank, clientOwning),
+ // and nil for a connection no client owns or whose client counts nothing: where a raw sender given
+ // a connection and no client, such as kvrecords, counts its requests.

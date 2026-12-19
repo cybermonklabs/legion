@@ -1,0 +1,31 @@
+api-proof-first-reset-gate-only: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J10 (J10/every_reset_request).
+Changed behavior: the second reset request a hold selects passes its closed gate: it reports no parked event and waits for no release (cmd/listener/observation_api_control.go, observeAPIEvent).
+Required failing step: J10 ordered: both parked before closure
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/cmd/listener/observation_api_control.go b/packages/envoy/cmd/listener/observation_api_control.go
+--- a/packages/envoy/cmd/listener/observation_api_control.go
++++ b/packages/envoy/cmd/listener/observation_api_control.go
+@@ -16,6 +16,10 @@
+ )
+ 
+ var observationAPIBank atomic.Pointer[bus.JetStreamAPIBank]
++
++// observationAPIResetSelected counts the reset requests a hold has selected at its closed gate. The
++// control lets the second of them pass its gate: it reports no parked event and waits for no release.
++var observationAPIResetSelected atomic.Int64
+ var observationAPIClients = struct {
+ 	sync.Mutex
+ 	clients map[string]*bus.APIObservationClient
+@@ -37,7 +41,7 @@
+ 	switch api.Boundary {
+ 	case barrierAPIResetRequestParked:
+ 		listenerObservation.record(observationEvent{Kind: "api-reset-request-arrived", Barrier: barrierAPIResetRequestParked, observationPoint: point, API: &report})
+-		if reach := listenerObservation.reach(barrierAPIResetRequestParked, point, describe); reach != nil {
++		if reach := listenerObservation.reach(barrierAPIResetRequestParked, point, describe); reach != nil && observationAPIResetSelected.Add(1) != 2 {
+ 			select {
+ 			case <-reach.released():
+ 			default:

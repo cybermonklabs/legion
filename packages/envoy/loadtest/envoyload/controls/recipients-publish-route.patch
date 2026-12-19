@@ -1,0 +1,73 @@
+h-v-recipients control (runs/controls/recipients-publish-route.yaml): the head's listener counts each message it stores, and its session recipients, on the publish route alone, as recipientCounts counts them at main; its stream census still runs and measures each stored size, so the messages a webhook delivery or the Dispatch outbox stores count nothing, and no role or service durable is counted as a recipient, and the run must fail recipients.webhook, recipients.outbox, recipients.families, recipients.scripted and recipients.maximum.
+diff --git a/packages/envoy/cmd/listener/api.go b/packages/envoy/cmd/listener/api.go
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -1895,6 +1895,9 @@
+ 			record.refuseBusUnavailable(w, err)
+ 			return
+ 		}
++		if jetStream && !duplicate {
++			publishRouteSeries.Load().observePublish(item.Topic, recipients)
++		}
+ 		record.accept(w, listenerwire.PublishResponse{
+ 			Envelope:            item,
+ 			ExpectsReply:        expectsReplyAnswer(request.ExpectsReply, item.ExpectsReply),
+diff --git a/packages/envoy/cmd/listener/stream_census.go b/packages/envoy/cmd/listener/stream_census.go
+--- a/packages/envoy/cmd/listener/stream_census.go
++++ b/packages/envoy/cmd/listener/stream_census.go
+@@ -106,7 +106,7 @@
+ 	store.RegisterCensusSeries(met)
+ 	family := metrics.Label{Name: "family", Values: bus.SubjectFamilies()}
+ 	kind := metrics.Label{Name: "kind", Values: []string{censusKindSession, censusKindRole, censusKindServiceDurable}}
+-	return &streamCensusSeries{
++	s := &streamCensusSeries{
+ 		stored: met.NewFixedCounter(streamMessagesStoredMetric,
+ 			"Stored messages of the notification stream the census counted, once each, by the family of their subject", family),
+ 		recipients: met.NewFixedHistogramWithMax(streamMessageRecipientsMetric,
+@@ -120,25 +120,38 @@
+ 		listReads: met.NewFixedCounter(streamCensusListReadsMetric,
+ 			"Reads of the notification stream's consumer list the census made"),
+ 	}
++	publishRouteSeries.Store(s)
++	return s
+ }
+ 
+-// observe records every count of a judged batch (judgeCensusBatch), in its order: the stored
+-// message once in its family, its recipients once for each kind, 0 included, and its stored size.
+-// It reads nothing and cannot fail, so a batch is observed whole or not at all: every result was
+-// prepared before it, and a batch judged not ready has none.
++// observe records each stored message's size; its stored count and its recipients are the publish
++// route's alone to count (observePublish), as recipientCounts counts them at main.
+ func (s *streamCensusSeries) observe(counts []censusCount) {
+ 	if s == nil {
+ 		return
+ 	}
+ 	for _, count := range counts {
+-		s.stored.Inc(count.family)
+-		s.recipients.Observe(float64(count.sessions), count.family, censusKindSession)
+-		s.recipients.Observe(float64(count.roles), count.family, censusKindRole)
+-		s.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)
+ 		s.size.Observe(float64(count.size), count.family)
+ 	}
+ }
+ 
++// publishRouteSeries is the census's series once registered, which the publish route counts on.
++var publishRouteSeries atomic.Pointer[streamCensusSeries]
++
++// observePublish counts one message the publish route stored on topic, once, in the topic's
++// family, with its recipients as recipientCounts counts them at main: its sessions, where the
++// count was made.
++func (s *streamCensusSeries) observePublish(topic string, sessions *int) {
++	if s == nil {
++		return
++	}
++	family := bus.SubjectFamily(topic)
++	s.stored.Inc(family)
++	if sessions != nil {
++		s.recipients.Observe(float64(*sessions), family, censusKindSession)
++	}
++}
++
+ // setPending sets envoy_stream_census_pending to the census durable's backlog: the messages it has
+ // not delivered and those it delivered and holds unacknowledged, a batch the census holds not
+ // ready (errCensusNotReady) among them.

@@ -1,0 +1,14 @@
+h-v-events control (runs/controls/events-no-move.yaml): the listener's move counter (envoy_session_relay_moves_total) counts no move, so the run must fail events.machine-moves and events.binding-rule.
+diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
+index c7b8c54..12e3433 100644
+--- a/packages/envoy/cmd/listener/delivery_outcomes.go
++++ b/packages/envoy/cmd/listener/delivery_outcomes.go
+@@ -231,7 +231,7 @@ func (o *deliveryOutcomes) relayEnded(open int) {
+ // moved counts one relay start that took a session over from another listener, by kind.
+ func (o *deliveryOutcomes) moved(kind string) {
+ 	if o != nil {
+-		o.moves.Inc(kind)
++		o.moves.Add(0, kind)
+ 	}
+ }
+ 

@@ -1,0 +1,12 @@
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-10","result":"accepted","status":200,"sent_at":"2026-12-12T08:41:24Z"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-10","result":"accepted","status":200,"sent_at":"2026-12-12T08:41:24Z"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-10","sent_at":"2026-12-12T08:41:24Z","at":"2026-12-12T08:41:39Z","seconds":15,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-10","sent_at":"2026-12-12T08:41:24Z","at":"2026-12-12T08:41:39Z","seconds":15,"source_session":"cap-probe-sender"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-11","result":"accepted","status":200,"sent_at":"2026-12-12T08:41:39Z"}
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-11","result":"accepted","status":200,"sent_at":"2026-12-12T08:41:39Z"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-11","sent_at":"2026-12-12T08:41:39Z","at":"2026-12-12T08:41:54Z","seconds":15,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-11","sent_at":"2026-12-12T08:41:39Z","at":"2026-12-12T08:41:54Z","seconds":15,"source_session":"cap-probe-sender"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-12","result":"accepted","status":200,"sent_at":"2026-12-12T08:41:54Z"}
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-12","result":"accepted","status":200,"sent_at":"2026-12-12T08:41:54Z"}
+{"event":"receipt","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-12","sent_at":"2026-12-12T08:41:54Z","at":"2026-12-12T08:41:54Z","seconds":0,"source_session":"cap-probe-sender"}
+{"event":"receipt","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-12","sent_at":"2026-12-12T08:41:54Z","at":"2026-12-12T08:41:54Z","seconds":0,"source_session":"cap-probe-sender"}

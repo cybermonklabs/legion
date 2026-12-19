@@ -1,0 +1,36 @@
+api-proof-clamp-invalid: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J9 (J9/cuts_and_lifetimes).
+Changed behavior: the native cut reader accepts an invalid endpoint by clamping a negative balance to zero and taking the cut whatever cut_valid says (internal/listenertest/jsapi.go, ReadAPICut).
+Required failing step: J9 coherent cuts: invalid endpoint rejected
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/listenertest/jsapi.go b/packages/envoy/internal/listenertest/jsapi.go
+--- a/packages/envoy/internal/listenertest/jsapi.go
++++ b/packages/envoy/internal/listenertest/jsapi.go
+@@ -107,10 +107,23 @@
+ 			case bus.JetStreamAPICutTimestampMetric:
+ 				cut.At, at = v, true
+ 			case bus.JetStreamAPICutValidMetric:
+-				valid = v == 1
++				// The control repairs an invalid cut rather than refuse it: it takes the cut whatever
++				// cut_valid says, with each negative balance clamped to zero below.
++				valid = true
+ 			}
+ 			continue
+ 		}
++		if name == bus.JetStreamAPIBalanceMetric {
++			balance, err := strconv.ParseInt(fields[1], 10, 64)
++			family := labels["family"]
++			if err != nil || !slices.Contains(APIFamilies, family) {
++				return cut, fmt.Errorf("invalid balance sample %q", line)
++			}
++			total := cut.Families[family]
++			total.B = max(balance, 0)
++			cut.Families[family] = total
++			continue
++		}
+ 		n, err := strconv.ParseUint(fields[1], 10, 64)
+ 		if err != nil {
+ 			return cut, fmt.Errorf("invalid unsigned bank sample %q: %w", line, err)

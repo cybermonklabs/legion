@@ -1,0 +1,14 @@
+=== RUN   TestCaptureConsumerContractShapes
+=== RUN   TestCaptureConsumerContractShapes/api
+=== RUN   TestCaptureConsumerContractShapes/api_counts_off
+=== RUN   TestCaptureConsumerContractShapes/census_start_and_count
+=== RUN   TestCaptureConsumerContractShapes/census_segments
+=== RUN   TestCaptureConsumerContractShapes/nats_shapes
+--- PASS: <removed> (182.21s)
+    --- PASS: <removed> (65.84s)
+    --- PASS: <removed> (51.46s)
+    --- PASS: <removed> (18.23s)
+    --- PASS: <removed> (21.30s)
+    --- PASS: <removed> (16.01s)
+PASS
+ok  	github.com/sjawhar/envoy/loadtest/envoyload	182.235s

@@ -1,0 +1,1 @@
+{"time":"2026-12-12T08:39:22.180061569Z","level":"INFO","msg":"observation gate discarded","machine_id":"machine-5","instance":"m5a","ts":"2026-12-12T08:39:22.180057173Z","gate":"relay-before-first-start","instance":"m5a","process_id":"4aec3b9eb74d6b3656da003a7c2fe22f","discarded":["cap-planted-62e3d186f207","cap-planted-72446ad23888","cap-planted-888c5730c18d"],"engaged":[]}

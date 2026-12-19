@@ -1,0 +1,16 @@
+{
+  "$comment": "A reader copy of h-v-traffic (loadtest/envoyload/COUNTERS.md, \"The ten reader copies\"). envoy-judge -copy traffic-reader-counter-reset changes the saved fields of an immutable successful same-head h-v-traffic record's comparison.api as the transformation says, leaving every status and verdict the reader wrote; the real reader judges the copy again, and a copy that reports the changed evidence complete fails its clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "traffic-reader-counter-reset",
+  "kind": "reader_copy",
+  "check": "h-v-traffic",
+  "expected_clause": "traffic.api-interval",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.api"
+  },
+  "transformation": {
+    "op": "decrease_counter",
+    "description": "In the closing cut of the first interval of two complete cuts whose attempt slack is at least 1 and that holds a family whose attempts did not grow and whose balance is at least 1, lower that family's attempts and balance by one, the totals following, so the cut stays coherent and its samples' relations hold: a counter that decreases inside one lifetime."
+  }
+}

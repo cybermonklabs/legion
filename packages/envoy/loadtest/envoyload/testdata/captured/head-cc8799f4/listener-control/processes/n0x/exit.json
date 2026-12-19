@@ -1,0 +1,33 @@
+{
+  "signal": null,
+  "exited_at": "2026-12-12T08:32:16.137824512Z",
+  "wait_status": 1,
+  "streams": {
+    "stdout": {
+      "path": "listener-control/processes/n0x/stdout",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "bytes": 0,
+      "eof": true
+    },
+    "stderr": {
+      "path": "listener-control/processes/n0x/stderr",
+      "parts": [
+        {
+          "index": 0,
+          "offset": 0,
+          "length": 415,
+          "sha256": "ad8f5a175091ed4742757b19fd59711684ece82e306a46c95e02634ae49050df"
+        }
+      ],
+      "bytes": 415,
+      "eof": true
+    }
+  }
+}

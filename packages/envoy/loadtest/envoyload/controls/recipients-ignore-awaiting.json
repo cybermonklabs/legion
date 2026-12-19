@@ -1,0 +1,17 @@
+{
+  "$comment": "A reader copy of h-v-recipients' row C2 (loadtest/envoyload/COUNTERS.md, \"The thirteen census and freshness copies\"). envoy-judge -copy recipients-ignore-awaiting changes the saved fields of an immutable successful same-head h-v-recipients record's comparison.census as the transformation says, leaving the evidence the writer recorded; the real reader derives those fields again from that evidence and fails the copy's clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "recipients-ignore-awaiting",
+  "kind": "reader_copy",
+  "check": "h-v-recipients",
+  "row": "C2",
+  "expected_clause": "recipients.completion",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.census"
+  },
+  "transformation": {
+    "op": "ignore_awaiting",
+    "description": "Mark each counted identity that an authoritative record still awaited, its frontier past it, as covered by that record's revision: completion by the frontier alone while the identity was awaited."
+  }
+}

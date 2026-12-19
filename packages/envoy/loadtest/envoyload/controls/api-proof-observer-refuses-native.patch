@@ -1,0 +1,26 @@
+api-proof-observer-refuses-native: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J5 (J5/local_refusals, compared by J5_J6/counts_off).
+Changed behavior: while the bank counts, the observer of a raw consumer-names page refuses the page on a draining connection with an error of its own, before nats.go's call; a build with the counts off makes the native call (internal/bus/consumer_names.go, consumerNamesOn).
+Required failing step: J5_J6 counts-on/off native parity
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/consumer_names.go b/packages/envoy/internal/bus/consumer_names.go
+--- a/packages/envoy/internal/bus/consumer_names.go
++++ b/packages/envoy/internal/bus/consumer_names.go
+@@ -71,6 +71,14 @@
+ 		defer cancel()
+ 		answer, err := refusedBy(owner, []string{StreamConsumerNamesSubject}, func() (*nats.Msg, error) {
+ 			attempt := bank.RawAttempt(CallerStreamSubjects, StreamConsumerNamesSubject)
++			// The control's observer refuses the page itself on a draining connection, with an error
++			// of its own, before nats.go's call, while the bank counts: a build with the counts off
++			// still makes the native call and returns nats.go's own error.
++			if bank != nil && !apiCountsOff(bank) && conn.IsDraining() {
++				refused := fmt.Errorf("bus: the API observer refused the page before its send: %w", nats.ErrConnectionDraining)
++				attempt.Refused(refused)
++				return nil, refused
++			}
+ 			answer, err := conn.RequestWithContext(ctx, StreamConsumerNamesSubject, request)
+ 			if err != nil {
+ 				attempt.Refused(err)

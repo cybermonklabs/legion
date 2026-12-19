@@ -1,0 +1,14 @@
+{
+  "path": "servers/server-0.log",
+  "parts": [
+    {
+      "index": 0,
+      "offset": 0,
+      "length": 17187,
+      "sha256": "cbf0b45730f9955beee39c85c89a58502b385d563cff542f0b7672947bf6611a"
+    }
+  ],
+  "bytes": 17187,
+  "eof": true,
+  "server": "nats-0"
+}

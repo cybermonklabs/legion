@@ -63,16 +63,19 @@ func (h *bindEvidenceHolder) beginMetricRead(subject string) bindingMetricRead {
 }
 
 // observedBindingEvidence reports a raw read completion, independently of the deliberately lossy
-// probe return. The observation build alone records it; production's hook is a no-op.
+// probe return. The observation build alone records it; production's hook is a no-op. Generation
+// is the binding generation the read began on (bindingReadGeneration), which the observation build
+// alone names.
 type observedBindingEvidence struct {
-	Result  string    `json:"result,omitempty"`
-	Error   string    `json:"error,omitempty"`
-	Started time.Time `json:"started,omitempty"`
-	Subject string    `json:"subject,omitempty"`
+	Result     string    `json:"result,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Started    time.Time `json:"started,omitempty"`
+	Subject    string    `json:"subject,omitempty"`
+	Generation string    `json:"generation,omitempty"`
 }
 
 func (read bindingMetricRead) settled(info *nats.ConsumerInfo, err error, currentSubject string) {
-	report := observedBindingEvidence{Started: read.started, Subject: read.subject}
+	report := observedBindingEvidence{Started: read.started, Subject: read.subject, Generation: bindingReadGeneration(read.binding)}
 	switch {
 	case err != nil:
 		report.Result = "failed"

@@ -1,0 +1,436 @@
+# HELP envoy_messages_received_total Total messages received by the listener
+# TYPE envoy_messages_received_total counter
+# HELP envoy_listener_durable_outcomes_total Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts: a role forward counts delivered once the stream stored it, and a session's receipts count in envoy_session_delivery_outcomes_total
+# TYPE envoy_listener_durable_outcomes_total counter
+# HELP envoy_messages_naked_total Total messages NAK'd for retry
+# TYPE envoy_messages_naked_total counter
+# HELP envoy_sessions_reaped_total Session records deleted at the gone horizon with no clean stop
+# TYPE envoy_sessions_reaped_total counter
+# HELP envoy_session_messages_stored_after_last_seen_total Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt
+# TYPE envoy_session_messages_stored_after_last_seen_total counter
+# HELP envoy_sends_unresponsive_total Sends accepted and stored for a recipient past the live window
+# TYPE envoy_sends_unresponsive_total counter
+# HELP envoy_listener_legacy_subjects_total Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)
+# TYPE envoy_listener_legacy_subjects_total counter
+# HELP envoy_interest_reaper_stopped_total Bucket writes sent to stop interest rows.
+# TYPE envoy_interest_reaper_stopped_total counter
+# HELP envoy_interest_reaper_deleted_total Bucket writes sent to delete reaped interest rows and their chunks.
+# TYPE envoy_interest_reaper_deleted_total counter
+# HELP envoy_interest_chunks_collected_total Chunk deletes sent by the interest collection.
+# TYPE envoy_interest_chunks_collected_total counter
+# HELP envoy_known_session_refreshes_total Bucket writes sent to touch known-session records.
+# TYPE envoy_known_session_refreshes_total counter
+# HELP envoy_known_session_chunks_collected_total Chunk deletes sent by the known-session collection.
+# TYPE envoy_known_session_chunks_collected_total counter
+# HELP envoy_fanout_unresponsive_skipped_total Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way
+# TYPE envoy_fanout_unresponsive_skipped_total counter
+# HELP envoy_role_kept_expired_total Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route among them, dispatch_outbox, or dispatch_keep_for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)
+# TYPE envoy_role_kept_expired_total counter
+# HELP envoy_role_kept_expired_unaccounted_total Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict
+# TYPE envoy_role_kept_expired_unaccounted_total counter
+# HELP envoy_role_dead_letters_total Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again
+# TYPE envoy_role_dead_letters_total counter
+# HELP envoy_role_kept_expiry_notices_total Expiry notices sent to Dispatch for a kept role copy Dispatch answers for that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again
+# TYPE envoy_role_kept_expiry_notices_total counter
+# HELP envoy_role_kept_undecodable_total Kept role copies a walk ended because no read can decode them
+# TYPE envoy_role_kept_undecodable_total counter
+# HELP envoy_role_kept_sweep_walked_total Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start
+# TYPE envoy_role_kept_sweep_walked_total counter
+# HELP envoy_role_kept_sweep_passes_total Completed passes of the kept-role sweep: one for each pass whose bounded walk read to its end and whose context did not end, the passes that move where the next walk starts and set envoy_role_kept_sweep_hold_age_seconds. A pass whose walk failed or whose context ended counts none, though the copies its walk read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from a walk that only read copies
+# TYPE envoy_role_kept_sweep_passes_total counter
+# HELP envoy_webhook_body_refused_total Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path
+# TYPE envoy_webhook_body_refused_total counter
+# HELP envoy_listener_requests_total Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker) and the route it reached
+# TYPE envoy_listener_requests_total counter
+# HELP envoy_delivery_duration_seconds Duration of message delivery attempts
+# TYPE envoy_delivery_duration_seconds histogram
+# HELP envoy_role_kept_sweep_hold_age_seconds Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass
+# TYPE envoy_role_kept_sweep_hold_age_seconds gauge
+envoy_role_kept_sweep_hold_age_seconds 0
+# HELP envoy_roles_held Roles held by this machine's live sessions while binding ownership and positive evidence are current
+# TYPE envoy_roles_held gauge
+# HELP envoy_active_sessions Number of active sessions
+# TYPE envoy_active_sessions gauge
+envoy_active_sessions 0
+# HELP envoy_active_interests Number of active interest subscriptions
+# TYPE envoy_active_interests gauge
+envoy_active_interests 0
+# HELP envoy_stopped_interests Number of stopped interest subscriptions
+# TYPE envoy_stopped_interests gauge
+envoy_stopped_interests 0
+# HELP envoy_role_claim_repair_completed_timestamp_seconds Unix time the last whole read of the role claims completed, which repairs the listener's copy of them
+# TYPE envoy_role_claim_repair_completed_timestamp_seconds gauge
+envoy_role_claim_repair_completed_timestamp_seconds 1797063429
+# HELP envoy_role_claim_repair_put_back Role claims the last whole read of the role claims put back into the listener's copy
+# TYPE envoy_role_claim_repair_put_back gauge
+envoy_role_claim_repair_put_back 0
+# HELP envoy_role_claim_repair_took_out Role claims the last whole read of the role claims took out of the listener's copy
+# TYPE envoy_role_claim_repair_took_out gauge
+envoy_role_claim_repair_took_out 0
+# HELP envoy_role_lane_slow_consumers Slow-consumer errors the role lane's connection has reported
+# TYPE envoy_role_lane_slow_consumers gauge
+envoy_role_lane_slow_consumers 0
+# HELP envoy_role_forwards_outstanding Role forwards queued behind their holder or waiting for their outcome
+# TYPE envoy_role_forwards_outstanding gauge
+envoy_role_forwards_outstanding 0
+# HELP envoy_live_sessions This machine's live sessions while binding ownership and positive evidence are current
+# TYPE envoy_live_sessions gauge
+# HELP envoy_listener_start_time_seconds When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment
+# TYPE envoy_listener_start_time_seconds gauge
+envoy_listener_start_time_seconds{machine="contract-api"} 1797063429
+# HELP envoy_listener_oidc_issuer_discovered 1 once the listener has read the identity token issuer's discovery document, 0 while it has not and answers that issuer's tokens 503, by issuer (cluster, google)
+# TYPE envoy_listener_oidc_issuer_discovered gauge
+# HELP envoy_registrations_total Admitted registrations including renewals, by plugin, version and presence of delivery.resume
+# TYPE envoy_registrations_total counter
+# HELP envoy_session_deregistrations_total Deregistration requests at their first final status, by result and admitted caller
+# TYPE envoy_session_deregistrations_total counter
+envoy_session_deregistrations_total{result="abandoned",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="abandoned",caller="other"} 0
+envoy_session_deregistrations_total{result="abandoned",caller="session"} 0
+envoy_session_deregistrations_total{result="deleted",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="deleted",caller="other"} 0
+envoy_session_deregistrations_total{result="deleted",caller="session"} 0
+envoy_session_deregistrations_total{result="kept_another_instance",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="kept_another_instance",caller="other"} 0
+envoy_session_deregistrations_total{result="kept_another_instance",caller="session"} 0
+envoy_session_deregistrations_total{result="kept_later_registration",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="kept_later_registration",caller="other"} 0
+envoy_session_deregistrations_total{result="kept_later_registration",caller="session"} 0
+envoy_session_deregistrations_total{result="kept_lost_race",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="kept_lost_race",caller="other"} 0
+envoy_session_deregistrations_total{result="kept_lost_race",caller="session"} 0
+envoy_session_deregistrations_total{result="other",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="other",caller="other"} 0
+envoy_session_deregistrations_total{result="other",caller="session"} 0
+envoy_session_deregistrations_total{result="refused",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="refused",caller="other"} 0
+envoy_session_deregistrations_total{result="refused",caller="session"} 0
+envoy_session_deregistrations_total{result="unavailable",caller="daemon_clean_stop"} 0
+envoy_session_deregistrations_total{result="unavailable",caller="other"} 0
+envoy_session_deregistrations_total{result="unavailable",caller="session"} 0
+# HELP envoy_session_topics Stored interest topics at each admitted registration, including the session's agent subject
+# TYPE envoy_session_topics histogram
+envoy_session_topics_bucket{le="0"} 0
+envoy_session_topics_bucket{le="1"} 0
+envoy_session_topics_bucket{le="2"} 0
+envoy_session_topics_bucket{le="4"} 0
+envoy_session_topics_bucket{le="8"} 0
+envoy_session_topics_bucket{le="16"} 0
+envoy_session_topics_bucket{le="32"} 0
+envoy_session_topics_bucket{le="64"} 0
+envoy_session_topics_bucket{le="128"} 0
+envoy_session_topics_bucket{le="256"} 0
+envoy_session_topics_bucket{le="+Inf"} 0
+envoy_session_topics_sum 0
+envoy_session_topics_count 0
+# HELP envoy_session_topics_max The largest envoy_session_topics observation in the last 2m0s
+# TYPE envoy_session_topics_max gauge
+envoy_session_topics_max 0
+# HELP envoy_role_sends_total Role sends by entry path and caller class
+# TYPE envoy_role_sends_total counter
+envoy_role_sends_total{path="core_lane",caller="core_unverified"} 0
+envoy_role_sends_total{path="core_lane",caller="daemon"} 0
+envoy_role_sends_total{path="core_lane",caller="dispatch"} 0
+envoy_role_sends_total{path="core_lane",caller="other"} 0
+envoy_role_sends_total{path="core_lane",caller="service"} 0
+envoy_role_sends_total{path="core_lane",caller="session"} 0
+envoy_role_sends_total{path="core_lane",caller="shared_token"} 0
+envoy_role_sends_total{path="other",caller="core_unverified"} 0
+envoy_role_sends_total{path="other",caller="daemon"} 0
+envoy_role_sends_total{path="other",caller="dispatch"} 0
+envoy_role_sends_total{path="other",caller="other"} 0
+envoy_role_sends_total{path="other",caller="service"} 0
+envoy_role_sends_total{path="other",caller="session"} 0
+envoy_role_sends_total{path="other",caller="shared_token"} 0
+envoy_role_sends_total{path="publish",caller="core_unverified"} 0
+envoy_role_sends_total{path="publish",caller="daemon"} 0
+envoy_role_sends_total{path="publish",caller="dispatch"} 0
+envoy_role_sends_total{path="publish",caller="other"} 0
+envoy_role_sends_total{path="publish",caller="service"} 0
+envoy_role_sends_total{path="publish",caller="session"} 0
+envoy_role_sends_total{path="publish",caller="shared_token"} 0
+envoy_role_sends_total{path="send_mark",caller="core_unverified"} 0
+envoy_role_sends_total{path="send_mark",caller="daemon"} 0
+envoy_role_sends_total{path="send_mark",caller="dispatch"} 0
+envoy_role_sends_total{path="send_mark",caller="other"} 0
+envoy_role_sends_total{path="send_mark",caller="service"} 0
+envoy_role_sends_total{path="send_mark",caller="session"} 0
+envoy_role_sends_total{path="send_mark",caller="shared_token"} 0
+# HELP envoy_session_starts_total Successful registration writes whose winning attempt found no registration
+# TYPE envoy_session_starts_total counter
+envoy_session_starts_total 0
+# HELP envoy_session_ends_total Native removals of present session registrations, by how they ended; MaxAge expiry is not counted
+# TYPE envoy_session_ends_total counter
+envoy_session_ends_total{how="clean_stop"} 0
+envoy_session_ends_total{how="other"} 0
+envoy_session_ends_total{how="reaped"} 0
+# HELP envoy_service_durable_acknowledgements_total Answers a program sent a service durable of its own that settle a message there, when it sent them, by the durable's value: acked for an acknowledgement, terminal for a message a term or the durable's delivery limit ended
+# TYPE envoy_service_durable_acknowledgements_total counter
+envoy_service_durable_acknowledgements_total{durable="delivery-events",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-events",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-events",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-jobs",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-jobs",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="delivery-jobs",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-dispatch",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-dispatch",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-dispatch",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-github",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-github",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-github",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-wake",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-wake",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-go-wake",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-state-events",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-state-events",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="legion-state-events",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="listener",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="listener",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="listener",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="ossv-find-builder",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="ossv-find-builder",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="ossv-find-builder",outcome="terminal"} 0
+envoy_service_durable_acknowledgements_total{durable="other",outcome="acked"} 0
+envoy_service_durable_acknowledgements_total{durable="other",outcome="other"} 0
+envoy_service_durable_acknowledgements_total{durable="other",outcome="terminal"} 0
+# HELP envoy_logical_publishes_total Logical producer publications, once per handling or committed outbox event
+# TYPE envoy_logical_publishes_total counter
+envoy_logical_publishes_total{producer="dispatch_outbox",transport="core"} 0
+envoy_logical_publishes_total{producer="dispatch_outbox",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="dispatch_outbox",transport="other"} 0
+envoy_logical_publishes_total{producer="listener_publish",transport="core"} 0
+envoy_logical_publishes_total{producer="listener_publish",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="listener_publish",transport="other"} 0
+envoy_logical_publishes_total{producer="listener_send",transport="core"} 0
+envoy_logical_publishes_total{producer="listener_send",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="listener_send",transport="other"} 0
+envoy_logical_publishes_total{producer="other",transport="core"} 0
+envoy_logical_publishes_total{producer="other",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="other",transport="other"} 0
+envoy_logical_publishes_total{producer="webhook",transport="core"} 0
+envoy_logical_publishes_total{producer="webhook",transport="jetstream"} 0
+envoy_logical_publishes_total{producer="webhook",transport="other"} 0
+# HELP envoy_logical_publish_records_total Native stored records made by logical publications, including partial success
+# TYPE envoy_logical_publish_records_total counter
+envoy_logical_publish_records_total{producer="dispatch_outbox"} 0
+envoy_logical_publish_records_total{producer="listener_publish"} 0
+envoy_logical_publish_records_total{producer="listener_send"} 0
+envoy_logical_publish_records_total{producer="other"} 0
+envoy_logical_publish_records_total{producer="webhook"} 0
+# HELP envoy_logical_publish_retries_total Native sends proven to have stored no new record; unknown sends count neither
+# TYPE envoy_logical_publish_retries_total counter
+envoy_logical_publish_retries_total{producer="dispatch_outbox"} 0
+envoy_logical_publish_retries_total{producer="listener_publish"} 0
+envoy_logical_publish_retries_total{producer="listener_send"} 0
+envoy_logical_publish_retries_total{producer="other"} 0
+envoy_logical_publish_retries_total{producer="webhook"} 0
+# HELP envoy_registrations_refused_total Registrations (POST /v1/interests/subscribe) refused, once each where the refusal is written, by its cause: each cause of docs/architecture.md's Registration refusals, and other for one outside that list
+# TYPE envoy_registrations_refused_total counter
+envoy_registrations_refused_total{cause="answer_store_error"} 0
+envoy_registrations_refused_total{cause="answer_unrecorded"} 0
+envoy_registrations_refused_total{cause="body_too_large"} 0
+envoy_registrations_refused_total{cause="broker_unreachable"} 0
+envoy_registrations_refused_total{cause="caller_address_missing"} 0
+envoy_registrations_refused_total{cause="consumer_error"} 0
+envoy_registrations_refused_total{cause="consumer_limit"} 0
+envoy_registrations_refused_total{cause="content_type_not_json"} 0
+envoy_registrations_refused_total{cause="edge_bus_unavailable"} 0
+envoy_registrations_refused_total{cause="edge_credential_refused"} 0
+envoy_registrations_refused_total{cause="edge_release_failed"} 0
+envoy_registrations_refused_total{cause="host_not_allowed"} 0
+envoy_registrations_refused_total{cause="identity_issuer_unavailable"} 0
+envoy_registrations_refused_total{cause="identity_token_refused"} 0
+envoy_registrations_refused_total{cause="interest_plan_conflict"} 0
+envoy_registrations_refused_total{cause="invalid_json"} 0
+envoy_registrations_refused_total{cause="invalid_session_id"} 0
+envoy_registrations_refused_total{cause="known_record_unreadable"} 0
+envoy_registrations_refused_total{cause="membership_held"} 0
+envoy_registrations_refused_total{cause="membership_lapsed"} 0
+envoy_registrations_refused_total{cause="method"} 0
+envoy_registrations_refused_total{cause="no_grant"} 0
+envoy_registrations_refused_total{cause="not_ready"} 0
+envoy_registrations_refused_total{cause="not_requested"} 0
+envoy_registrations_refused_total{cause="other"} 0
+envoy_registrations_refused_total{cause="port"} 0
+envoy_registrations_refused_total{cause="rate_limited"} 0
+envoy_registrations_refused_total{cause="registry_unavailable"} 0
+envoy_registrations_refused_total{cause="repositories_unknown"} 0
+envoy_registrations_refused_total{cause="repository_not_in_project"} 0
+envoy_registrations_refused_total{cause="session_id_missing"} 0
+envoy_registrations_refused_total{cause="session_not_bound"} 0
+envoy_registrations_refused_total{cause="store_unavailable"} 0
+envoy_registrations_refused_total{cause="token_check_failed"} 0
+envoy_registrations_refused_total{cause="token_not_active"} 0
+envoy_registrations_refused_total{cause="token_not_admitted"} 0
+envoy_registrations_refused_total{cause="token_refused"} 0
+envoy_registrations_refused_total{cause="tokens_opening"} 0
+envoy_registrations_refused_total{cause="too_large"} 0
+envoy_registrations_refused_total{cause="topic_not_in_project"} 0
+envoy_registrations_refused_total{cause="unauthorized"} 0
+# HELP envoy_sessions_without_consumer Sessions whose relay on this listener found no consumer and that have not had one since: no registration, repair or relay start has given them one, and their relay has not left this listener
+# TYPE envoy_sessions_without_consumer gauge
+envoy_sessions_without_consumer 0
+# HELP envoy_session_consumer_missing_total Restarts of a session's relay on this listener that found no consumer for the session
+# TYPE envoy_session_consumer_missing_total counter
+envoy_session_consumer_missing_total 0
+# HELP envoy_session_consumer_restarts_total Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other
+# TYPE envoy_session_consumer_restarts_total counter
+envoy_session_consumer_restarts_total{reason="lost"} 0
+envoy_session_consumer_restarts_total{reason="other"} 0
+envoy_session_consumer_restarts_total{reason="redeliver"} 0
+envoy_session_consumer_restarts_total{reason="repair"} 0
+# HELP envoy_session_delivery_outcomes_total Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other
+# TYPE envoy_session_delivery_outcomes_total counter
+envoy_session_delivery_outcomes_total{outcome="dead_letter"} 0
+envoy_session_delivery_outcomes_total{outcome="done"} 0
+envoy_session_delivery_outcomes_total{outcome="expired"} 0
+envoy_session_delivery_outcomes_total{outcome="gap"} 0
+envoy_session_delivery_outcomes_total{outcome="nak"} 0
+envoy_session_delivery_outcomes_total{outcome="other"} 0
+envoy_session_delivery_outcomes_total{outcome="received"} 0
+envoy_session_delivery_outcomes_total{outcome="redelivered"} 0
+envoy_session_delivery_outcomes_total{outcome="refused"} 0
+envoy_session_delivery_outcomes_total{outcome="sent"} 0
+# HELP envoy_session_delivery_refusals_total Messages a session relay refused, once each, by the reason of the first refusal: too_large, or the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), other
+# TYPE envoy_session_delivery_refusals_total counter
+envoy_session_delivery_refusals_total{reason="ambiguous_key"} 0
+envoy_session_delivery_refusals_total{reason="answer_unknown"} 0
+envoy_session_delivery_refusals_total{reason="dispatch_project_unread"} 0
+envoy_session_delivery_refusals_total{reason="not_in_project"} 0
+envoy_session_delivery_refusals_total{reason="other"} 0
+envoy_session_delivery_refusals_total{reason="project_not_held"} 0
+envoy_session_delivery_refusals_total{reason="prototype_key"} 0
+envoy_session_delivery_refusals_total{reason="too_large"} 0
+# HELP envoy_session_delivery_expiries_total Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other
+# TYPE envoy_session_delivery_expiries_total counter
+envoy_session_delivery_expiries_total{reason="kept_hour"} 0
+envoy_session_delivery_expiries_total{reason="other"} 0
+envoy_session_delivery_expiries_total{reason="session_gone"} 0
+envoy_session_delivery_expiries_total{reason="stream_removed"} 0
+# HELP envoy_session_delivery_handover_receipts_total First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted
+# TYPE envoy_session_delivery_handover_receipts_total counter
+envoy_session_delivery_handover_receipts_total 0
+# HELP envoy_session_delivery_open_receipts_total Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing
+# TYPE envoy_session_delivery_open_receipts_total counter
+envoy_session_delivery_open_receipts_total 0
+# HELP envoy_session_relay_moves_total Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (an estimate: the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other
+# TYPE envoy_session_relay_moves_total counter
+envoy_session_relay_moves_total{kind="binding"} 0
+envoy_session_relay_moves_total{kind="machine"} 0
+envoy_session_relay_moves_total{kind="other"} 0
+# HELP envoy_relay_replies_total Replies on a relay frame's reply subject, once each by word: received, progress, done, nak, other; the socket's marked withheld answers count nothing
+# TYPE envoy_relay_replies_total counter
+envoy_relay_replies_total{word="done"} 0
+envoy_relay_replies_total{word="nak"} 0
+envoy_relay_replies_total{word="other"} 0
+envoy_relay_replies_total{word="progress"} 0
+envoy_relay_replies_total{word="received"} 0
+# HELP envoy_session_delivery_presence_backlog Owed messages, framed to a session with no completion seen, that the presence observer has yet to read for their presence in the stream: those its last cycle left over its bound of reads, or after a read that failed
+# TYPE envoy_session_delivery_presence_backlog gauge
+envoy_session_delivery_presence_backlog 0
+# HELP envoy_session_delivery_open_receipts Receipts the listener's session relays hold open now: taken, and no completion seen
+# TYPE envoy_session_delivery_open_receipts gauge
+envoy_session_delivery_open_receipts 0
+# HELP envoy_session_delivery_awaiting_receipt Distinct stored messages the listener's session relays framed to a session with no receipt yet; a copy sent again counts once
+# TYPE envoy_session_delivery_awaiting_receipt gauge
+envoy_session_delivery_awaiting_receipt 0
+# HELP envoy_session_delivery_owed_oldest_seconds Age in seconds of the oldest stored message a session relay of this listener framed and saw no completion for, by the state of the session it is owed to: live, unresponsive, other; 0 when none is owed
+# TYPE envoy_session_delivery_owed_oldest_seconds gauge
+envoy_session_delivery_owed_oldest_seconds{recipient_state="live"} 0
+envoy_session_delivery_owed_oldest_seconds{recipient_state="other"} 0
+envoy_session_delivery_owed_oldest_seconds{recipient_state="unresponsive"} 0
+# HELP envoy_webhook_deliveries_total Webhook deliveries whose signature verified, counted once each before the CI branch returns, by route, event, action, hook and what the handler did with them
+# TYPE envoy_webhook_deliveries_total counter
+# HELP envoy_webhook_refused_total Webhook deliveries a route refused at its header or signature check, by route and reason, with no event and no hook
+# TYPE envoy_webhook_refused_total counter
+# HELP envoy_webhook_body_bytes The body size, in bytes, of each webhook delivery envoy_webhook_deliveries_total counts, by route
+# TYPE envoy_webhook_body_bytes histogram
+# HELP envoy_webhook_body_bytes_max The largest envoy_webhook_body_bytes observation in the last 2m0s
+# TYPE envoy_webhook_body_bytes_max gauge
+# HELP envoy_ci_observations_total Check observations of webhook deliveries the CI record folded, by what the record decided
+# TYPE envoy_ci_observations_total counter
+envoy_ci_observations_total{outcome="new"} 0
+envoy_ci_observations_total{outcome="other"} 0
+envoy_ci_observations_total{outcome="repeat"} 0
+envoy_ci_observations_total{outcome="transition"} 0
+# HELP envoy_jetstream_api_lifetime_id The id of this process's lifetime as four unsigned 32-bit parts, part 0 its first 8 hexadecimal digits; made when the process starts, so a restart under the same name is a new id
+# TYPE envoy_jetstream_api_lifetime_id gauge
+envoy_jetstream_api_lifetime_id{part="0"} 1573395073
+envoy_jetstream_api_lifetime_id{part="1"} 3405411597
+envoy_jetstream_api_lifetime_id{part="2"} 4000049623
+envoy_jetstream_api_lifetime_id{part="3"} 3054114459
+# HELP envoy_jetstream_api_lifetime_start_seconds The UTC time this process's lifetime started, in Unix seconds
+# TYPE envoy_jetstream_api_lifetime_start_seconds gauge
+envoy_jetstream_api_lifetime_start_seconds 1.7970634296833193e+09
+# HELP envoy_jetstream_api_attempts_total JetStream API request attempts, A of the counter bank: each SDK trace's RequestSent (origin sdk, caller none) and each raw sender's send (origin raw, its fixed caller), each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_attempts_total counter
+envoy_jetstream_api_attempts_total{family="CONSUMER.CREATE",origin="sdk",caller="none"} 5
+envoy_jetstream_api_attempts_total{family="CONSUMER.DELETE",origin="sdk",caller="none"} 1
+envoy_jetstream_api_attempts_total{family="CONSUMER.INFO",origin="sdk",caller="none"} 1
+envoy_jetstream_api_attempts_total{family="STREAM.INFO",origin="raw",caller="kv"} 1
+envoy_jetstream_api_attempts_total{family="STREAM.INFO",origin="sdk",caller="none"} 35
+envoy_jetstream_api_attempts_total{family="STREAM.MSG.GET",origin="raw",caller="kv"} 2
+# HELP envoy_jetstream_api_answers_total Answers to counted JetStream API attempts, R of the counter bank summed over code: an answer's JSON error err_code, none with no error, a DIRECT.GET answer's Status header alone, each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_answers_total counter
+envoy_jetstream_api_answers_total{family="CONSUMER.CREATE",origin="sdk",caller="none",code="none"} 5
+envoy_jetstream_api_answers_total{family="CONSUMER.DELETE",origin="sdk",caller="none",code="none"} 1
+envoy_jetstream_api_answers_total{family="CONSUMER.INFO",origin="sdk",caller="none",code="none"} 1
+envoy_jetstream_api_answers_total{family="STREAM.INFO",origin="raw",caller="kv",code="none"} 1
+envoy_jetstream_api_answers_total{family="STREAM.INFO",origin="sdk",caller="none",code="none"} 35
+envoy_jetstream_api_answers_total{family="STREAM.MSG.GET",origin="raw",caller="kv",code="10059"} 2
+# HELP envoy_jetstream_api_raw_refusals_total Proved no-publish refusals of counted raw JetStream API attempts, F of the counter bank, by the send call's own result, each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_api_raw_refusals_total counter
+# HELP envoy_jetstream_operation_outcomes_total Final returned outcomes of this repository's inventoried JetStream operations, once each, apart from every request count; code describes the returned value; each combination served from its first count in the process lifetime
+# TYPE envoy_jetstream_operation_outcomes_total counter
+envoy_jetstream_operation_outcomes_total{caller="durable",kind="api",outcome="success",code="none"} 1
+envoy_jetstream_operation_outcomes_total{caller="kv",kind="api",outcome="coded_error",code="10059"} 2
+envoy_jetstream_operation_outcomes_total{caller="kv",kind="api",outcome="success",code="none"} 9
+envoy_jetstream_operation_outcomes_total{caller="stream_subjects",kind="api",outcome="success",code="none"} 9
+# HELP envoy_jetstream_api_unresolved_balance B = A - R - F of each family at the counter bank's cut: unresolved observation evidence, never requests in flight
+# TYPE envoy_jetstream_api_unresolved_balance gauge
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.PURGE"} 0
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.STREAM.CANCEL_MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="ACCOUNT.STREAM.MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.DURABLE.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.LIST"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.NAMES"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PAUSE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PEER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.PEER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.RESET"} 0
+envoy_jetstream_api_unresolved_balance{family="CONSUMER.UNPIN"} 0
+envoy_jetstream_api_unresolved_balance{family="DIRECT.GET"} 0
+envoy_jetstream_api_unresolved_balance{family="INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="META.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="META.RESCUE"} 0
+envoy_jetstream_api_unresolved_balance{family="SERVER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="SERVER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.CANCEL_MOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.CREATE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.INFO"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.LEADER.STEPDOWN"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.LIST"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.MSG.DELETE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.MSG.GET"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.NAMES"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PEER.EVACUATE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PEER.REMOVE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.PURGE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.RESTORE"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.SNAPSHOT"} 0
+envoy_jetstream_api_unresolved_balance{family="STREAM.UPDATE"} 0
+envoy_jetstream_api_unresolved_balance{family="other"} 0
+# HELP envoy_jetstream_api_cut_timestamp_seconds The UTC wall-clock time, in Unix seconds, of the counter bank's cut this scrape's JetStream API series were copied at
+# TYPE envoy_jetstream_api_cut_timestamp_seconds gauge
+envoy_jetstream_api_cut_timestamp_seconds 1.797063430201894e+09
+# HELP envoy_jetstream_api_cut_valid 1 for a coherent cut of the counter bank; 0 for a cut with R + F > A for a family, an overflowed counter or an invalid timestamp, which a reading takes as no cut
+# TYPE envoy_jetstream_api_cut_valid gauge
+envoy_jetstream_api_cut_valid 1
+# HELP envoy_census_record_sequence_issued The highest census record sequence number this process issued; a number is issued before its record is written
+# TYPE envoy_census_record_sequence_issued gauge
+envoy_census_record_sequence_issued 0

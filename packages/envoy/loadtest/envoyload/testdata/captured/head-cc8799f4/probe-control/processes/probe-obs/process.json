@@ -1,0 +1,20 @@
+{
+  "instance": "probe-obs",
+  "program": "envoy-probe",
+  "binary": "/work/run/../builds/envoy-probe",
+  "binary_sha256": "f054f26cd1d30b5aa2675bc9bcc6470e42dc7546cb3aa6f15f1aa97c9438431c",
+  "pid": 55784,
+  "started_at": "2026-12-12T08:38:39.726523558Z",
+  "env": [
+    "ENVOY_PROBE_LISTENER_URL=http://127.0.0.1:18402",
+    "NATS_URLS=nats://<removed>@127.0.0.1:14320,nats://<removed>@127.0.0.1:14321,nats://<removed>@127.0.0.1:14322",
+    "ENVOY_PROBE_SESSION_ID=cap-probe",
+    "ENVOY_PROBE_SENDER_ID=cap-probe-sender",
+    "ENVOY_PROBE_ROLE=capture-probe-role",
+    "ENVOY_PROBE_INTERVAL=15s",
+    "ENVOY_PROBE_RECEIPT_BOUND=60s",
+    "ENVOY_PROBE_METRICS_ADDR=127.0.0.1:0",
+    "ENVOY_PROBE_TOKEN_FILE=/work/run/head-work/token",
+    "ENVOY_PROBE_CONTROL_ADDR=127.0.0.1:0"
+  ]
+}

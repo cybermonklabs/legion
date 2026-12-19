@@ -1,0 +1,21 @@
+{
+  "instance": "m6a",
+  "program": "listener",
+  "binary": "/work/run/../builds/listener",
+  "binary_sha256": "369884be4ca4a6462da30c20feb31e3d1922506ec9188897bc3cad87de30952d",
+  "pid": 29365,
+  "started_at": "2026-12-12T08:34:54.402113613Z",
+  "env": [
+    "ENVOY_MACHINE_ID=machine-6",
+    "ENVOY_INSTANCE_ID=m6a",
+    "ENVOY_INBOX_PREFIX=_INBOX.m6a",
+    "NATS_URLS=nats://<removed>@127.0.0.1:14320,nats://<removed>@127.0.0.1:14321,nats://<removed>@127.0.0.1:14322",
+    "ENVOY_NATS_REPLICAS=3",
+    "ENVOY_API_TOKEN=<removed>",
+    "ENVOY_LISTEN_HOST=127.0.0.1",
+    "PORT=18413",
+    "ENVOY_PROFILE_PORT=0",
+    "ENVOY_RELAY_LOG=1",
+    "ENVOY_OBSERVATION_ADDR=127.0.0.1:0"
+  ]
+}

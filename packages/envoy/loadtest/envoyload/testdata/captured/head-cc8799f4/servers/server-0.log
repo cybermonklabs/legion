@@ -1,0 +1,138 @@
+[10720] 2026/12/12 08:32:06.333410 [INF] Starting nats-server
+[10720] 2026/12/12 08:32:06.333536 [INF]   Version:  2.15.3
+[10720] 2026/12/12 08:32:06.333539 [INF]   Git:      [2a9066e]
+[10720] 2026/12/12 08:32:06.333540 [INF]   Cluster:  envoy-capture
+[10720] 2026/12/12 08:32:06.333541 [INF]   Name:     nats-0
+[10720] 2026/12/12 08:32:06.333544 [INF]   Node:     S1Nunr6R
+[10720] 2026/12/12 08:32:06.333545 [INF]   ID:       NAOPKJYSHP2BFVTH2E2WZSSR4MTSUAL3XP6TE3WZK4UQE2KV474KXP7Z
+[10720] 2026/12/12 08:32:06.333547 [WRN] Plaintext passwords detected, use nkeys or bcrypt
+[10720] 2026/12/12 08:32:06.335486 [INF] profiling port: 19320
+[10720] 2026/12/12 08:32:06.335500 [INF] Using configuration file: /work/run/head-work/cluster/nats-0.conf (sha256:bf301796f562c5bb0a5314ce15f4fc05cc46eb16e9be5f09197d2c051387b0dc)
+[10720] 2026/12/12 08:32:06.335732 [INF] Starting http monitor on 127.0.0.1:18320
+[10720] 2026/12/12 08:32:06.335868 [INF] Starting JetStream
+[10720] 2026/12/12 08:32:06.335930 [INF]     _ ___ _____ ___ _____ ___ ___   _   __  __
+[10720] 2026/12/12 08:32:06.335932 [INF]  _ | | __|_   _/ __|_   _| _ \ __| /_\ |  \/  |
+[10720] 2026/12/12 08:32:06.335932 [INF] | || | _|  | | \__ \ | | |   / _| / _ \| |\/| |
+[10720] 2026/12/12 08:32:06.335933 [INF]  \__/|___| |_| |___/ |_| |_|_\___/_/ \_\_|  |_|
+[10720] 2026/12/12 08:32:06.335934 [INF] 
+[10720] 2026/12/12 08:32:06.335935 [INF]          https://docs.nats.io/jetstream
+[10720] 2026/12/12 08:32:06.335936 [INF] 
+[10720] 2026/12/12 08:32:06.335937 [INF] ---------------- JETSTREAM ----------------
+[10720] 2026/12/12 08:32:06.335938 [INF]   Strict:          true
+[10720] 2026/12/12 08:32:06.335952 [INF]   Max Memory:      256.00 MB
+[10720] 2026/12/12 08:32:06.335953 [INF]   Max Storage:     2.00 GB
+[10720] 2026/12/12 08:32:06.335953 [INF]   Store Directory: "/work/run/head-work/cluster/store-0/jetstream"
+[10720] 2026/12/12 08:32:06.335954 [INF]   API Level:       5
+[10720] 2026/12/12 08:32:06.335955 [INF] -------------------------------------------
+[10720] 2026/12/12 08:32:06.336175 [INF] Starting JetStream cluster
+[10720] 2026/12/12 08:32:06.336177 [INF] Creating JetStream metadata controller
+[10720] 2026/12/12 08:32:06.336730 [INF] JetStream cluster bootstrapping
+[10720] 2026/12/12 08:32:06.373140 [INF] Took 37.269502ms to start JetStream
+[10720] 2026/12/12 08:32:06.373224 [INF] Listening for client connections on 127.0.0.1:14320
+[10720] 2026/12/12 08:32:06.373234 [INF] Server is ready
+[10720] 2026/12/12 08:32:06.373242 [INF] Cluster name is envoy-capture
+[10720] 2026/12/12 08:32:06.373253 [INF] Listening for route connections on 127.0.0.1:16320
+[10720] 2026/12/12 08:32:06.373539 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16322: connect: connection refused
+[10720] 2026/12/12 08:32:06.373543 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16322: connect: connection refused
+[10720] 2026/12/12 08:32:06.373566 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16321: connect: connection refused
+[10720] 2026/12/12 08:32:06.373529 [ERR] Error trying to connect to route (attempt 1): dial tcp 127.0.0.1:16321: connect: connection refused
+[10720] 2026/12/12 08:32:06.433664 [INF] 127.0.0.1:38452 - rid:10 - Route connection created
+[10720] 2026/12/12 08:32:06.433691 [INF] 127.0.0.1:38454 - rid:11 - Route connection created
+[10720] 2026/12/12 08:32:06.434073 [INF] 127.0.0.1:38468 - rid:12 - Route connection created
+[10720] 2026/12/12 08:32:06.434249 [INF] 127.0.0.1:38478 - rid:13 - Route connection created
+[10720] 2026/12/12 08:32:06.473807 [WRN] Waiting for routing to be established...
+[10720] 2026/12/12 08:32:06.473914 [WRN] JetStream has not established contact with a meta leader
+[10720] 2026/12/12 08:32:06.478686 [INF] 127.0.0.1:38484 - rid:14 - Route connection created
+[10720] 2026/12/12 08:32:06.478762 [INF] 127.0.0.1:38494 - rid:15 - Route connection created
+[10720] 2026/12/12 08:32:06.479362 [INF] 127.0.0.1:38498 - rid:16 - Route connection created
+[10720] 2026/12/12 08:32:06.479499 [INF] 127.0.0.1:38510 - rid:17 - Route connection created
+[10720] 2026/12/12 08:32:06.768800 [INF] JetStream cluster new metadata leader: nats-1/envoy-capture
+[10720] 2026/12/12 08:32:07.364941 [INF] JetStream cluster new stream leader for 'ENVOY > ENVOY_NOTIFICATIONS'
+[10720] 2026/12/12 08:32:07.374170 [INF] 127.0.0.1:16321 - rid:28 - Route connection created (127.0.0.1:16321)
+[10720] 2026/12/12 08:32:07.374170 [INF] 127.0.0.1:16321 - rid:27 - Route connection created (127.0.0.1:16321)
+[10720] 2026/12/12 08:32:07.374173 [INF] 127.0.0.1:16322 - rid:29 - Route connection created (127.0.0.1:16322)
+[10720] 2026/12/12 08:32:07.374175 [INF] 127.0.0.1:16322 - rid:30 - Route connection created (127.0.0.1:16322)
+[10720] 2026/12/12 08:32:07.374237 [INF] 127.0.0.1:16321 - rid:28 - Router connection closed: Duplicate Route - Remote: nats-1, Host: 127.0.0.1:16321
+[10720] 2026/12/12 08:32:07.374344 [INF] 127.0.0.1:16322 - rid:29 - Router connection closed: Duplicate Route - Remote: nats-2, Host: 127.0.0.1:16322
+[10720] 2026/12/12 08:32:07.374345 [INF] 127.0.0.1:16321 - rid:27 - Router connection closed: Duplicate Route - Remote: nats-1, Host: 127.0.0.1:16321
+[10720] 2026/12/12 08:32:07.374347 [INF] 127.0.0.1:16322 - rid:30 - Router connection closed: Duplicate Route - Remote: nats-2, Host: 127.0.0.1:16322
+[10720] 2026/12/12 08:32:07.430315 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_dpop_proofs'
+[10720] 2026/12/12 08:32:07.568773 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_roles'
+[10720] 2026/12/12 08:32:08.256312 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > envoy-stream-census'
+[10720] 2026/12/12 08:32:13.853141 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > legion-state-events'
+[10720] 2026/12/12 08:32:15.297822 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-confirm-1'
+[10720] 2026/12/12 08:32:16.305609 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-row'
+[10720] 2026/12/12 08:32:26.973064 [ERR] 127.0.0.1:59124 - cid:129 - "v1.55.0:go:envoy legion@cc8799f4f42dbe5807c923c186f34c4c2949458b" - "ENVOY/user:envoy-listener-c0a" - Publish Violation - Subject "$JS.API.STREAM.INFO.CAPTURE_MISSING"
+[10720] 2026/12/12 08:32:37.264862 [ERR] 127.0.0.1:59124 - cid:129 - "v1.55.0:go:envoy legion@cc8799f4f42dbe5807c923c186f34c4c2949458b" - "ENVOY/user:envoy-listener-c0a" - Publish Violation - Subject "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.capture_api"
+[10720] 2026/12/12 08:32:47.325061 [ERR] 127.0.0.1:59124 - cid:129 - "v1.55.0:go:envoy legion@cc8799f4f42dbe5807c923c186f34c4c2949458b" - "ENVOY/user:envoy-listener-c0a" - Publish Violation - Subject "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS.notifications.team.capture_none"
+[10720] 2026/12/12 08:33:07.570342 [ERR] 127.0.0.1:59130 - cid:130 - "v1.55.0:go:envoy legion@cc8799f4f42dbe5807c923c186f34c4c2949458b" - "ENVOY/user:envoy-listener-cdn" - Publish Violation - Subject "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied"
+[10720] 2026/12/12 08:33:07.631575 [ERR] 127.0.0.1:59130 - cid:130 - "v1.55.0:go:envoy legion@cc8799f4f42dbe5807c923c186f34c4c2949458b" - "ENVOY/user:envoy-listener-cdn" - Publish Violation - Subject "notifications.team.capture_denied"
+[10720] 2026/12/12 08:33:07.692242 [ERR] 127.0.0.1:59130 - cid:130 - "v1.55.0:go:envoy legion@cc8799f4f42dbe5807c923c186f34c4c2949458b" - "ENVOY/user:envoy-listener-cdn" - Publish Violation - Subject "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied"
+[10720] 2026/12/12 08:33:22.450990 [ERR] 127.0.0.1:50616 - cid:136 - "capture-denied" - "ENVOY/user:capture-denied" - Publish Violation - Subject "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
+[10720] 2026/12/12 08:33:34.783927 [ERR] 127.0.0.1:48098 - cid:145 - "capture-denied" - "ENVOY/user:capture-denied" - Publish Violation - Subject "capture.stream"
+[10720] 2026/12/12 08:33:38.891911 [ERR] 127.0.0.1:48126 - cid:147 - "capture-denied" - "ENVOY/user:capture-denied" - Publish Violation - Subject "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.CAPTURE_MISSING"
+[10720] 2026/12/12 08:34:13.830751 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-rel-a'
+[10720] 2026/12/12 08:34:37.165240 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-rel-a'
+[10720] 2026/12/12 08:34:55.206779 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-rel-d'
+[10720] 2026/12/12 08:35:34.438623 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-rel-c'
+[10720] 2026/12/12 08:37:21.619218 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-ack-received'
+[10720] 2026/12/12 08:37:35.917698 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-ack-received-pull-end'
+[10720] 2026/12/12 08:38:38.180302 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > listener-ctl-0'
+[10720] 2026/12/12 08:38:39.804905 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-probe'
+[10720] 2026/12/12 08:38:39.889471 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-probe-sender'
+[10720] 2026/12/12 08:38:51.959489 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-probe'
+[10720] 2026/12/12 08:39:02.531288 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-probe'
+[10720] 2026/12/12 08:39:15.896409 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-3'
+[10720] 2026/12/12 08:39:16.598854 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-5'
+[10720] 2026/12/12 08:39:17.070586 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-ref-3'
+[10720] 2026/12/12 08:39:17.660985 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-ref-5'
+[10720] 2026/12/12 08:39:19.822686 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-planted-72446ad23888'
+[10720] 2026/12/12 08:39:32.162786 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_interests'
+[10720] 2026/12/12 08:39:32.162833 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-unarmed-07201cd2f725'
+[10720] 2026/12/12 08:39:32.162918 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-planted-62e3d186f207'
+[10720] 2026/12/12 08:39:32.163699 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_sessions'
+[10720] 2026/12/12 08:39:32.163730 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-role-holder'
+[10720] 2026/12/12 08:39:32.453586 [INF] 127.0.0.1:38510 - rid:17 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16322
+[10720] 2026/12/12 08:39:32.453658 [INF] 127.0.0.1:38484 - rid:14 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16322
+[10720] 2026/12/12 08:39:32.453677 [INF] 127.0.0.1:38494 - rid:15 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16322
+[10720] 2026/12/12 08:39:32.453710 [INF] 127.0.0.1:38498 - rid:16 - Router connection closed: Client Closed - Remote: nats-2, Host: 127.0.0.1:16322
+[10720] 2026/12/12 08:39:32.839312 [INF] 127.0.0.1:38452 - rid:10 - Router connection closed: Client Closed - Remote: nats-1, Host: 127.0.0.1:16321
+[10720] 2026/12/12 08:39:32.839361 [INF] 127.0.0.1:38468 - rid:12 - Router connection closed: Client Closed - Remote: nats-1, Host: 127.0.0.1:16321
+[10720] 2026/12/12 08:39:32.839400 [INF] 127.0.0.1:38478 - rid:13 - Router connection closed: Client Closed - Remote: nats-1, Host: 127.0.0.1:16321
+[10720] 2026/12/12 08:39:32.839426 [INF] 127.0.0.1:38454 - rid:11 - Router connection closed: Client Closed - Remote: nats-1, Host: 127.0.0.1:16321
+[10720] 2026/12/12 08:39:32.859135 [INF] Trapped "terminated" signal
+[10720] 2026/12/12 08:39:32.910364 [INF] Initiating Shutdown...
+[10720] 2026/12/12 08:39:32.910382 [INF] Initiating JetStream Shutdown...
+[10720] 2026/12/12 08:39:32.910420 [WRN] Metalayer blocking snapshot starting
+[10720] 2026/12/12 08:39:32.913534 [WRN] Metalayer blocking snapshot took 0.003s (streams: 8, consumers: 29, compacted: 119.20 KB)
+[10720] 2026/12/12 08:39:32.919790 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-6' [C-R3F-qp4gh54k]: store is closed
+[10720] 2026/12/12 08:39:32.930497 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-unarmed-f38405be8b0f' [C-R3F-m5WYCdfb]: store is closed
+[10720] 2026/12/12 08:39:32.940872 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-unarmed-07201cd2f725' [C-R3F-VvfrEuuG]: store is closed
+[10720] 2026/12/12 08:39:32.951157 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-ctl-1' [C-R3F-Di6JXXti]: store is closed
+[10720] 2026/12/12 08:39:32.961275 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-1' [C-R3F-kkJ9Gdx7]: store is closed
+[10720] 2026/12/12 08:39:32.971419 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-rel-c' [C-R3F-pdq7Mddh]: store is closed
+[10720] 2026/12/12 08:39:32.981576 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-unarmed-3b5d9d49ce75' [C-R3F-DrPt6kHh]: store is closed
+[10720] 2026/12/12 08:39:32.991713 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-role-0' [C-R3F-aWlTv740]: store is closed
+[10720] 2026/12/12 08:39:33.001828 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-probe' [C-R3F-231kqWp9]: store is closed
+[10720] 2026/12/12 08:39:33.011972 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-ref-4' [C-R3F-M4DoP3TI]: store is closed
+[10720] 2026/12/12 08:39:33.022128 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-ctl-0' [C-R3F-Ux0AtVo7]: store is closed
+[10720] 2026/12/12 08:39:33.032277 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > legion-state-events' [C-R3F-VMlDd76G]: store is closed
+[10720] 2026/12/12 08:39:33.042537 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-rel-d' [C-R3F-6Kgnv8xq]: store is closed
+[10720] 2026/12/12 08:39:33.052903 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-planted-62e3d186f207' [C-R3F-Z41mMvGN]: store is closed
+[10720] 2026/12/12 08:39:33.063020 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-0' [C-R3F-XOfxemQV]: store is closed
+[10720] 2026/12/12 08:39:33.073319 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-row' [C-R3F-72L2XsKu]: store is closed
+[10720] 2026/12/12 08:39:33.083446 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-probe-sender' [C-R3F-bCuQ8xp4]: store is closed
+[10720] 2026/12/12 08:39:33.093562 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-3' [C-R3F-wnz3sX0Z]: store is closed
+[10720] 2026/12/12 08:39:33.103696 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > envoy-stream-census' [C-R3F-DDjc76Y3]: store is closed
+[10720] 2026/12/12 08:39:33.113828 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-ref-5' [C-R3F-cXMO50DC]: store is closed
+[10720] 2026/12/12 08:39:33.123973 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-4' [C-R3F-noPtH6Zo]: store is closed
+[10720] 2026/12/12 08:39:33.134159 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-confirm-1' [C-R3F-LggZ8TZy]: store is closed
+[10720] 2026/12/12 08:39:33.144427 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-rel-a' [C-R3F-cSrj4DV1]: store is closed
+[10720] 2026/12/12 08:39:33.154600 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-role-holder' [C-R3F-o0RskMQP]: store is closed
+[10720] 2026/12/12 08:39:33.164913 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-5' [C-R3F-4QRomg7t]: store is closed
+[10720] 2026/12/12 08:39:33.175068 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-ref-3' [C-R3F-HDYRHcdE]: store is closed
+[10720] 2026/12/12 08:39:33.185211 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-planted-888c5730c18d' [C-R3F-gYtM7cpD]: store is closed
+[10720] 2026/12/12 08:39:33.195355 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-planted-72446ad23888' [C-R3F-6q5wbxIF]: store is closed
+[10720] 2026/12/12 08:39:33.205459 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-2' [C-R3F-X4cDg2Yi]: store is closed
+[10720] 2026/12/12 08:39:33.221663 [INF] JetStream Shutdown
+[10720] 2026/12/12 08:39:33.221891 [INF] Server Exiting..

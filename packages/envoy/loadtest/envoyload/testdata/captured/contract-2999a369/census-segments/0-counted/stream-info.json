@@ -1,0 +1,79 @@
+{
+  "config": {
+    "name": "ENVOY_NOTIFICATIONS",
+    "subjects": [
+      "notifications.agent.\u003e",
+      "notifications.dispatch.\u003e",
+      "notifications.github.\u003e",
+      "notifications.slack.\u003e",
+      "notifications.legion.\u003e",
+      "notifications.ghostwispr.\u003e",
+      "notifications.whatsapp.\u003e",
+      "notifications.team.\u003e",
+      "notifications.envoy.exceptions.notifications.agent.\u003e",
+      "notifications.envoy.exceptions.notifications.team.\u003e",
+      "notifications.envoy.kept.\u003e",
+      "notifications.envoy.resume.\u003e",
+      "notifications.envoy.takeover.\u003e"
+    ],
+    "retention": "limits",
+    "max_consumers": 24000,
+    "max_msgs": -1,
+    "max_bytes": -1,
+    "discard": "new",
+    "max_age": 259200000000000,
+    "max_msgs_per_subject": -1,
+    "max_msg_size": -1,
+    "storage": "file",
+    "num_replicas": 3,
+    "duplicate_window": 259200000000000,
+    "compression": "none",
+    "allow_direct": false,
+    "mirror_direct": false,
+    "consumer_limits": {},
+    "metadata": {
+      "_nats.level": "5",
+      "_nats.req.level": "0",
+      "_nats.ver": "2.15.3",
+      "dispatch.stream-generation": "5",
+      "envoy_stream_id": "b6edbf45c9523b707785dc69d94eee5b"
+    }
+  },
+  "created": "2026-12-12T08:16:17.556068Z",
+  "state": {
+    "messages": 18,
+    "bytes": 3842,
+    "first_seq": 1,
+    "first_ts": "2026-12-12T08:16:18.552171585Z",
+    "last_seq": 18,
+    "last_ts": "2026-12-12T08:18:33.365488155Z",
+    "consumer_count": 5,
+    "deleted": null,
+    "num_deleted": 0,
+    "num_subjects": 3,
+    "subjects": null
+  },
+  "cluster": {
+    "name": "envoy-contract",
+    "raft_group": "S-R3F-HsWmgEfV",
+    "leader": "nats-2",
+    "leader_since": "2026-12-12T08:16:17.819378765Z",
+    "system_account": true,
+    "traffic_account": "SYS",
+    "replicas": [
+      {
+        "name": "nats-0",
+        "current": true,
+        "active": 547380128,
+        "peer": "S1Nunr6R"
+      },
+      {
+        "name": "nats-1",
+        "current": true,
+        "active": 547381918,
+        "peer": "yrzKKRBu"
+      }
+    ]
+  },
+  "ts": "2026-12-12T08:18:36.367812856Z"
+}

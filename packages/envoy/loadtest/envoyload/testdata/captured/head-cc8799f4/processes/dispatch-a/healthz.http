@@ -1,0 +1,7 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Content-Type-Options: nosniff
+Date: Sat, 12 Dec 2026 08:32:14 GMT
+Content-Length: 235
+
+{"ok":true,"db":true,"nats":true,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261211035406,"outbox_publisher":true,"idempotency_keys":true,"decisions_step_owed":0}

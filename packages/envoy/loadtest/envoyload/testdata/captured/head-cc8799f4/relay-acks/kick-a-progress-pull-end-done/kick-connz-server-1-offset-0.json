@@ -1,0 +1,34 @@
+{
+  "server_id": "NCP5WUETPWP4T5CQUQHATCDDFJGQOMF5ASUTDY3PCAI4UPLFPJ7YCDND",
+  "now": "2026-12-12T08:37:51.306603917Z",
+  "num_connections": 1,
+  "total": 1,
+  "offset": 0,
+  "limit": 256,
+  "connections": [
+    {
+      "cid": 287,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 55602,
+      "start": "2026-12-12T08:37:36.453916041Z",
+      "last_activity": "2026-12-12T08:37:51.229568006Z",
+      "rtt": "65µs",
+      "uptime": "14s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 29,
+      "out_msgs": 28,
+      "in_bytes": 3050,
+      "out_bytes": 21907,
+      "subscriptions": 5,
+      "name": "envoy-session-consumers legion@cc8799f4f42dbe5807c923c186f34c4c2949458b",
+      "lang": "go",
+      "version": "1.55.0",
+      "authorized_user": "envoy-listener-m0a",
+      "account": "ENVOY",
+      "name_tag": "ENVOY"
+    }
+  ]
+}

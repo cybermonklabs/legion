@@ -1,0 +1,14 @@
+h-v-counters control (runs/controls/counters-forget-stays-open.yaml): receipts.go keeps a receipt open for certain once a forget record of its relay names it, whatever comes after, so forget_then_complete's relay end and the open-receipts gauge after its acknowledgements fall below the harness's lower bound, and the run must fail counters.forget-case and counters.open.
+diff --git a/packages/envoy/loadtest/envoyload/receipts.go b/packages/envoy/loadtest/envoyload/receipts.go
+--- a/packages/envoy/loadtest/envoyload/receipts.go
++++ b/packages/envoy/loadtest/envoyload/receipts.go
+@@ -779,6 +779,9 @@
+ func (st *receiptState) classify(rel *relayState, seq uint64, at time.Time) string {
+ 	key := receiptKey{rel.id(), seq}
+ 	by := func(t time.Time) bool { return !t.After(at) }
++	if rel.forgotten(seq, time.Time{}, at) {
++		return classOpen
++	}
+ 	if slices.ContainsFunc(st.acks[key], by) {
+ 		return classCompleted
+ 	}

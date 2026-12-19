@@ -1,0 +1,28 @@
+# h-v-api-accounting's source control operation-per-request (COUNTERS.md, "The thirty proof
+# controls"), owned by J2/compound_and_concurrent: controls/api-proof-operation-per-request.patch, in
+# which a compound AddConsumer counts a final operation outcome for each SDK request. The executor
+# api_accounting runs the unmodified native command, then the same command in a git worktree of the
+# exact head with the patch applied, never the harness's checkout. The control matches when the step
+# below fails in J2 while the unmodified command passed, so api-accounting.native-exact fails.
+checks: [h-v-api-accounting]
+executor: api_accounting
+harness:
+  controls: []
+builds: []
+knobs:
+  api_proof_control: controls/api-proof-operation-per-request.patch
+  api_proof_case: J2
+  api_proof_step: 'J2 lookup/create with concurrent native SDK work: exact delta'
+external_test:
+  source_commit: head
+  argv: [go, test, -v, -count=1, -run, '^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$', ./cmd/dispatch]
+  env:
+    DISPATCH_TEST_DATABASE_URL: $LEGION_TEST_PG_DSN
+    ENVOY_API_PROOF_DIR: $RUN/api-proof
+  max_duration: 90m
+  expected_artifacts:
+    - api-proof/api-proof.jsonl
+    - original/api-proof/api-proof.jsonl
+    - original/api-proof.tgz
+  mode: native_control
+expect_fail: [api-accounting.native-exact]

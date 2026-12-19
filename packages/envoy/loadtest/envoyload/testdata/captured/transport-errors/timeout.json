@@ -1,0 +1,22 @@
+{
+  "row": "timeout",
+  "command": "cd packages/envoy \u0026\u0026 go test -count=1 -run '^TestCaptureTransportErrorObservations$' ./loadtest/envoyload/ -capture",
+  "captured_at": "2026-12-10T13:19:24.141729481Z",
+  "server": "testnats.StartWithoutJetStream: an in-process nats-server of this row's own, JetStream off",
+  "call": "(*nats.Conn).Request(\"$JS.API.STREAM.INFO.CAPTURE_TRANSPORT\", []byte(\"{\\\"capture\\\":\\\"timeout\\\"}\"), timeout)",
+  "subject": "$JS.API.STREAM.INFO.CAPTURE_TRANSPORT",
+  "payload": "{\"capture\":\"timeout\"}",
+  "timeout": "1s",
+  "requested_at": "2026-12-10T13:19:24.147052161Z",
+  "received_at": "2026-12-10T13:19:24.147964141Z",
+  "returned_at": "2026-12-10T13:19:25.147374264Z",
+  "error": {
+    "text": "nats: timeout",
+    "type": "*errors.errorString",
+    "sentinel": "nats.ErrTimeout",
+    "identical": true
+  },
+  "subscriber_received": "INFO {\"server_id\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"server_name\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.92.171.228\",\"port\":49652,\"headers\":true,\"max_payload\":1048576,\"client_id\":5,\"client_ip\":\"127.92.171.228\",\"api_lvl\":5,\"xkey\":\"XCZSERLDGQ5S5HRQOP26ANOC36UEQKPNMVP7LW7GMAG6YOK2TYHV3VGR\"} \r\nPONG\r\nINFO {\"server_id\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"server_name\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.92.171.228\",\"port\":49652,\"headers\":true,\"max_payload\":1048576,\"client_id\":5,\"client_ip\":\"127.92.171.228\",\"connect_info\":true,\"remote_account\":\"$G\",\"api_lvl\":5,\"xkey\":\"XCZSERLDGQ5S5HRQOP26ANOC36UEQKPNMVP7LW7GMAG6YOK2TYHV3VGR\"} \r\nPONG\r\nMSG $JS.API.STREAM.INFO.CAPTURE_TRANSPORT 1 _INBOX.RD7xBUN3norLDwJsZTAw4B.PqglDNnB 21\r\n{\"capture\":\"timeout\"}\r\n",
+  "requester_sent": "CONNECT {\"verbose\":false,\"pedantic\":false,\"tls_required\":false,\"name\":\"transport-errors-timeout-requester\",\"lang\":\"go\",\"version\":\"1.55.0\",\"protocol\":1,\"echo\":true,\"headers\":true,\"no_responders\":true}\r\nPING\r\nSUB _INBOX.RD7xBUN3norLDwJsZTAw4B.*  1\r\nPUB $JS.API.STREAM.INFO.CAPTURE_TRANSPORT _INBOX.RD7xBUN3norLDwJsZTAw4B.PqglDNnB 21\r\n{\"capture\":\"timeout\"}\r\n",
+  "requester_received": "INFO {\"server_id\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"server_name\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.92.171.228\",\"port\":49652,\"headers\":true,\"max_payload\":1048576,\"client_id\":6,\"client_ip\":\"127.92.171.228\",\"api_lvl\":5,\"xkey\":\"XCZSERLDGQ5S5HRQOP26ANOC36UEQKPNMVP7LW7GMAG6YOK2TYHV3VGR\"} \r\nPONG\r\nINFO {\"server_id\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"server_name\":\"NAEZWVFJLM6EVXRN2ACLF62G6RHAK4LU7CHWFQ3RCKLWPNLVLQ2YUTF4\",\"version\":\"2.15.1\",\"proto\":1,\"go\":\"go1.27.3\",\"host\":\"127.92.171.228\",\"port\":49652,\"headers\":true,\"max_payload\":1048576,\"client_id\":6,\"client_ip\":\"127.92.171.228\",\"connect_info\":true,\"remote_account\":\"$G\",\"api_lvl\":5,\"xkey\":\"XCZSERLDGQ5S5HRQOP26ANOC36UEQKPNMVP7LW7GMAG6YOK2TYHV3VGR\"} \r\n"
+}

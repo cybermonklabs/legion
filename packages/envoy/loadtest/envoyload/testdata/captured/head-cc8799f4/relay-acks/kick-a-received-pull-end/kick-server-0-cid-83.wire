@@ -1,0 +1,7 @@
+INFO {"server_id":"NAOPKJYSHP2BFVTH2E2WZSSR4MTSUAL3XP6TE3WZK4UQE2KV474KXP7Z","server_name":"nats-0","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14320,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":478,"client_ip":"127.0.0.1","cluster":"envoy-capture","api_lvl":5,"xkey":"XAZYBBFRF3AKLIQ675H5A6HNNSZO45BMFAU76PFI2KC6ELNF4SGVAJN4"} 
++OK
++OK
++OK
+PONG
+MSG _INBOX.capture.capture_sys_kick 1  349
+{"server":{"name":"nats-0","host":"127.0.0.1","id":"NAOPKJYSHP2BFVTH2E2WZSSR4MTSUAL3XP6TE3WZK4UQE2KV474KXP7Z","cluster":"envoy-capture","ver":"2.15.3","feature_flags":{"js_ack_fc_v2":false,"js_api_reply_v2":false,"js_raft_delete_range":true,"js_snapshot_sources":false},"jetstream":true,"flags":7,"seq":2039,"time":"2026-12-12T08:37:36.453738284Z"}}

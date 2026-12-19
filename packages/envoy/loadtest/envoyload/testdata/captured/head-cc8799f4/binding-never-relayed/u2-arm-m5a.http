@@ -1,0 +1,6 @@
+HTTP/1.1 201 Created
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:39:18 GMT
+Content-Length: 208
+
+{"gate":"relay-before-first-start","instance":"m5a","process_id":"4aec3b9eb74d6b3656da003a7c2fe22f","session_ids":["cap-planted-62e3d186f207","cap-planted-72446ad23888","cap-planted-888c5730c18d"],"count":3}

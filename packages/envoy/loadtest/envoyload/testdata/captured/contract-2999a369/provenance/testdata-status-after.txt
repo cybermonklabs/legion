@@ -1,0 +1,2 @@
+ M packages/envoy/internal/bus/testdata/direct-get-v2.15.1.txt
+ M packages/envoy/internal/testnats/testdata/permission-violation-v2.15.1.txt

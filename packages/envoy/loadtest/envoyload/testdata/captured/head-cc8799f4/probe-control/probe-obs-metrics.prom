@@ -1,0 +1,103 @@
+# HELP envoy_probe_last_send_timestamp_seconds The probe-clock time of the path's last send the listener accepted, in Unix seconds
+# TYPE envoy_probe_last_send_timestamp_seconds gauge
+envoy_probe_last_send_timestamp_seconds{path="direct"} 1.797064914e+09
+envoy_probe_last_send_timestamp_seconds{path="other"} 0
+envoy_probe_last_send_timestamp_seconds{path="role"} 1.797064914e+09
+# HELP envoy_probe_oldest_unreceived_send_timestamp_seconds The send time of the path's oldest accepted message with no receipt, in Unix seconds, 0 for none
+# TYPE envoy_probe_oldest_unreceived_send_timestamp_seconds gauge
+envoy_probe_oldest_unreceived_send_timestamp_seconds{path="direct"} 0
+envoy_probe_oldest_unreceived_send_timestamp_seconds{path="other"} 0
+envoy_probe_oldest_unreceived_send_timestamp_seconds{path="role"} 0
+# HELP envoy_probe_overdue_messages_total The path's accepted messages with no receipt the receipt bound after their send, on the probe's clock, each counted once
+# TYPE envoy_probe_overdue_messages_total counter
+envoy_probe_overdue_messages_total{path="direct"} 0
+envoy_probe_overdue_messages_total{path="other"} 0
+envoy_probe_overdue_messages_total{path="role"} 0
+# HELP envoy_probe_overdue_messages The path's accepted messages overdue now
+# TYPE envoy_probe_overdue_messages gauge
+envoy_probe_overdue_messages{path="direct"} 0
+envoy_probe_overdue_messages{path="other"} 0
+envoy_probe_overdue_messages{path="role"} 0
+# HELP envoy_probe_send_to_receipt_seconds The time from an accepted message's send to its receipt, on the probe's clock
+# TYPE envoy_probe_send_to_receipt_seconds histogram
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="0.05"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="0.1"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="0.25"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="0.5"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="1"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="2.5"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="5"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="10"} 7
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="15"} 10
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="30"} 11
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="45"} 11
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="60"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="90"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="120"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="300"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="600"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="direct",le="+Inf"} 12
+envoy_probe_send_to_receipt_seconds_sum{path="direct"} 133
+envoy_probe_send_to_receipt_seconds_count{path="direct"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="0.05"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="0.1"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="0.25"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="0.5"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="1"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="2.5"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="5"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="10"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="15"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="30"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="45"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="60"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="90"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="120"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="300"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="600"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="other",le="+Inf"} 0
+envoy_probe_send_to_receipt_seconds_sum{path="other"} 0
+envoy_probe_send_to_receipt_seconds_count{path="other"} 0
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="0.05"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="0.1"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="0.25"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="0.5"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="1"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="2.5"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="5"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="10"} 8
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="15"} 11
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="30"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="45"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="60"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="90"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="120"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="300"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="600"} 12
+envoy_probe_send_to_receipt_seconds_bucket{path="role",le="+Inf"} 12
+envoy_probe_send_to_receipt_seconds_sum{path="role"} 75
+envoy_probe_send_to_receipt_seconds_count{path="role"} 12
+# HELP envoy_probe_send_to_receipt_seconds_max The largest envoy_probe_send_to_receipt_seconds observation in the last 2m0s
+# TYPE envoy_probe_send_to_receipt_seconds_max gauge
+envoy_probe_send_to_receipt_seconds_max{path="direct"} 58
+envoy_probe_send_to_receipt_seconds_max{path="other"} 0
+envoy_probe_send_to_receipt_seconds_max{path="role"} 30
+# HELP envoy_probe_sends_total The probe's sends, by path and by what the listener answered
+# TYPE envoy_probe_sends_total counter
+envoy_probe_sends_total{path="direct",result="accepted"} 12
+envoy_probe_sends_total{path="direct",result="failed"} 0
+envoy_probe_sends_total{path="direct",result="other"} 0
+envoy_probe_sends_total{path="direct",result="refused"} 0
+envoy_probe_sends_total{path="other",result="accepted"} 0
+envoy_probe_sends_total{path="other",result="failed"} 0
+envoy_probe_sends_total{path="other",result="other"} 0
+envoy_probe_sends_total{path="other",result="refused"} 0
+envoy_probe_sends_total{path="role",result="accepted"} 12
+envoy_probe_sends_total{path="role",result="failed"} 0
+envoy_probe_sends_total{path="role",result="other"} 0
+envoy_probe_sends_total{path="role",result="refused"} 0
+# HELP envoy_probe_duplicate_receipts_total Copies of a message the probe had already received
+# TYPE envoy_probe_duplicate_receipts_total counter
+envoy_probe_duplicate_receipts_total{path="direct"} 6
+envoy_probe_duplicate_receipts_total{path="other"} 0
+envoy_probe_duplicate_receipts_total{path="role"} 7

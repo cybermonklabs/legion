@@ -1,0 +1,64 @@
+{
+  "stream_name": "ENVOY_NOTIFICATIONS",
+  "name": "s-cap-planted-72446ad23888",
+  "config": {
+    "ack_policy": "explicit",
+    "ack_wait": 60000000000,
+    "deliver_policy": "by_start_sequence",
+    "durable_name": "s-cap-planted-72446ad23888",
+    "name": "s-cap-planted-72446ad23888",
+    "filter_subjects": [
+      "notifications.agent.*.cap-planted-72446ad23888",
+      "notifications.agent.cap-planted-72446ad23888"
+    ],
+    "max_ack_pending": 1024,
+    "max_deliver": -1,
+    "max_waiting": 512,
+    "opt_start_seq": 147,
+    "replay_policy": "instant",
+    "inactive_threshold": 8460000000000,
+    "num_replicas": 0,
+    "metadata": {
+      "_nats.level": "5",
+      "_nats.req.level": "0",
+      "_nats.ver": "2.15.3"
+    },
+    "pause_until": "0001-01-01T00:00:00Z"
+  },
+  "created": "2026-12-12T08:39:19.760619353Z",
+  "delivered": {
+    "consumer_seq": 0,
+    "stream_seq": 148
+  },
+  "ack_floor": {
+    "consumer_seq": 0,
+    "stream_seq": 0
+  },
+  "num_ack_pending": 0,
+  "num_redelivered": 0,
+  "num_waiting": 1,
+  "num_pending": 0,
+  "cluster": {
+    "name": "envoy-capture",
+    "raft_group": "C-R3F-6q5wbxIF",
+    "leader": "nats-0",
+    "leader_since": "2026-12-12T08:39:19.822682549Z",
+    "system_account": true,
+    "traffic_account": "SYS",
+    "replicas": [
+      {
+        "name": "nats-1",
+        "current": true,
+        "active": 180082718,
+        "peer": "yrzKKRBu"
+      },
+      {
+        "name": "nats-2",
+        "current": true,
+        "active": 180212382,
+        "peer": "cnrtt3eg"
+      }
+    ]
+  },
+  "ts": "2026-12-12T08:39:21.209094747Z"
+}

@@ -1,0 +1,9 @@
+{
+  "source_head": "2999a36956be97c70950027fa4d2560259b30ea6",
+  "captured_at": "2026-12-12T08:19:11.166921052Z",
+  "nats_server": {
+    "cluster_binary": "nats-server: v2.15.3",
+    "compiled_catalogue_module": "v2.15.1",
+    "note": "the wire and denial shapes are the cluster binary's; the code and status catalogue the bank compiles is the module's, kept apart"
+  }
+}

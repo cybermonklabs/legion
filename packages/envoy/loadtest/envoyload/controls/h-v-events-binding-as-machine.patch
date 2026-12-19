@@ -1,0 +1,15 @@
+h-v-events control (runs/controls/events-binding-as-machine.yaml): the listener's move counter labels each binding move machine, so the run must fail events.machine-moves and events.binding-rule.
+diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
+index c7b8c54..f4f6e67 100644
+--- a/packages/envoy/cmd/listener/delivery_outcomes.go
++++ b/packages/envoy/cmd/listener/delivery_outcomes.go
+@@ -230,6 +230,9 @@ func (o *deliveryOutcomes) relayEnded(open int) {
+ 
+ // moved counts one relay start that took a session over from another listener, by kind.
+ func (o *deliveryOutcomes) moved(kind string) {
++	if kind == moveBinding {
++		kind = moveMachine
++	}
+ 	if o != nil {
+ 		o.moves.Inc(kind)
+ 	}

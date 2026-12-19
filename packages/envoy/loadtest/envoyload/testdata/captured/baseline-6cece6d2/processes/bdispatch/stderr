@@ -1,0 +1,102 @@
+time=2026-12-12T07:06:58.225Z level=INFO msg="dispatch: no app credentials yet — dashboard will respond 503 until configured"
+time=2026-12-12T07:06:58.226Z level=INFO msg="envoy nats connected" name="dispatch legion@6cece6d2631cdcae657df24b08c873a9acc6e08d" server="1 of 3"
+time=2026-12-12T07:06:58.226Z level=INFO msg="envoy nats connected" name="dispatch-agent-stream legion@6cece6d2631cdcae657df24b08c873a9acc6e08d" server="1 of 3"
+time=2026-12-12T07:07:00.958Z level=INFO msg="dispatch: pg_textsearch" offered=1.5.1 installed=1.5.1
+time=2026-12-12T07:07:00.959Z level=INFO msg="dispatch: building a search index" index=search_items_bm25_issue leftover=false
+time=2026-12-12T07:07:00.962Z level=INFO msg="dispatch: built a search index" index=search_items_bm25_issue took=3.072309ms
+time=2026-12-12T07:07:00.962Z level=INFO msg="dispatch: building a search index" index=search_items_bm25_document leftover=false
+time=2026-12-12T07:07:00.965Z level=INFO msg="dispatch: built a search index" index=search_items_bm25_document took=3.193971ms
+time=2026-12-12T07:07:00.966Z level=INFO msg="dispatch: building a search index" index=search_items_bm25_comment leftover=false
+time=2026-12-12T07:07:00.968Z level=INFO msg="dispatch: built a search index" index=search_items_bm25_comment took=2.591567ms
+time=2026-12-12T07:07:00.968Z level=INFO msg="dispatch: building a search index" index=search_items_bm25_ask leftover=false
+time=2026-12-12T07:07:00.970Z level=INFO msg="dispatch: built a search index" index=search_items_bm25_ask took=1.88706ms
+time=2026-12-12T07:07:00.970Z level=INFO msg="dispatch: building a search index" index=search_items_bm25_message leftover=false
+time=2026-12-12T07:07:00.973Z level=INFO msg="dispatch: built a search index" index=search_items_bm25_message took=2.622384ms
+time=2026-12-12T07:07:00.973Z level=INFO msg="dispatch: building a search index" index=search_items_name_bm25_issue leftover=false
+time=2026-12-12T07:07:00.977Z level=INFO msg="dispatch: built a search index" index=search_items_name_bm25_issue took=3.390366ms
+time=2026-12-12T07:07:00.977Z level=INFO msg="dispatch: building a search index" index=search_items_name_bm25_document leftover=false
+time=2026-12-12T07:07:00.979Z level=INFO msg="dispatch: built a search index" index=search_items_name_bm25_document took=2.729875ms
+time=2026-12-12T07:07:00.980Z level=INFO msg="dispatch: building a search index" index=search_items_bm25 leftover=false
+time=2026-12-12T07:07:00.992Z level=INFO msg="dispatch: built a search index" index=search_items_bm25 took=12.229365ms
+time=2026-12-12T07:07:00.993Z level=INFO msg="dispatch: building a search index" index=search_items_name_bm25 leftover=false
+time=2026-12-12T07:07:00.996Z level=INFO msg="dispatch: built a search index" index=search_items_name_bm25 took=2.864286ms
+time=2026-12-12T07:07:00.996Z level=INFO msg="dispatch: building a search index" index=search_items_search leftover=false
+time=2026-12-12T07:07:00.999Z level=INFO msg="dispatch: built a search index" index=search_items_search took=3.365208ms
+time=2026-12-12T07:07:00.999Z level=INFO msg="dispatch: building a search index" index=search_items_kind_written_at leftover=false
+time=2026-12-12T07:07:01.002Z level=INFO msg="dispatch: built a search index" index=search_items_kind_written_at took=2.953741ms
+time=2026-12-12T07:07:01.002Z level=INFO msg="dispatch: built the search indexes before serving" built=11 search_items_bytes=16384 took=43.499252ms
+time=2026-12-12T07:07:01.009Z level=INFO msg="dispatch: document_search fill committed a batch" rows=0 written=0 batches=1
+time=2026-12-12T07:07:01.009Z level=INFO msg="dispatch: document_search fill finished" rows=0 batches=1
+time=2026-12-12T07:07:01.019Z level=INFO msg="dispatch: no dashboard build to publish: the web dist holds no index.html" dir=/work/src/harness/packages/envoy/packages/dispatch/web/dist
+time=2026-12-12T07:07:01.020Z level=INFO msg="dispatch: pruned dashboard builds" builds=0 assets=0
+time=2026-12-12T07:07:01.020Z level=INFO msg="dispatch: retired the refresh tokens stored in plain text" retired=0 failed=0
+time=2026-12-12T07:07:01.020Z level=WARN msg="dispatch: using test/local header identity" header=X-Dispatch-User
+time=2026-12-12T07:07:01.020Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 max_live_rooms=1000 max_doc_connections=1000
+time=2026-12-12T07:07:01.021Z level=INFO msg="dispatch: restored decided asks' wordings" restored=0 copies=0
+time=2026-12-12T07:07:01.022Z level=INFO msg="dispatch: filled reviews' content hashes" filled=0 unhashable=0
+time=2026-12-12T07:07:01.022Z level=INFO msg="dispatch: rewrote renamed repositories' old names" pairs=0 rows=0 deleted=0 failures=0 left=0
+time=2026-12-12T07:07:01.022Z level=WARN msg="dispatch: meaning search unavailable" error="embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config"
+time=2026-12-12T07:07:01.022Z level=WARN msg="dispatch: no text model configured, so this server cannot answer questions" setting=DISPATCH_ANSWERER
+time=2026-12-12T07:07:01.022Z level=INFO msg="dispatch: Rewrite and Define are off: their model group is unset" setting=DISPATCH_REWRITE_DEFINE_MODEL_KIND
+{"time":"2026-12-12T07:07:01.022184474Z","level":"INFO","msg":"github_native_cost_receipt","schema":"github-native-cost-receipt/v1","program":"dispatch","process":"envoy-harness-capture-baseline-261212-070055-192a-rwt8x-dvbjq","instance":"7HBW6LT3X7V2LF3GYLDXEWAGID","revision":"6cece6d2631cdcae657df24b08c873a9acc6e08d","sequence":1,"kind":"open","at":"2026-12-12T07:07:01.022184474Z","open":0}
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch: repaired the asks of closed and reopened issues" withdrawn=0 restored=0 swept=0 left_resolved=0
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch: webhook redelivery off: it needs NATS and the GitHub App private key"
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch: CI reconcile off: it needs NATS and the GitHub App private key"
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch: GitHub rate reading off: it needs the GitHub App private key"
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch: automatic pull request close" enabled=false
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch delivery: no GitHub App key — the intakes are idle"
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch architecture: no GitHub App key — the architecture importer is idle"
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch delivery: no GitHub App key — the reconcile is idle"
+time=2026-12-12T07:07:01.023Z level=INFO msg="dispatch: the issue_resolved fill began" from_key="" batch=500
+time=2026-12-12T07:07:01.023Z level=INFO msg="envoy nats connected" name="dispatch-legion-intake legion@6cece6d2631cdcae657df24b08c873a9acc6e08d" server="1 of 3"
+time=2026-12-12T07:07:01.024Z level=INFO msg="dispatch: the issue_resolved fill finished" issues=0 batches=1 duration=1.35338ms
+time=2026-12-12T07:07:01.025Z level=INFO msg="dispatch: the priority_members fields fill began" from_key="" batch=500
+time=2026-12-12T07:07:01.026Z level=INFO msg="dispatch: the search items fill has nothing to do: every searchable item has its row"
+time=2026-12-12T07:07:01.026Z level=INFO msg="dispatch duty: leased pass ran" lease=search-items-fill
+time=2026-12-12T07:07:01.026Z level=INFO msg="dispatch: the priority_members order fill began" from_key="" batch=500
+time=2026-12-12T07:07:01.028Z level=INFO msg="dispatch: the priority_members fill began" from_key="" batch=500
+time=2026-12-12T07:07:01.028Z level=INFO msg="dispatch outbox: took the publisher hold" instance=87911670-161c-4486-9a7d-218e6842593f started=2026-12-12T07:07:01.028213127Z
+time=2026-12-12T07:07:01.029Z level=INFO msg="dispatch: the embeddings project_key fill began" from_kind="" from_id="" batch=200
+time=2026-12-12T07:07:01.031Z level=INFO msg="dispatch duty: leased pass ran" lease=settlement-resumption due=2026-12-12T07:07:01.023395851Z period=2026-12-12T07:07:00Z
+time=2026-12-12T07:07:01.031Z level=INFO msg="dispatch duty: leased pass ran" lease=edit-notices
+time=2026-12-12T07:07:01.032Z level=INFO msg="dispatch: the priority_members fields fill finished" issues=0 batches=1 duration=6.724637ms
+time=2026-12-12T07:07:01.032Z level=INFO msg="dispatch: refs forms index found its bootstrap queue empty, which only its migration writes, and reads it no more" queue=refs_decisions_forms_seed_owed
+time=2026-12-12T07:07:01.032Z level=INFO msg="dispatch delivery: took the intake's hold" name=legion-state-events hold=delivery-intake-legion-state-events
+time=2026-12-12T07:07:01.033Z level=INFO msg="dispatch duty: leased pass ran" lease=refs-forms-result due=2026-12-12T07:07:01.023474108Z period=2026-12-12T07:07:00Z
+time=2026-12-12T07:07:01.034Z level=INFO msg="dispatch: the priority_members order fill finished" issues=0 batches=1 duration=7.937647ms
+time=2026-12-12T07:07:01.034Z level=INFO msg="dispatch duty: leased pass ran" lease=reference-excerpts
+time=2026-12-12T07:07:01.037Z level=INFO msg="dispatch: the priority_members fill finished" issues=0 batches=1 duration=9.037176ms
+time=2026-12-12T07:07:01.038Z level=INFO msg="dispatch: document compaction sweep" candidates=0 compacted=0 rows_deleted=0 left_to_queue=0 forgotten=0
+time=2026-12-12T07:07:01.038Z level=INFO msg="dispatch: decisions step counted what it owes" owed=0 decisions_documents=0 answers_left_spec=0 gated_steps_lists=0 commit=""
+time=2026-12-12T07:07:01.039Z level=INFO msg="dispatch duty: leased pass ran" lease=document-compaction due=2026-12-12T07:07:01.023512486Z period=2026-12-12T07:00:00Z
+time=2026-12-12T07:07:01.040Z level=INFO msg="dispatch: search term statistics refreshed" projects=0 failed=0 items=0 changes=0 swept=0 duration=11ms
+time=2026-12-12T07:07:01.042Z level=INFO msg="dispatch duty: leased pass ran" lease=search-term-stats due=2026-12-12T07:07:01.023494048Z period=2026-12-12T07:00:00Z
+time=2026-12-12T07:07:01.042Z level=INFO msg="dispatch: the embeddings project_key fill finished" rows=0 batches=1 duration=12.698378ms
+time=2026-12-12T07:07:01.042Z level=INFO msg="dispatch duty: leased pass ran" lease=embeddings-project-key-fill
+time=2026-12-12T07:07:01.044Z level=INFO msg="dispatch duty: leased pass ran" lease=block-index due=2026-12-12T07:07:01.023467348Z period=2026-12-12T07:07:00Z
+time=2026-12-12T07:07:01.053Z level=INFO msg="dispatch: display tree fill" version=8 texts=66 batches=1 finished=true seconds=0.014481173
+time=2026-12-12T07:07:01.054Z level=INFO msg="dispatch duty: leased pass ran" lease=text-tree-fill due=2026-12-12T07:07:01.023512406Z period=2026-12-12T07:00:00Z
+time=2026-12-12T07:07:01.099Z level=INFO msg="dispatch delivery: NATS consumer bound" name=legion-state-events subject=notifications.legion.*.state start_seq=2 generation=0
+time=2026-12-12T07:07:01.099Z level=INFO msg="dispatch duty: leased pass ran" lease=delivery-consumer-legion-state-events
+time=2026-12-12T07:07:01.193Z level=INFO msg="dispatch: rendered the /api/v2 OpenAPI document" bytes=1589025 gzip_bytes=163240 took_ms=160 etag="\"dbc1031fd2af1a257402e06f86eaad6ddcb0bf5f13d7484bca66e82cd8717dce\"" gzip_etag="\"da4da525a37ac008c44b840e9d36b2468fc7ba490e824d9a6cdfd8d927826c63\""
+time=2026-12-12T07:07:01.231Z level=INFO msg="dispatch: registered this server process" instance=33f074aa-00f6-433f-96b1-6e231eeeff9d
+time=2026-12-12T07:07:01.231Z level=INFO msg="dispatch: listening" addr=127.0.0.1:18411 since_start_ms=3006
+time=2026-12-12T07:07:01.231Z level=INFO msg="dispatch embedqueue: coverage counts fill started" timeout=2m40s
+time=2026-12-12T07:07:01.231Z level=INFO msg="dispatch duty: leased pass ran" lease=legion-facts
+time=2026-12-12T07:07:01.232Z level=INFO msg="dispatch: the keyword fill took its hold; this process fills the keyword table" holder=e813c9fd-06fc-4eb0-a1e5-d8f5501be2cf
+time=2026-12-12T07:07:01.239Z level=INFO msg="dispatch duty: leased pass ran" lease=legion-facts
+time=2026-12-12T07:07:01.241Z level=INFO msg="dispatch: the keyword fill is caught up" cursor=0 newest_event=0 events_behind=0 reach=2026-12-12T07:07:00.238Z lag=1.003s
+time=2026-12-12T07:07:01.242Z level=INFO msg="dispatch embedqueue: coverage counts filled" elapsed_ms=11
+time=2026-12-12T07:07:01.243Z level=INFO msg="dispatch: the keyword spec vectors swept" batches=1 examined=0 narrowed=0 kept_whole=0 left=0 bytes_before=0 bytes_after=0 changed=0 stale=0 sweep_ms=1
+time=2026-12-12T07:07:03.026Z level=INFO msg="dispatch duty: leased pass ran" lease=reference-excerpts
+time=2026-12-12T07:07:06.024Z level=INFO msg="dispatch duty: leased pass ran" lease=edit-notices
+time=2026-12-12T07:07:06.701Z level=INFO msg="dispatch: shutting down"
+time=2026-12-12T07:07:06.701Z level=INFO msg="dispatch outbox: released the publisher hold" instance=87911670-161c-4486-9a7d-218e6842593f reason=stopping stopped=2026-12-12T07:07:06.701389026Z stopped_by=2026-12-12T07:07:06.701389207Z
+time=2026-12-12T07:07:06.702Z level=INFO msg="dispatch: the keyword fill released its hold" holder=e813c9fd-06fc-4eb0-a1e5-d8f5501be2cf
+time=2026-12-12T07:07:06.703Z level=INFO msg="envoy nats recovery cancelled" name="dispatch-legion-intake legion@6cece6d2631cdcae657df24b08c873a9acc6e08d"
+time=2026-12-12T07:07:06.703Z level=INFO msg="envoy nats disconnected" name="dispatch-legion-intake legion@6cece6d2631cdcae657df24b08c873a9acc6e08d"
+time=2026-12-12T07:07:06.703Z level=INFO msg="envoy nats connection closed" name="dispatch-legion-intake legion@6cece6d2631cdcae657df24b08c873a9acc6e08d"
+time=2026-12-12T07:07:06.705Z level=INFO msg="dispatch: deregistered this server process" instance=33f074aa-00f6-433f-96b1-6e231eeeff9d
+{"time":"2026-12-12T07:07:06.707156698Z","level":"INFO","msg":"github_native_cost_receipt","schema":"github-native-cost-receipt/v1","program":"dispatch","process":"envoy-harness-capture-baseline-261212-070055-192a-rwt8x-dvbjq","instance":"7HBW6LT3X7V2LF3GYLDXEWAGID","revision":"6cece6d2631cdcae657df24b08c873a9acc6e08d","sequence":2,"kind":"close","at":"2026-12-12T07:07:06.707156698Z","open":0}
+time=2026-12-12T07:07:06.707Z level=INFO msg="envoy nats disconnected" name="dispatch-agent-stream legion@6cece6d2631cdcae657df24b08c873a9acc6e08d"
+time=2026-12-12T07:07:06.707Z level=INFO msg="envoy nats connection closed" name="dispatch-agent-stream legion@6cece6d2631cdcae657df24b08c873a9acc6e08d"

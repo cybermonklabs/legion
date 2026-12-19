@@ -1,0 +1,4 @@
+{"time":"2026-12-12T08:38:19.098862935Z","level":"INFO","msg":"listener role send caller","machine_id":"machine-0","instance":"m0a","ts":"2026-12-12T08:38:19.098856395Z","path":"publish","caller_class":"shared_token","caller":"cap-role-sender"}
+{"time":"2026-12-12T08:38:19.157560056Z","level":"INFO","msg":"listener role send caller","machine_id":"machine-0","instance":"m0a","ts":"2026-12-12T08:38:19.157553997Z","path":"publish","caller_class":"shared_token","caller":"cap-role-sender"}
+{"time":"2026-12-12T08:38:19.273710714Z","level":"INFO","msg":"listener role send caller","machine_id":"machine-0","instance":"m0a","ts":"2026-12-12T08:38:19.273703944Z","path":"publish","caller_class":"shared_token","caller":"cap-role-sender"}
+{"time":"2026-12-12T08:38:20.065138554Z","level":"INFO","msg":"listener role send caller","machine_id":"role-0","instance":"r0a","ts":"2026-12-12T08:38:20.065133006Z","path":"publish","caller_class":"session","caller":"cap-broker-session"}

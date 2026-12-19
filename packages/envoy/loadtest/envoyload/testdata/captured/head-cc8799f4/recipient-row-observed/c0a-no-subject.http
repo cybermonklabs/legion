@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:38:25 GMT
+Content-Length: 396
+
+{"session_id":"cap-row","row":{"session_id":"cap-row","machine_id":"machine-0","dir":"/work/cap-row","topics":["notifications.agent.cap-row"],"updated_at":1797064703373},"row_sha256":"6702df201d30a72d4bed8a57da8a896b5b06f8854b1aa2cc6a37571e604ff670","known":true,"known_topics":["notifications.agent.cap-row"],"filter":["notifications.agent.cap-row","notifications.agent.cap-row"],"left_out":[]}

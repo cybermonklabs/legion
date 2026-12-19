@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "url": "http://127.78.40.37:42823/test/jsapi",
+  "request_body": "{\"action\":\"call\",\"call\":\"contract-denied-publish\",\"client\":\"denied\",\"method\":\"publish\",\"name\":\"notifications.team.contract_denied\",\"stream\":\"\",\"timeout\":\"10s\"}",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "321"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:16:58 GMT"
+    ]
+  },
+  "body": "{\"error\":\"bus: NATS denied the publish to \\\"notifications.team.contract_denied\\\": nats: permissions violation: Permissions Violation for Publish to \\\"notifications.team.contract_denied\\\"\",\"draining\":false,\"max_payload\":false,\"reconnect_buffer\":false,\"canceled\":false,\"closed\":false,\"deadline\":false,\"status\":\"CONNECTED\"}\n",
+  "started_at": "2026-12-12T08:16:58.579904524Z",
+  "ended_at": "2026-12-12T08:16:58.580250114Z"
+}

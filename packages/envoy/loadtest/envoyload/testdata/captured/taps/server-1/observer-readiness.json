@@ -1,0 +1,143 @@
+{
+  "server_id": "NBNQMBOVHLS2SDVSDOUMDFK66MXCBMGQ46PG66W7AH2U4QXDHP3V7S6Z",
+  "now": "2026-12-09T23:49:36.707668813Z",
+  "num_connections": 6,
+  "total": 6,
+  "offset": 0,
+  "limit": 1024,
+  "connections": [
+    {
+      "cid": 27,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 46002,
+      "start": "2026-12-09T23:45:18.587741834Z",
+      "last_activity": "2026-12-09T23:46:40.124237574Z",
+      "rtt": "136µs",
+      "uptime": "4m18s",
+      "idle": "2m56s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 19,
+      "in_bytes": 0,
+      "out_bytes": 25229,
+      "subscriptions": 1,
+      "name": "capture-audit",
+      "subscriptions_list": [
+        "\u003e"
+      ]
+    },
+    {
+      "cid": 65,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 52254,
+      "start": "2026-12-09T23:49:35.695629016Z",
+      "last_activity": "2026-12-09T23:49:35.69577835Z",
+      "rtt": "71µs",
+      "uptime": "1s",
+      "idle": "1s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "_INBOX.capture.\u003e"
+      ]
+    },
+    {
+      "cid": 66,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 52258,
+      "start": "2026-12-09T23:49:35.696355245Z",
+      "last_activity": "2026-12-09T23:49:35.6964449Z",
+      "rtt": "41µs",
+      "uptime": "1s",
+      "idle": "1s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "$JS.ACK.\u003e"
+      ]
+    },
+    {
+      "cid": 67,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 52274,
+      "start": "2026-12-09T23:49:35.696406713Z",
+      "last_activity": "2026-12-09T23:49:35.696512081Z",
+      "rtt": "80µs",
+      "uptime": "1s",
+      "idle": "1s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "$JS.API.\u003e"
+      ]
+    },
+    {
+      "cid": 68,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 52288,
+      "start": "2026-12-09T23:49:35.698468916Z",
+      "last_activity": "2026-12-09T23:49:35.698640173Z",
+      "rtt": "93µs",
+      "uptime": "1s",
+      "idle": "1s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 2,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "notifications.capture.\u003e",
+        "capture.stream"
+      ]
+    },
+    {
+      "cid": 69,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "127.0.0.1",
+      "port": 52286,
+      "start": "2026-12-09T23:49:35.698472632Z",
+      "last_activity": "2026-12-09T23:49:35.698562376Z",
+      "rtt": "54µs",
+      "uptime": "1s",
+      "idle": "1s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 1,
+      "name": "capture-observer",
+      "subscriptions_list": [
+        "$JS.EVENT.ADVISORY.CONSUMER.\u003e"
+      ]
+    }
+  ]
+}

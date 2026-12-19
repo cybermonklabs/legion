@@ -1,0 +1,5 @@
+RUN_ID=capture-contract-261212-080754-fd61
+RUN_FILE=loadtest/envoyload/runs/capture-contract.yaml
+HARNESS_COMMIT=2999a36956be97c70950027fa4d2560259b30ea6
+POD_NAME=envoy-harness-capture-contract-261212-080754-fd61-dzqhf-jgzd4
+JOB_NAME=envoy-harness-capture-contract-261212-080754-fd61-dzqhf

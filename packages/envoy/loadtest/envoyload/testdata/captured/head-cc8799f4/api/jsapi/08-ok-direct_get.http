@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Sat, 12 Dec 2026 08:32:47 GMT
+Content-Length: 169
+
+{"error":"context deadline exceeded","draining":false,"max_payload":false,"reconnect_buffer":false,"canceled":false,"closed":false,"deadline":true,"status":"CONNECTED"}

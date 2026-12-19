@@ -124,7 +124,7 @@ const forwardedRefusal = "the listener reads its caller's address from the secon
 // so what it wrote in the header is its own and chooses nothing, and callerPeer and
 // listenerSourceAddress read it from the connection.
 func forwardedCallerAddress(r *http.Request, proxies []netip.Prefix) (string, bool, error) {
-	if !fromForwardingProxy(r.RemoteAddr, proxies) {
+	if !fromForwardingProxy(r.RemoteAddr, proxies) && !faultRefusalCallerAddressMissing(r) {
 		return "", false, nil
 	}
 	address, err := netaddr.ForwardedClient(r.Header.Values(forwardedForHeader))

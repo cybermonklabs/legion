@@ -1,0 +1,257 @@
+{
+  "recorder_prefixes": [
+    "_INBOX.capture_api_fixture",
+    "_INBOX.capture_off_fixture",
+    "_INBOX.capture_denied_fixture",
+    "_INBOX.api-a",
+    "_INBOX.api-b",
+    "_INBOX.off-a",
+    "_INBOX.census-a",
+    "_INBOX.census-b",
+    "_INBOX.census-a2",
+    "_INBOX.census-b2",
+    "_INBOX.census-a3",
+    "_INBOX.census-b3",
+    "_INBOX.census-a4",
+    "_INBOX.census-b4",
+    "_INBOX.census-a5",
+    "_INBOX.denied"
+  ],
+  "servers": [
+    {
+      "client_port": 35605,
+      "cluster_port": 43377,
+      "monitor_port": 42015,
+      "name": "nats-0",
+      "prof_port": 33763
+    },
+    {
+      "client_port": 34701,
+      "cluster_port": 36795,
+      "monitor_port": 41213,
+      "name": "nats-1",
+      "prof_port": 37529
+    },
+    {
+      "client_port": 43073,
+      "cluster_port": 42257,
+      "monitor_port": 37637,
+      "name": "nats-2",
+      "prof_port": 37853
+    }
+  ],
+  "users": [
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "",
+      "machine": "",
+      "measured": false,
+      "name": "harness",
+      "program": "harness",
+      "publish_deny": null
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "",
+      "machine": "",
+      "measured": false,
+      "name": "harness-admin",
+      "program": "harness",
+      "publish_deny": null
+    },
+    {
+      "account": "AUDIT",
+      "inbox_prefix": "_INBOX",
+      "instance": "",
+      "machine": "",
+      "measured": false,
+      "name": "harness-audit",
+      "program": "harness",
+      "publish_deny": null
+    },
+    {
+      "account": "SYS",
+      "inbox_prefix": "_INBOX",
+      "instance": "",
+      "machine": "",
+      "measured": false,
+      "name": "harness-sys",
+      "program": "harness",
+      "publish_deny": null
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "api-a",
+      "machine": "contract-api",
+      "measured": true,
+      "name": "envoy-listener-api-a",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "api-b",
+      "machine": "contract-api",
+      "measured": true,
+      "name": "envoy-listener-api-b",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "off-a",
+      "machine": "contract-off",
+      "measured": true,
+      "name": "envoy-listener-off-a",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-a",
+      "machine": "contract-census-a",
+      "measured": true,
+      "name": "envoy-listener-census-a",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-b",
+      "machine": "contract-census-b",
+      "measured": true,
+      "name": "envoy-listener-census-b",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-a2",
+      "machine": "contract-census-a",
+      "measured": true,
+      "name": "envoy-listener-census-a2",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-b2",
+      "machine": "contract-census-b",
+      "measured": true,
+      "name": "envoy-listener-census-b2",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-a3",
+      "machine": "contract-census-a",
+      "measured": true,
+      "name": "envoy-listener-census-a3",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-b3",
+      "machine": "contract-census-b",
+      "measured": true,
+      "name": "envoy-listener-census-b3",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-a4",
+      "machine": "contract-census-a",
+      "measured": true,
+      "name": "envoy-listener-census-a4",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-b4",
+      "machine": "contract-census-b",
+      "measured": true,
+      "name": "envoy-listener-census-b4",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "census-a5",
+      "machine": "contract-census-a",
+      "measured": true,
+      "name": "envoy-listener-census-a5",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e"
+      ]
+    },
+    {
+      "account": "ENVOY",
+      "inbox_prefix": "_INBOX",
+      "instance": "denied",
+      "machine": "contract-denied",
+      "measured": true,
+      "name": "envoy-listener-denied",
+      "program": "envoy-listener",
+      "publish_deny": [
+        "notifications.dispatch.\u003e",
+        "notifications.github.\u003e",
+        "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied",
+        "notifications.team.contract_denied",
+        "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied"
+      ]
+    }
+  ]
+}

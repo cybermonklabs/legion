@@ -1,0 +1,17 @@
+{
+  "$comment": "A reader copy of h-v-recipients' row C3 (loadtest/envoyload/COUNTERS.md, \"The thirteen census and freshness copies\"). envoy-judge -copy recipients-sum-uncounted changes the saved fields of an immutable successful same-head h-v-recipients record's comparison.census as the transformation says, leaving the evidence the writer recorded; the real reader derives those fields again from that evidence and fails the copy's clause. The copy is derived, never a capture.",
+  "schema": 1,
+  "id": "recipients-sum-uncounted",
+  "kind": "reader_copy",
+  "check": "h-v-recipients",
+  "row": "C3",
+  "expected_clause": "recipients.committed-uncounted",
+  "source": {
+    "record": "results.json",
+    "section": "comparison.census"
+  },
+  "transformation": {
+    "op": "sum_uncounted",
+    "description": "State the current segment's U as the sum of the U each current observation serves, both listeners' copies of a nonzero committed U added, where the largest of them is the committed U."
+  }
+}

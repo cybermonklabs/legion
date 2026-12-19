@@ -1,0 +1,4 @@
+{"event":"send","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-3","result":"accepted","status":200,"sent_at":"2026-12-12T08:39:39Z"}
+{"event":"send","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-3","result":"accepted","status":200,"sent_at":"2026-12-12T08:39:39Z"}
+{"event":"held","path":"direct","id":"48aeaebe7baaa6c78018136b075bcdf3-direct-3","sent_at":"2026-12-12T08:39:39Z","copies":1}
+{"event":"held","path":"role","id":"48aeaebe7baaa6c78018136b075bcdf3-role-3","sent_at":"2026-12-12T08:39:39Z","copies":1}

@@ -1,0 +1,15 @@
+INFO {"server_id":"NAOPKJYSHP2BFVTH2E2WZSSR4MTSUAL3XP6TE3WZK4UQE2KV474KXP7Z","server_name":"nats-0","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":14320,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":128,"client_ip":"127.0.0.1","cluster":"envoy-capture","api_lvl":5,"xkey":"XAZYBBFRF3AKLIQ675H5A6HNNSZO45BMFAU76PFI2KC6ELNF4SGVAJN4"} 
++OK
++OK
++OK
+PONG
+PING
+HMSG notifications.team.capture_api 1 _INBOX.c0a_fixture.qrgGC9lPi6I2F65AVgMVBe.0iG21DKZ 40 212
+NATS/1.0
+Nats-Msg-Id: jsapi-fixture
+
+{"event_id":"jsapi-fixture","source":"envoy","source_event_id":"","topic":"notifications.team.capture_api","dedupe_key":"","issued_at":0,"payload_summary":"","trace_id":""}
+MSG capture.stream 2 _INBOX.capture.capture_accepted 2
+{}
+MSG capture.stream 2 _INBOX.capture.capture_accepted 2
+{}

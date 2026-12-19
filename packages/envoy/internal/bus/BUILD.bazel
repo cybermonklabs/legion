@@ -176,6 +176,7 @@ go_test(
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
         "inbox_prefix_test.go",
+        "jsapi_catalogue_capture_test.go",
         "jsapi_observation_control_test.go",
         "jsapi_test.go",
         "jsapi_wiring_test.go",
@@ -436,4 +437,13 @@ filegroup(
     name = "reads_envoy_client",
     srcs = ["testdata/private-stream-subjects.json"],
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# The JetStream API catalogue the load harness's API comparison tests read beside their captured
+# catalogue (loadtest/envoyload's api_compare_test.go and compare_test.go), named in the data of
+# //packages/envoy/loadtest/envoyload:envoyload_test.
+# keep
+exports_files(
+    ["testdata/jetstream-api-catalogue.json"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )

@@ -1,0 +1,24 @@
+api-proof-mixed-cut-stored-b: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J9 (J9/cuts_and_lifetimes).
+Changed behavior: the native cut reader takes each family's served balance B as stored, with no check against A, R and F, so the mixed tuple (A=1, R=2, F=0, B=0) reads as complete (internal/listenertest/jsapi.go, APICut.validate).
+Required failing step: J9 coherent cuts: mixed B=0 rejected by the reader
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/listenertest/jsapi.go b/packages/envoy/internal/listenertest/jsapi.go
+--- a/packages/envoy/internal/listenertest/jsapi.go
++++ b/packages/envoy/internal/listenertest/jsapi.go
+@@ -178,8 +178,10 @@
+ 	}
+ 	for _, family := range APIFamilies {
+ 		t, exists := c.Families[family]
+-		resolved, carry := bits.Add64(t.R, t.F, 0)
+-		if !exists || carry != 0 || resolved > t.A || t.B < 0 || uint64(t.B) != t.A-resolved {
++		_, carry := bits.Add64(t.R, t.F, 0)
++		// The control takes the served balance B as it is stored, with no check of it against A, R
++		// and F, so a cut that mixes an old A with a new R, F and B reads as complete.
++		if !exists || carry != 0 || t.B < 0 {
+ 			return fmt.Errorf("incoherent %s cut (A,R,F,B)=(%d,%d,%d,%d)", family, t.A, t.R, t.F, t.B)
+ 		}
+ 	}

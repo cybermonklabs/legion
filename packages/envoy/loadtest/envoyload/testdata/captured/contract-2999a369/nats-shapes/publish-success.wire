@@ -1,0 +1,4 @@
+INFO {"server_id":"NDXUVAGQW3M524SFSTZUYVGCQRB42E45ZOGCAW4KKLIEYGLF6TWFUGER","server_name":"nats-0","version":"2.15.3","proto":1,"git_commit":"2a9066e","go":"go1.27.4","host":"127.0.0.1","port":35605,"headers":true,"auth_required":true,"max_payload":1048576,"jetstream":true,"client_id":205,"client_ip":"127.0.0.1","cluster":"envoy-contract","api_lvl":5,"xkey":"XALOGYWZZ3WUOABKYYHHYOXMOBWJWB4T5W4DLHEI2QYYQWNATZXSMJG4"} 
+PONG
+MSG _INBOX.contract_raw.admin 1 41
+{"stream":"ENVOY_NOTIFICATIONS","seq":36}

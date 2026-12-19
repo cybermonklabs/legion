@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "url": "http://127.172.177.97:46783/test/recipient-row-observed?session_id=contract-row\u0026subject=notifications.agent.contract-row",
+  "status": 200,
+  "header": {
+    "Content-Length": [
+      "602"
+    ],
+    "Content-Type": [
+      "application/json"
+    ],
+    "Date": [
+      "Sat, 12 Dec 2026 08:17:10 GMT"
+    ]
+  },
+  "body": "{\"session_id\":\"contract-row\",\"subject\":\"notifications.agent.contract-row\",\"row\":{\"session_id\":\"contract-row\",\"machine_id\":\"contract-api\",\"dir\":\"\",\"topics\":[\"notifications.agent.contract-row\",\"notifications.team.contract\"],\"updated_at\":1797063430284},\"row_sha256\":\"a5d52a5fd7004b526b91fd7da2666c3ab5e4f8153d296392949fa076ae806391\",\"known\":true,\"known_topics\":[\"notifications.agent.contract-row\",\"notifications.team.contract\"],\"filter\":[\"notifications.agent.contract-row\",\"notifications.agent.contract-row\",\"notifications.team.contract\"],\"left_out\":[],\"row_keeps\":true,\"known_keeps\":true,\"counted\":true}\n",
+  "started_at": "2026-12-12T08:17:10.293974816Z",
+  "ended_at": "2026-12-12T08:17:10.294152826Z"
+}

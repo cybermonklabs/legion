@@ -1,0 +1,11 @@
+{
+  "bucket": "envoy_known_sessions",
+  "rows": [
+    {
+      "created": "2026-12-12T08:17:10.287801027Z",
+      "key": "contract-row",
+      "revision": 1,
+      "value": "{\"session_id\":\"contract-row\",\"title\":\"\",\"capabilities\":[],\"topics\":[\"notifications.agent.contract-row\",\"notifications.team.contract\"],\"last_seen\":1797063430287,\"principal_recorded\":true}"
+    }
+  ]
+}

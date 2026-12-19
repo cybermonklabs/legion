@@ -1,0 +1,52 @@
+{
+  "host_after": "2026-12-12T08:18:42.270677314Z",
+  "host_before": "2026-12-12T08:18:42.269794114Z",
+  "listener": "http://127.0.0.1:33839",
+  "recorder_after": {
+    "counts": {
+      "_INBOX.api-a": 254,
+      "_INBOX.api-b": 124,
+      "_INBOX.capture_api_fixture": 5,
+      "_INBOX.capture_denied_fixture": 2,
+      "_INBOX.capture_off_fixture": 5,
+      "_INBOX.census-a": 102,
+      "_INBOX.census-a2": 114,
+      "_INBOX.census-a3": 0,
+      "_INBOX.census-a4": 0,
+      "_INBOX.census-a5": 76,
+      "_INBOX.census-b": 127,
+      "_INBOX.census-b2": 76,
+      "_INBOX.census-b3": 0,
+      "_INBOX.census-b4": 0,
+      "_INBOX.denied": 0,
+      "_INBOX.off-a": 228,
+      "unattributed": 53
+    },
+    "ended_at": "2026-12-12T08:18:42.270783734Z",
+    "started_at": "2026-12-12T08:18:42.270679344Z"
+  },
+  "recorder_before": {
+    "counts": {
+      "_INBOX.api-a": 254,
+      "_INBOX.api-b": 124,
+      "_INBOX.capture_api_fixture": 5,
+      "_INBOX.capture_denied_fixture": 2,
+      "_INBOX.capture_off_fixture": 5,
+      "_INBOX.census-a": 102,
+      "_INBOX.census-a2": 114,
+      "_INBOX.census-a3": 0,
+      "_INBOX.census-a4": 0,
+      "_INBOX.census-a5": 76,
+      "_INBOX.census-b": 127,
+      "_INBOX.census-b2": 76,
+      "_INBOX.census-b3": 0,
+      "_INBOX.census-b4": 0,
+      "_INBOX.denied": 0,
+      "_INBOX.off-a": 228,
+      "unattributed": 53
+    },
+    "ended_at": "2026-12-12T08:18:42.269793904Z",
+    "started_at": "2026-12-12T08:18:42.269660874Z"
+  },
+  "status": 200
+}
