@@ -697,7 +697,7 @@ Both labels take a fixed set of values, though anyone who reaches the route writ
 
 ## GitHub rate reading
 
-Each server with the GitHub App's private key reads the App's rate counters: at start, every 10 minutes, and in the last minute before the reset of each live window of any installation's counters.
+Each server with the GitHub App's private key reads the App's rate counters: at start, 10 minutes after each reading, and in the last minute before the reset of each live window of any installation's counters.
 GitHub keeps several windows of one installation's counter at once, each with its own used count, limit and reset, and the endpoint a call names chooses the window that charges it.
 A reading is due 45 seconds before a reset, or at once when the reading before it ended inside that last minute.
 Each reading lists the App's installations, reads first the ones in a window's last minute, and logs one `github_rate_reading` line for each live one to stderr.
