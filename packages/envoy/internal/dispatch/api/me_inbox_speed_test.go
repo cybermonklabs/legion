@@ -308,7 +308,7 @@ func (b *meInboxBench) checkBody(t *testing.T, scale string) {
 	if len(one) > every+replies || len(one) > items {
 		t.Errorf("the one read's body is %d bytes, want at most the page's reads' %d and the items' %d", len(one), every+replies, items)
 	}
-	if scale == "1" && len(one) >= every {
+	if scale != "never" && len(one) >= every {
 		t.Errorf("the one read's body is %d bytes, want less than GET /api/v1/inbox's %d", len(one), every)
 	}
 }
