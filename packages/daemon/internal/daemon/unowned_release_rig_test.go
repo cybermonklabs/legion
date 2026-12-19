@@ -30,13 +30,18 @@ const idleRigUnownedTeardown = "outbox: released the pod of an issue no role can
 // Sandbox of the issue to release, and the teardown took nothing (outbox.releaseIssue).
 const idleRigUnownedFoundNothing = "outbox: the release found no Sandbox of the issue to release and released nothing"
 
-// idleRigSessionForgotten is what the daemon logs when a fresh session drops the session its
-// claim recorded, before the start that brings that claim back in a new one. The rig's role
-// process derives its session id from its pod and its
-// role, so the id a relaunched process registers is the same string either way: this line and
-// the claim's own record are what tell a retry that resumed the recorded session from one that
-// left it behind.
-const idleRigSessionForgotten = "api: a fresh session left the claim's recorded session behind"
+// idleRigSessionForgotten is what the daemon logs when a retry in a new session drops the session
+// a failed claim recorded, before the restart that brings that claim back in a new one (api's
+// retryStart), and idleRigFreshSessionLeft what it logs when a fresh session leaves the session a
+// claim that runs nothing or runs an agent recorded behind, before it launches the claim in a new
+// one (supervise's freshSessionOf): a queued claim, which a stop leaves, takes the second. The
+// rig's role process derives its session id from its pod and its role, so the id a relaunched
+// process registers is the same string either way: these lines and the claim's own record are
+// what tell a retry that resumed the recorded session from one that left it behind.
+const (
+	idleRigSessionForgotten = "api: a fresh session left the claim's recorded session behind"
+	idleRigFreshSessionLeft = "supervise: a fresh session of the agent: its session is left behind and a new agent launched"
+)
 
 // A start made after the release of a pod no claim owns makes that pod again, with everything
 // the release took: the Sandbox, the pod and its disk. This is INFRA-1341's second release rule
@@ -45,8 +50,9 @@ const idleRigSessionForgotten = "api: a fresh session left the claim's recorded 
 // real Envoy listener (idle_rig_test.go says where each part comes from).
 //
 // Each subtest takes one issue of the rig and runs the same three acts on it: an operator stops
-// its one role, which retires the claim and leaves a pod and its reservation (2 CPU and 8 GiB at
-// the defaults) with nobody in it; the daemon's own pass releases that pod, changing no claim; and
+// its one role, which ends its session and leaves the claim queued, and a pod and its reservation
+// (2 CPU and 8 GiB at the defaults) with nobody in it; the daemon's own pass releases that pod,
+// changing no claim; and
 // one of the starts that build such a pod again is made. The three subtests are the three of them
 // the daemon has: the operator's retry, which resumes the claim's recorded session; the same retry
 // with `--fresh-session`, which leaves that session behind; and the start the daemon queues for a
@@ -84,8 +90,10 @@ func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testin
 		if got := rig.agents.role(issue.key, string(issue.role)).Session; got != session {
 			t.Errorf("%s's role registered session %q, want the claim's own %q", issue.key, got, session)
 		}
-		if forgotten := rig.logged(idleRigSessionForgotten, map[string]string{"claim": string(token)}); forgotten != 0 {
-			t.Errorf("the daemon dropped %s's recorded session %d times, want none: a retry without --fresh-session resumes it", token, forgotten)
+		for _, forgot := range []string{idleRigSessionForgotten, idleRigFreshSessionLeft} {
+			if forgotten := rig.logged(forgot, map[string]string{"claim": string(token)}); forgotten != 0 {
+				t.Errorf("the daemon logged %q of %s %d times, want none: a retry without --fresh-session resumes the recorded session", forgot, token, forgotten)
+			}
 		}
 	})
 
@@ -107,15 +115,16 @@ func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testin
 		if made := rig.pods.starts(issue.pod); made != started+1 {
 			t.Errorf("the pod of %s has been started %d times, want the %d it had and the one the retry made", issue.key, made, started+1)
 		}
-		// What makes it a new session is the record: the retry dropped the session the claim
-		// recorded before it started anything, and the process the start made recorded its own.
-		// The id itself cannot say so here — this rig's role process derives it from its pod and
-		// its role (idleRigRoleProcess), so a pod of the same claim registers the same string
-		// whether it resumed or spawned — and the line the daemon wrote when it dropped the one
-		// the claim held is what can.
-		if forgotten := rig.logged(idleRigSessionForgotten,
+		// What makes it a new session is the record: the fresh session left the session the claim
+		// recorded behind before it launched anything, and the process the start made recorded its
+		// own. The id itself cannot say so here — this rig's role process derives it from its pod
+		// and its role (idleRigRoleProcess), so a pod of the same claim registers the same string
+		// whether it resumed or spawned — and the line the daemon wrote when it left the one the
+		// claim held behind is what can. The stopped claim is queued, so the machine's own fresh
+		// session leaves it (idleRigFreshSessionLeft).
+		if forgotten := rig.logged(idleRigFreshSessionLeft,
 			map[string]string{"claim": string(token), "session": session}); forgotten != 1 {
-			t.Errorf("the daemon dropped %s's recorded session %s %d times, want the once --fresh-session drops it",
+			t.Errorf("the daemon left %s's recorded session %s behind %d times, want the once --fresh-session leaves it",
 				token, session, forgotten)
 		}
 		registration := rig.agents.role(issue.key, string(issue.role)).Session
