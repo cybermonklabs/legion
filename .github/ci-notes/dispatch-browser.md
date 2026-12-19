@@ -214,7 +214,7 @@ check.
 
 The nightly jobs take from Bazel what their stacks run and serve.
 Four targets build it.
-This tree's web app is `//packages/dispatch:web_dist`, `bun run build:web` on the pinned Bun (`bazel/bun/defs.bzl#bun_build`).
+This tree's web app is `//packages/dispatch:web_dist`, the test build `DISPATCH_TEST_HOOKS=1 bun run build:web` (`bun run build:web:test`) on the pinned Bun (`bazel/bun/defs.bzl#bun_build`).
 The Go programs are `//packages/envoy:dispatch_e2e_binaries`: the server, the sign-in issuer, the broker, the request seeder, natsd and `connections`, in one directory (`bazel/go/static_binaries.bzl`).
 The verified GitHub job's target also takes `//packages/envoy:dispatch_e2e_verified_github_binaries`: the webhook listener, its fixturebuckets and cmd/dispatch's test binary, the test-only IAP server, built the same way ([its binaries](#verified-github-binaries)).
 The full lane's shards also take the historical web app, `//packages/dispatch:legacy_web_dist`, the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins (`packages/dispatch/web_build.bzl`).

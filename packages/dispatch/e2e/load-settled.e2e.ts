@@ -1,6 +1,6 @@
 /** @stack real the request count of a real page load in the test build: each row loads a seeded
- *  issue's Spec view in the build the browser targets serve and counts what the load sent once
- *  `expectQueriesSettled` (e2e/traffic.ts) says it is done. */
+ *  issue's Spec view in the build the browser targets serve (package.json's `build:web:test`) and
+ *  counts what the load sent once `expectQueriesSettled` (e2e/traffic.ts) says it is done. */
 
 /*
  * The control of `expectQueriesSettled`. The rows count exactly what `load-settled-expected.ts`
@@ -25,8 +25,8 @@
  * that is never answered, so the helper fails the notification row with its own message at its
  * timeout; `missing-fact.patch` names a fact the page never draws, which fails the query row at
  * that fact before the helper reads any activity. Each row first requires the activity reading
- * itself, so neither can pass on the deployed build's fallback, which `traffic.e2e.ts` tests on
- * its own hand-written pages.
+ * itself, so neither can pass on the fallback of a build made without `DISPATCH_TEST_HOOKS=1`,
+ * which `traffic.e2e.ts` tests on its own hand-written pages.
  *
  * The refreshes the app owes have their control in the row of `issue-page-threads.e2e.ts` that
  * opens two threads, whose second window would otherwise hold the reads the first read mark's
@@ -81,7 +81,7 @@ async function expectLoadCounted(
   await page.goto(presetPath(key, "spec"));
   expect(
     await page.evaluate(() => typeof window.__dispatchQueryActivity),
-    "the page reads out no query activity, so the row would count on the deployed build's quiet window"
+    "the page reads out no query activity, so the row would count on the quiet window of a build made without DISPATCH_TEST_HOOKS=1"
   ).toBe("function");
   await expectQueriesSettled(page, traffic, async () => {
     await expect(

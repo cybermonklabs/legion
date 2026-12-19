@@ -16,8 +16,8 @@ set -euo pipefail
 bun run build:web -- --manifest
 ls -l web/dist/THIRD_PARTY_NOTICES.txt
 bun web/scripts/today-chunks.ts dist
-# A deployed build carries no test hook: main.tsx puts the page's query activity on the window
-# (web/src/api/query-activity.ts) only in the test build, made with DISPATCH_TEST_HOOKS=1, which
+# A production build carries no test hook: main.tsx puts the page's query activity on the window
+# (web/src/api/query-activity.ts) only in the test build (package.json's build:web:test), which
 # this build is not, so it drops it. This reads the window property alone; the live feed's count
 # of what it holds is dropped by the same switch (`TEST_HOOKS`) and has no name a chunk keeps.
 # A build with no chunk to read is no pass.

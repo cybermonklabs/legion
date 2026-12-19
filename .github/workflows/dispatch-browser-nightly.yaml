@@ -175,8 +175,9 @@ jobs:
       - name: Build the Dispatch server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
+      # The test build (package.json's build:web:test), as `bun run e2e:stub:record` makes it.
       - name: Build dispatch dashboard
-        run: bun run build:web
+        run: bun run build:web:test
         working-directory: packages/dispatch
       # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium

@@ -252,11 +252,10 @@ export default defineConfig({
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),
     // The test build's switch (`web/src/api/query-activity.ts#TEST_HOOKS`): `true` only where
-    // DISPATCH_TEST_HOOKS=1, the switch every Dispatch the browser suite runs is served under
-    // (`e2e/run-server.sh`, `dispatch.acceptance.compose.yml`), which each build it serves sets
-    // too: //packages/dispatch:web_dist, package.json's `e2e` scripts and the acceptance image.
-    // Every other build, a deployment's among them, writes `false` and drops the hooks keyed on
-    // it, which `scripts/build-checks.sh` holds.
+    // DISPATCH_TEST_HOOKS=1, which package.json's `build:web:test` sets; its note there says which
+    // builds serve the browser suite and how each sets it. Every other build, each production
+    // image's among them, writes `false` and drops the hooks keyed on it, which
+    // `scripts/build-checks.sh` holds.
     __DISPATCH_TEST_HOOKS__: JSON.stringify(process.env.DISPATCH_TEST_HOOKS === "1"),
   },
   resolve: {

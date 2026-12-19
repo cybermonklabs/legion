@@ -8,8 +8,9 @@
  *  which the stub layer, answering each request from a recording through `page.route`, cannot
  *  do. A load goes quiet only once the old document's write stops counting and the live
  *  document's read is answered. Their pages are no build of the app and read out no query
- *  activity, so `expectQueriesSettled` waits for its deployed build's quiet window here: these
- *  rows are the test of that path and of the count of requests in flight it reads. */
+ *  activity, so `expectQueriesSettled` waits here for the quiet window of a build made without
+ *  `DISPATCH_TEST_HOOKS=1`: these rows are the test of that path and of the count of requests in
+ *  flight it reads. */
 
 import { createServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
