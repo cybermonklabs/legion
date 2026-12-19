@@ -89,6 +89,7 @@ var keyFills = []keyFill{
 	keyedFromIssue("check_state_serials", []string{"issue_key"}, "issue_key", ""),
 	keyedFromIssue("check_state_sets", []string{"issue_key", "repo", "head_sha"}, "issue_key", ""),
 	keyedFromIssue("check_states", []string{"issue_key", "repo", "head_sha", "check_block_id"}, "issue_key", ""),
+	keyedFromIssue("design_gate_publications", []string{"issue"}, "issue", ""),
 	keyedFromIssue("design_gates", []string{"issue", "step"}, "issue", ""),
 	keyedFromIssue("embedding_issue_sources", []string{"key"}, "key", ""),
 	keyedFromIssue("handoffs", []string{"id::uuid"}, "issue_key", ""),
