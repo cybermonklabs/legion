@@ -10,14 +10,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// keptAtCarry is the tally core whose carrier reads, as it carries each effect, the ids the runner
-// keeps for the subject at that moment: what an apply of the same subject in the transaction, which
-// a carrier may make (ApplyIn), would load as kept.
+// keptAtCarry is the tally core whose step keeps a second ask beside the first (twoAsks) and whose
+// carrier reads, as it carries each effect, the ids the runner keeps for the subject at that
+// moment: what an apply of the same subject in the transaction, which a carrier may make
+// (ApplyIn), would load as kept.
 type keptAtCarry struct {
 	tally
 	seen map[core.EffectID][]core.EffectID
+}
+
+func (*keptAtCarry) ComposedStep(_ context.Context, _ pgx.Tx, _ string, s tallyState, e tallyEvent) (tallyState, []tallyEffect, error) {
+	next, effects := twoAsks(s, e)
+	return next, effects, nil
 }
 
 func (c *keptAtCarry) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f tallyEffect) error {
@@ -55,7 +62,7 @@ func TestACarrierSeesEveryEffectItsApplyKeeps(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
 	c := &keptAtCarry{seen: map[core.EffectID][]core.EffectID{}}
-	runner := corerun.New(pool, twoAsks, corerun.Core[tallyState, tallyEvent, tallyEffect](c)).WithClock(clocktest.New(epoch))
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), c).WithClock(clocktest.New(epoch))
 	result := apply(t, runner, "s", "two-asks", tallyEvent{Kind: "add", N: 1, Ask: true})
 	var asks []core.EffectID
 	for _, f := range result.Effects {

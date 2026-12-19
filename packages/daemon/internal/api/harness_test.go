@@ -419,7 +419,7 @@ func workflowCompletions(h *harness, records record.Store, engine *workflow.Engi
 
 // coreRunner is the workflow core's runner over engine's writes and records on pool, which engine
 // raises its pull request events through.
-func coreRunner(pool store.TxPool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
+func coreRunner(pool *store.Pool, records record.Store, engine *workflow.Engine) workflowcore.CompletionRunner {
 	adapter := workflowcore.New(records, engine)
 	runner := workflowcore.Runner(pool, adapter)
 	engine.UseCoreEvents(workflowcore.NewEvents(runner, adapter))

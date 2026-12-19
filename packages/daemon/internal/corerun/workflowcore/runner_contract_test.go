@@ -465,7 +465,7 @@ func (r *rig) built(f *runnerFault, clock corerun.Clock, project string) *rigDae
 	}
 	c := &changedCore{ComposedCore: workflowcore.Composed(r.adapter())}
 	f.change(r, c)
-	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.facts, c, c), project, clock)
+	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.facts, c), project, clock)
 }
 
 // changedCore is the production runner's adapter (workflowcore.Composed) with what a control
