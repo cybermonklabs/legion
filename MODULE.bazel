@@ -157,6 +157,28 @@ single_version_override(
 )
 
 apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+
+# Scratch only, never merged: the sources of the relock fixture entry
+# bazel/image/relock/fixture.json, at one dated snapshot, each line marked. They come before the
+# sources_list below: rules_distroless keeps one package for each architecture, name and version
+# across every suite, from the suite it parsed last, and trixie-security and trixie-updates hold
+# many builds trixie holds too (ca-certificates and curl among them), which the trixie-only sets
+# below must find in trixie.
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    suites = ["trixie-updates"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261208T000000Z"],  # relock:fixture
+)
+apt.sources_list(
+    architectures = ["amd64"],
+    components = ["main"],
+    suites = ["trixie-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261208T000000Z"],  # relock:fixture
+)
+
 apt.sources_list(
     architectures = [
         "amd64",
@@ -193,26 +215,11 @@ apt.install(
 )
 use_repo(apt, "cacerts_bookworm", "cacerts_trixie", "closure_fixture")
 
-# Scratch only, never merged: the relock fixture entry bazel/image/relock/fixture.json. Its two
-# sources are suites no other sources_list names (rules_distroless keys a source by its suite), at
-# one dated snapshot, each line marked; apache2-data has no dependency.
-apt.sources_list(
-    architectures = ["amd64"],
-    components = ["main"],
-    suites = ["trixie-updates"],
-    types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261208T000000Z"],  # relock:fixture
-)
-apt.sources_list(
-    architectures = ["amd64"],
-    components = ["main"],
-    suites = ["trixie-security"],
-    types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian-security/20261208T000000Z"],  # relock:fixture
-)
+# Scratch only, never merged: the fixture's one package, krb5-locales, a build trixie-security
+# alone holds (1.21.3-5+deb13u2; trixie holds +deb13u1), with no dependency.
 apt.install(
     dependency_set = "relock_fixture",
-    packages = ["apache2-data"],
+    packages = ["krb5-locales"],
     suites = ["trixie-security"],
 )
 
