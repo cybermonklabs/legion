@@ -57,6 +57,15 @@ func jjVersion(ctx context.Context, run Runner, warm Workspace) (string, error) 
 	return strings.TrimSpace(result.Stdout), nil
 }
 
+// jjUpdateStaleSkipsSnapshot is whether the jj provisioning runs offers `jj workspace update-stale
+// --no-snapshot`, read from that command's help in dir, which no Jujutsu repository holds. A jj
+// without it, or a help that does not read, answers false, and the adoption's update takes jj's two
+// snapshots, as every jj before the flag does.
+func jjUpdateStaleSkipsSnapshot(ctx context.Context, run Runner, dir string) bool {
+	result, err := RunChecked(ctx, run, []string{"jj", "workspace", "update-stale", "--help"}, nil, dir)
+	return err == nil && strings.Contains(result.Stdout, "--no-snapshot")
+}
+
 // warmWorkspace is the warm workspace on workspace's volume (WarmIssue's, beside the issue's), the
 // commit its files are, and whether provisioning may hand it to workspace's issue: it is there and
 // whole (Unprovisioned answers ""), its warm fill stamped it with the jj that runs here
@@ -223,7 +232,14 @@ func adoptWarmWorkspace(ctx context.Context, run Runner, workspace, warm Workspa
 	if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "new", byCommitID(revision), "--ignore-working-copy"}); err != nil {
 		return err
 	}
-	if _, err := runCheckedInWithin(ctx, run, workspace, bound, []string{"jj", "workspace", "update-stale"}); err != nil {
+	updateStale := []string{"jj", "workspace", "update-stale"}
+	if jjUpdateStaleSkipsSnapshot(ctx, run, filepath.Dir(workspace.Dir)) {
+		// The working copy is the warm fill's, unchanged since jj recorded it, so the two snapshots
+		// `update-stale` takes, each a read of every file's metadata (73 s and 28 s for 452,000
+		// files on a gVisor pod's disk made from an image), would find nothing.
+		updateStale = append(updateStale, "--no-snapshot")
+	}
+	if _, err := runCheckedInWithin(ctx, run, workspace, bound, updateStale); err != nil {
 		return fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
 	}
 	if fromBase {
