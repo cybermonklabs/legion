@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -32,7 +34,7 @@ printf 'started key=%s args=%s\n' "$key" "$*" >>"` + log + `"
 sleep 300 >/dev/null 2>&1 </dev/null & pid=$!
 wait "$pid"
 `
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+	if err := testexec.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cfg.GitHubForwarder = []string{script, "--role", "tester"}
@@ -73,7 +75,7 @@ printf 'started %s\n' "$$" >>"` + log + `"
 sleep 300 >/dev/null 2>&1 </dev/null & pid=$!
 wait "$pid"
 `
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+	if err := testexec.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cfg.GitHubForwarder = []string{script}
