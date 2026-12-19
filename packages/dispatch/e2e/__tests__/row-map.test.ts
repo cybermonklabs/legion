@@ -172,7 +172,7 @@ test("the walk reports every faulty spec and the fault in file order", () => {
         expect.stringMatching(/missing-tag\.e2e\.ts:.*no @stack tag/),
         expect.stringMatching(/unknown-choice\.e2e\.ts:.*choice real or stub/),
         expect.stringMatching(
-          /wrong-real\.stub\.e2e\.ts:.*@stack real.*projects \(stub, stub-phone, stub-layout\)/
+          /wrong-real\.stub\.e2e\.ts:.*@stack real.*projects \(stub, stub-phone, stub-layout, stub-webkit, stub-webkit-iphone, stub-firefox\)/
         ),
         expect.stringMatching(/wrong-stub\.e2e\.ts:.*@stack stub.*real-stack projects/),
       ]);
