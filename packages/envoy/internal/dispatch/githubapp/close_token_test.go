@@ -210,7 +210,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
-		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
+		"Ref": true, "RegisterInstallationToken": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
 		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
@@ -243,10 +243,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
-			return err
-		}},
-		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
 			return err
 		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {

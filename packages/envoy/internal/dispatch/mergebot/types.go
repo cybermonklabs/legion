@@ -132,7 +132,8 @@ const (
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
 	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
-	// unread, not published, or published by a daemon older than the verdict.
+	// not published, or published by a daemon older than the verdict. A gate read that fails leaves
+	// the issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
@@ -156,7 +157,8 @@ const (
 
 // The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
 // window can leave unread (its Unread names), its delivery rank, or its issue's planned owner
-// acceptance and before_merge results.
+// acceptance and before_merge results. A parameter of the base's pull_request rules that the
+// window's readiness does not enforce is named as the rules name it (mergewindow.Rule*).
 const (
 	LeftOutFactState         = mergewindow.UnreadState
 	LeftOutFactReviews       = mergewindow.UnreadReviews
@@ -165,6 +167,7 @@ const (
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
+	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"

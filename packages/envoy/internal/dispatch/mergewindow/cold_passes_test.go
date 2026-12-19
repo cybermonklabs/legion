@@ -225,7 +225,7 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	prs := make([]mergewindow.PullRequest, 0, prCount)
 	for n := 1; n <= prCount; n++ {
 		heads[n] = fmt.Sprintf("%040x", n)
-		prs = append(prs, pull(n, issueRank(1, "ACME", fmt.Sprintf("%04d", n)), atHead(heads[n])))
+		prs = append(prs, pull(n, issueAt("ACME", n), atHead(heads[n])))
 	}
 
 	makeSnapshot := func(base string) mergewindow.Snapshot {
