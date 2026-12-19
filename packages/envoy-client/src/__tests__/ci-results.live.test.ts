@@ -119,26 +119,43 @@ const REFUSAL_LINE = "broker: answer refused";
 /** The proxy password's user name, which the proxy does not read (cmd/cipher's airlockProxyUser). */
 const PROXY_USER = "agent-secrets";
 
-/** A command {@link start} started: its own process, and what it printed and how it ended. */
+/** A command {@link start} started: its own process, what it printed and how it ended, and the
+ *  stop that ends it. */
 interface Started {
   readonly child: Subprocess;
   readonly ran: Promise<Ran>;
+  /** Kills every process of the command's group, then resolves with its own process's exit status
+   *  once that process has ended: not once its pipes close, which a process it started that left
+   *  the group can hold. */
+  stop(): Promise<number>;
 }
 
 /** `argv` started with `env` and nothing of this process's own but PATH, with the CLI's state in
- *  a directory of the file's own. */
+ *  a directory of the file's own. It leads a process group of its own (`detached` is setsid), so
+ *  that `stop` reaches each process it started too: A4's gated step runs each write of the CLI as
+ *  a child of its shell. */
 function start(argv: readonly string[], env: Readonly<Record<string, string>>): Started {
   const child = Bun.spawn([...argv], {
     env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
     stdout: "pipe",
     stderr: "pipe",
+    detached: true,
   });
   const ran = Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
   ]).then(([stdout, stderr, code]) => ({ code, stdout, stderr }));
-  return { child, ran };
+  const stop = async (): Promise<number> => {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      // ESRCH: no process of the group is left.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+    return await child.exited;
+  };
+  return { child, ran, stop };
 }
 
 /** `argv` run to its end as {@link start} starts it. */
@@ -148,41 +165,37 @@ function exec(argv: readonly string[], env: Readonly<Record<string, string>>): P
 
 /**
  * What `reads` returns, read between the gated step's start and the release of its gate, once
- * `go` is written and `step` has ended. `go` is written on every path, as gatedStep's release is
- * (test/gated-step.ts): a read that throws still lets the second write run and end, so no step
- * outlives its row, and the error thrown is the read's own. Where `go` cannot be written the gate
- * stays shut, so the step's own process is killed instead: agent-secrets runs the gate's shell in
- * that process (syscall.Exec).
+ * `go` is written and the step's own process has ended. A read that throws stops the step and
+ * then throws the read's own error: the step can still be in its first write, where `go` releases
+ * nothing, and a wait for it to end by itself would last until Bun's timeout. Where `go` cannot be
+ * written the step is stopped too, and that error is thrown. A stop that fails is logged, so the
+ * error thrown is still the one that made the row stop the step.
  */
 async function readBeforeRelease<T>(
   step: Started,
   go: string,
   reads: () => Promise<T>
 ): Promise<T> {
-  // The step's end, whatever its exit status: the second write exits 1 where the grant has ended.
-  const ended = step.ran.then(
-    () => undefined,
-    () => undefined
-  );
   const read = await reads().then(
     (value) => ({ value }),
     (error: unknown) => ({ error })
   );
-  let unreleased: { readonly error: unknown } | undefined;
+  if ("error" in read) {
+    await step.stop().catch((error: unknown) => {
+      console.error("the gated step could not be stopped:", error);
+    });
+    throw read.error;
+  }
   try {
     writeFileSync(go, "");
   } catch (error) {
-    unreleased = { error };
-    step.child.kill("SIGKILL");
+    await step.stop().catch((stopError: unknown) => {
+      console.error("the gated step could not be stopped:", stopError);
+    });
+    throw error;
   }
-  await ended;
-  if ("error" in read) {
-    if (unreleased !== undefined) {
-      console.error("the gated step's go could not be written either:", unreleased.error);
-    }
-    throw read.error;
-  }
-  if (unreleased !== undefined) throw unreleased.error;
+  // The step's end, whatever its exit status: the second write exits 1 where the grant has ended.
+  await step.child.exited;
   return read.value;
 }
 
@@ -982,7 +995,6 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
   }, 60_000);
 
   test("A4: an ended grant ends the proxy's use", async () => {
-    // The deadline of the row's waits: its own timeout, below.
     useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const live = stack;
@@ -1006,8 +1018,21 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       env
     );
     const { first, storedFirst, ends, mark } = await readBeforeRelease(step, go, async () => {
-      const first = await until("the gated step's first write to record its exit status", () =>
-        existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""
+      // A step that ended without the marker never writes it, so its end ends the wait.
+      let ended = false;
+      void step.child.exited.then(() => {
+        ended = true;
+      });
+      const first = await until(
+        "the gated step's first write to record its exit status",
+        async () => {
+          // Read before the marker, so a marker the step wrote just before it ended is still read.
+          const endedBefore = ended;
+          if (existsSync(firstExit)) return readFileSync(firstExit, "utf8").trim();
+          if (!endedBefore) return "";
+          const ran = await step.ran;
+          throw new Error(`the gated step ended with no first.exit: ${JSON.stringify(ran)}`);
+        }
       );
       const storedFirst = (await live.results(at)).length;
       // Read while the grant is live: the brokers' sweep deletes its row once it has ended.
