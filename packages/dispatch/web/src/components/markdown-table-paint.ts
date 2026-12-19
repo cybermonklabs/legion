@@ -9,7 +9,11 @@ import { readMarkdownTable, readTableColumns } from "./markdown-table-cells";
 import { copyFramedTables, type FramedTableCopy } from "./markdown-table-copy";
 import { domTableFrameHost, keepFrameControls, tableNodesOf } from "./markdown-table-dom-host";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
-import { OUTLINE_ROW } from "./table-scroll-label";
+
+/** A row of the new issue page's outline, whose `RowText` owns the tab stop of each box in its
+ *  words that scrolls, a table frame's among them (`useOutOfTabOrder`'s `keepScrollers`). Words
+ *  the page draws outside a row - a handoff in the History - leave the stop to the frame. */
+export const OUTLINE_ROW = "[data-node-row]";
 
 /**
  * What a paint (`useRenderedMarkdown`) does with the tables it framed, part of the table's own

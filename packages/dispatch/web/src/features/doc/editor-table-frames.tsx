@@ -1,4 +1,4 @@
-import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
+import { lazy, type ReactNode, Suspense, useLayoutEffect, useMemo, useState } from "react";
 
 import type { PictureAnchor } from "../refs/DispatchPicture";
 import type { ReferenceAnchor } from "../refs/RefLink";
@@ -62,6 +62,28 @@ export interface EditorFramesKey {
   readonly report: (reported: boolean) => void;
 }
 
+/** A key whose reports reach only the frames' own component (`FramesOnceReported`, through
+ *  `listen`), so no report draws the document component that made it. */
+interface ListenedFramesKey extends EditorFramesKey {
+  /** Hands each report to `shown`, the last one first. */
+  readonly listen: (shown: (reported: boolean) => void) => void;
+}
+
+function createFramesKey(): ListenedFramesKey {
+  let last = false;
+  let show = (_reported: boolean) => {};
+  return {
+    listen: (shown) => {
+      show = shown;
+      shown(last);
+    },
+    report: (reported) => {
+      last = reported;
+      show(reported);
+    },
+  };
+}
+
 /** What the frames' component (`EditorFrames`, `editor-table-frames-part.tsx`) takes: the hook's
  *  options and the key of its store. */
 export type EditorFramesProps = EditorTableFramesOptions & { readonly framesKey: EditorFramesKey };
@@ -84,16 +106,31 @@ const LazyEditorFrames = lazy(() =>
   }))
 );
 
+/** The frames once some build of the editor reports a table, which loads their chunk: an editor
+ *  of no table loads none of it. Until the chunk is in, each table shows the line and the header
+ *  slots the editor drew, and nothing in its frame mounts; the controls then mount into them. */
+function FramesOnceReported({
+  framesKey,
+  ...props
+}: EditorTableFramesOptions & { readonly framesKey: ListenedFramesKey }): ReactNode {
+  const [reported, setReported] = useState(false);
+  useLayoutEffect(() => framesKey.listen(setReported), [framesKey]);
+  return reported ? (
+    <Suspense fallback={null}>
+      <LazyEditorFrames framesKey={framesKey} {...props} />
+    </Suspense>
+  ) : null;
+}
+
 /**
  * Frames each table one editor draws: each build of the editor reports its tables under the key
- * this makes (`framesKey`), and once one holds a table, the frames are drawn in a component of
- * their own (`EditorFrames`), so neither a report nor a projection draws the document again. Until
- * their chunk is in, each table shows the line and the header slots the editor drew, and nothing
- * in its frame mounts; the controls then mount into them. A table's view - its widths, its sort,
- * its search and filters - is kept in the page's store under `${stateKeyPrefix}:${blockId}`, or
- * `${stateKeyPrefix}:#${n}` for the n-th table where the block ids are minted at each load, so it
- * stays while the editor is built again; a table inside `row`'s block, under
- * `${row.tableKey}:${n}` for the n-th of that block's tables, the key its reading keeps it under.
+ * this makes (`framesKey`), and the frames are drawn in a component of their own
+ * (`FramesOnceReported`, then `EditorFrames`), so neither a report nor a projection draws the
+ * document again. A table's view - its widths, its sort, its search and filters - is kept in the
+ * page's store under `${stateKeyPrefix}:${blockId}`, or `${stateKeyPrefix}:#${n}` for the n-th
+ * table where the block ids are minted at each load, so it stays while the editor is built again;
+ * a table inside `row`'s block, under `${row.tableKey}:${n}` for the n-th of that block's tables,
+ * the key its reading keeps it under.
  */
 export function useEditorTableFrames({
   row,
@@ -101,24 +138,19 @@ export function useEditorTableFrames({
   stableBlockIds,
   takesEdits,
 }: EditorTableFramesOptions): EditorTableFrames {
-  const [reported, setReported] = useState(false);
-  const [framesKey] = useState<EditorFramesKey>(() => ({ report: setReported }));
-  // One element while what it reads stays, so a render of the document leaves the frames alone;
-  // an editor of no table loads none of their chunk.
+  const [framesKey] = useState(createFramesKey);
+  // One element while what it reads stays, so a render of the document leaves the frames alone.
   const frames = useMemo(
-    () =>
-      reported ? (
-        <Suspense fallback={null}>
-          <LazyEditorFrames
-            framesKey={framesKey}
-            row={row}
-            stableBlockIds={stableBlockIds}
-            stateKeyPrefix={stateKeyPrefix}
-            takesEdits={takesEdits}
-          />
-        </Suspense>
-      ) : null,
-    [framesKey, reported, row, stableBlockIds, stateKeyPrefix, takesEdits]
+    () => (
+      <FramesOnceReported
+        framesKey={framesKey}
+        row={row}
+        stableBlockIds={stableBlockIds}
+        stateKeyPrefix={stateKeyPrefix}
+        takesEdits={takesEdits}
+      />
+    ),
+    [framesKey, row, stableBlockIds, stateKeyPrefix, takesEdits]
   );
   return { frames, framesKey };
 }

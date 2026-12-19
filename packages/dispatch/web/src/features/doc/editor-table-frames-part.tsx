@@ -13,9 +13,8 @@ import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
 import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
 import { type FramedTableCopy, withoutBlockIds } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
-import { registerFramedTables } from "../../components/markdown-table-paint";
+import { OUTLINE_ROW, registerFramedTables } from "../../components/markdown-table-paint";
 import { restingLineIn } from "../../components/markdown-table-resting-line";
-import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { registerBodyReferences } from "../refs/copy-references";
 import { collectPictureAnchors } from "../refs/DispatchPicture";
 import {
