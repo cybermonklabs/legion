@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
@@ -23,7 +24,7 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	// (WithSessionRequestWait). Both wait until the test's shared give-up, not their 10 s defaults.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	// The held registry clock defines ages and registration timestamps; reapPass supplies a
-	// separate stationary budget clock. This registration precedes every server stamp below.
+	// separate stationary budget clock.
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -43,16 +44,24 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 			t.Fatalf("publish %s: %v", eventID, err)
 		}
 	}
-	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
-	// milliseconds.
-	time.Sleep(10 * time.Millisecond)
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
+	// The count compares each message's stamp with the registration to the millisecond
+	// (storedWalk.firstAfter), so the registration is the millisecond before the stamp the stream
+	// gave the first message counted: a count that left that message out is one too few. The
+	// registration is the record's UpdatedAt on the held state clock, not the moment its write
+	// reaches the server. Under -timeout 0 the stamp read's context has no deadline, so it waits
+	// the client's request wait too.
+	first, err := client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(sessionID))
+	if err != nil {
+		t.Fatalf("read the stamp of the first message stored for %s: %v", sessionID, err)
+	}
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))
 	publish("a-project", contracts.AgentSubject("INFRA", sessionID))
 	publish("another-session", contracts.AgentSubject("INFRA", "ses_other"))
+	clock.moveTo(time.UnixMilli(first.Time.UnixMilli() - 1))
+	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
 	clock.advance(3 * time.Minute)
 
 	met := metrics.New()

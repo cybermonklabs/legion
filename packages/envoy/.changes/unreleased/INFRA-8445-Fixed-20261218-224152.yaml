@@ -14,7 +14,11 @@ body: |-
   The reaper's stored-count tests register a millisecond from a stamp the stream gave, once after
   the last earlier message and once before the first later one, rather than between two 10 ms
   pauses, and the registry's race test ends its concurrent phase once it has seen the expiry
-  callback remove a row, not after 300 ms.
+  callback remove a row, not after 300 ms. The registration, claim-refresh, handler and replicated
+  delete tests run their calls under the test's deadline with each request wait set to the shared
+  give-up and no TTL where no row judges an age, the stored-count forms test registers a millisecond
+  before the first counted message's stamp, and the final-stop test waits for the stopped watcher's
+  consume to return instead of 500 ms.
 time: 2026-12-18T22:41:52Z
 custom:
     Issue: INFRA-8445
