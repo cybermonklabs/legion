@@ -349,7 +349,7 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		logtest.SetDefault(t, &logtest.Recorder{})
 
 		gate := NewHistoryGate()
-		if err := database.FillHistory(ctx, entity, gate, HistoryFillOptions{Width: 2, RangesForTest: 2}); err != nil {
+		if err := database.FillHistory(ctx, entity, gate, HistoryFillOptions{Width: 2}.RangesForTest(2)); err != nil {
 			t.Fatalf("fill two ranges: %v", err)
 		}
 		if record := readHistoryFillRecord(t, database, entity); record.done || record.cursor != 4 {

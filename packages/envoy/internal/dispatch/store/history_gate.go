@@ -75,36 +75,18 @@ const historyGateReread = 30 * time.Second
 // answers the set of those that record done. A progress table or row that is not there reads
 // owed, as a CursorFill's absent row does.
 func (s *Store) ReadHistoryDone(ctx context.Context) (HistoryDone, error) {
-	tables := make([]string, len(HistoryEntities))
-	for index, entity := range HistoryEntities {
-		tables[index] = "public." + entity + "_history_fill"
-	}
-	rows, err := s.Pool.Query(ctx, `
-		select t.ordinality - 1 from unnest($1::text[]) with ordinality t(name, ordinality)
-		where to_regclass(t.name) is not null`, tables)
+	present, err := s.presentHistoryFills(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("read which history fill progress tables exist: %w", err)
-	}
-	var present []int
-	for rows.Next() {
-		var index int
-		if err := rows.Scan(&index); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("read which history fill progress tables exist: %w", err)
-		}
-		present = append(present, index)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("read which history fill progress tables exist: %w", err)
+		return 0, err
 	}
 	if len(present) == 0 {
 		return 0, nil
 	}
 	arms := make([]string, len(present))
 	for place, index := range present {
-		arms[place] = fmt.Sprintf("select %d where exists (select 1 from %s where done)", index, tables[index])
+		arms[place] = fmt.Sprintf("select %d where exists (select 1 from %s where done)", index, historyFillTable(HistoryEntities[index]))
 	}
-	rows, err = s.Pool.Query(ctx, strings.Join(arms, " union all "))
+	rows, err := s.Pool.Query(ctx, strings.Join(arms, " union all "))
 	if err != nil {
 		return 0, fmt.Errorf("read which history fills are done: %w", err)
 	}
@@ -130,12 +112,6 @@ func (s *Store) ReadHistoryDone(ctx context.Context) (HistoryDone, error) {
 // its fill.
 func RunHistoryGate(ctx context.Context, s *Store, gate *HistoryGate) {
 	runHistoryGate(ctx, s, gate, clock.Real())
-}
-
-// RunHistoryGateOnClockForTest is RunHistoryGate whose wait between two reads runs on c, so a
-// test moves it one re-read at a time (clocktest.Fake). No server calls it.
-func RunHistoryGateOnClockForTest(ctx context.Context, s *Store, gate *HistoryGate, c clock.Clock) {
-	runHistoryGate(ctx, s, gate, c)
 }
 
 func runHistoryGate(ctx context.Context, s *Store, gate *HistoryGate, c clock.Clock) {

@@ -49,10 +49,10 @@ const historyFillRetry = 30 * time.Second
 type HistoryFillOptions struct {
 	Width   int64
 	Timeout time.Duration
-	// RangesForTest, above zero, ends FillHistory after that many ranges have written, the fill
-	// still owed where they did not reach its end: a test's fill stopped part way. No server sets
-	// it.
-	RangesForTest int
+
+	// ranges, above zero, ends FillHistory after that many ranges have written, the fill still owed
+	// where they did not reach its end: a test's fill stopped part way (RangesForTest).
+	ranges int
 
 	// progressEvery is how often a running fill logs that it is filling, cursorFillProgressEvery
 	// where it is zero: a test shortens it to see the line in a fill of a few ranges.
@@ -82,10 +82,14 @@ type historyRange struct {
 	held           bool
 }
 
-// FillHistory runs the history fill of entity, range by range, as RunHistoryFills runs each fill,
-// until its progress row records done, and marks gate at once. It answers the error that stopped
-// it: a statement outside a range's write that failed, or the one event the fill could not write,
-// which leaves the fill owed with its row recording the pass.
+// FillHistory runs the history fill of entity alone, range by range, as RunHistoryFills runs each
+// fill, until its progress row records done, and marks gate at once. It is the seam the fill's tests
+// drive, and no server calls it: it works on entity's fill whether or not its row records a pass
+// (historyFiller's one), and it alone acts on a range written (historyWrote, which RangesForTest
+// counts) and on an event passed over (historyPassed), where RunHistoryFills goes on to the next
+// range. It answers the error that stopped it: a statement outside a range's write that failed, or
+// the one event the fill could not write, which leaves the fill owed with its row recording the
+// pass.
 func (s *Store) FillHistory(ctx context.Context, entity string, gate *HistoryGate, opts HistoryFillOptions) error {
 	index := HistoryIndex(entity)
 	if index < 0 {
@@ -109,7 +113,7 @@ func (s *Store) FillHistory(ctx context.Context, entity string, gate *HistoryGat
 			}
 		case historyWrote:
 			wrote++
-			if opts.RangesForTest > 0 && wrote >= opts.RangesForTest {
+			if opts.ranges > 0 && wrote >= opts.ranges {
 				return nil
 			}
 		}

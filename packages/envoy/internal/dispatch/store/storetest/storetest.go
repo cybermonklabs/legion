@@ -493,8 +493,12 @@ func clone(t testing.TB, template string, again func() (string, error), opts []s
 	template = createTestDatabase(t, name, template, again, &timing)
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+	open := make([]store.OpenOption, len(opts))
+	for place, option := range opts {
+		open[place] = option
+	}
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url, opts...)
+	database, err := store.Open(context.Background(), url, open...)
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {

@@ -1,6 +1,10 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/clock"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/clock"
+)
 
 const LargeArgumentBytesForTest = largeArgumentBytes
 
@@ -25,3 +29,16 @@ func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline
 // runs it over the events it names inside a transaction it rolls back, which FillHistory, each
 // range a transaction of its own, cannot join.
 func HistoryFillWriteForTest(entity string) string { return historyFillWrites[entity] }
+
+// RangesForTest is opts with FillHistory ended after ranges ranges have written, the fill still owed
+// where they did not reach its end: a test's fill stopped part way. No server sets it.
+func (opts HistoryFillOptions) RangesForTest(ranges int) HistoryFillOptions {
+	opts.ranges = ranges
+	return opts
+}
+
+// RunHistoryGateOnClockForTest is RunHistoryGate whose wait between two reads runs on c, so a
+// test moves it one re-read at a time (clocktest.Fake). No server calls it.
+func RunHistoryGateOnClockForTest(ctx context.Context, s *Store, gate *HistoryGate, c clock.Clock) {
+	runHistoryGate(ctx, s, gate, c)
+}

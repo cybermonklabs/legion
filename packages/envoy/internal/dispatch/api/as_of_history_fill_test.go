@@ -118,7 +118,7 @@ func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill(t *testin
 			rowsBefore := historyRowsThrough(t, database, entity, endID)
 			hold(t, "with its fill owed", reads, before)
 
-			if err := database.FillHistory(t.Context(), entity, gate, store.HistoryFillOptions{Width: max(1, endID/8), RangesForTest: 4}); err != nil {
+			if err := database.FillHistory(t.Context(), entity, gate, store.HistoryFillOptions{Width: max(1, endID/8)}.RangesForTest(4)); err != nil {
 				t.Fatalf("run four ranges of the %s fill: %v", entity, err)
 			}
 			if _, cursor, done := historyFillProgress(t, database, entity); done || cursor <= 0 || cursor >= endID || gate.Done().Of(entity) {

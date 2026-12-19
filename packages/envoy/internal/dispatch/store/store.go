@@ -107,27 +107,51 @@ const poolSizeParam = "pool_max_conns"
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
+// OpenOption is a choice that Open makes of the Store it returns: a PoolOption, which Open gives the
+// Pool it wraps (NewPool), or a choice of the shared pool that Open opens, its size (WithBudget) or
+// its idle time (WithMaxConnIdleTime). NewPool takes only a PoolOption: the opener of the pool it
+// wraps chose that pool's size and idle time.
+type OpenOption interface {
+	applyOpen(*openOptions)
+}
+
+type openOptions struct {
+	pool               []PoolOption
+	budget             Budget
+	maxConnIdleTime    time.Duration
+	hasMaxConnIdleTime bool
+}
+
+func (option PoolOption) applyOpen(options *openOptions) {
+	options.pool = append(options.pool, option)
+}
+
+// sharedPoolOption is a choice of the shared pool's configuration, which only Open makes.
+type sharedPoolOption func(*openOptions)
+
+func (option sharedPoolOption) applyOpen(options *openOptions) { option(options) }
+
 // WithBudget opens the shared pool at the size budget gives it (SharedPurpose) in place of
 // SharedPoolSize, so a test process opens no more connections to Postgres than its budget allows
 // (NewBudget): cmd/dispatch passes it only under DISPATCH_TEST_HOOKS=1 with
 // DISPATCH_TEST_POOL_BUDGET set, which no deployment sets, and declares each purpose pool at the
-// size the same budget gives it (Budget.Of). Only Open reads it.
-func WithBudget(budget Budget) PoolOption {
-	return func(options *poolOptions) {
+// size the same budget gives it (Budget.Of).
+func WithBudget(budget Budget) OpenOption {
+	return sharedPoolOption(func(options *openOptions) {
 		options.budget = budget
-	}
+	})
 }
 
 // WithMaxConnIdleTime retires idle connections in Open's shared pool and every pool copied from
 // its configuration (PurposePool.Open and Pool.Config) after idle, and sets their
 // HealthCheckPeriod to max(idle/5, time.Second). cmd/dispatch passes it only under
 // DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_IDLE set, which no deployment sets. A non-positive
-// duration is refused. Only Open reads it.
-func WithMaxConnIdleTime(idle time.Duration) PoolOption {
-	return func(options *poolOptions) {
+// duration is refused.
+func WithMaxConnIdleTime(idle time.Duration) OpenOption {
+	return sharedPoolOption(func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
-	}
+	})
 }
 
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
@@ -145,10 +169,10 @@ func WithMaxConnIdleTime(idle time.Duration) PoolOption {
 // (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too), since Dispatch logs
 // it. The pool serves under the decorators opts give (NewPool, WithDecorator): the server's own
 // pool under the past-time reads' (cmd/dispatch), a command's or a migration's under none.
-func Open(ctx context.Context, databaseURL string, opts ...PoolOption) (*Store, error) {
-	var options poolOptions
+func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
+	var options openOptions
 	for _, option := range opts {
-		option(&options)
+		option.applyOpen(&options)
 	}
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
@@ -184,7 +208,7 @@ func Open(ctx context.Context, databaseURL string, opts ...PoolOption) (*Store, 
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool, opts...)}, nil
+	return &Store{Pool: NewPool(pool, options.pool...)}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
