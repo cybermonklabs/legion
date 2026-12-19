@@ -1,7 +1,7 @@
 {
-  "post": {
-    "description": "Test hook: run one pass of this process's schema-admission re-check now, as its ticker does every live window of the registry, and answer {closed}: how many writable document sockets the pass closed.",
-    "operationId": "postApiV2TestArtifactsSchemaRecheck",
+  "get": {
+    "description": "Test hook: count this process's schema-admission re-check passes and the writable document sockets they closed, and read the live window that paces them. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1ArtifactsTestSchemaRechecks",
     "parameters": [
       {
         "name": "session",
@@ -28,14 +28,13 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/SchemaRecheckAnswer"
+              "$ref": "#/components/schemas/SchemaRecheckCounts"
             }
           }
         }
       }
     },
     "x-auth": "any",
-    "x-test-hook": true,
-    "x-write-scope": "deployment"
+    "x-test-hook": true
   }
 }
