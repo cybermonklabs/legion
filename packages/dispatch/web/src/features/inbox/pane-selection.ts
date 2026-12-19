@@ -104,6 +104,10 @@ export interface PaneSelectionOptions {
   bulkSnoozing: ReadonlySet<string>;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
   candidates: readonly InboxListRow[];
+  /** Whether the reader is changing this row's recorded answer with words other than that
+   *  answer's (`answer-changes.ts`). Read at every commit, not held: a change sent or cancelled
+   *  lets the row go, since its words leave with the form that held them. */
+  changeUnderWay: (row: InboxListRow) => boolean;
   /** Whether the reading column stands beside the list (`READING_PANE_QUERY`, 1280 px). There a
    *  row is always selected - the first one the reader can see, until they pick another - and
    *  the address follows the selection. Below it the address is the selection: no `?item=` is
@@ -254,6 +258,7 @@ export interface PaneSelection {
 export function usePaneSelection({
   bulkSnoozing,
   candidates,
+  changeUnderWay,
   columns,
   drawUndrawnRow,
   filter,
@@ -286,9 +291,11 @@ export function usePaneSelection({
   /** Every row this list holds, a folded band's included: what `?item=` is answered against. */
   const listedRows = useRef<readonly PlacedRow[]>([]);
   /** The row the column is showing, as the Inbox last held it, and whether it is being kept
-   *  there past its row, and for the reader's writing. */
+   *  there past its row, and for the reader's writing (`keptForWriting`), of which what holds
+   *  until they move (`writing`: an answer or a reply under way at the commit that dropped it)
+   *  rather than for as long as a change of a recorded answer is under way. */
   const paneSubject = useRef<
-    { row: InboxListRow; kept: boolean; keptForWriting: boolean } | undefined
+    { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
   >(undefined);
   // The rows the selected one stood between when the list last held it, either of them
   // undefined where it stood at that end: where it stood, rather than the one row the
@@ -642,7 +649,10 @@ export function usePaneSelection({
    * than on the Inbox's single-key bindings. Either stays until they select another row, so an
    * answer or a reply they are in the middle of writing is never taken off the screen under their
    * hands. A thread their own write took out - their Dismiss, the bar's, their landed Send
-   * (`leftByReader`) - leaves as they asked.
+   * (`leftByReader`) - leaves as they asked. A change the reader is making to their recorded
+   * answer, its words other than the answer's (`changeUnderWay`), keeps the row too, but only
+   * while the change is under way: its words are the change form's own, so once it is sent or
+   * cancelled nothing is left to keep the row for, and the row goes.
    *
    * Their own send. An answer's row may leave before the write's response, since Dispatch takes
    * the ask and its thread out of the Inbox as it records the answer, and any row may leave by a
@@ -663,21 +673,22 @@ export function usePaneSelection({
       return undefined;
     }
     if (listed !== undefined) {
-      paneSubject.current = { kept: false, keptForWriting: false, row: listed };
+      paneSubject.current = { kept: false, keptForWriting: false, row: listed, writing: false };
       return listed;
     }
     if (subject === undefined || rowId(subject.row) !== openId) {
       paneSubject.current = undefined;
       return undefined;
     }
-    const keptForWriting =
+    const writing =
       !ownSendLanded(openId) &&
-      (subject.keptForWriting ||
+      (subject.writing ||
         (subject.row.kind === "ask" && answerDraft(openId) !== "") ||
         (subject.row.kind === "thread" && !leftByReader(openId) && replyUnderWay(subject.row)));
+    const keptForWriting = writing || changeUnderWay(subject.row);
     const kept = ownSendHeld(subject.row) || keptForWriting;
     const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
-    paneSubject.current = kept ? { kept: true, keptForWriting, row } : undefined;
+    paneSubject.current = kept ? { kept: true, keptForWriting, row, writing } : undefined;
     return kept ? row : undefined;
   };
 

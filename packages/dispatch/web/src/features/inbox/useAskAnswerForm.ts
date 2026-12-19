@@ -60,6 +60,7 @@ import { isViewer } from "../refs/actor";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
+import { markAnswerChange } from "./answer-changes";
 import {
   type AnswerPick,
   type AnswerWords,
@@ -396,8 +397,8 @@ export function useAskAnswerForm({
   // The words of a recorded answer the reader is changing. They are this form's own and never the
   // shared draft: an answer the server has recorded is not unsent text, so a change they cancel
   // or walk away from leaves nothing behind for another card to show them as one
-  // (`unsentAnswer`) or for the reading column to hold the question by (`pane-selection.ts`,
-  // `paneAsk`).
+  // (`unsentAnswer`). While the change is under way the form says so, and no more
+  // (`answer-changes.ts`), so the reading column keeps the row the change is in.
   // Cancelling is what puts the draft that stood before the change back in the box.
   const [changeWords] = useState(changeAnswerWords);
   const words = changing ? changeWords : draftWords;
@@ -868,6 +869,21 @@ export function useAskAnswerForm({
       onChangeEnd?.();
     }
   });
+  // A change whose words differ from the answer it replaces is writing under way, which the
+  // Inbox keeps the ask's row for after the row leaves its list (`answer-changes.ts`). Only that
+  // fact leaves the form: the words stay its own. A change sent, cancelled or unmounted is over.
+  useEffect(() => {
+    if (!changing) return;
+    const form = Symbol(ask.id);
+    const recorded = replacing.current?.text ?? "";
+    const mark = () => markAnswerChange(ask.id, form, changeWords.read() !== recorded);
+    mark();
+    const stop = changeWords.subscribe(mark);
+    return () => {
+      stop();
+      markAnswerChange(ask.id, form, false);
+    };
+  }, [ask.id, changeWords, changing]);
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
   // Answer is held as the Inbox holds its answer (`useInboxSendHold`), and says "Answering…" only

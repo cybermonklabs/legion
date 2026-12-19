@@ -133,6 +133,7 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
+import { answerChangeUnderWay, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
@@ -2081,9 +2082,16 @@ function InboxBody({
     assignsOutBefore.current = assignsOut;
     handOnsOutBefore.current = handOnsOut;
   });
+  // A change of a recorded answer starting or ending draws the page again, so the column takes
+  // or lets go of the row it keeps for it (`changeUnderWay`).
+  useAnswerChanges();
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
+    changeUnderWay: (row) =>
+      row.kind === "thread" &&
+      row.thread.kind === "ask" &&
+      answerChangeUnderWay(row.thread.thread_id),
     columns,
     drawUndrawnRow,
     filter,

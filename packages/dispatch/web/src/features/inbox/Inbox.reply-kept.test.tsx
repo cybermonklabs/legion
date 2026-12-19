@@ -999,3 +999,118 @@ test("beside the list, a question whose own Answer is out when a read drops it k
     reads.restore();
   }
 });
+
+/**
+ * Dispatch lists the reader's own answered question `ask-done` as a thread row
+ * (`reply:ask-done`) above the open question `ask-b`, and the column opens the thread row from the
+ * address. `leave` has the replies read leave the thread out, as once the reader dismissed it in
+ * another tab.
+ */
+function ownAnsweredAskThread() {
+  const open = inboxIssue(NEXT, "CORE-2", "Which format?");
+  const settled = issueAsk({
+    answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "alice" },
+    id: "ask-done",
+    issue: { assignee: "alice", key: "CORE-3", title: "CORE-3 title" },
+    issue_key: "CORE-3",
+    question: "Which approach?",
+    state: "answered",
+  });
+  let threadRows: MyReplyRow[] = [
+    replyRow("ask-done", {
+      issue: { key: "CORE-3", title: "CORE-3 title" },
+      kind: "ask",
+      ref: "/issues/CORE-3/asks/ask-done",
+      subject: "Which approach?",
+      unread: false,
+      unread_count: 0,
+    }),
+  ];
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([open]),
+    mockAskReads([open, settled]),
+    mockIssueReads(),
+    spyOn(api, "listMyReplies").mockImplementation(
+      async (): Promise<MyRepliesResponse> => ({
+        as_of: "2026-10-12T02:00:00Z",
+        limit: 0,
+        offset: 0,
+        rows: [...threadRows],
+        total: threadRows.length,
+      })
+    ),
+  ];
+  return {
+    leave: async (client: QueryClient) => {
+      threadRows = [];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+    },
+    /** Opens Change answer in the column and types after the recorded words, then takes the
+     *  focus out of the box. Answers the column and the box. */
+    change: async (user: UserEvent) => {
+      const pane = await screen.findByTestId("inbox-pane");
+      await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+      const box = await within(pane).findByLabelText("Your answer");
+      expect(box).toHaveValue("Ship it.");
+      await user.click(box);
+      await user.keyboard("{End} Hold the rest.");
+      act(() => box.blur());
+      expect(document.activeElement).toBe(document.body);
+      return { box, pane };
+    },
+    restore: () => {
+      for (const mock of mocks) mock.mockRestore();
+    },
+  };
+}
+
+// The words of a change of a recorded answer are the change form's own, no draft
+// (`changeAnswerWords` in `useAskAnswerForm.ts`): the form says only that a change is under way
+// (`answer-changes.ts`), and that keeps the thread with the focus out of the box.
+test("beside the list, an answered question's thread whose recorded answer the reader is changing keeps the column and the changed words when it leaves the Inbox with the focus out of the box", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const { box, pane } = await reads.change(user);
+
+    await reads.leave(queryClient);
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(within(pane).getByLabelText("Your answer")).toBe(box);
+    expect(box).toHaveValue("Ship it. Hold the rest.");
+    expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+// A cancelled change leaves nothing under way: the column lets the thread go, as for a row with
+// nothing written in it.
+test("beside the list, an answered question's thread kept for a change of its recorded answer lets the column move on once the reader cancels the change", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const { pane } = await reads.change(user);
+    await reads.leave(queryClient);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+
+    await user.click(within(pane).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(selectedIds()).toEqual([NEXT]));
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId(`ask-${NEXT}`)).toBeTruthy();
+    expect(screen.queryByText(LEFT_LINE)).toBeNull();
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
