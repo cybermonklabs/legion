@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,6 +26,20 @@ func cacheRunningBetweenBackOffs(p *corev1.Pod) {
 		Name: cacheContainer, RestartCount: 5, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}
 }
+
+// initializingFrom is a pod's status while the workspace-init attempt it started at runs: the
+// moment the wait for its launcher reads its fill's attempt from.
+func initializingFrom(at time.Time) func(*corev1.Pod) {
+	return func(p *corev1.Pod) {
+		initializing(p)
+		p.Status.InitContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(at)
+	}
+}
+
+// initializingNow is initializingFrom the rig's clock, the moment the controller stand-in stamps on
+// each pod it makes: the cache's pod made before the issue pod has not been ready since before the
+// attempt began.
+func (g *rig) initializingNow() func(*corev1.Pod) { return initializingFrom(*g.now.Load()) }
 
 // failCache puts the cache of repo in a crash loop (crashLooping) and waits until the runtime's
 // store holds it failing, and then for two rechecks more, so the launch's wait for its role
@@ -59,7 +74,7 @@ func TestALaunchGivesUpAtTheBootTimeoutOnAPodWhoseRepositoryCacheIsFailing(t *te
 	spec := workerSpec(t)
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
-	g.pendingPod(SandboxName(spec.Claim), initializing)
+	g.pendingPod(SandboxName(spec.Claim), g.initializingNow())
 	g.failCache(spec.Repository)
 	failing := time.Now()
 	g.update(g.pod(CacheSandboxName(testProject, spec.Repository)), cacheRunningBetweenBackOffs)
@@ -91,7 +106,7 @@ func TestALaunchWaitsAgainOnceItsFailingRepositoryCacheIsReady(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
 	name := SandboxName(spec.Claim)
-	g.pendingPod(name, initializing)
+	g.pendingPod(name, g.initializingNow())
 	g.failCache(spec.Repository)
 	g.update(g.pod(CacheSandboxName(testProject, spec.Repository)), func(p *corev1.Pod) {
 		p.Status.PodIP = "10.0.0.5"
@@ -135,7 +150,7 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 	launched := make(chan error, 1)
 	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
 	name := SandboxName(spec.Claim)
-	g.pendingPod(name, initializing)
+	g.pendingPod(name, g.initializingNow())
 	g.failCache(spec.Repository)
 	ended := make(chan error, 1)
 	go func() { ended <- machine.Handle(g.ctx, supervise.PodUpdateEnded{Claim: spec.Claim, Round: round}) }()
@@ -155,14 +170,219 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 	}
 }
 
+// readyCacheSince is the cache's pod ready since at: it passed its readiness probe then.
+func readyCacheSince(at time.Time) func(*corev1.Pod) {
+	return func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodRunning
+		p.Status.PodIP = "10.0.0.5"
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: cacheContainer, Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(at)}}
+	}
+}
+
+// A cache that was ready at some moment of the workspace-init attempt may have served it already:
+// workspace-init asks the cache every CachePoll and goes on at its first ready answer, so the
+// attempt may be past the cache, in its jj steps or the checkout. A launch into such a pod keeps
+// waiting on it as before, even when the cache's pod is then evicted and reads failing, since the
+// eviction says nothing of a fill that no longer needs the cache. Only a cache that has not been
+// ready at any moment since the attempt began ends the wait early. Here the cache is ready when
+// the attempt begins and is evicted a second later, so its pod has been not ready only since after
+// the attempt began.
+func TestALaunchKeepsWaitingOnAFillWhoseCacheWasReadyDuringItsAttempt(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	g.autoStart.Store(false)
+	spec := workerSpec(t)
+	cache := CacheSandboxName(testProject, spec.Repository)
+	began := *g.now.Load()
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+	name := SandboxName(spec.Claim)
+	g.pendingPod(name, initializingFrom(began))
+	cacheStored(g, spec.Repository)
+	g.update(g.pod(cache), readyCacheSince(began))
+	g.eventually("the store to hold the repository cache ready", func() bool {
+		status, _ := g.r.RepositoryCache(spec.Repository)
+		return status.State == cacheReady
+	})
+	g.update(g.pod(cache), func(p *corev1.Pod) {
+		p.Status.Phase, p.Status.Reason, p.Status.Message = corev1.PodFailed, "Evicted", "The node was low on resource: ephemeral-storage."
+		p.Status.ContainerStatuses[0].Ready = false
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(began.Add(time.Second))}}
+	})
+	g.eventually("the store to hold the repository cache evicted", func() bool {
+		status, _ := g.r.RepositoryCache(spec.Repository)
+		return status.State == cacheFailing
+	})
+
+	select {
+	case err := <-result:
+		t.Fatalf("the launch ended on a pod whose cache was ready while its fill's attempt ran: %v", err)
+	case <-time.After(g.opts.BootTimeout + time.Second):
+	}
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.launcher(spec.Claim)
+	if err := testwait.Receive(t, "the launch", result); err != nil {
+		t.Fatalf("Spawn = %v, want the role started once its launcher connected", err)
+	}
+}
+
+// A kept volume can hold the clone an earlier pod filled, which workspace-init uses without asking
+// the cache at all (workspace's ensureRepoClone), so a launch into a pod of a kept volume keeps
+// waiting on it however long its cache fails: the rule reads only a pod whose disk is new, every
+// fill of which comes from the cache.
+func TestALaunchIntoAKeptVolumeKeepsWaitingWhileItsCacheFails(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withTestBootTimeout())
+	g.r.keptVolumeBound = time.Second
+	g.autoStart.Store(false)
+	spec := workerSpec(t)
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+	name := SandboxName(spec.Claim)
+	g.pendingPod(name, g.initializingNow())
+	g.failCache(spec.Repository)
+	if !ownsKeptVolume(g.sandbox(name)) {
+		t.Fatal("the issue's Sandbox owns no kept volume")
+	}
+
+	select {
+	case err := <-result:
+		t.Fatalf("the launch into a pod of a kept volume ended while its cache failed: %v", err)
+	case <-time.After(g.opts.BootTimeout + time.Second):
+	}
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.launcher(spec.Claim)
+	if err := testwait.Receive(t, "the launch", result); err != nil {
+		t.Fatalf("Spawn = %v, want the role started once its launcher connected", err)
+	}
+}
+
+// A cache whose pod is never scheduled, or whose volume never binds, stays starting, and a fill
+// that can only be waiting for it gets the share of workspace.CacheWaitTimeout its pod has to be
+// scheduled and its volume bound (workspace.CacheStartTimeout, which the rig shortens to a
+// second): once the cache has been starting that long, the wait gives the pod no more time and the
+// launch gives up at the boot timeout, naming the cache. A cache starting for less than that is
+// waited on, as one whose pod is about to be scheduled. The cache's moments are the API server's,
+// read against the rig's wall clock, which the test moves.
+func TestALaunchGivesUpOnAPodWhoseRepositoryCacheStaysStarting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		aged    time.Duration
+		givesUp bool
+	}{
+		{name: "starting past CacheStartTimeout", aged: 2 * time.Second, givesUp: true},
+		{name: "starting for less than CacheStartTimeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withTestBootTimeout())
+			g.r.cacheStartBound = time.Second
+			g.autoStart.Store(false)
+			spec := workerSpec(t)
+			cache := CacheSandboxName(testProject, spec.Repository)
+			result := make(chan error, 1)
+			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+			name := SandboxName(spec.Claim)
+			g.pendingPod(name, g.initializingNow())
+			cacheStored(g, spec.Repository)
+			g.update(g.pod(cache), func(p *corev1.Pod) {
+				p.Status = corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+					Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes are available",
+				}}}
+			})
+			g.advance(tc.aged)
+			g.update(g.pod(name), func(*corev1.Pod) {})
+
+			select {
+			case err := <-result:
+				if !tc.givesUp {
+					t.Fatalf("the launch ended on a cache starting for less than CacheStartTimeout: %v", err)
+				}
+				want := "; the wait gave the pod no more time once that cache had been starting for " + g.r.cacheStartBound.String()
+				if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), want) {
+					t.Fatalf("Spawn = %v, want the launcher wait's timeout saying %q", err, want)
+				}
+				return
+			case <-time.After(g.opts.BootTimeout + 2*time.Second):
+				if tc.givesUp {
+					t.Fatalf("the launch still waits on a pod whose repository cache has been starting for %s, past CacheStartTimeout %s", tc.aged, g.r.cacheStartBound)
+				}
+			}
+			g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+			g.launcher(spec.Claim)
+			if err := testwait.Receive(t, "the launch", result); err != nil {
+				t.Fatalf("Spawn = %v, want the role started once its launcher connected", err)
+			}
+		})
+	}
+}
+
+// An operator's stop of a claim whose launch waits on a pod still provisioning acts at once rather
+// than after the launch: it cancels the start in flight before it takes the machine's lock, as a
+// suspension does, and retires the claim, well inside a caller's two-minute timeout. Before, the
+// stop waited on the lock for as long as the launch ran, up to ProvisionBound at each try, logged
+// nothing while it did, and retired the claim long after its caller had given up. The request now
+// says, as it starts to wait for the decision in progress, what it waits behind.
+func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	g.autoStart.Store(false)
+	spec := workerSpec(t)
+	logs := &lockedLog{}
+	machine, _, _ := loggedSandboxMachine(t, g, spec, supervise.Claim{
+		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+	}, logs)
+	launched := make(chan error, 1)
+	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	g.pendingPod(SandboxName(spec.Claim), initializing)
+	select {
+	case err := <-launched:
+		t.Fatalf("the launch ended while its pod still provisioned: %v", err)
+	case <-time.After(g.opts.BootTimeout + time.Second):
+	}
+	// A resume, which cancels no start, waits behind the launch, and says so as it starts to.
+	resumed := make(chan error, 1)
+	go func() {
+		resumed <- machine.Handle(g.ctx, supervise.RequestResume{Claim: spec.Claim, By: supervise.SuspendedByOperator})
+	}()
+	g.eventually("the resume's line that it waits for the launch", func() bool {
+		said := logs.String()
+		return strings.Contains(said, "supervise: this request waits for the decision the claim's machine is making") &&
+			strings.Contains(said, "request=resume") && strings.Contains(said, "deciding=supervise.RequestSpawn")
+	})
+
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- machine.Handle(g.ctx, supervise.RequestStop{Claim: spec.Claim, By: supervise.SuspendedByOperator, Asked: true})
+	}()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("stop = %v, want the claim stopped", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stop still waits 10 s behind the claim's launch on a pod that provisions")
+	}
+	if err := testwait.Receive(t, "the launch", launched); err == nil {
+		t.Error("the launch the stop cancelled answered nil, want its cut-short error")
+	}
+	if got := machine.Claim(); got.State != supervise.StateRetired {
+		t.Fatalf("claim after the stop = %s, want retired", got.State)
+	}
+	testwait.Receive(t, "the resume", resumed)
+}
+
 // A launch that finds its issue's pod still before its launchers (beforeLaunchers: in
 // workspace-init, or before it) and filling a clone of another repository than the launch's own
 // replaces the pod, so the role starts in a pod of its issue's repository now, with that
-// repository's cache: no role has run in such a pod, so nothing of a role's work goes with it, and
-// it holds no process an update round could ask first. Kept, it would fill the clone of a
-// repository the issue no longer names, from that repository's cache, which may never become
+// repository's cache: no launcher of such a pod has run since its init containers began, so no
+// role's process runs in it and none an update round could ask first. Kept, it would fill the clone
+// of a repository the issue no longer names, from that repository's cache, which may never become
 // ready: an issue whose repository moved and moved back kept such a pod for as long as its launch
-// waited on it. A pod of the same repository is kept, and so is a pod past its launchers whose
+// waited on it. A pod of the same repository is kept, and so is one of the other name of a
+// configured rename, which is the same repository; and so is a pod past its launchers whose
 // repository moved: its roles' work is the update round's to keep (podupdate's repository drift).
 func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.T) {
 	t.Parallel()
@@ -170,11 +390,13 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 	for _, tc := range []struct {
 		name     string
 		repo     func(ghrepo.Repository) ghrepo.Repository
+		renamed  bool
 		started  bool
 		replaces bool
 	}{
 		{name: "in workspace-init, the issue's repository moved", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, replaces: true},
 		{name: "in workspace-init, the same repository", repo: func(r ghrepo.Repository) ghrepo.Repository { return r }},
+		{name: "in workspace-init, the other name of a configured rename", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, renamed: true},
 		{name: "past workspace-init, the issue's repository moved", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, started: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,6 +404,9 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 			logs := &lockedLog{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+				if tc.renamed {
+					o.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion-smoke", moved.String()))
+				}
 			}), withTestBootTimeout())
 			spec := workerSpec(t)
 			name := SandboxName(spec.Claim)

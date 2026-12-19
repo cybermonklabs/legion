@@ -3316,7 +3316,38 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			startCancelled(ctx)
 		}
 	}
-	m.mu.Lock()
+	// An asked stop of a claim whose start is in flight cancels that start before it takes the lock,
+	// as a suspension does: the start can wait minutes on a pod, or the whole of a launch try's bound
+	// on a pod whose fill never ends, and the stop would wait behind it with its caller long gone. It
+	// cancels only where the stop itself can act once it holds the lock: an operator's or the
+	// controller's (askedBy), a stop no suspension of the operator's refuses (Claim.HeldAgainst), of
+	// a claim that is no tree's root, which only its tree's close ends (stop). The start then ends
+	// as one its own context cut short, with the claim launching and no process recorded, and the
+	// stop retires the claim.
+	if request, stopping := ev.(RequestStop); stopping && request.Asked && request.By.Holds() {
+		if view := m.View(); !view.Claim.treeRoot() && view.HeldAgainst(request.By) == nil {
+			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
+				return err
+			}
+			if m.stopStart("a stop of the claim is waiting for its start") {
+				startCancelled(ctx)
+			}
+		}
+	}
+	// A request that finds the machine deciding another event waits for that decision, which can be
+	// a start that runs for minutes; the line says so, naming both, so a caller that gives up first
+	// can read what its request waited behind and that it acts once that decision ends.
+	if !m.mu.TryLock() {
+		if name, asked := requestName(ev); asked {
+			deciding := "an event"
+			if d := m.Deciding(); d != nil {
+				deciding = fmt.Sprintf("%T", d)
+			}
+			m.log.Info("supervise: this request waits for the decision the claim's machine is making; it acts once that decision ends",
+				"claim", claimOf(ev), "request", name, "deciding", deciding)
+		}
+		m.mu.Lock()
+	}
 	defer m.unlock()
 	if read != nil {
 		defer read()

@@ -563,15 +563,60 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	return state
 }
 
-// fetchCache is the repository cache that fills pod's clone, as RepositoryCache reads it: the
-// cache of the repository workspace-init names (fetchRepository). False for a pod whose
-// workspace-init names none, and for a repository whose cache the runtime does not know.
-func (r *Runtime) fetchCache(pod *corev1.Pod) (CacheStatus, bool) {
-	repo, ok := fetchRepository(pod)
-	if !ok {
-		return CacheStatus{}, false
+// fillWait is how the attempt of an issue pod's workspace-init that is running stands to the
+// repository cache it fills the pod's clone from (fillWaitOf).
+type fillWait struct {
+	// waiting is whether the attempt can only be waiting for the cache still: the cache's pod has
+	// not been ready at any moment since before the attempt began. workspace-init asks the cache
+	// every workspace.CachePoll and goes on at its first ready answer, so an attempt that began
+	// while the cache was ready, or that saw it ready since, may be past it.
+	waiting bool
+	// state is the cache's state from its pod (cachePodState), and since the moment from which
+	// that pod has not been ready: its Ready condition's last change, or its creation where the
+	// kubelet has written no Ready condition yet.
+	state string
+	since time.Time
+}
+
+// fillWaitOf reads fillWait for pod from the stores alone: its workspace-init's status, the
+// repository that container names (fetchRepository), that repository's cache Sandbox as the
+// informer holds it, undecoded (storedObject), and the cache's pod. An attempt that is not
+// running, a repository with no cache the stores hold, a cache whose Sandbox owns no live pod, and
+// a cache whose pod says it is ready, or has not been not-ready since before the attempt began,
+// are no wait.
+func (r *Runtime) fillWaitOf(pod *corev1.Pod) fillWait {
+	status := initContainerStatus(pod, initContainer)
+	repo, named := fetchRepository(pod)
+	if status == nil || status.State.Running == nil || !named {
+		return fillWait{}
 	}
-	return r.RepositoryCache(repo)
+	began := status.State.Running.StartedAt.Time
+	name := CacheSandboxName(r.project, repo)
+	u, err := r.storedObject(name)
+	if err != nil || u == nil || u.GetLabels()[labelCache] == "" {
+		return fillWait{}
+	}
+	if held, err := cacheRepository(u.GetAnnotations()); err != nil || !sameRepository(held, repo) {
+		return fillWait{}
+	}
+	cache := r.storedPod(name)
+	if !ownedBy(cache, u.GetUID()) || cache.DeletionTimestamp != nil {
+		return fillWait{}
+	}
+	since := cache.CreationTimestamp.Time
+	if ready := podCondition(cache, corev1.PodReady); ready != nil {
+		if ready.Status == corev1.ConditionTrue {
+			return fillWait{}
+		}
+		if !ready.LastTransitionTime.IsZero() {
+			since = ready.LastTransitionTime.Time
+		}
+	}
+	state, _ := cachePodState(cache, true)
+	if began.IsZero() || since.IsZero() || since.After(began) || state == cacheReady {
+		return fillWait{}
+	}
+	return fillWait{waiting: true, state: state, since: since}
 }
 
 // fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;

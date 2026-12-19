@@ -33,15 +33,29 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   sighting.
   A pod that provisions for twenty minutes is one launch, not a launch failure per boot timeout,
   and a launcher that has not connected after provisioning ended still fails the launch.
-  A running sighting extends nothing once the wait has seen the repository cache that fills the
-  pod's clone `failing` (its container waiting on `CrashLoopBackOff` or another failure reason of
-  the kubelet's), until it sees that cache `ready`: `workspace-init` fills nothing while the cache
-  fails, so the launch fails `worker_boot_timeout_seconds` after its last other running sighting
-  and names the cache (`awaitRoleLauncher`, `internal/runtime/sandbox/relaunch.go`).
-  Its claim's launch budget then runs out within minutes, and the claim fails.
+  A running sighting extends nothing while the repository cache cannot serve the pod's fill
+  (`cacheWontServe`, `internal/runtime/sandbox/relaunch.go`). That reading applies only to a pod
+  whose disk is new, not a kept volume, which may hold an earlier pod's clone that
+  `workspace-init` uses without the cache. It also applies only while the cache's pod has not been
+  ready at any moment since the running `workspace-init` attempt began, so that attempt can still
+  be doing nothing but asking the cache. The cache cannot serve once the wait has seen it
+  `failing` (its pod failed, or its container waits on `CrashLoopBackOff` or another failure
+  reason of the kubelet's), and stays so through the moments a crash-looping container runs, until
+  the cache is ready. It also cannot serve once it has stayed `starting` (its pod not scheduled, or
+  its volume not bound) for `workspace.CacheStartTimeout`, 10 minutes.
+  The launch then fails `worker_boot_timeout_seconds` after its last running sighting with a cache
+  that could still serve, or at its start bound when it saw none, and names the cache. The claim's
+  three tries then fail within about three boot timeouts (30 minutes at a 600 s boot timeout), and
+  the claim fails.
   A launch that finds the issue's pod still before its launchers and filling a clone of another
-  repository than the launch's replaces that pod, since no role has run in it, and the pod in its
-  place fills the issue's repository from that repository's cache.
+  repository than the launch's replaces that pod. No launcher of that pod has run since its init
+  containers began, so no role's process runs in it. The pod in its place fills the issue's
+  repository from that repository's cache. The two names of a configured rename count as one
+  repository.
+  An operator's or the controller's stop of a claim whose start is in flight cancels that start
+  before it waits for the claim's machine, as a suspension does. A request that does wait for a
+  decision in progress logs `supervise: this request waits for the decision the claim's machine is
+  making`, naming the request and the decision.
 
 - The wait runs inside whatever asked for the launch, and a start row asks from the outbox, on the issue's own lifecycle lane:
   only that issue's later lifecycle rows — its stops, suspensions and later starts
