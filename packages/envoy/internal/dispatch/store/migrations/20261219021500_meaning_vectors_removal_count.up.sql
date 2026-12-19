@@ -1,9 +1,9 @@
 -- 20261219021500_meaning_vectors_removal_count.up.sql: the count of copies removed from each
--- meaning_vectors partition, and the rebuild want it raises. It follows the index upkeep's tables
--- (20261217050530), which it reads at every call: created with the hiding triggers
--- (20261215200438 to 20261215200444), a hide committed between those migrations and the index
--- upkeep's would have failed on a table not yet there. It creates one table and replaces functions;
--- it locks no existing table.
+-- meaning_vectors partition, the rebuild want it raises, and the observation of surviving owners'
+-- shrinks. It follows the index upkeep's tables (20261217050530), which it reads at every call:
+-- created with the hiding triggers (20261215200438 to 20261215200444), a hide committed between
+-- those migrations and the index upkeep's would have failed on a table not yet there. It creates
+-- two tables and replaces functions; it locks no existing table.
 -- meaning_vectors_hidden_copies holds, for each partition the index upkeep holds, the copies of one
 -- owner one transaction removed from it (hidden_xid, the transaction's pg_current_xact_id(); kind
 -- and owner_id, the owner's). A removal leaves each removed copy's entry dead in the graph until a
@@ -20,6 +20,25 @@ create table public.meaning_vectors_hidden_copies (
   copies bigint not null check (copies > 0),
   primary key (table_name, hidden_xid, kind, owner_id)
 );
+
+-- meaning_vectors_shrink_seen observes, and only observes, a surviving owner's large shrink: each
+-- statement that deleted windows of an owner still of the partition, with a net shrink
+-- (meaning_vectors_net_removed) of store.MeaningVectorShrinkObservedCopies (10) or more, writes one
+-- row: the partition (its project key), the owner's kind and owner_id, the net windows removed and
+-- the writing transaction's id. Nothing reads it but a person deciding the rebuild want's second
+-- caller (store.MeaningVectorShrinkObservedCopies says what each answer decides); it raises no want
+-- and adds nothing to a partition's count. It has no key, no unique constraint, no foreign key and
+-- no check, so no write can fail on it; the maintenance pass deletes its rows past 30 days
+-- (store.SweepMeaningVectorShrinkSeen), through the index on seen_at.
+create table public.meaning_vectors_shrink_seen (
+  partition text,
+  kind text,
+  owner_id text,
+  removed integer,
+  xid xid8,
+  seen_at timestamptz default clock_timestamp()
+);
+create index meaning_vectors_shrink_seen_seen_at_idx on public.meaning_vectors_shrink_seen (seen_at);
 
 -- meaning_vectors_clean_horizon is store.IndexUpkeepCleanHorizon of the partition p_table in SQL:
 -- the least rebuild_horizon the index upkeep's record (index_upkeep) keeps for the partition's
@@ -152,26 +171,29 @@ begin
 end;
 $$;
 
--- meaning_vectors_embedding_delete_stmt (20261212052520) as it was, and one addition: it counts
--- the copies it deletes of each owner no longer of the partition, each owner's from each partition
--- one removal (meaning_vectors_count_removal), as meaning_vectors_delete_copies does for a hide's own
--- delete: a soft-deleted post's windows go in the post's own transaction, and their copies here
--- rather than through meaning_vectors_delete_copies, which then finds none. A statement that deletes
--- windows of many hidden owners is many removals, each counted against
--- store.MeaningVectorRemovalMinimumCopies on its own.
---
--- A surviving owner's removal of its windows counts nothing yet. Its edits delete about 112,000
--- window rows a day across every project (2026-10-28 to 2026-12-19), and one statement writes an
--- owner's windows (refs.windowsStatement): it deletes the windows whose id the new set lacks and
--- upserts the rest, so a rewrite under fresh block ids deletes every window and inserts as many. That
--- caller would pass the owner's net shrink (meaning_vectors_net_removed), not the raw delete count.
--- The clear trigger (meaning_vectors_embedding_clear_stmt) counts nothing either: it sees a model's
--- clear by the coverage pass as it sees one owner's.
+-- meaning_vectors_embedding_delete_stmt (20261212052520) as it was, and two additions, one for each
+-- owner whose copies a statement deleted from a partition:
+--   - an owner no longer of the partition (hidden: a soft-deleted post's windows go in the post's
+--     own transaction, and their copies here rather than through meaning_vectors_delete_copies,
+--     which then finds none) counts its copies as one removal (meaning_vectors_count_removal), as a
+--     hide's own delete does; a statement that deletes windows of many hidden owners is many
+--     removals, each counted against store.MeaningVectorRemovalMinimumCopies on its own;
+--   - an owner still of the partition (surviving) counts nothing: where its net shrink
+--     (meaning_vectors_net_removed: the deleted windows less the new ids the statement's own
+--     transaction inserted, a reworded window keeping its id) is 10 or more
+--     (store.MeaningVectorShrinkObservedCopies), it writes one meaning_vectors_shrink_seen row and
+--     nothing else. One statement writes an owner's windows (refs.windowsStatement): it deletes the
+--     windows whose id the new set lacks and upserts the rest in one data-modifying statement, whose
+--     inserts this AFTER STATEMENT trigger sees, so a rewrite under fresh block ids nets 0.
+-- The clear trigger (meaning_vectors_embedding_clear_stmt) observes nothing: it sees a model's clear
+-- by the coverage pass as it sees one owner's, and cannot tell them apart. The body holds no comment,
+-- as 20261212052520's says.
 create or replace function public.meaning_vectors_embedding_delete_stmt() returns trigger
 language plpgsql set plan_cache_mode = force_custom_plan as $$
 declare
   v_owner record;
   v_project text;
+  v_net bigint;
   r record;
 begin
   if not exists (
@@ -184,7 +206,6 @@ begin
   if current_setting('transaction_isolation') <> 'read committed' then
     raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
   end if;
-  -- One advisory lock per distinct owner, not per row.
   for v_owner in
     select distinct d.kind, split_part(d.id, '#', 1) as owner
       from deleted d
@@ -193,8 +214,6 @@ begin
   loop
     perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || v_owner.kind || '/' || v_owner.owner, 0));
   end loop;
-  -- One delete per partition named by an owner's current project or a deleted row's project_key,
-  -- in the projects' order, so two statements take the partitions' count keys in one order.
   for v_project in
     select p from (
       select o.project_key as p
@@ -223,17 +242,22 @@ begin
          where v.kind = s.kind and v.id = s.id and v.project_key = v_project
         returning v.kind, v.id, v.owner_id
       )
-      select g.kind, g.owner_id, count(*) as copies
+      select g.kind, g.owner_id, min(split_part(g.id, '#', 1)) as owner_key, count(*) as copies,
+             bool_or(exists (select 1 from public.meaning_vectors_owner(g.kind, g.id) o where o.project_key = v_project)) as survives
         from gone g
-       where not exists (select 1 from public.meaning_vectors_owner(g.kind, g.id) o where o.project_key = v_project)
        group by g.kind, g.owner_id order by g.kind, g.owner_id
     loop
-      perform public.meaning_vectors_count_removal(v_project, r.kind, r.owner_id, r.copies);
+      if not r.survives then
+        perform public.meaning_vectors_count_removal(v_project, r.kind, r.owner_id, r.copies);
+      elsif r.copies >= 10 then
+        v_net := public.meaning_vectors_net_removed(r.kind, r.owner_key, r.copies);
+        if v_net >= 10 then
+          insert into public.meaning_vectors_shrink_seen (partition, kind, owner_id, removed, xid)
+          values (v_project, r.kind, r.owner_id, v_net, pg_current_xact_id());
+        end if;
+      end if;
     end loop;
   end loop;
-  -- A statement that deletes a source and inserts it again with a vector (a data-modifying CTE)
-  -- leaves an embedded row under the deleted (kind, id) when this trigger runs. Queue its owner's
-  -- repair, as the per-row sync did; for an ordinary delete the row is gone and nothing is queued.
   insert into public.meaning_vectors_owner_repairs (kind, owner_id)
   select distinct d.kind,
          case when d.kind = 'issue' then d.id else split_part(d.id, '#', 1) end
@@ -258,9 +282,9 @@ $$;
 -- embeddings_enqueue_window for the rest, which leaves a window whose text is unchanged as it is (its
 -- xmin stays older) and rewrites a reworded one in place, keeping its old vector until the worker
 -- re-embeds it, so the vector test leaves the reworded windows out and counts only new ids. A rewrite
--- under fresh block ids nets 0; a section removed and not replaced nets its size. No caller passes it
--- yet: it is what the statement-level delete would pass for a surviving owner
--- (store.TestTheNetShrinkOfAnOwnersWindows).
+-- under fresh block ids nets 0; a section removed and not replaced nets its size. The statement-level
+-- delete reads it for a surviving owner's observation (meaning_vectors_shrink_seen), and for nothing
+-- else (store.TestTheNetShrinkOfAnOwnersWindows).
 create function public.meaning_vectors_net_removed(p_kind text, p_owner_key text, p_deleted bigint) returns bigint
 language sql as $$
   select greatest(coalesce(p_deleted, 0) - (

@@ -127,8 +127,20 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	if n := copiesOf(stale); n != 1 {
 		t.Fatalf("the planted stale copy stands %d times, want once", n)
 	}
+	// An observation past its 30 days, which the same pass deletes, and one within them, which stays.
+	seedExec(t, w.database, "seed two shrink observations", `insert into meaning_vectors_shrink_seen (partition, kind, owner_id, removed, xid, seen_at)
+		values ($1, 'document_block', 'old', 12, pg_current_xact_id(), now() - interval '31 days'),
+		       ($1, 'document_block', 'recent', 12, pg_current_xact_id(), now() - interval '29 days')`, w.project)
 	maintenancePass(ctx, w.database.Pool, nil)
 	if n := copiesOf(stale); n != 0 {
 		t.Errorf("with the arms off the maintenance pass left the stale copy (%d), want it deleted", n)
+	}
+	var observations string
+	if err := w.database.Pool.QueryRow(ctx, `select coalesce(string_agg(owner_id, ',' order by owner_id), '') from meaning_vectors_shrink_seen
+		where owner_id in ('old', 'recent')`).Scan(&observations); err != nil {
+		t.Fatal(err)
+	}
+	if observations != "recent" {
+		t.Errorf("after the maintenance pass the seeded observations left are %q, want recent alone", observations)
 	}
 }

@@ -124,6 +124,25 @@ const MeaningVectorRebuildCopies = 100
 // still counts.
 const MeaningVectorRemovalMinimumCopies = 10
 
+// MeaningVectorShrinkObservedCopies is the net windows a statement must remove from an owner that
+// is still of its partition for the statement-level delete to write one meaning_vectors_shrink_seen
+// row (migration 20261219021500): an observation, not a count. A surviving owner's large shrink
+// leaves its old entries dead with no live near-duplicate beside them, the shape that traps a walk
+// (store README "Dead graph entries and recall"), but how often it happens could not be read from
+// production within its read bound on 2026-12-19, so the write path records it instead. The
+// decision it waits on, read from the table through INFRA's controller after #9339 deploys (the
+// dated plan line on INFRA-8556):
+//   - rare: wire meaning_vectors_net_removed into meaning_vectors_count_removal, so a surviving
+//     owner's shrink feeds the rebuild want too, with a per-partition cooldown;
+//   - frequent: a rebuild-rate design instead of a count.
+//
+// The read: rows a day by partition, and the size distribution (removed 10-49, 50-99, 100+).
+const MeaningVectorShrinkObservedCopies = 10
+
+// MeaningVectorShrinkRetentionDays is how long a meaning_vectors_shrink_seen row is kept: the
+// maintenance pass deletes rows older than this (SweepMeaningVectorShrinkSeen).
+const MeaningVectorShrinkRetentionDays = 30
+
 // MeaningVectorReach is how a search's meaning arm of one kind reaches one project's copies.
 type MeaningVectorReach int
 
