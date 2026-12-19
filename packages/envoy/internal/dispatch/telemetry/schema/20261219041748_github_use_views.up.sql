@@ -13,7 +13,8 @@
 --   - events.github_rate_stream_hours: for each process's scope and hour, which seqs it read, and
 --     the previous_read_at of its first message, which find each seq missing and its hour;
 --   - events.github_rate_stream_days: for each process's scope and day, its last seq and hour, the
---     message before the hours the hourly view reads;
+--     message before the hours the hourly view reads, and the read time and leaving flag of its
+--     last seq, which identify a process that has stopped reporting;
 --   - events.github_rate_hour_callers: for each program's scope and hour, every caller its messages
 --     list and whether its last message carried leaving;
 --   - events.github_rate_listed_callers: for each program's scope, every caller it ever listed;
@@ -22,7 +23,8 @@
 -- A materialized view of events.github_rate fills each as a message is written, so each holds the
 -- last message written. Each keeps the project, and the views leave out the rows of a project not
 -- marked public as they read, so a project's visibility applies as it is now. Each takes only a
--- message in the form (empty malformed); events.github_rate_malformed counts the others.
+-- message in the form (empty malformed); events.github_rate_malformed counts the others of public
+-- projects and of no project.
 --
 -- A message the stream delivered twice is two rows of events.github_rate until they merge, and it
 -- reaches each materialized view twice. Every value but a sum is the same for a copy: a set, a
@@ -47,6 +49,11 @@
 --     process_started_at, scope_kind, scope_id) is missing in that hour, or where the program
 --     sent no message of that scope in the hour and was expected: it sent one in the 7 days before,
 --     and the last it sent before the hour did not carry leaving.
+--   - a collected hour is "incomplete" when any process on that program and scope last reported
+--     in it without leaving, and no later message of that process has arrived after ten minutes.
+--     This is a timeout, not proof of a crash; a delayed message moves the process's last report
+--     and the earlier hour becomes collected again. Calls in an incomplete hour are observed
+--     counts and can be lower than the true counts. A gap hour still reads "not collected".
 -- A missing seq's hour is read from the message after it: its previous_read_at is the read_at of
 -- the last message missing, so one missing message's hour is known, and two or more span the hours
 -- from the message before them to that time, even where that message is older than the view
@@ -175,7 +182,8 @@ CREATE TABLE IF NOT EXISTS events.github_rate_stream_days (
     process_started DateTime64(9, 'UTC'),
     day Date,
     seq_last SimpleAggregateFunction(max, UInt64),
-    hour_last SimpleAggregateFunction(max, DateTime('UTC'))
+    hour_last SimpleAggregateFunction(max, DateTime('UTC')),
+    last_report AggregateFunction(argMax, Tuple(DateTime64(9, 'UTC'), UInt8), UInt64)
 ) ENGINE = ReplicatedAggregatingMergeTree
 ORDER BY (scope_kind, scope_id, program, project, deployment, process, process_started, day)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
@@ -192,7 +200,8 @@ SELECT
     assumeNotNull(process_started_at) AS process_started,
     toDate(assumeNotNull(read_at)) AS day,
     max(seq) AS seq_last,
-    max(toStartOfHour(toDateTime(assumeNotNull(read_at), 'UTC'))) AS hour_last
+    max(toStartOfHour(toDateTime(assumeNotNull(read_at), 'UTC'))) AS hour_last,
+    argMaxState(tuple(assumeNotNull(read_at), leaving), seq) AS last_report
 FROM events.github_rate
 WHERE empty(malformed)
 GROUP BY scope_kind, scope_id, program, project, deployment, process, process_started, day;
@@ -432,6 +441,19 @@ WITH
         WHERE gap_hour >= first_hour
         GROUP BY program, scope_kind, scope_id
     ),
+    unclosed AS (
+        SELECT program, scope_kind, scope_id,
+            toStartOfHour(toDateTime(tupleElement(latest, 1), 'UTC')) AS last_hour
+        FROM (
+            SELECT program, scope_kind, scope_id, project, deployment, process, process_started,
+                argMaxMerge(last_report) AS latest
+            FROM events.github_rate_stream_days
+            WHERE (project = '' OR project IN (SELECT project_key FROM events.public_projects))
+            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started
+        )
+        WHERE tupleElement(latest, 2) = 0
+            AND tupleElement(latest, 1) < now64(9, 'UTC') - INTERVAL 10 MINUTE
+    ),
     heard AS (
         SELECT program, scope_kind, scope_id,
             arraySort(x -> tupleElement(x, 1), groupArray((hour, left_after))) AS seen
@@ -449,7 +471,9 @@ WITH
             arrayLastIndex(x -> tupleElement(x, 1) < slot, seen) AS before,
             before > 0 AND tupleElement(seen[before], 1) >= slot - INTERVAL 7 DAY AND tupleElement(seen[before], 2) = 0 AS expected,
             (program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap,
-            multiIf(in_gap, 'not collected', has_figures, 'collected', expected, 'not collected', '') AS state
+            (program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, last_hour FROM unclosed) AS is_incomplete,
+            multiIf(in_gap, 'not collected', has_figures AND is_incomplete, 'incomplete',
+                has_figures, 'collected', expected, 'not collected', '') AS state
         FROM (
             SELECT program, scope_kind, scope_id, seen, first_gap
             FROM heard
@@ -464,7 +488,7 @@ SELECT slots.hour AS hour, scope_kind, CAST(scope_id AS String) AS scope_id, pro
     CAST(calls AS Nullable(UInt64)) AS calls, state
 FROM slots
 INNER JOIN figures USING (hour, scope_kind, scope_id, program)
-WHERE state = 'collected' AND (resource != '' OR with_calls = 0)
+WHERE state IN ('collected', 'incomplete') AND (resource != '' OR with_calls = 0)
 UNION ALL
 SELECT hour, scope_kind, CAST(scope_id AS String) AS scope_id, program, caller, '' AS resource, '' AS status_class,
     CAST(NULL AS Nullable(UInt64)) AS calls, state
@@ -478,7 +502,7 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers)) - INTERVAL 35 DAY AS first_hour,
     refused_cells AS (
-        SELECT hour, scope_kind, scope_id, program, caller, resource, sum(by_process) AS attempts, toUInt8(1) AS collected
+        SELECT hour, scope_kind, scope_id, program, caller, resource, sum(by_process) AS attempts, toUInt8(1) AS has_counts
         FROM (
             SELECT hour, scope_kind, CAST(scope_id AS String) AS scope_id, program, CAST(caller AS String) AS caller,
                 CAST(resource AS String) AS resource, arraySum(tupleElement(maxMap(calls_by_seq), 2)) AS by_process
@@ -490,12 +514,12 @@ WITH
         GROUP BY hour, scope_kind, scope_id, program, caller, resource
     )
 SELECT hour, scope_kind, scope_id, program, caller, ifNull(resource, '') AS resource,
-    CAST(if(collected = 1, ifNull(attempts, 0), NULL) AS Nullable(UInt64)) AS refused, state
+    CAST(if(has_counts = 1, ifNull(attempts, 0), NULL) AS Nullable(UInt64)) AS refused, state
 FROM (
-    SELECT DISTINCT hour, scope_kind, scope_id, program, caller, state, toUInt8(state = 'collected') AS collected
+    SELECT DISTINCT hour, scope_kind, scope_id, program, caller, state, toUInt8(state IN ('collected', 'incomplete')) AS has_counts
     FROM events.github_use_hourly
 ) AS caller_hours
-LEFT JOIN refused_cells USING (hour, scope_kind, scope_id, program, caller, collected);
+LEFT JOIN refused_cells USING (hour, scope_kind, scope_id, program, caller, has_counts);
 
 CREATE VIEW IF NOT EXISTS events.github_quota
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -580,7 +604,8 @@ GROUP BY hour, scope_kind, scope_id, program, project, deployment, process, proc
 INSERT INTO events.github_rate_stream_days
 SELECT
     scope_kind, scope_id, program, project, deployment, process, assumeNotNull(process_started_at) AS process_started,
-    toDate(assumeNotNull(read_at)) AS day, max(seq) AS seq_last, max(toStartOfHour(toDateTime(assumeNotNull(read_at), 'UTC'))) AS hour_last
+    toDate(assumeNotNull(read_at)) AS day, max(seq) AS seq_last, max(toStartOfHour(toDateTime(assumeNotNull(read_at), 'UTC'))) AS hour_last,
+    argMaxState(tuple(assumeNotNull(read_at), leaving), seq) AS last_report
 FROM events.github_rate
 WHERE empty(malformed)
 GROUP BY scope_kind, scope_id, program, project, deployment, process, process_started, day;

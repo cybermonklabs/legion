@@ -19,18 +19,18 @@ There is one installation (171974194, `theorem-labs`) and one App (5341305). The
 
 ## The hand count
 
-`hand-count/calls.tsv` has one row for each hour, scope, program, caller, rate resource and status class: the calls to GitHub, and `collected` or `not collected`. A refused call is not among them. A caller that the hour's messages list with no call reads 0. A program on a scope reads "not collected" for each of its callers in these cases:
+`hand-count/calls.tsv` has one row for each hour, scope, program, caller, rate resource and status class: the calls to GitHub, and `collected`, `incomplete` or `not collected`. A refused call is not among them. An `incomplete` row keeps the observed calls, which can be a lower bound. Every process in this fixture ends without `leaving`, so after ten minutes its last hour is `incomplete`. A caller that the hour's messages list with no call reads 0. A program on a scope reads `not collected` for each of its callers in these cases:
 
 - it was expected and sent nothing in the hour, because it sent figures in the 7 days before and its last message did not carry `leaving`;
 - a `seq` of one of its processes is missing in the hour.
 
 | Hour | A | B | C |
 | --- | --- | --- | --- |
-| 10:00 | installation: `planted_caller` `core`/`2xx` 120 and `graphql`/`5xx` 4 (minutes 0, 15, 30, 45), `idle_caller` 0. App: `planted_caller` 60, `idle_caller` 0 | installation: `workflow_reads` 56, `token_mint` 0. App: `token_mint` 6 (minutes 0, 10, …, 50), `workflow_reads` 0 | `airlock:default` 120, `broker_mint` 2 (minutes 0, 30) |
+| 10:00 | installation: `planted_caller` `core`/`2xx` 120 and `graphql`/`5xx` 4 (minutes 0, 15, 30, 45), `idle_caller` 0. App: `planted_caller` 60, `idle_caller` 0 | installation: `workflow_reads` 56, `token_mint` 0. App: `token_mint` 6 (minutes 0, 10, …, 50), `workflow_reads` 0. Both scopes are incomplete: B stopped without leaving | `airlock:default` 120, `broker_mint` 2 (minutes 0, 30) |
 | 11:00 | as at 10:00 (`graphql`/`5xx` at minutes 60, 75, 90, 105) | not collected | not collected: seq 90 is missing |
-| 12:00 | every caller 0, under the installation and the App | not collected | `airlock:default` 120, `broker_mint` 2 (minutes 120, 150) |
+| 12:00 | every caller 0, under the installation and the App; incomplete because A stopped without leaving | not collected | `airlock:default` 120, `broker_mint` 2 (minutes 120, 150); incomplete because C stopped without leaving |
 
-`hand-count/refused.tsv` has one row for each hour, scope, program and caller of `calls.tsv`, with the calls the caller had refused, by rate resource: 0, with no resource, where it had none, and null where the hour is `not collected`. At 10:00 B's `workflow_reads` has 6 `core` calls refused under the installation, and B's `token_mint` 1 under the App.
+`hand-count/refused.tsv` has one row for each hour, scope, program and caller of `calls.tsv`, with the calls the caller had refused, by rate resource: 0, with no resource, where it had none, and null where the hour is `not collected`. Its state follows the calls view. At 10:00 B's `workflow_reads` has 6 `core` calls refused under the installation, and B's `token_mint` 1 under the App.
 
 `hand-count/quota.tsv` has each reading's windows that the fixture declares, under the installation and the App. `hand-count/holds.tsv` has B's three holds, one row each, with each hold's scope, what it stopped, its start, end, cause and detail. The first hold's end is its latest, 10:12:30, and its detail is the one written with that end, `Retry-After: 50`.
 

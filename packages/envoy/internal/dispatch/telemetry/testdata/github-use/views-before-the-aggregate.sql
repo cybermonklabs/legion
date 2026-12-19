@@ -9,7 +9,8 @@ CREATE VIEW IF NOT EXISTS events.github_use_hourly
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     messages AS (
-        SELECT program, deployment, process, process_started_at, scope_kind, scope_id, seq, leaving, callers,
+        SELECT program, deployment, process, process_started_at, scope_kind, scope_id, project, seq, leaving, callers,
+            assumeNotNull(read_at) AS precise_read_at,
             toDateTime(assumeNotNull(read_at), 'UTC') AS read_time,
             toDateTime(assumeNotNull(previous_read_at), 'UTC') AS previous_read_time,
             toDateTime(assumeNotNull(process_started_at), 'UTC') AS started_time,
@@ -49,6 +50,18 @@ WITH
         )
         WHERE seq > seq_before + 1
     ),
+    unclosed AS (
+        SELECT program, scope_kind, scope_id,
+            toStartOfHour(toDateTime(tupleElement(latest, 1), 'UTC')) AS last_hour
+        FROM (
+            SELECT program, scope_kind, scope_id, project, deployment, process, process_started_at,
+                argMax(tuple(precise_read_at, leaving), seq) AS latest
+            FROM messages
+            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started_at
+        )
+        WHERE tupleElement(latest, 2) = 0
+            AND tupleElement(latest, 1) < now64(9, 'UTC') - INTERVAL 10 MINUTE
+    ),
     heard AS (
         SELECT program, scope_kind, scope_id,
             arraySort(x -> tupleElement(x, 1), groupArray((hour, left_after))) AS seen
@@ -65,7 +78,9 @@ WITH
             arrayLastIndex(x -> tupleElement(x, 1) < slot, seen) AS before,
             before > 0 AND tupleElement(seen[before], 1) >= slot - INTERVAL 7 DAY AND tupleElement(seen[before], 2) = 0 AS expected,
             (program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap,
-            multiIf(in_gap, 'not collected', has_figures, 'collected', expected, 'not collected', '') AS state
+            (program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, last_hour FROM unclosed) AS is_incomplete,
+            multiIf(in_gap, 'not collected', has_figures AND is_incomplete, 'incomplete',
+                has_figures, 'collected', expected, 'not collected', '') AS state
         FROM heard
         ARRAY JOIN arrayMap(s -> toDateTime(s, 'UTC'), range(toUInt32(tupleElement(seen[1], 1)),
             toUInt32(least(toStartOfHour(now('UTC')), tupleElement(seen[-1], 1) + INTERVAL 7 DAY)) + 1, 3600)) AS slot
@@ -73,7 +88,7 @@ WITH
 SELECT slots.hour AS hour, scope_kind, scope_id, program, caller, resource, status_class, CAST(calls AS Nullable(UInt64)) AS calls, state
 FROM slots
 INNER JOIN figures USING (hour, scope_kind, scope_id, program)
-WHERE state = 'collected' AND (resource != '' OR with_calls = 0)
+WHERE state IN ('collected', 'incomplete') AND (resource != '' OR with_calls = 0)
 UNION ALL
 SELECT hour, scope_kind, scope_id, program, caller, '' AS resource, '' AS status_class, CAST(NULL AS Nullable(UInt64)) AS calls, state
 FROM slots
@@ -87,7 +102,7 @@ WITH
     refused_cells AS (
         SELECT toStartOfHour(toDateTime(assumeNotNull(read_at), 'UTC')) AS hour, scope_kind, scope_id, program,
             tupleElement(c, 'caller') AS caller, tupleElement(x, 'resource') AS resource, sum(tupleElement(x, 'count')) AS attempts,
-            toUInt8(1) AS collected
+            toUInt8(1) AS has_counts
         FROM events.github_rate FINAL
         ARRAY JOIN callers AS c
         ARRAY JOIN arrayFilter(x -> tupleElement(x, 'status_class') = 'refused', tupleElement(c, 'calls')) AS x
@@ -96,12 +111,12 @@ WITH
         GROUP BY hour, scope_kind, scope_id, program, caller, resource
     )
 SELECT hour, scope_kind, scope_id, program, caller, ifNull(resource, '') AS resource,
-    CAST(if(collected = 1, ifNull(attempts, 0), NULL) AS Nullable(UInt64)) AS refused, state
+    CAST(if(has_counts = 1, ifNull(attempts, 0), NULL) AS Nullable(UInt64)) AS refused, state
 FROM (
-    SELECT DISTINCT hour, scope_kind, scope_id, program, caller, state, toUInt8(state = 'collected') AS collected
+    SELECT DISTINCT hour, scope_kind, scope_id, program, caller, state, toUInt8(state IN ('collected', 'incomplete')) AS has_counts
     FROM control.old_github_use_hourly
 ) AS caller_hours
-LEFT JOIN refused_cells USING (hour, scope_kind, scope_id, program, caller, collected);
+LEFT JOIN refused_cells USING (hour, scope_kind, scope_id, program, caller, has_counts);
 
 CREATE VIEW IF NOT EXISTS events.github_quota
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS

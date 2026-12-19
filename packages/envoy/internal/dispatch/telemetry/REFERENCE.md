@@ -361,7 +361,7 @@ A materialized view of `events.github_rate` adds a row for each insert; rows of 
 
 ### events.github_rate_stream_days
 
-For each process's scope and day by `read_at`, its last seq and the hour of its last message: `events.github_use_hourly` reads, for each process's scope, the message before the hours it reads, so a seq lost across the start of those hours is found.
+For each process's scope and day by `read_at`, its last seq and the hour of its last message: `events.github_use_hourly` reads, for each process's scope, the message before the hours it reads, so a seq lost across the start of those hours is found. It also keeps the read time and `leaving` of the highest seq, to find processes whose reports have stopped.
 A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one. A copy changes no value.
 `legion_reader` does not read it.
 
@@ -377,6 +377,7 @@ A materialized view of `events.github_rate` adds a row for each insert; rows of 
 | `day` | `Date` | The day of the messages' `read_at`. |
 | `seq_last` | `SimpleAggregateFunction(max, UInt64)` | The day's last seq. |
 | `hour_last` | `SimpleAggregateFunction(max, DateTime('UTC'))` | The hour of the day's last message. |
+| `last_report` | `AggregateFunction(argMax, Tuple(DateTime64(9, 'UTC'), UInt8), UInt64)` | The `read_at` and `leaving` of the process's highest seq that day. |
 
 ### events.github_rate_hour_callers
 
@@ -735,6 +736,7 @@ The calls of GitHub API use, the one engine of the panel's call figures: for eac
 
 - A caller reads 0 only where the hour's messages list it with no call to GitHub, `calls: []` or calls refused alone: one row with an empty `resource` and `status_class`.
 - An hour of a program on a scope reads `not collected`, with a row of null `calls` for each caller the program lists on that scope, in two cases. Either a `seq` of one (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`) is missing in that hour, or the program sent no message of that scope in the hour and was expected. It is expected when it sent one in the 7 days before and the last one it sent before the hour did not carry `leaving`. A missing `seq`'s hour is read from the message after it: its `previous_read_at` is the `read_at` of the last missing message. One missing message's hour is known, and two or more span the hours from the message before them to that time.
+- A collected hour reads `incomplete` when a process on that program and scope last reported in it without `leaving`, and its latest report is more than ten minutes old, even if other processes reported in that hour. This timeout is not proof of a crash: a later report from the process moves its last report and the earlier hour becomes collected again. A gap hour remains `not collected`. Calls in an incomplete hour are the observed calls and can be a lower bound.
 - The rows run from a program's first hour on the scope, or the first hour in the window of a run of lost messages that began before it, to the current hour, or to 7 days after its last message, whichever is first, and cover the 35 days up to the newest hour of `events.github_rate_hour_callers` or the current hour, whichever is sooner. It reads 7 days more, for the hours before each hour it gives, and each process's last seq before those days, so a read grows with the tables only by a row of `events.github_rate_stream_days` for each process scope and day, an hour of `events.github_rate_hour_callers` for each program scope and hour, and a row of `events.github_rate_listed_callers` for each program scope: a few MB a year at one message a minute from each of 183 process scopes.
 
 | Column | Type | Meaning |
@@ -746,14 +748,14 @@ The calls of GitHub API use, the one engine of the panel's call figures: for eac
 | `caller` | `String` | A caller kind of the program's list. |
 | `resource` | `String` | The rate resource; empty for a caller with no call, and in a row `not collected`. |
 | `status_class` | `String` | `2xx`, `304`, `3xx`, `4xx`, `5xx` or `error` (no answer); empty where `resource` is. |
-| `calls` | `Nullable(UInt64)` | The calls in the hour; 0 for a caller listed with no call; null where the hour is `not collected`. |
-| `state` | `String` | `collected`, or `not collected`, never a figure. |
+| `calls` | `Nullable(UInt64)` | The observed calls in the hour; 0 for a caller listed with no call; null where the hour is `not collected`. An `incomplete` figure can be a lower bound. |
+| `state` | `String` | `collected`, `incomplete`, or `not collected`. |
 
 ### events.github_refused_hourly
 
 The refused calls, apart from the calls to GitHub: for each row of `events.github_use_hourly`'s hours, scopes, programs and callers, the calls the caller had refused locally under a hold (status class `refused`), by rate resource, of no project or of a project marked public. It reads `events.github_use_hourly` for the hours and their state, and `events.github_rate_hour_cells`' refused calls by seq, so a message written twice counts once.
 
-- A caller with no refused call in a `collected` hour reads 0, with an empty `resource`.
+- A caller with no refused call in a `collected` or `incomplete` hour reads 0, with an empty `resource`. An incomplete figure can be a lower bound.
 - An hour `not collected` reads null for each caller, never a figure.
 
 | Column | Type | Meaning |
@@ -765,7 +767,7 @@ The refused calls, apart from the calls to GitHub: for each row of `events.githu
 | `caller` | `String` | A caller kind of the program's list. |
 | `resource` | `String` | The rate resource of the refused calls; empty where the caller had none, and in a row `not collected`. |
 | `refused` | `Nullable(UInt64)` | The calls refused in the hour; 0 where the caller had none; null where the hour is `not collected`. |
-| `state` | `String` | `collected`, or `not collected`, as `events.github_use_hourly` gives the hour. |
+| `state` | `String` | `collected`, `incomplete`, or `not collected`, as `events.github_use_hourly` gives the hour. |
 
 ### events.github_quota
 

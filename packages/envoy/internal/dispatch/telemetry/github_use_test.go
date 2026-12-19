@@ -132,8 +132,8 @@ var githubUseWrongCopies = []struct {
 		{"CAST(status_class AS String) AS status_class, calls\n                FROM cells\n                WHERE status_class != 'refused'",
 			"if(status_class = 'refused', 'error', CAST(status_class AS String)) AS status_class, calls\n                FROM cells"},
 	}, "calls", []string{
-		"2026-12-18 10:00:00\tapp\t5341305\tlegion-daemon\ttoken_mint\tcore\terror\t1\tcollected",
-		"2026-12-18 10:00:00\tinstallation\t171974194\tlegion-daemon\tworkflow_reads\tcore\terror\t6\tcollected",
+		"2026-12-18 10:00:00\tapp\t5341305\tlegion-daemon\ttoken_mint\tcore\terror\t1\tincomplete",
+		"2026-12-18 10:00:00\tinstallation\t171974194\tlegion-daemon\tworkflow_reads\tcore\terror\t6\tincomplete",
 	}, ""},
 	{"a hold's first detail kept", "github_holds", [][2]string{
 		{"argMax(hold_detail, ended) AS detail", "argMin(hold_detail, ended) AS detail"},
@@ -209,10 +209,11 @@ func githubUseStatements(t *testing.T, head string, names ...string) map[string]
 // hold apart from them, each quota reading, and each hold with its scope, what it stopped, its
 // start, end, cause and detail. Program A is dispatch, B the legion-daemon of project PUBLIC
 // (marked public), and C the broker; testdata/github-use/README.md says what each publishes.
-// idle_caller reads 0 in each hour and A's callers 0 in the third; B reads "not collected" in the
-// second and third hours, and C in its second, where seq 90 is missing between 89 and 91: C's
-// seq 90 goes on the retired CI subject alone, which events.bus holds and the views do not count;
-// B's 7 refused calls are in no call figure; and B's three holds are three rows, the first with
+// idle_caller reads 0 in each hour and A's callers 0 in the third; each process's last hour is
+// incomplete because it stopped without leaving. B reads "not collected" in the second and third
+// hours, and C in its second, where seq 90 is missing between 89 and 91: C's seq 90 goes on the
+// retired CI subject alone, which events.bus holds and the views do not count; B's 7 refused calls
+// are in no call figure; and B's three holds are three rows, the first with
 // the detail written with its latest end. Controls: each of the nine wrong copies of the views
 // fails the comparison, each with the figure it names, and once each is replaced by the view
 // again, the comparison passes; and C's seq 90 published on its lane at the end makes C's second
@@ -390,6 +391,70 @@ func githubUsePayload(t *testing.T, process, started string, seq int, readAt str
 	return data
 }
 
+// An unclosed process whose latest message is older than ten minutes makes its last hour
+// incomplete even when another process reported in that hour. A final leaving message makes that
+// hour collected instead. A live process's latest hour remains collected, and a delayed later
+// message makes its earlier hour collected again. Incomplete figures retain the calls observed.
+func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
+	store := migratedStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	hour := now.Truncate(time.Hour).Add(-2 * time.Hour)
+	started := hour.Add(-time.Hour)
+	stamp := func(at time.Time) string { return at.Format(time.RFC3339Nano) }
+	publish := func(process string, seq int, at time.Time, previous any, calls int, leaving bool) {
+		t.Helper()
+		data := githubUsePayload(t, process, stamp(started), seq, stamp(at), previous, calls, []any{}, false)
+		if leaving {
+			var payload map[string]any
+			if err := json.Unmarshal(data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload["leaving"] = true
+			var err error
+			data, err = json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "github-rate", Payload: data})
+	}
+	stateAt := func(at time.Time) string {
+		t.Helper()
+		query := fmt.Sprintf("SELECT state, sum(calls) FROM events.github_use_hourly WHERE scope_kind = 'installation' AND scope_id = '171974194' AND program = 'dispatch' AND caller = 'planted_caller' AND hour = toDateTime('%s', 'UTC') GROUP BY state", at.UTC().Format("2006-01-02 15:04:05"))
+		return store.Query(t, telemetrytest.Reader, query)
+	}
+	old := hour.Add(10 * time.Minute)
+	other := hour.Add(12 * time.Minute)
+	publish("stopped/1", 1, old, nil, 3, false)
+	publish("running/1", 1, other, nil, 4, false)
+	publish("running/1", 2, now, stamp(other), 0, false)
+	store.Settle(t)
+	if got := stateAt(hour); got != "incomplete\t7" {
+		t.Errorf("the last hour of the unclosed process, with another process reporting, is %q; want incomplete and 7 observed calls", got)
+	}
+	if got := stateAt(now.Truncate(time.Hour)); got != "collected\t0" {
+		t.Errorf("the live process's current hour is %q; want collected and 0 calls", got)
+	}
+
+	publish("stopped/1", 2, hour.Add(20*time.Minute), stamp(old), 0, true)
+	store.Settle(t)
+	if got := stateAt(hour); got != "collected\t7" {
+		t.Errorf("control: the same process's final leaving message makes its hour %q; want collected and 7 calls", got)
+	}
+
+	delayed := hour.Add(30 * time.Minute)
+	publish("delayed/1", 1, delayed, nil, 5, false)
+	store.Settle(t)
+	if got := stateAt(hour); got != "incomplete\t12" {
+		t.Errorf("the delayed process's last hour is %q; want incomplete and 12 observed calls", got)
+	}
+	publish("delayed/1", 2, now, stamp(delayed), 0, false)
+	store.Settle(t)
+	if got := stateAt(hour); got != "collected\t12" {
+		t.Errorf("the delayed process's later message makes its earlier hour %q; want collected and 12 calls", got)
+	}
+}
+
 // The views read each message in the form once, and no malformed message. Two processes of
 // Dispatch that set the same hold report one hold_id, and events.github_holds gives one row of it,
 // reported by 2 processes; a malformed message of 1,000 calls (its leaving absent) adds none to
@@ -501,7 +566,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 		{"github_use_hourly", "calls", "copies = distinct_seqs AS summed", "1 AS summed",
 			"2026-12-18 10:00:00\tinstallation\t171974194\tbroker\tairlock:default\tcore\t2xx\t240\tcollected", "C's 120 calls counted twice"},
 		{"github_refused_hourly", "refused", "arraySum(tupleElement(maxMap(calls_by_seq), 2)) AS by_process", "sum(calls) AS by_process",
-			"2026-12-18 10:00:00\tinstallation\t171974194\tlegion-daemon\tworkflow_reads\tcore\t12\tcollected", "B's 6 refused calls counted twice"},
+			"2026-12-18 10:00:00\tinstallation\t171974194\tlegion-daemon\tworkflow_reads\tcore\t12\tincomplete", "B's 6 refused calls counted twice"},
 	} {
 		statement := views[control.view]
 		if n := strings.Count(statement, control.rule); n != 1 {
@@ -674,8 +739,8 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		kind, rows, _ := strings.Cut(line, "\t")
 		states[kind], _ = strconv.Atoi(rows)
 	}
-	if states["collected"] == 0 || states["zero"] == 0 || states["not collected"] == 0 {
-		t.Errorf("events.github_use_hourly's rows by state are %v, want collected, zero and not collected rows among them", states)
+	if states["collected"] == 0 || states["zero"] == 0 || states["not collected"] == 0 || states["incomplete"] == 0 {
+		t.Errorf("events.github_use_hourly's rows by state are %v, want collected, zero, not collected and incomplete rows among them", states)
 	}
 	t.Logf("events.github_use_hourly's rows by state: %v", states)
 	refused := map[string]int{}
