@@ -92,7 +92,7 @@ export async function checkModules(
 ): Promise<number> {
   try {
     const roots = await cruiseRoots(root);
-    const base = resolveMoveBase(root, flags.base);
+    const base = await resolveMoveBase(root, flags.base);
     if (flags.base !== undefined && base === undefined) {
       print(`check:modules: --base ${flags.base} names no commit; fetch it or name another commit`);
       return 2;
@@ -125,7 +125,7 @@ export async function checkModules(
     const rules = readModuleRules(root);
     const breaches = collectBreaches(result, rules);
     print(`${breaches.featureCycles.length} feature-directory edges inside a cycle`);
-    const moves = base ? movesOf(root, base) : [];
+    const moves = base ? await movesOf(root, base) : [];
     const move = moves.length > 0;
     if (move)
       print(

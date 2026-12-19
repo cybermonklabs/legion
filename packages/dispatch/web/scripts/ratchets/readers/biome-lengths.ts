@@ -19,23 +19,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { LENGTHS_FILE, lengthOverride, CAPS as WRITTEN_CAPS } from "../../biome-lengths";
 import type { RatchetEntry, RatchetReader } from "../ratchets";
-
-/** The file this reader reads, from the root of the tree it reads. */
-const LENGTHS_FILE = "packages/dispatch/biome-lengths.json";
-
-/** The two packages the caps hold, from the repository root. */
-const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
-
-/** A test file of a package, below the package's directory. */
-const TEST_FILES = [
-  "**/*.test.*",
-  "**/*.spec.*",
-  "**/*.e2e.*",
-  "**/*fixture*.*",
-  "**/*.coverage.*",
-  "**/__tests__/**",
-];
 
 /** The keys from an override down to its `maxLines`. */
 const MAX_LINES_AT = ["linter", "rules", "style", "noExcessiveLinesPerFile", "options", "maxLines"];
@@ -53,18 +38,12 @@ interface Cap {
   readonly most: number;
 }
 
-const CAPS: readonly Cap[] = [
-  {
-    name: "the cap of every file",
-    includes: PACKAGES.map((directory) => `${directory}/**`),
-    most: 400,
-  },
-  {
-    name: "the cap of test files",
-    includes: PACKAGES.flatMap((directory) => TEST_FILES.map((glob) => `${directory}/${glob}`)),
-    most: 1000,
-  },
-];
+/** The caps the writer starts the file with. */
+const CAPS: readonly Cap[] = WRITTEN_CAPS.map(({ name, override }) => ({
+  name,
+  includes: override.includes,
+  most: override.linter.rules.style.noExcessiveLinesPerFile.options.maxLines,
+}));
 
 /** Whether `value` is a JSON object: not null, and no array. */
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -88,12 +67,7 @@ function ceilingOf(override: unknown): Ceiling | null {
     return null;
   }
   if (typeof maxLines !== "number" || !Number.isInteger(maxLines) || maxLines < 1) return null;
-  const written = {
-    includes,
-    linter: {
-      rules: { style: { noExcessiveLinesPerFile: { level: "error", options: { maxLines } } } },
-    },
-  };
+  const written = lengthOverride(includes, maxLines);
   return isDeepStrictEqual(override, written) ? { includes, maxLines } : null;
 }
 

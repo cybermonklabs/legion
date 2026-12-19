@@ -23,15 +23,14 @@
  */
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { PACKAGES } from "./tree-files";
 
 /** This checkout's root: this file is `packages/dispatch/web/scripts/biome-lengths.ts`. */
 const CHECKOUT = resolve(import.meta.dir, "..", "..", "..", "..");
 
-/** The file this script writes, from the repository root. */
-const LENGTHS_FILE = "packages/dispatch/biome-lengths.json";
-
-/** The two packages the caps hold, from the repository root. */
-const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
+/** The file this script writes, and the ratchets reader `biome-lengths` reads, from the
+ *  repository root. */
+export const LENGTHS_FILE = "packages/dispatch/biome-lengths.json";
 
 const PRODUCTION_CAP = 400;
 const TEST_CAP = 1000;
@@ -56,7 +55,7 @@ const USAGE =
   "usage: bun packages/dispatch/web/scripts/biome-lengths.ts [--root <dir>] [--caps-only]";
 
 /** One override of the file: the length rule at `maxLines` for each path `includes` matches. */
-interface LengthOverride {
+export interface LengthOverride {
   readonly includes: readonly string[];
   readonly linter: {
     readonly rules: {
@@ -75,7 +74,7 @@ interface Options {
   readonly capsOnly: boolean;
 }
 
-function lengthOverride(includes: readonly string[], maxLines: number): LengthOverride {
+export function lengthOverride(includes: readonly string[], maxLines: number): LengthOverride {
   return {
     includes,
     linter: {
@@ -84,15 +83,22 @@ function lengthOverride(includes: readonly string[], maxLines: number): LengthOv
   };
 }
 
-const CAPS: readonly LengthOverride[] = [
-  lengthOverride(
-    PACKAGES.map((directory) => `${directory}/**`),
-    PRODUCTION_CAP
-  ),
-  lengthOverride(
-    PACKAGES.flatMap((directory) => TEST_FILES.map((glob) => `${directory}/${glob}`)),
-    TEST_CAP
-  ),
+/** The two caps the file starts with, each with the name the ratchets reader gives it. */
+export const CAPS: readonly { readonly name: string; readonly override: LengthOverride }[] = [
+  {
+    name: "the cap of every file",
+    override: lengthOverride(
+      PACKAGES.map((directory) => `${directory}/**`),
+      PRODUCTION_CAP
+    ),
+  },
+  {
+    name: "the cap of test files",
+    override: lengthOverride(
+      PACKAGES.flatMap((directory) => TEST_FILES.map((glob) => `${directory}/${glob}`)),
+      TEST_CAP
+    ),
+  },
 ];
 
 /** The options of a run, or null where `args` are not this script's. */
@@ -179,10 +185,11 @@ function overCap(root: string, biome: string): [string, number][] {
 
 function main({ root, capsOnly }: Options): number {
   const biome = biomeOf(root);
-  writeOverrides(root, CAPS);
+  const caps = CAPS.map(({ override }) => override);
+  writeOverrides(root, caps);
   if (!capsOnly) {
     const ceilings = overCap(root, biome).map(([path, lines]) => lengthOverride([path], lines));
-    writeOverrides(root, [...CAPS, ...ceilings]);
+    writeOverrides(root, [...caps, ...ceilings]);
   }
   const formatted = Bun.spawnSync([biome, "format", "--write", LENGTHS_FILE], {
     cwd: root,

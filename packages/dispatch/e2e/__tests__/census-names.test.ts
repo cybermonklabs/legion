@@ -7,8 +7,8 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
 // The `names` group of the structure census, run as `bun run census:structure --group names` runs
-// it in `packages/dispatch` (CI runs the group in //packages/dispatch:census_structure, beside the
-// guidance and scripts groups), over a small repository each row commits: the group lists the
+// it in `packages/dispatch` (CI runs the group in //packages/dispatch:census_structure, beside every
+// other group but design), over a small repository each row commits: the group lists the
 // tracked files through `git ls-files` and reads the old package name through `git grep`, so each
 // row writes the few files its claim needs and reads the lines the census printed.
 

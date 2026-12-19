@@ -193,7 +193,11 @@ function asBreach(
   return {
     type: cycle ? "cycle" : "dependency",
     from,
-    to: dependency.resolved,
+    // An npm import is keyed by its written name: its resolved path holds the installed version
+    // and Bun's peer hash, which a version move changes.
+    to: dependency.dependencyTypes.some((type) => type.startsWith("npm"))
+      ? dependency.module
+      : dependency.resolved,
     unresolvedTo: dependency.module,
     dependencyTypes: dependency.dependencyTypes,
     rule: { name: rule.name, severity: rule.severity },
