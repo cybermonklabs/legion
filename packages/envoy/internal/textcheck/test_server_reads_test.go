@@ -185,8 +185,14 @@ func TestTheServerReadGuardFindsEachForm(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if read != 1 && test.found {
-				t.Fatalf("the walk parsed %d files, want the probe", read)
+			// Each probe but testdb's own is parsed: a row that finds nothing in a file the walk
+			// passed over would pass for the wrong reason.
+			wantRead := 1
+			if strings.HasPrefix(test.at, testdbTree) {
+				wantRead = 0
+			}
+			if read != wantRead {
+				t.Fatalf("the walk parsed %d files, want %d", read, wantRead)
 			}
 			if found := len(reads) == 1 && strings.HasPrefix(reads[0], filepath.ToSlash(path)+":"); found != test.found || (!test.found && len(reads) > 0) {
 				t.Errorf("the guard found %q in %s, want a finding there: %t", reads, test.at, test.found)
