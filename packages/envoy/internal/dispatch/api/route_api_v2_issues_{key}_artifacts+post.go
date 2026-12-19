@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		WritesContent:      true,
-		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
+		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: documentContentRefusals(
 			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,

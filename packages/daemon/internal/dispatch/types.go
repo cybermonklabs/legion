@@ -162,7 +162,7 @@ type Client interface {
 	// PutDesignGates publishes the document each of the issue's design-gate steps records onto
 	// the issue's Dispatch row, replacing whatever set it holds; an empty list is an issue whose
 	// gates record none.
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error
+	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	// PutRoleHolders publishes the session that holds each Legion role of the issue onto the
 	// issue's Dispatch row, replacing whatever set it holds; an empty list is an issue where no
 	// session holds a role.

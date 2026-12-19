@@ -299,60 +299,44 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 	}
 }
 
-func TestReadyAsksNoPrivateNamesOfAStackedLayerWhenTheRulesetRequiresIt(t *testing.T) {
-	required := []string{"ci-ok", "pr-title", "private-names"}
-	pull := readyPull(7, 1)
-	pull.BaseRef = "feature/lower"
-	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
-	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", botRepo, mergewindow.ApprovalCheck{})
-	if !got.Ready {
-		t.Fatalf("stacked head without private-names: got %+v, want ready", got)
-	}
-	pull.BaseRef = "main"
-	got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", botRepo, mergewindow.ApprovalCheck{})
-	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
-		t.Fatalf("main-based head without private-names: got %+v, want check_not_passed private-names", got)
-	}
-}
-
 func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
+	pull.PassedChecks = []string{"ci-ok", "pr-title"}
 	pull.Mergeable = mergewindow.MergeableUnknown
 	required := []string{"ci-ok", "pr-title", "private-names"}
-	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", botRepo, mergewindow.ApprovalCheck{})
+	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", mergewindow.ApprovalCheck{})
 	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
 		t.Fatalf("main-based missing private-names must be refused before mergeability: %+v", got)
 	}
 }
 
-func TestReadyRequiresEveryRepositoryCheckAtTheHead(t *testing.T) {
+func TestMergeBotReadyRequiresEveryRulesetCheckAtTheHead(t *testing.T) {
 	pull := readyPull(7, 1)
-	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
+	pull.SuccessfulChecks = []string{"ci-ok"}
 	required := []string{"ci-ok", "pr-title"}
-	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", botRepo, mergewindow.ApprovalCheck{})
-	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
-		t.Fatalf("missing private-names: got %+v", got)
-	}
-	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
-	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", botRepo, mergewindow.ApprovalCheck{}); !got.Ready {
-		t.Fatalf("all checks passed: got %+v", got)
-	}
-	pull.SuccessfulChecks = []string{"ci-ok", "private-names"}
-	got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, "main", botRepo, mergewindow.ApprovalCheck{})
+	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", mergewindow.ApprovalCheck{})
 	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "pr-title" {
 		t.Fatalf("missing pr-title: got %+v", got)
+	}
+	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "pr-title")
+	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", mergewindow.ApprovalCheck{}); !got.Ready {
+		t.Fatalf("every ruleset check passed: got %+v", got)
+	}
+	pull.SuccessfulChecks = nil
+	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, "main", mergewindow.ApprovalCheck{}); !got.Ready {
+		t.Fatalf("a ruleset of no checks asks none: got %+v", got)
 	}
 }
 
 func TestReadyRefusesAnUnreadDefaultBranch(t *testing.T) {
 	pull := readyPull(7, 1)
 	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
-	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, "", botRepo, mergewindow.ApprovalCheck{})
+	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, "", mergewindow.ApprovalCheck{})
 	if got.Reason != mergebot.LeftOutFactNotRead || got.Fact != "default_branch" {
 		t.Fatalf("unread default branch: got %+v", got)
 	}
-	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, "main", botRepo, mergewindow.ApprovalCheck{}); !got.Ready {
+	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, "main", mergewindow.ApprovalCheck{}); !got.Ready {
 		t.Fatalf("known default branch: got %+v", got)
 	}
 }
