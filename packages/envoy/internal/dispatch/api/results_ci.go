@@ -105,6 +105,11 @@ const (
 	// repository the check names in `ci_repo` where it names one, it reads no head because it
 	// cannot tell which pull request in scope merged last.
 	ciCaseReadFailed = model.ReasonReadFailed
+	// ciCaseSnapshotUndecided is a run the window's snapshot, the gate's evidence, holds no
+	// conclusion for, or cannot stand in for (ciSnapshotReads): unread, so no pass stands at its
+	// commit, but for passStandsReasonSnapshotUndecided, which the gate does not take for a failed
+	// read.
+	ciCaseSnapshotUndecided = passStandsReasonSnapshotUndecided
 )
 
 // ciRunCompleted is the status of a check run that has concluded.
@@ -251,7 +256,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					ciUnreadDetail(head, read.err), words)
 				continue
 			case unread:
-				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed, detail, words)
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, detail, words)
 				continue
 			}
 			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
