@@ -31,8 +31,9 @@ const shapeActor = `{"kind":"user","id":"shape-seed"}`
 // issue.created once it hangs the issue under its ancestors and blocks it (writeIssueFacts);
 // shaped records which issue keys have their own shape, unlike bare artifact owners;
 // placeholders the last number of each kind of placeholder the facts take (placeholder);
-// architectures each project's architecture source and snapshot (architecture); and cites what
-// each item that cites a shape's issue holds (citingItems).
+// architectures each project's architecture source and snapshot (architecture); cites what each
+// item that cites a shape's issue holds (citingItems); and bare, the control of the copy of R7,
+// writes the filler's links as bare refs rows (writeBareFiller).
 type seeder struct {
 	database      *store.Store
 	fileStore     files.Store
@@ -45,10 +46,12 @@ type seeder struct {
 	placeholders  map[string]int
 	architectures map[string][2]int64
 	cites         citing
+	bare          bool
 }
 
 // written is what the seed wrote, which the report counts. Primaries counts the primary documents
-// of a shape's other issues (writePrimaries), which Artifacts, Versions and Indexed count too.
+// of a shape's other issues (writePrimaries), which Artifacts, Versions and Indexed count too;
+// Filler and FillerLinks the filler's issues of the copy of R7 and their links.
 type written struct {
 	Issues      int   `json:"issues"`
 	Artifacts   int   `json:"artifacts"`
@@ -60,6 +63,8 @@ type written struct {
 	// UnmeasuredJSON counts the served JSON file versions the shapes give no gzip size for, whose
 	// bytes are text of that size whose gzip size no capture measured.
 	UnmeasuredJSON int `json:"served_json_without_gzip_size"`
+	Filler         int `json:"filler_issues,omitempty"`
+	FillerLinks    int `json:"filler_links,omitempty"`
 }
 
 func newSeeder(database *store.Store, fileStore files.Store) *seeder {
@@ -99,15 +104,24 @@ type seedClaim struct {
 
 // seed writes every shape: first, in one transaction, each project and each issue the file
 // names (each shape's own and each artifact's owner), then each shape in a transaction of its
-// own, its other issues numbered after every issue the file names in their project.
+// own, its other issues numbered after every issue the file names in their project, and last the
+// filler of the copy of R7, whose sources share hosts (writeFiller).
 func (s *seeder) seed(ctx context.Context, shapes []Shape) error {
 	if err := s.writeNamed(ctx, shapes); err != nil {
 		return err
 	}
+	var filler []Shape
 	for index, shape := range shapes {
+		if shape.filler {
+			filler = append(filler, shape)
+			continue
+		}
 		if err := s.inTransaction(ctx, func(tx pgx.Tx) error { return s.writeShape(ctx, tx, shape) }); err != nil {
 			return fmt.Errorf("shape %d (%s): %w", index+1, shapeName(shape), err)
 		}
+	}
+	if err := s.writeFiller(ctx, filler); err != nil {
+		return err
 	}
 	if err := s.datedProjects(ctx); err != nil {
 		return err
@@ -492,16 +506,20 @@ func (s *seeder) writeShape(ctx context.Context, tx pgx.Tx, shape Shape) error {
 	if made.host == "" {
 		return nil
 	}
-	for _, step := range sourceSteps(shape, made.host, s.cites) {
+	return s.writeSources(ctx, tx, made.host, []Shape{shape})
+}
+
+// writeSources writes the sources citing each of shapes' issues under host (sourceSteps), then the
+// citing asks' opening events: a read that lists an ask without its opening fails
+// (applyOpenedEventIDs in api/asks.go), so without them every read of the host's asks would.
+func (s *seeder) writeSources(ctx context.Context, tx pgx.Tx, host string, shapes []Shape) error {
+	for _, step := range sourceSteps(host, shapes, s.cites) {
 		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
 			return fmt.Errorf("%s: %w", step.what, err)
 		}
 	}
-	// The citing asks get their opening events: a read that lists an ask without its opening
-	// fails (applyOpenedEventIDs in api/asks.go), so without them every read of the host's asks
-	// would.
-	return s.appendAskOpenings(ctx, tx, made.host, "open the citing asks",
-		`select id::text, question from asks where issue_key = $1 order by id`, made.host)
+	return s.appendAskOpenings(ctx, tx, host, "open the citing asks",
+		`select id::text, question from asks where issue_key = $1 order by id`, host)
 }
 
 // childGroups is the group of the facts each of the shape's children takes, nil for a child no

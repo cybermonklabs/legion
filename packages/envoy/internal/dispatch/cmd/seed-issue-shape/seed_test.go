@@ -48,16 +48,20 @@
 // The test migrates that database, seeds it and prints the report. go test runs a test in its
 // package's directory, so a relative ISSUE_SHAPE_FILE is read from the module's root,
 // packages/envoy, the nearest directory above the package that holds go.mod, where the command
-// above starts; an absolute one is read as it is. Three more variables shape the run:
+// above starts; an absolute one is read as it is. More variables shape the run:
 // ISSUE_SHAPE_PROJECTS names the projects a one-object file's shape is copied into, one copy in
 // each (SHAPEA,SHAPEB,...), where the default is the one project SHAPE;
 // ISSUE_SHAPE_MIGRATE_THROUGH names one migration to migrate the database through alone
 // (store.Store.MigrateThrough), so a corpus can be seeded at the schema an earlier release left,
-// which a later build migrates its own copy of at its start; and ISSUE_SHAPE_FILE_STORE names
+// which a later build migrates its own copy of at its start; ISSUE_SHAPE_FILE_STORE names
 // the file store a served file version's bytes go to, as Dispatch's DISPATCH_FILE_STORE_BUCKET
 // names its own (files.Open: gs://<bucket>, or an S3 bucket's name, which the AWS SDK's own
-// variables address, AWS_ENDPOINT_URL_S3 and AWS_REGION among them). A file whose shapes serve a
-// version from the file store is refused without one.
+// variables address, AWS_ENDPOINT_URL_S3 and AWS_REGION among them), and a file whose shapes serve
+// a version from the file store is refused without one; and ISSUE_SHAPE_LINKS_READ names a read of
+// production's links (census-r7-jsonl@v2's lines links_by_rank and links_spread, its issue keys
+// those of the shapes), which makes the seed write the copy of R7: the shapes with the filler of
+// links appended (copyOfR7), and ISSUE_SHAPE_FILLER_OUT the file it writes each filler issue's
+// links and arms to (fillerRecord), which loadgen issue-reads-copy-gate reads.
 //
 // With neither the database nor the file set, the test checks the seed instead: it seeds shapes
 // of its own into a database of its own on the server DISPATCH_TEST_DATABASE_URL names
@@ -88,23 +92,26 @@ import (
 
 // databaseURLEnv and shapeFileEnv name the database a person seeds and the shape file it is
 // seeded with; projectsEnv the projects a one-object file's shape is copied into,
-// migrateThroughEnv the one migration it migrates the database through, and fileStoreEnv the file
-// store a served file version's bytes go to.
+// migrateThroughEnv the one migration it migrates the database through, fileStoreEnv the file
+// store a served file version's bytes go to, linksReadEnv the read of production's links the copy
+// of R7 is made to, and fillerOutEnv the file of the filler it writes.
 const (
 	databaseURLEnv    = "ISSUE_SHAPE_DATABASE_URL"
 	shapeFileEnv      = "ISSUE_SHAPE_FILE"
 	projectsEnv       = "ISSUE_SHAPE_PROJECTS"
 	migrateThroughEnv = "ISSUE_SHAPE_MIGRATE_THROUGH"
 	fileStoreEnv      = "ISSUE_SHAPE_FILE_STORE"
+	linksReadEnv      = "ISSUE_SHAPE_LINKS_READ"
+	fillerOutEnv      = "ISSUE_SHAPE_FILLER_OUT"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // TestSeedIssueShape seeds the database ISSUE_SHAPE_DATABASE_URL names with the shapes
 // ISSUE_SHAPE_FILE holds where both are set (seedNamedDatabase), and checks the seed where
-// neither is (checkTheRefusals, checkTheCounts). One of them set alone is refused: a person who
-// meant to seed a database and named half of what it takes would otherwise read the check's pass
-// on a database of the test's own as their seed's.
+// neither is (checkTheRefusals, checkTheCounts, checkTheCopyOfR7). One of them set alone is
+// refused: a person who meant to seed a database and named half of what it takes would otherwise
+// read the check's pass on a database of the test's own as their seed's.
 func TestSeedIssueShape(t *testing.T) {
 	databaseURL, shapeFile := os.Getenv(databaseURLEnv), os.Getenv(shapeFileEnv)
 	named, shaped := strings.TrimSpace(databaseURL) != "", strings.TrimSpace(shapeFile) != ""
@@ -119,6 +126,7 @@ func TestSeedIssueShape(t *testing.T) {
 		t.Run("counts", checkTheCounts)
 		t.Run("answered_advances", checkAnsweredAdvances)
 		t.Run("review_asks", checkReviewedAsks)
+		t.Run("the copy of R7 holds the read's totals and ranks", checkTheCopyOfR7)
 	}
 }
 
@@ -144,9 +152,11 @@ func migrateThroughVersion(value string) (int, bool, error) {
 // ISSUE_SHAPE_MIGRATE_THROUGH names where they are no project keys or no version; finds the shape
 // file and reads it (readShapes), refusing what readShapes refuses, and a file whose shapes serve a
 // version from a file store where ISSUE_SHAPE_FILE_STORE names none, before it opens the database;
-// then migrates the database, seeds every shape, reads each one back and prints the report, on
-// stdout and in the test's log. A count read back that differs from the shapes fails the test,
-// after the report.
+// where ISSUE_SHAPE_LINKS_READ names a read, makes the copy of R7 of the shapes (copyOfR7),
+// refusing what readLinksRead and copyOfR7 refuse; then migrates the database, seeds every shape,
+// reads each one back, writes the filler to ISSUE_SHAPE_FILLER_OUT where it names a file and prints
+// the report, on stdout and in the test's log. A count read back that differs from the shapes fails
+// the test, after the report.
 func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err := pgdsn.Refusal(databaseURLEnv, databaseURL); err != nil {
 		t.Fatal(err)
@@ -169,6 +179,27 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	shapes, err := readShapes(path, projects)
 	if err != nil {
 		t.Fatal(err)
+	}
+	fillerOut := strings.TrimSpace(os.Getenv(fillerOutEnv))
+	if named := strings.TrimSpace(os.Getenv(linksReadEnv)); named != "" {
+		readPath, err := shapePath(named)
+		if err != nil {
+			t.Fatalf("find the links read: %v", err)
+		}
+		read, err := readLinksRead(readPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shapes, err = copyOfR7(shapes, read); err != nil {
+			t.Fatalf("make the copy of R7: %v", err)
+		}
+		if fillerOut != "" {
+			if fillerOut, err = shapePath(fillerOut); err != nil {
+				t.Fatalf("find the filler's file: %v", err)
+			}
+		}
+	} else if fillerOut != "" {
+		t.Fatalf("%s names a file of the filler, and %s names no read to make one of", fillerOutEnv, linksReadEnv)
 	}
 	ctx := t.Context()
 	var fileStore files.Store
@@ -194,6 +225,15 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	report, err := seed(ctx, database, fileStore, shapes)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fillerOut != "" {
+		records, err := json.Marshal(fillerRecords(shapes))
+		if err != nil {
+			t.Fatalf("encode the filler: %v", err)
+		}
+		if err := os.WriteFile(fillerOut, append(records, '\n'), 0o600); err != nil {
+			t.Fatalf("write the filler to %s: %v", fillerOut, err)
+		}
 	}
 	printed, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
@@ -222,8 +262,9 @@ func servedObjects(shapes []Shape) int {
 }
 
 // Report is what the seed wrote and read back: how many shapes, issues, artifacts, versions and
-// served objects, how long it took, each count read back of the issues of a file of at most
-// reportedIssues issue shapes, and every count read back that differs from the shapes.
+// served objects, and the filler's issues and links, how long it took, each count read back of the
+// issues of a file of at most reportedIssues issue shapes, and every count read back that differs
+// from the shapes.
 type Report struct {
 	Shapes       int           `json:"shapes"`
 	Written      written       `json:"written"`
@@ -250,22 +291,29 @@ func seed(ctx context.Context, database *store.Store, fileStore files.Store, sha
 // seedCiting is seed with cites, what each item that cites an issue holds, which the control of
 // TestTheSeededShapeSurvivesReindex replaces with text a re-index reads no link from.
 func seedCiting(ctx context.Context, database *store.Store, fileStore files.Store, shapes []Shape, cites citing) (Report, error) {
-	started := time.Now()
 	seeder := newSeeder(database, fileStore)
 	seeder.cites = cites
-	if err := seeder.seed(ctx, shapes); err != nil {
+	return seeder.report(ctx, shapes, time.Now())
+}
+
+// report writes shapes and reads each issue and artifact back: each issue shape's every count
+// (issueReadBacks), and the filler's in one statement (fillerMismatches). started is when the run
+// started, which the report's time counts from.
+func (s *seeder) report(ctx context.Context, shapes []Shape, started time.Time) (Report, error) {
+	if err := s.seed(ctx, shapes); err != nil {
 		return Report{}, err
 	}
-	report := Report{Shapes: len(shapes), Written: seeder.written, IndexSeconds: seeder.indexTime.Seconds(), Mismatches: []string{}}
+	database := s.database
+	report := Report{Shapes: len(shapes), Written: s.written, IndexSeconds: s.indexTime.Seconds(), Mismatches: []string{}}
 	owned := newOwnedCounts(shapes)
 	issueShapes := 0
 	for _, shape := range shapes {
-		if shape.Key != "" {
+		if shape.Key != "" && !shape.filler {
 			issueShapes++
 		}
 	}
 	for _, shape := range shapes {
-		if shape.Key == "" {
+		if shape.Key == "" || shape.filler {
 			continue
 		}
 		counts, err := readIssueCounts(ctx, database.Pool, shape.Key)
@@ -277,6 +325,11 @@ func seedCiting(ctx context.Context, database *store.Store, fileStore files.Stor
 			report.Issues = append(report.Issues, IssueCounts{Issue: shape.Key, Counts: counts})
 		}
 	}
+	filler, err := fillerMismatches(ctx, database.Pool, shapes)
+	if err != nil {
+		return Report{}, err
+	}
+	report.Mismatches = append(report.Mismatches, filler...)
 	artifacts, err := artifactMismatches(ctx, database.Pool, shapes)
 	if err != nil {
 		return Report{}, err

@@ -92,6 +92,9 @@ type Shape struct {
 	// ResolvedAsks stay the count of each state, whose asks take the facts' groups of that state
 	// (plannedAsks), and OwnComments the count of the issue's comments, its asks' replies among them.
 	Facts *IssueFacts `json:"facts,omitempty"`
+	// filler marks a shape of the filler of the copy of R7 (copyOfR7), which no file gives: its
+	// sources share a host with the rest of the filler's (writeFiller).
+	filler bool
 }
 
 // ItemLinks is how many items of one kind cite the issue and from how many current blocks.
