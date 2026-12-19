@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -26,15 +27,21 @@ import (
 // those commits beside mergedHeads (read), which leaves each out with its ancestors as it leaves a
 // merged head out, and does so again for any commit the next answer lists that origin names, while
 // the frame has room for more heads (shimwire.MaxWorkspaceWorkMergedHeads). The answer names the
-// commits it left out (runtime.WorkspaceWork.OriginHeld). Only listed commits are weighed: a commit
-// that only an origin ref past the first shimwire.MaxWorkspaceWorkCommits of an answer, or a ref
-// the clone does not hold, holds stays work.
+// commits it left out (runtime.WorkspaceWork.OriginHeld). Only listed commits are weighed, the
+// first shimwire.MaxWorkspaceWorkCommits of each answer: a commit held only through an origin ref
+// that names a commit no answer lists, such as a descendant past the list or one the clone does not
+// hold, stays work.
 //
 // Anything that keeps the weighing from being made leaves the answer as it stands, since a work
 // commit counted as held would let a release take the pod with it: no reader of origin, a pod the
 // runtime cannot name the repository of, a read of origin that fails, and a read again that fails
 // or reads another pod. A pod whose shim or launcher ignores merged heads answers the same commits
 // again, and those are not named as left out.
+//
+// The read of origin and each read again share what is left of ctx's bound, and a read again that
+// runs out of it fails, so the first read stands. The read of origin takes at most half of what is
+// left (readOrigin), so a slow origin leaves the read again the other half, a read that snapshots
+// the same working copy the first read did.
 func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
 	if r.originTips == nil || len(work.Commits) == 0 {
 		return work
@@ -45,7 +52,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 			"issue", issue, "pod", work.PodUID, "commits", work.Commits, "commitCount", work.Count)
 		return work
 	}
-	tips, err := r.originTips(ctx, repo)
+	tips, err := r.readOrigin(ctx, repo)
 	if err != nil {
 		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the read of origin's branches and tags failed",
 			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "commits", work.Commits, "commitCount", work.Count, "err", err)
@@ -69,7 +76,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 			err = fmt.Errorf("the read again read pod %s, not pod %s: a pod that took its place holds another disk", again.PodUID, work.PodUID)
 		}
 		if err != nil {
-			r.log.Warn("sandbox runtime: the workspace read's work stands as first read: the read again, leaving out the work origin's branches or tags hold, failed",
+			r.log.Warn("sandbox runtime: the workspace read's work stands as the last read that succeeded: the read again, leaving out the work origin's branches or tags hold, failed",
 				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", found, "err", err)
 			break
 		}
@@ -84,6 +91,18 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	r.log.Info("sandbox runtime: the workspace read left out work that origin's branches or tags hold, which the pod's clone had not fetched",
 		"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", held, "commits", work.Commits, "commitCount", work.Count)
 	return work
+}
+
+// readOrigin is the read of origin's branches and tags of repo (Options.OriginTips) within half of
+// what is left of ctx's bound, so the read again keeps at least as long as origin took, and within
+// ctx alone where it has none.
+func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
+	if deadline, bounded := ctx.Deadline(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+	return r.originTips(ctx, repo)
 }
 
 // podRepository is the repository the workspace-init of issue's pod podUID names (fetchRepository),

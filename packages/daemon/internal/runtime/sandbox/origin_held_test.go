@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,6 +155,98 @@ func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	}
 }
 
+// A read again that fails leaves the read as the pod first gave it: every commit the first answer
+// listed stays work, the one a tag at origin holds included, and none is named as held by origin.
+// A slow read of origin can use up the caller's bound before the read again, which then fails the
+// same way, so a failed read again taken as the pod's answer would read a workspace that holds work
+// as one that holds none.
+func TestAReadAgainThatFailsLeavesTheWorkAsThePodFirstRead(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	preserved := f.commit("preserved")
+	unpushed := f.commit("unpushed")
+	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
+	g := newRig(t, nil, withOriginTips(f))
+	loc := g.spawn(workerSpec(t))
+	g.store.mu.Lock()
+	g.store.claims = []supervise.Claim{{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc}}
+	g.store.mu.Unlock()
+	shim := &readingConn{Conn: fake.NewConn(), read: f.read, again: errors.New("the read again ran out of its bound")}
+	g.conns.Register(workerToken, shim)
+
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
+	if err != nil || !slices.Equal(work.Commits, []string{unpushed, preserved}) || work.Count != 2 || work.PodUID != loc.Sandbox.PodUID || len(work.OriginHeld) != 0 {
+		t.Fatalf("the read whose read again failed = %+v, %v; want the pod's first answer, %s and %s as work in pod %s", work, err, unpushed, preserved, loc.Sandbox.PodUID)
+	}
+	if asked := shim.asked(); !slices.EqualFunc(asked, [][]string{nil, {preserved}}, slices.Equal) {
+		t.Fatalf("the shim was asked reads with the heads %q, want the first read and a read again with %s", asked, preserved)
+	}
+}
+
+// A read again that reads another pod than the first read is no answer for the first pod: a pod
+// that took its place holds another disk, so the first read stands, every commit it listed stays
+// work, and none is named as held by origin. Neither reader answers so today, since each read again
+// goes to the first read's pod, so the weighing is driven directly with a read again that names
+// another pod.
+func TestAReadAgainOfAnotherPodLeavesTheWorkAsThePodFirstRead(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	preserved := f.commit("preserved")
+	unpushed := f.commit("unpushed")
+	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
+	g := newRig(t, nil, withOriginTips(f))
+	loc := g.spawn(workerSpec(t))
+	first := f.read(nil)
+	first.PodUID = loc.Sandbox.PodUID
+	var asked [][]string
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
+		asked = append(asked, heads)
+		again := f.read(heads)
+		again.PodUID = "uid-pod-that-took-its-place"
+		return again, nil
+	})
+	if !slices.Equal(work.Commits, []string{unpushed, preserved}) || work.Count != 2 || work.PodUID != loc.Sandbox.PodUID || len(work.OriginHeld) != 0 {
+		t.Fatalf("the read whose read again read another pod = %+v; want the first read, %s and %s as work in pod %s", work, unpushed, preserved, loc.Sandbox.PodUID)
+	}
+	if !slices.EqualFunc(asked, [][]string{{preserved}}, slices.Equal) {
+		t.Fatalf("the workspace was read again with the heads %q, want one read again with %s", asked, preserved)
+	}
+}
+
+// The read of origin takes at most half of what is left of the caller's bound, so a slow origin
+// leaves the read again the other half: origin's reader is handed a context that ends no later than
+// halfway to the caller's end. A reader that fails leaves the read as the pod first gave it, and
+// the workspace is not read again.
+func TestAReadOfOriginLeavesTheReadAgainHalfTheCallersBound(t *testing.T) {
+	t.Parallel()
+	var originEnd time.Time
+	var bounded bool
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.OriginTips = func(ctx context.Context, _ ghrepo.Repository) (map[string]bool, error) {
+			originEnd, bounded = ctx.Deadline()
+			return nil, errors.New("origin answered nothing in its share of the bound")
+		}
+	}))
+	loc := g.spawn(workerSpec(t))
+	ctx, cancel := context.WithTimeout(g.ctx, 10*time.Minute)
+	defer cancel()
+	callerEnd, _ := ctx.Deadline()
+	first := runtime.WorkspaceWork{Head: strings.Repeat("a", 40), Commits: []string{strings.Repeat("b", 40)}, Count: 1, PodUID: loc.Sandbox.PodUID}
+	asked := time.Now()
+	work := g.r.leaveOutOriginHeld(ctx, testTree, nil, first, func([]string) (runtime.WorkspaceWork, error) {
+		t.Fatal("the workspace was read again after the read of origin failed")
+		return runtime.WorkspaceWork{}, nil
+	})
+	half := callerEnd.Sub(asked) / 2
+	if !bounded || originEnd.After(asked.Add(half+time.Second)) {
+		t.Fatalf("origin's reader was handed a context ending at %s (bounded %t), want no later than %s, halfway to the caller's end at %s",
+			originEnd, bounded, asked.Add(half), callerEnd)
+	}
+	if !slices.Equal(work.Commits, first.Commits) || work.Count != 1 || len(work.OriginHeld) != 0 {
+		t.Fatalf("the read whose read of origin failed = %+v, want the first read %+v", work, first)
+	}
+}
+
 // provisionToken is the provisioning token the rig's runtime mints for the repository its specs
 // clone (staticTokens), which the fixture's origin takes.
 var provisionToken = func() string {
@@ -260,10 +353,12 @@ func (f *originFixture) git(dir string, args ...string) string {
 }
 
 // readingConn is a role's connection whose shim answers each workspace read with read, given the
-// read's merged heads, and records the heads of each.
+// read's merged heads, and records the heads of each. Where again is set, every read after the
+// first fails with it.
 type readingConn struct {
 	*fake.Conn
 	read  func(heads []string) runtime.WorkspaceWork
+	again error
 	mu    sync.Mutex
 	heads [][]string
 }
@@ -271,7 +366,11 @@ type readingConn struct {
 func (c *readingConn) WorkspaceWork(_ context.Context, _ string, _ time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	c.mu.Lock()
 	c.heads = append(c.heads, slices.Clone(mergedHeads))
+	fails := c.again != nil && len(c.heads) > 1
 	c.mu.Unlock()
+	if fails {
+		return runtime.WorkspaceWork{}, c.again
+	}
 	return c.read(mergedHeads), nil
 }
 

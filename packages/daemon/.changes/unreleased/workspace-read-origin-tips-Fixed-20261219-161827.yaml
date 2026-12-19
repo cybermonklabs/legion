@@ -8,8 +8,10 @@ body: >-
   repository with one git protocol v2 `ls-refs` request, limited to `refs/heads/` and `refs/tags/`,
   with the implement App's read lease and under `git_base_url` and `git_ca_file` where set, and
   reads the workspace again leaving out, with its ancestors, each listed commit one of them names.
-  The round's lines name those commits as `workspaceOriginHeld`. A read of origin that fails leaves
-  the read's work as the pod counted it.
+  Only the commits a read lists, the first 20 of each answer, are weighed, so a commit held only
+  through a ref that names an unlisted commit still counts as work. The round's lines name the
+  commits left out as `workspaceOriginHeld`. A read of origin that fails leaves the read's work as
+  the pod counted it.
 time: 2026-12-19T16:18:27Z
 custom:
     Issue: workspace-read-origin-tips

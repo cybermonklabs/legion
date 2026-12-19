@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -130,6 +131,33 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 				t.Fatalf("read origin's tips answered %v beside its error", tips)
 			}
 		})
+	}
+}
+
+// A server may list refs outside the request's prefixes (gitprotocol-v2's ref-prefix: "clients
+// should filter the result themselves"), and the read counts none of them: an origin that answers
+// refs/pull/1/head and refs/keep-around/<id> beside a branch and a tag names the branch's and the
+// tag's commits alone. git http-backend filters by the prefixes itself, so this origin is a stand-in
+// that ignores them.
+func TestOriginTipsPassOverRefsOutsideBranchesAndTags(t *testing.T) {
+	t.Parallel()
+	branch, tag, pulled, kept := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40), strings.Repeat("4", 40)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(pktLine(branch+" refs/heads/main\n") + pktLine(pulled+" refs/pull/1/head\n") +
+			pktLine(kept+" refs/keep-around/"+kept+"\n") + pktLine(tag+" refs/tags/v1\n") + "0000"))
+	}))
+	t.Cleanup(server.Close)
+	read, err := NewOriginTips(GitOrigin{Base: server.URL}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
+		func(context.Context, ghrepo.Repository) (string, error) { return originTipsToken, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tips, err := read(context.Background(), ghrepo.MustParse("acme/widgets"))
+	if err != nil {
+		t.Fatalf("read origin's tips: %v", err)
+	}
+	if want := map[string]bool{branch: true, tag: true}; !maps.Equal(tips, want) {
+		t.Fatalf("origin's tips = %v, want the branch's %s and the tag's %s alone", tips, branch, tag)
 	}
 }
 

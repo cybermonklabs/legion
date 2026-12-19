@@ -27,8 +27,9 @@ type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[str
 
 // originTipsAnswerBytes is the most of origin's answer the read takes. One ref is a line of at most
 // a few hundred bytes, and GitHub answers a repository of about 20,000 branches and tags in 1.6 MB,
-// so a longer answer is an origin gone wrong, refused before it fills the daemon's memory.
-const originTipsAnswerBytes = 256 << 20
+// so a longer answer, about 20 times that, is an origin gone wrong, refused before it fills the
+// daemon's memory.
+const originTipsAnswerBytes = 32 << 20
 
 // originTipsTimeout bounds one read of origin's branches and tags, the request and its whole
 // answer, within whatever bound the caller's context holds: GitHub answers a repository of about
@@ -103,9 +104,12 @@ func lsRefs(ctx context.Context, client *http.Client, url, token string) (map[st
 }
 
 // lsRefsAnswer reads an ls-refs answer: one pkt-line for each ref, `<id> <name>` and, for an
-// annotated tag, ` peeled:<id>`, then a flush. It answers each id, the tag's own and its commit's.
-// An ERR line, a line that is no ref, and an answer that ends before its flush are errors, so a cut
-// connection never passes for an origin with fewer refs.
+// annotated tag, ` peeled:<id>`, then a flush. It answers each id of a branch or a tag, the tag's
+// own and its commit's. A server may list refs outside the request's prefixes (gitprotocol-v2's
+// ref-prefix), so a ref under neither refs/heads/ nor refs/tags/, such as GitHub's
+// refs/pull/<n>/head, is passed over. An ERR line, a line that is no ref, and an answer that ends
+// before its flush are errors, so a cut connection never passes for an origin with fewer refs. Each
+// id is copied out of its line, so the set holds the ids alone.
 func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
 	reader := bufio.NewReader(answer)
 	tips := map[string]bool{}
@@ -124,13 +128,16 @@ func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
 		if len(fields) < 2 || !objectID(fields[0]) {
 			return nil, fmt.Errorf("origin answered %q, which is not a ref", line)
 		}
-		tips[fields[0]] = true
+		if !strings.HasPrefix(fields[1], "refs/heads/") && !strings.HasPrefix(fields[1], "refs/tags/") {
+			continue
+		}
+		tips[strings.Clone(fields[0])] = true
 		for _, attribute := range fields[2:] {
 			if peeled, ok := strings.CutPrefix(attribute, "peeled:"); ok {
 				if !objectID(peeled) {
 					return nil, fmt.Errorf("origin answered %q, whose peeled tag is not an object id", line)
 				}
-				tips[peeled] = true
+				tips[strings.Clone(peeled)] = true
 			}
 		}
 	}
