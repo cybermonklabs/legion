@@ -464,11 +464,12 @@ export class ClaudeSessionRecords {
   }
 
   /**
-   * A task notification Claude Code delivered to the session, or, as a row of its own, to a
-   * subagent. It tells how a child stopped (`ClaudeSubagents`' `notified`), a subagent of a child's
-   * own included. It names a job by its call (`<tool-use-id>`) or its task (`<task-id>`), and ends
-   * it as its `<status>` says (`notifiedEnd`). A notice with no status is an event of work that
-   * runs on, but where it says Claude Code ended a watch itself (`taskNotificationWatchEnd`).
+   * A task notification Claude Code delivered to the session, or to a subagent, as a row of its
+   * own or as the attachment of one it took mid-turn (`subagentTaskNotification`). It tells how a
+   * child stopped (`ClaudeSubagents`' `notified`), a subagent of a child's own included. It names a
+   * job by its call (`<tool-use-id>`) or its task (`<task-id>`), and ends it as its `<status>` says
+   * (`notifiedEnd`). A notice with no status is an event of work that runs on, but where it says
+   * Claude Code ended a watch itself (`taskNotificationWatchEnd`).
    */
   #notification(text: string, at: number | undefined): void {
     const toolCallId = taskNotificationField(text, "tool-use-id")

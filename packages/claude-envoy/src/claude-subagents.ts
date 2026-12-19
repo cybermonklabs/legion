@@ -342,7 +342,8 @@ export interface ClaudeSubagentsOptions {
     work: ChildBackgroundWork,
     at: number | undefined,
   ) => void
-  /** A task notification Claude Code handed a child as a row of its own, at `at`. */
+  /** A task notification Claude Code handed a child as a row of its own, or that the child took
+   *  mid-turn as an attachment (`subagentTaskNotification`), at `at`. */
   readonly notice: (text: string, at: number | undefined) => void
 }
 

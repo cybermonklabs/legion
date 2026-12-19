@@ -176,8 +176,14 @@ export function transcriptTaskNotification(row: Record<string, unknown>): string
     const unnamed = origin === undefined || origin === "engine" || origin === "unclassified"
     return recorded || (unnamed && taskNotificationIn(text) !== undefined) ? text : undefined
   }
-  if (row["type"] !== "attachment") return undefined
-  const attachment = fieldsOf(row["attachment"])
+  return queuedTaskNotification(row)
+}
+
+/** The words of the task notification a `queued_command` attachment of the task-notification mode
+ *  holds, the row Claude Code writes where the session or a subagent takes a notification
+ *  mid-turn; undefined for any other row. */
+function queuedTaskNotification(row: Record<string, unknown>): string | undefined {
+  const attachment = row["type"] === "attachment" ? fieldsOf(row["attachment"]) : undefined
   if (
     attachment?.["type"] !== "queued_command" ||
     attachment["commandMode"] !== "task-notification"
@@ -187,14 +193,19 @@ export function transcriptTaskNotification(row: Record<string, unknown>): string
   return promptText(attachment["prompt"]) ?? claudeRenderedText(row["rendered"]) ?? ""
 }
 
-/** The words of the task notification a row of a subagent's own file holds: the row Claude Code
- *  writes of a notice it hands the subagent as the input of its next run, a user row under the
- *  task-notification origin with none of the prompt-source fields a session's row of one carries
- *  (2.1.310). Undefined for any other row. */
+/**
+ * The words of the task notification a row of a subagent's own file holds, in each shape Claude
+ * Code 2.1.310 writes one there: a notice it hands the subagent as the input of its next run, a
+ * user row under the task-notification origin with none of the prompt-source fields a session's
+ * row of one carries; and a notice the subagent takes mid-turn (`queuedTaskNotification`). That
+ * attachment is the only record of its notice: Claude Code hands the notice of a task a subagent
+ * started to that subagent while it runs (binary byte 251577280), which takes it mid-turn and
+ * removes it from the queue (byte 256118712), so the session's rows hold only the queue's
+ * `enqueue` and `remove` of it. Undefined for any other row.
+ */
 export function subagentTaskNotification(row: Record<string, unknown>): string | undefined {
-  if (row["type"] !== "user" || fieldsOf(row["origin"])?.["kind"] !== TASK_NOTIFICATION_ORIGIN) {
-    return undefined
-  }
+  if (row["type"] !== "user") return queuedTaskNotification(row)
+  if (fieldsOf(row["origin"])?.["kind"] !== TASK_NOTIFICATION_ORIGIN) return undefined
   const text = promptText(fieldsOf(row["message"])?.["content"])
   return text === undefined || taskNotificationIn(text) === undefined ? undefined : text
 }

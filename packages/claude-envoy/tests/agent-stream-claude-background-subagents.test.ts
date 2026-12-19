@@ -1466,3 +1466,63 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
     live.mod.close()
   }
 })
+
+/**
+ * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-nested-mid-turn`), recorded for
+ * this test, whose fixture holds only user, assistant and queue-operation rows, the
+ * `queued_command` attachment of each notice taken mid-turn and each subagent's meta file: the
+ * session starts a subagent in the background and runs a 75 s command; that subagent starts one of
+ * its own in the background and runs a 30 s command, during which the second replies and finishes.
+ * Claude Code hands the second one's notice to the first, which takes it mid-turn once its command
+ * returns, as an attachment of its own rows; the session's rows hold only the queue's `enqueue`
+ * and `remove` of it.
+ */
+const MID_TURN = join(import.meta.dir, "fixtures", "claude-2.1.310-nested-mid-turn")
+const MID_TURN_SESSION = "61066fcf-20fd-48f3-adea-6a9acd33f371"
+const CHILD_K = "a26921e336f25ee54"
+const GRANDCHILD_K = "ac6ff7da135c1a611"
+/** The child's own call that starts the grandchild. */
+const OWN_START_K = "toolu_01J6yvtHtuBoG3iuHwM9Hw2b"
+
+// The attachment in the child's rows is the only record of the grandchild's end.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a subagent a background subagent started in the background ends with Claude Code's notice of it that the background subagent took mid-turn", async () => {
+  const configDir = temp()
+  await cp(MID_TURN, configDir, { recursive: true })
+  const childRows = await recordedRows(childFileOf(MID_TURN, MID_TURN_SESSION, CHILD_K, ".jsonl"))
+  const taken = childRows.find((row) => row["type"] === "attachment")
+  const live = running(undefined, MID_TURN_SESSION, {
+    transcript: { configDir, sessionId: MID_TURN_SESSION },
+  })
+  let replies = 0
+  const replay = () => replayNaming(live, `_INBOX.mid-turn-${replies++}`, MID_TURN_SESSION)
+  const listed = async (id: string) =>
+    subagentsOf((await replay()).frames).find((child) => child.id === id)
+  try {
+    await live.control(MID_TURN_SESSION, watchRequest)
+    await waitFor(async () => {
+      const child = await listed(CHILD_K)
+      return child?.state === "completed" && child.activity === "WAITED-K"
+    }, "the child's rows read through and its end")
+    expect(await listed(GRANDCHILD_K)).toMatchObject({
+      endedAt: timeOfRow(taken),
+      outcome: "DONE-K",
+      state: "completed",
+      toolCallId: OWN_START_K,
+    })
+    const reply = `_INBOX.mid-turn-page-${replies++}`
+    await live.control(
+      MID_TURN_SESSION,
+      historyRequest((await listed(CHILD_K))?.transcript ?? ""),
+      reply,
+    )
+    await waitFor(async () => live.answered(reply) !== undefined, `the page on ${reply}`)
+    const childPage = toolResults((live.answered(reply) as AgentStreamHistoryPage).frames)
+    expect(childPage.get(OWN_START_K)).toMatchObject({
+      endedAt: timeOfRow(taken),
+      status: "completed",
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
