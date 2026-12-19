@@ -336,11 +336,10 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 // the write's own connection waits at (statementOf), and for the tick by the same check on its
 // backend - and a newer revision is stored while it waits; the writer then decides against that
 // revision and commits no tuple below it. The backfill takes the fence row after its owner lock
-// and reads its rows again under it, so its holder takes that row alone. writerscan's
-// TestOnlyTheFenceWritesARevisionIntoTheOwedRow and TestNoWriterOutsideTheFenceTestsARevision
-// read the source tree for those two cases: any statement that writes a revision into
-// document_block_versions outside the fence, and a revision test in refs.IndexOwedItemBlocks,
-// which R23 reads as a writer outside the fence.
+// and reads its rows again under it, so its holder takes that row alone. That no statement of the
+// source tree writes a revision into document_block_versions outside the fence, and that
+// refs.IndexOwedItemBlocks, which R23 reads as a writer outside the fence, carries no revision
+// test, is the code-rule analyzer revisionfence (internal/lint/revisionfence).
 func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -860,7 +859,7 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}
-			ledger.WroteVersion(document, version, stored)
+			ledger.WroteVersion(document, version)
 			_, write, err := service.IndexDocumentReferences(joined, document, version.Number, stored)
 			if err != nil {
 				return 0, fmt.Errorf("index version %d: %w", version.Number, err)

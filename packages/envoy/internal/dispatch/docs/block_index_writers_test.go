@@ -178,8 +178,11 @@ func waitingStatement(t *testing.T, holder pgx.Tx) string {
 // The two passes that write a block index are store writers: each writes the block's node, the
 // tuples that node's rows are the projection of, and those rows themselves, in one transaction.
 //
-// writerscan's TestEveryStoreWriterSaysWhatItReads applies the rule that tells a writer from a
-// repair to every pass of the source tree.
+// The rule that tells a writer from a repair is the code-rule analyzer indexwriters
+// (internal/lint/indexwriters): every pass of the source tree that writes a projected table or the
+// store, by a statement of its own or through the store's writer, is named in its register
+// (indexwriters.IndexPasses) with what it reads, and a pass the register does not name fails the
+// vet step, named with the side of the projection it reads.
 //
 // A document of more blocks than a write indexes in its own request writes no block row at all,
 // as it does today, and the block-index reconciliation then writes all three for it - proven by
