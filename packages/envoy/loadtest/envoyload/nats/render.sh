@@ -6,16 +6,18 @@
 #   render.sh [--out FILE]
 #
 # It renders the chart from ../../../infra/internal/natschart/nats-2.15.1.tgz, the one copy of the
-# chart's archive in the repository, and refuses that archive, naming it, before helm or go runs
-# when its sha256 is not CHART_SHA256 below, the digest the chart index at
+# chart's archive in the repository, and refuses that archive, naming it, before it fetches or runs
+# a helm when its sha256 is not CHART_SHA256 below, the digest the chart index at
 # https://nats-io.github.io/k8s/helm/charts/ and the chart's GitHub release both publish. It
 # renders with `helm template --skip-tests` at the helm version HELM names, and keeps the nats.conf
 # of the render's ConfigMap.
 #
-# It needs sha256sum and awk, and one of two helms. Where the helm on PATH answers that version to
-# `helm version --template '{{.Version}}'`, it runs that helm and needs no go. Otherwise it needs
-# go, and runs `go run "$HELM"`, which builds that helm from its module and fetches the module
-# through go's module proxy where the module cache does not hold it.
+# It needs sha256sum and awk, and one of two helms, as ../../cluster/render-nats.sh does. Where the
+# helm on PATH answers that version to `helm version --template '{{.Version}}'`, it runs that
+# helm. Otherwise, once the chart passes its check, .github/scripts/fetch-ci-tool.sh fetches the
+# helm row of .github/ci-tools.yaml (its helm-aarch64 row on arm64) into the render's scratch
+# directory, from get.helm.sh or the row's copy in ghcr.io and held to the row's sha256, and the
+# render runs that helm, refused where it answers another version.
 #
 # --out FILE writes FILE instead of nats.conf.tmpl. ../../cluster/cluster.test.sh renders that way
 # and compares the result with the committed nats.conf.tmpl.
@@ -65,14 +67,18 @@ cp -- "$CHART" "$tmp/nats.tgz"
 sha=$(sha256sum -- "$tmp/nats.tgz" | cut -d' ' -f1)
 [ "$sha" = "$CHART_SHA256" ] || die "$CHART has sha256 $sha, not $CHART_SHA256; refusing it"
 
-# The helm that renders: the one on PATH where it answers the version HELM names, else that
-# version built from its module with go run, which is the one path that needs go.
+# The helm that renders: the one on PATH where it answers the version HELM names, else the helm
+# row's, fetched with the repository's .github/scripts/fetch-ci-tool.sh.
 helm_version=${HELM##*@}
 if command -v helm >/dev/null && [ "$(helm version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
   helm=(helm)
 else
-  command -v go >/dev/null || die "render.sh needs helm $helm_version or go on PATH, and finds neither"
-  helm=(go run "$HELM")
+  "$here/../../../../../.github/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
+    die "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
+  fetched=$("$tmp/helm" version --template '{{.Version}}' 2>/dev/null) || fetched=''
+  [ "$fetched" = "$helm_version" ] ||
+    die "the helm row of .github/ci-tools.yaml gave a helm that answers ${fetched:-nothing}, and HELM pins $helm_version"
+  helm=("$tmp/helm")
 fi
 
 (cd -- "$tmp" && "${helm[@]}" template envoy-harness nats.tgz --skip-tests -f "$here/values.yaml") >"$tmp/rendered.yaml" ||

@@ -62,8 +62,8 @@ func TestTheFixtureCorpusIsTheCommittedFixturesByteForByte(t *testing.T) {
 	if !reflect.DeepEqual(manifest, built) || manifest.Schema != 1 || manifest.Source != "fixtures" {
 		t.Fatalf("loaded manifest differs from built manifest: %+v", manifest)
 	}
-	if len(GitHubFixtureEvents) != 30 || len(SlackFixtureEvents) != 5 || len(manifest.Deliveries) != 35 || len(manifest.Files) != 35 {
-		t.Fatalf("fixture coverage: GitHub=%d Slack=%d files=%d deliveries=%d, want 30, 5, 35, 35", len(GitHubFixtureEvents), len(SlackFixtureEvents), len(manifest.Files), len(manifest.Deliveries))
+	if len(GitHubFixtureEvents) != 33 || len(SlackFixtureEvents) != 5 || len(manifest.Deliveries) != 38 || len(manifest.Files) != 38 {
+		t.Fatalf("fixture coverage: GitHub=%d Slack=%d files=%d deliveries=%d, want 33, 5, 38, 38", len(GitHubFixtureEvents), len(SlackFixtureEvents), len(manifest.Files), len(manifest.Deliveries))
 	}
 	github, slack := replayFixtureDirs()
 	byPath := make(map[string]CorpusDelivery)
