@@ -1333,6 +1333,153 @@ theorem KeepsPQ.returnInputs {ids : List String} {base : FailedInput} {carried :
   ok_unfold [Workflow.returnInputs]
   repeat' kq_step
 
+/-! ### The settle -/
+
+/-- A stepping that keeps the tasks, the rows and the pull request of one the walk reaches. -/
+theorem KeepsPQ.of_same {y : Stepping} (h : KeepsPQ a x ex) (ht : y.s.tasks = x.s.tasks) (hr : y.s.rows = x.s.rows)
+    (hp : y.s.pullRequest = x.s.pullRequest) : KeepsPQ a y ex :=
+  KeepsPQ.upd (S := y.s) (E := y.effects) (t := y.«at») h ht hr hp
+
+theorem KeepsPQ.weaken {e : String} (h : KeepsPQ a x ex) : KeepsPQ a x (e :: ex) :=
+  h.mono fun _ he => List.mem_cons_of_mem _ he
+
+/-- A rejoin writes its task running at its first attesting step, which is no merge (`phase_firstAttesting`). -/
+theorem KeepsPQ.rejoinAttester {ti : Nat} (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.rejoinAttester x ti) ex := by
+  have hph := phase_firstAttesting (h.lineFacts ti)
+  ok_unfold [Workflow.rejoinAttester]
+  repeat' kq_step
+  all_goals
+    refine KeepsPQ.put (KeepsPQ.mootOwed h) rfl rfl rfl ?_ fun _ _ => nmd_phase hph
+    exact TaskPN.notPassed (h.pn.task ti) rfl (by dsimp only; decide)
+
+/-- A review entered again: its task written with its wait ended, then entered. -/
+theorem KeepsPQ.reenterReview {ti : Nat} (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.reenterReview x ti) ex := by
+  by_cases hc : taskIndex x.s.tasks (x.s.tasks.getD ti default).id = (ti, true) ∧
+      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase = Reviewing
+  · rw [SettleFrame.reenterReview_of_index x ti hc.1 hc.2]
+    have hti : ti < x.s.tasks.length := by
+      have := SettleFrame.taskIndex_bound (l := x.s.tasks) (id := (x.s.tasks.getD ti default).id) (by rw [hc.1])
+      rwa [hc.1] at this
+    have hput : KeepsPQ a
+        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with wait := "" } } ex :=
+      KeepsPQ.putSame h rfl rfl rfl rfl rfl rfl rfl (TaskPN.congr (h.pn.task ti) rfl rfl)
+    exact KeepsPQ.enter hput.weaken (EnterPN.congr (KeepsPN.fresh_at h.pn hti) rfl rfl)
+  · rw [SettleFrame.reenterReview_of_not x ti hc]
+    exact h
+
+theorem KeepsPQ.settlePass (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.settlePass x) ex := by
+  ok_unfold [Workflow.settlePass]
+  repeat' kq_step
+
+/-- The settle of the attestations, its pass repeated until a pass changes nothing, keeps the walk as each pass. -/
+theorem KeepsPQ.settleAttestations (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.settleAttestations x) ex :=
+  SettleRepeat.settle_inv2 (fun y => KeepsPQ a y ex) (fun _ _ hx => KeepsPQ.rejoinAttester hx)
+    (fun _ hx => KeepsPQ.settlePass hx) x h
+
+/-- The settle's last pass returns or rejoins tasks. -/
+theorem KeepsPQ.returnLacking (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.returnLacking x) ex := by
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · exact kq_forIn h fun t _ p hp => by
+      show KeepsPQ a (lackingStep x.s t p) ex
+      unfold lackingStep
+      split
+      · exact KeepsPQ.returnMoved hp
+      · split
+        · exact KeepsPQ.rejoinAttester hp
+        · exact hp
+
+theorem KeepsPQ.atMergePull {t : Task} {pr : PullRequest} (h : KeepsPQ a x ex) (ht : EnterPN a t) :
+    KeepsPQ a (Workflow.atMergePull x t pr) ex := by
+  ok_unfold [Workflow.atMergePull]
+  repeat' kq_step
+  all_goals exact ht
+
+/-! ### The writers of evidence and the review round -/
+
+theorem joinedOf_at (u : Task) (r : Report) : (joinedOf u r).«at» = u.«at» ∧ (joinedOf u r).id = u.id ∧
+    (joinedOf u r).line = u.line := by
+  unfold joinedOf
+  refine forIn_inv (fun t : Task => t.«at» = u.«at» ∧ t.id = u.id ∧ t.line = u.line) ⟨rfl, rfl, rfl⟩ ?_
+  intro a _ b hb
+  dsimp only
+  split
+  · exact hb
+  · exact hb
+
+theorem KeepsPQ.keepEvidence {kept : List Attestation} (h : KeepsPQ a x ex) :
+    KeepsPQ a (Workflow.keepEvidence x kept) ex := by
+  ok_unfold [Workflow.keepEvidence]
+  repeat' kq_step
+
+/-- A report's evidence: its rows kept, and its task's joins read where the report read a head (`joinedOf`), of the
+task's id, place, state and line. -/
+theorem KeepsPQ.keepAttestations {ti : Nat} {r : Report} {kept : List Attestation} (h : KeepsPQ a x ex) :
+    KeepsPQ a (Workflow.keepAttestations x ti r kept) ex := by
+  have hK : KeepsPQ a (Workflow.keepEvidence x kept) ex := KeepsPQ.keepEvidence h
+  rw [keepAttestations_eq]
+  split
+  · exact hK
+  · obtain ⟨hsh, hst⟩ := joinedOf_ok ((Workflow.keepEvidence x kept).s.tasks.getD ti default) r
+    obtain ⟨hat, hid, hl⟩ := joinedOf_at ((Workflow.keepEvidence x kept).s.tasks.getD ti default) r
+    exact KeepsPQ.putSame hK rfl rfl rfl hid hat hst hl (TaskPN.congr (hK.pn.task ti) hsh hst)
+
+theorem KeepsPQ.rejectedAttestation {t : Task} {row : Row} (h : KeepsPQ a x ex) :
+    KeepsPQP a ex (Workflow.rejectedAttestation x t row) := by
+  obtain ⟨⟨-, he⟩, -⟩ := rejectedAttestation_shape x t row
+  show KeepsPQ a (Workflow.rejectedAttestation x t row).2 ex
+  exact KeepsPQ.of_same h (by rw [he]) (by rw [he]) (by rw [he])
+
+theorem KeepsPQ.approveAttestation {t : Task} {row : Row} (h : KeepsPQ a x ex) :
+    KeepsPQP a ex (Workflow.approveAttestation x t row) := by
+  obtain ⟨⟨-, he⟩, -⟩ := approveAttestation_shape x t row
+  show KeepsPQ a (Workflow.approveAttestation x t row).2 ex
+  exact KeepsPQ.of_same h (by rw [he]) (by rw [he]) (by rw [he])
+
+theorem KeepsPQ.tellRejection {t : Task} {row : Row} {other : Nat} (h : KeepsPQ a x ex) :
+    KeepsPQ a (Workflow.tellRejection x t row other) ex := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape x t row other
+  exact KeepsPQ.of_same h (by rw [hs]) (by rw [hs]) (by rw [hs])
+
+/-- A reviewer's round: its approval or rejection writes evidence alone, then the move or the return keeps the walk; a
+stuck round writes no task, and reads the row it is given (`RowHeld`). -/
+theorem KeepsPQ.settleRound {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff} {n : Notice}
+    {w : StepRecord} (h : KeepsPQ a x ex) (hti : ti < x.s.tasks.length) (hrow : RowHeld x row) :
+    KeepsPQ a (Workflow.settleRound x ti row before at' c n w) ex := by
+  unfold Workflow.settleRound
+  dsimp only
+  generalize hrr : reviewRound x.s (x.s.tasks.getD ti default) row at' = rr
+  have hR : KeepsPQ a (Workflow.rejectedAttestation x (x.s.tasks.getD ti default) row).2 ex :=
+    KeepsPQ.rejectedAttestation h
+  have hA : KeepsPQ a (Workflow.approveAttestation x (x.s.tasks.getD ti default) row).2 ex :=
+    KeepsPQ.approveAttestation h
+  have hti' : ti < (Workflow.rejectedAttestation x (x.s.tasks.getD ti default) row).2.s.tasks.length := by
+    rw [hR.pn.2.1, ← h.pn.2.1]; exact hti
+  generalize Workflow.rejectedAttestation x (x.s.tasks.getD ti default) row = R at hR hti' ⊢
+  generalize Workflow.approveAttestation x (x.s.tasks.getD ti default) row = P at hA ⊢
+  by_cases c1 : (rr.outcome == RoundOutcome.roundRejected) = true
+  · rw [ite_eq_left c1]
+    by_cases c2 : (!R.1) = true
+    · rw [ite_eq_left c2]
+      refine KeepsPQ.openRound ?_
+      obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape R.2 (x.s.tasks.getD ti default) row rr.other
+      exact KeepsPQ.of_same hR (by simp only [Id.run_pure, hs]) (by simp only [Id.run_pure, hs])
+        (by simp only [Id.run_pure, hs])
+    · rw [ite_eq_right c2]; exact KeepsPQ.returnWork hR hti'
+  · rw [ite_eq_right c1]
+    by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
+    · rw [ite_eq_left c3]
+      by_cases c4 : (!P.1) = true
+      · rw [ite_eq_left c4]; exact KeepsPQ.openRound hA
+      · rw [ite_eq_right c4]; exact KeepsPQ.moveOn hA
+    · rw [ite_eq_right c3]
+      repeat' first
+        | exact KeepsPQ.openRound (KeepsPQ.tellStuckMergeState h hrow)
+        | exact KeepsPQ.openRound (KeepsPQ.stuckRound h hrow)
+        | exact KeepsPQ.openRound h
+        | kq_step
+
 end
 
 end Workflow
