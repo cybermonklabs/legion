@@ -2,8 +2,8 @@ package main
 
 // The settle a term's end gives a relay's last frames: the grace, and what the stopped relay
 // does with the frames the session has not answered when it runs out. The relay itself is in
-// session_relay.go; this is the one part of it a take-over's correctness rests on, so it is
-// read on its own.
+// session_relay.go and the receive term it is held to in session_relay_term.go; this and that
+// term are the parts of it a take-over's correctness rests on, so each is read on its own.
 
 import (
 	"log/slog"

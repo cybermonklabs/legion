@@ -2598,13 +2598,12 @@ func relaySettling() bool {
 
 // relayInTermPoll reports whether a goroutine of the process is in a relay's term poll: the wait of
 // a run whose pull or frame publish is past its bound for the bound to come back or the term's end
-// to cancel it (relayNATS), which writes nothing while it waits. It is the one wall-clock sleep
-// relayNATS makes (clock.Real's Sleep), inside its function literal pastTerm, which a trace names
-// relayNATS.func<n>. A trace names each call on one line and the call's file on the next, so the
-// caller's line is two below the callee's; both are matched without the package, as
+// to cancel it (sessionRelays.pastTerm), which writes nothing while it waits: pastTerm's wall-clock
+// sleep (clock.Real's Sleep). A trace names each call on one line and the call's file on the next,
+// so the caller's line is two below the callee's; both are matched without the package, as
 // relayMethodFrame matches.
 func relayInTermPoll() bool {
-	caller := strings.TrimSuffix(relayMethodFrame("relayNATS"), "(") + ".func"
+	caller := relayMethodFrame("pastTerm")
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
 		lines := strings.Split(trace, "\n")
 		for i := 0; i+2 < len(lines); i++ {
