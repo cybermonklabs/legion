@@ -614,6 +614,17 @@ From the first complete pass after the restart that reads the settings, each pul
 The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`).
 So at its cutover a repository's other pull requests hold no read of the check: in check mode the window takes the check as unread where the head's checks name a run of it, and the complete pass reads each of those.
 
+`DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets broker the merge bot writes to GitHub through, its airlock proxy, and the file holding the certificate of the proxy's authority: all three or none.
+Dispatch mints the identity token of its purpose account at IAM Credentials, trades it for a session the broker serves as `dispatch-writer`, and asks that session for a profile of App 5341240 for each write (`internal/dispatch/brokertokens`).
+A staging push and the forward-merge fetch take `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`.
+A staging push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the `_WORKFLOWS` profile of the same write, read from the members' changed files; so does one whose member's list GitHub cut short or answered for another head, since no read decides those.
+A read of a change list that fails holds the write until a later step reads it.
+A ref delete takes `GITHUB_MERGE_BOT_STAGE`, since GitHub needs no workflows permission to delete a ref.
+Each call and push carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot go through the proxy too; the bot reads the push runs and `merge-bot` runs of App 5341240 as its own.
+While a repository is in stage, drain or land mode, startup asks for each of the broker's profiles and reads each such repository through each, one repository at a time, and logs `merge bot profile served` or `merge bot profile refused` for each repository and profile.
+It refuses to start when a profile the repository's mode needs failed for that repository, or when no broker is set: stage needs the two `GITHUB_MERGE_BOT_STAGE` profiles, and drain and land need those, the two `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`.
+Off and print need no broker.
+
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
