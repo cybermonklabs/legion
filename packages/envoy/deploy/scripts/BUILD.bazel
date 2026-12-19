@@ -26,7 +26,9 @@ filegroup(
 # en_US.UTF-8 locale that job generates before setup-bazel keys the runner's compiled locale
 # archive (LEGION_PLATFORM, .github/scripts/platform-identity.sh), hence x86_64. A case reads what
 # git ignores in packages/envoy/deploy/compose (autodeploy_test_env.sh): the two .gitignore files
-# whose rules reach that directory are in its data.
+# whose rules reach that directory are in its data. autodeploy.sh deletes only the stale files of
+# the user it runs as (find -user "$(id -u)"), so the target inherits LEGION_ID_USER, the uids and
+# gids CI runs it as.
 tool_harness_test(
     name = "autodeploy_test",
     src = "autodeploy_test.sh",
@@ -37,6 +39,7 @@ tool_harness_test(
         "//packages/envoy:deploy_compose",
     ],
     deadline = 900,
+    env_inherit = ["LEGION_ID_USER"],
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],

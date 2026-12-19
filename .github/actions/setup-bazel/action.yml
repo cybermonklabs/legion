@@ -3,9 +3,11 @@ description: >-
   Sets a job up to run Bazel: installs bazelisk as `bazel`, with bazel-diff where the job asks,
   writes the ~/.bazelrc each later Bazel command of the job reads, runs sandboxed actions under
   linux-sandbox, restores the shared repository cache (and, where the job asks, the repo contents
-  cache), starts the remote cache, and exports the platform identity every test's key holds
-  (LEGION_PLATFORM). Each concern is a step below, and the file beside this one that the step runs
-  says what it does and why, so a change to one concern changes its own step and file.
+  cache), starts the remote cache, exports the platform identity every test's key holds
+  (LEGION_PLATFORM), and exports the host identities a test keys on where it names one in its
+  env_inherit (LEGION_ID_KERNEL, LEGION_ID_USER, LEGION_ID_NAMESPACES). Each concern is a step
+  below, and the file beside this one that the step runs says what it does and why, so a change to
+  one concern changes its own step and file.
 inputs:
   # install.sh, go-env.sh and home-rc.sh.
   bazel-diff:
@@ -205,8 +207,11 @@ runs:
         USE: ${{ steps.cache.outputs.use == 'true' }}
       run: printf 'setup-bazel remote-cache=%s\n' "$USE"
 
+    # The host identities run after the sandbox step, which sets the AppArmor setting the tests then
+    # see, in the account the tests run as. They go to the job's environment alone, never to an rc
+    # file whose lines would key every test: a test keys on one only through its own env_inherit.
     # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
-    - name: Key every test by the platform's programs
+    - name: Key every test by the platform's programs, and export the host identities
       shell: bash
       run: |
         set -euo pipefail
@@ -221,3 +226,15 @@ runs:
         echo "::group::setup-bazel: $line, over these packages (name, version, files, digest)"
         cat "$dir/packages.txt"
         echo "::endgroup::"
+        host=$(bash "$GITHUB_ACTION_PATH/../../scripts/platform-identity.sh" --host) || {
+          echo "::error::setup-bazel: .github/scripts/platform-identity.sh --host failed" >&2
+          exit 1
+        }
+        for name in LEGION_ID_KERNEL LEGION_ID_USER LEGION_ID_NAMESPACES; do
+          if ! line=$(grep -E "^$name=[0-9a-f]{64}\$" <<< "$host"); then
+            echo "::error::setup-bazel: .github/scripts/platform-identity.sh --host gave no $name" >&2
+            exit 1
+          fi
+          echo "$line" >> "$GITHUB_ENV"
+          echo "setup-bazel: $line"
+        done

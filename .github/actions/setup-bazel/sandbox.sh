@@ -17,7 +17,7 @@
 #
 # In a job whose `test-docker` input is 'true' (a job that runs requires-docker tests), it also
 # starts the Docker those tests get, with the network around it closed (test-docker.sh), and
-# exports LEGION_TEST_DOCKER_HOST and LEGION_TEST_NET_CGROUP.
+# exports LEGION_TEST_DOCKER_HOST, LEGION_TEST_NET_CGROUP and LEGION_TEST_DOCKER_SERVER.
 #
 # Usage (the action's sandbox step, after install.sh and home-rc.sh, with TEST_DOCKER the
 # test-docker input): bash sandbox.sh
@@ -40,11 +40,11 @@ for cache in "${GOCACHE:-}" "${GOMODCACHE:-}"; do
   fi
 done
 echo "setup-bazel: user namespaces allowed for linux-sandbox"
-# The Docker a requires-docker test gets, and the cgroup whose network the rules close
-# (test-docker.sh says what each of them stops), in a job that runs such tests. A runner
-# without dockerd gets neither and runs no such test. The cgroup is a writable path of the
-# sandbox, since the test joins it from inside (bazel/tools/with-tools.sh); the two
-# settings, which the test inherits, are in its key, and its images are its declared inputs.
+# The Docker a requires-docker test gets, the cgroup whose network the rules close and the identity
+# of that Docker (test-docker.sh says what each of them is), in a job that runs such tests. A runner
+# without dockerd gets none and runs no such test. The cgroup is a writable path of the
+# sandbox, since the test joins it from inside (bazel/tools/with-tools.sh); the three settings,
+# which the test inherits, are in its key, and its images are its declared inputs.
 if [ "${TEST_DOCKER:-false}" = true ]; then
   settings=$(bash "$script_dir/test-docker.sh" start)
   if [ -n "$settings" ]; then

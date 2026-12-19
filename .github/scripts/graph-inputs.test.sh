@@ -39,6 +39,9 @@
 #                         case fails;
 #   held image            an image that a built image holds in its data passes, and fails once that
 #                         image holds it no more;
+#   loaders               a loader of //bazel/images and one built_image_loader made pass; a
+#                         hand-written oci_load outside //bazel/images fails, naming it, and so does
+#                         one another macro made, though its name has the built form;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
 #                         the query and Bazel's error; the two cases that read no graph still pass,
 #                         and bazel-diff's go.work answer that lost its test still fails;
@@ -246,7 +249,7 @@ echo "good"
 case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 6)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 7)"
 check "it asks Bazel one query, of every rule" "$(is "$(cat "$work/good/queries")" "//...")"
 
 for read in //:.github/workflows/ci.yaml //.github/scripts:s.sh //:.github/ci-images.yaml; do
@@ -372,13 +375,13 @@ run aggregates
 check "it fails" "$(is "$(cat "$work/aggregates.status")" 1)"
 check "it names the script that writes what they lack" \
   "$(contains "$(cat "$work/aggregates.out")" "::error::a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh")"
-check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 5)"
+check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 6)"
 
 echo "placed"
 placement_rules > "$(case_dir placed)/rules"
 run placed
 check "it passes" "$(is "$(cat "$work/placed.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 6)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 7)"
 
 echo "unplaced"
 dir=$(case_dir unplaced)
@@ -463,15 +466,40 @@ check "a ci-leg.sh image label the graph lacks fails, naming the image no build_
 check "it names nothing else" "$(is "$(errors image_renamed)" 1)"
 check "the case after it still runs" "$(is "$(grep -c '^PASS: tree-aggregates-complete$' "$work/image_renamed.out")" 1)"
 
+echo "loaders"
+# The loaders of //bazel/images, which ci_image_loaders makes, and one built_image_loader made in
+# the package of its image.
+loader_rules() {
+  graph_rule //bazel/images:ci_busybox oci_load '[]' "$(one_attr generator_function ci_image_loaders)"
+  graph_rule //pkg:image_built_load oci_load '[]' "$(one_attr generator_function built_image_loader)"
+}
+loader_rules > "$(case_dir loaders)/rules"
+run loaders
+check "a loader of //bazel/images and one built_image_loader made pass" "$(is "$(cat "$work/loaders.status")" 0)"
+{
+  loader_rules
+  graph_rule //pkg:hand_load oci_load '[]'
+  graph_rule //pkg:wrapped_built_load oci_load '[]' "$(one_attr generator_function image_targets)"
+} > "$(case_dir hand_loader)/rules"
+run hand_loader
+out=$(cat "$work/hand_loader.out")
+check "it fails" "$(is "$(cat "$work/hand_loader.status")" 1)"
+check "only the loaders case fails" "$(is "$(grep '^FAIL: ' "$work/hand_loader.out")" "FAIL: image-loaders-built")"
+check "a hand-written oci_load outside //bazel/images fails, naming it" \
+  "$(contains "$out" "^::error:://pkg:hand_load: an oci_load outside //bazel/images that built_image_loader (bazel/images/defs.bzl) did not make")"
+check "and so does one another macro made, though its name has the built form" \
+  "$(contains "$out" "^::error:://pkg:wrapped_built_load: an oci_load outside //bazel/images that built_image_loader (bazel/images/defs.bzl) did not make")"
+check "it names nothing else" "$(is "$(errors hand_loader)" 2)"
+
 echo "query fails"
 touch "$(case_dir query)/query-fails"
 run query
 check "it fails" "$(is "$(cat "$work/query.status")" 1)"
 check "it names the query and Bazel's error" \
   "$(contains "$(cat "$work/query.out")" "::error::bazel query //... fails: ERROR: no such package 'graph'")"
-check "it asks Bazel once, though four cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
+check "it asks Bazel once, though five cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
 check "each case that reads the graph fails" \
-  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
+  "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed image-loaders-built)")"
 check "the cases that read no graph still run and pass" \
   "$(is "$(grep '^PASS: ' "$work/query.out")" "$(printf 'PASS: %s\n' ignored-directories-untracked tree-aggregates-complete)")"
 touch "$(case_dir query_f1)/query-fails"
@@ -485,9 +513,9 @@ touch "$(case_dir query_late)/query-fails-after-answer"
 run query_late
 check "it fails" "$(is "$(cat "$work/query_late.status")" 1)"
 check "each case that reads the graph names Bazel's error" \
-  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 4)"
+  "$(is "$(grep -c "^::error::bazel query //... fails: ERROR: no such package 'late'" "$work/query_late.out" || true)" 5)"
 check "each case that reads the graph fails, and only those" \
-  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
+  "$(is "$(grep '^FAIL: ' "$work/query_late.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed image-loaders-built)")"
 
 echo "shared answer"
 case_dir shared > /dev/null
@@ -497,7 +525,7 @@ mv "$work/shared/answer.jsonl" "$work/shared/graph.jsonl"
 status=0
 (cd "$tree" && BAZEL=$work/bazel STUB_DIR=$work/shared \
   python3 .github/scripts/graph_inputs.py --execution "$work/shared/execution.json" --rules "$work/shared/graph.jsonl") > "$work/shared.out" 2>&1 || status=$?
-check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/6)"
+check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/7)"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/shared/queries" ] && echo asked || echo none)" none)"
 
 echo "unreadable execution"

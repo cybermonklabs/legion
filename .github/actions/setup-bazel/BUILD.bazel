@@ -21,14 +21,16 @@ tool_harness_test(
 # daemons alone on PATH beside the plain tools the script runs: the rules of the closed network, by
 # their exact arguments over this machine's cgroup and local port range, the containers' own cgroup
 # among them; the daemons' own configuration, sockets and cgroup, in one mount namespace that
-# covers the job Docker's socket and /run/containerd; a second start that adds nothing; the stop
-# that undoes it all, of a dockerd that ends at once and of one that runs on after its TERM; and a
-# runner without dockerd. The stand-ins run the host's python3.
+# covers the job Docker's socket and /run/containerd; a second start that adds nothing; the
+# identity of the daemon start prints, over each runner's Docker reads (.github/scripts/testdata/
+# host-ids); the stop that undoes it all, of a dockerd that ends at once and of one that runs on
+# after its TERM; and a runner without dockerd. The stand-ins run the host's python3.
 harness_test(
     name = "test_docker_test",
     src = "test-docker.test.sh",
     data = [
         "test-docker.sh",
+        "//.github/scripts:host_id_docker_fixtures",
         "//.github/scripts:test-lib.sh",
     ],
 )

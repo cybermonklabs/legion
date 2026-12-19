@@ -12,6 +12,15 @@
 # need; a dpkg database it cannot read gives no digest, exit 1 and dpkg's own words, whether the
 # status file cannot be read, an installed package's files list is lost, or a query of the gcc
 # closure fails; and an unknown argument is a usage error.
+#
+# --host, over the host fixtures of each runner (testdata/host-ids, whose README names each file's
+# command), read through stand-ins of uname, getconf, id and sudo and a stand-in root for /proc/sys
+# (LEGION_PLATFORM_PROC_SYS): it prints LEGION_ID_KERNEL, LEGION_ID_USER and LEGION_ID_NAMESPACES
+# and nothing else; a change of one value read moves its own line alone; equal real and effective
+# IDs give another LEGION_ID_USER than the same numbers swapped, and so does a real and an
+# effective ID swapped; the order of the groups changes nothing; a missing AppArmor setting is the
+# value absent; a read that fails prints no line and exits 1; and on this machine it prints the
+# three lines, the same on a second run.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
@@ -159,5 +168,205 @@ identity --bogus > /dev/null 2>&1
 status=$?
 set -e
 check "exits 2" "$(is "$status" 2)"
+
+# host_values <case> <runner>: a copy of the runner's host fixtures in $work/host/<case>/values,
+# which the case then edits: a file each command's output, as testdata/host-ids holds them.
+host_values() {
+  rm -rf "$work/host/$1"
+  mkdir -p "$work/host/$1"
+  cp -R "$here/testdata/host-ids/$2" "$work/host/$1/values"
+}
+# value <case> <file> <text>: the case's file holds the text; drop <case> <file>: it holds no such file.
+value() { printf '%s\n' "$3" > "$work/host/$1/values/$2"; }
+drop() { rm -f "$work/host/$1/values/$2"; }
+# The stand-ins, each printing what its command printed on the runner (HOST_VALUES), and failing
+# as a command that cannot read does where the case holds fail-<command>.
+mkdir -p "$work/host-standins"
+cat > "$work/host-standins/uname" << 'SH'
+#!/usr/bin/env bash
+[ ! -e "$HOST_VALUES/fail-uname" ] || { echo "uname: cannot get system name" >&2; exit 1; }
+read -r release machine < "$HOST_VALUES/uname.txt"
+case "$*" in
+  -r) echo "$release" ;;
+  -m) echo "$machine" ;;
+  "-r -m") echo "$release $machine" ;;
+  *) echo "stand-in uname: unexpected arguments: $*" >&2; exit 97 ;;
+esac
+SH
+cat > "$work/host-standins/getconf" << 'SH'
+#!/usr/bin/env bash
+[ ! -e "$HOST_VALUES/fail-getconf" ] || { echo "getconf: Invalid argument" >&2; exit 1; }
+[ "$*" = CLK_TCK ] || { echo "stand-in getconf: unexpected arguments: $*" >&2; exit 97; }
+echo "$(< "$HOST_VALUES/clk-tck.txt")"
+SH
+cat > "$work/host-standins/id" << 'SH'
+#!/usr/bin/env bash
+[ ! -e "$HOST_VALUES/fail-id" ] || { echo "id: cannot find name for user ID" >&2; exit 1; }
+case "$*" in
+  -ru | -u | -rg | -g | -G) echo "$(< "$HOST_VALUES/id$1.txt")" ;;
+  *) echo "stand-in id: unexpected arguments: $*" >&2; exit 97 ;;
+esac
+SH
+cat > "$work/host-standins/sudo" << 'SH'
+#!/usr/bin/env bash
+[ "$*" = "-n true" ] || { echo "stand-in sudo: unexpected arguments: $*" >&2; exit 97; }
+exit "$(< "$HOST_VALUES/sudo-n-true.status")"
+SH
+chmod +x "$work/host-standins"/*
+# run_host <case>: platform-identity.sh --host over the case's values: nothing on PATH but the
+# stand-ins and the plain tools the script runs, sudo only where the case holds its status, and a
+# stand-in /proc/sys holding each kernel setting whose file the case holds (pid-max.unreadable
+# makes kernel.pid_max a directory, which no read of a setting reads). Its output is
+# $work/host/<case>/out, its stderr err and its exit status status.
+run_host() {
+  local dir=$work/host/$1 tool status=0
+  rm -rf "$dir/proc" "$dir/bin"
+  mkdir -p "$dir/proc/kernel/yama" "$dir/bin"
+  if [ -e "$dir/values/pid-max.unreadable" ]; then
+    mkdir "$dir/proc/kernel/pid_max"
+  elif [ -e "$dir/values/pid-max.txt" ]; then
+    cp "$dir/values/pid-max.txt" "$dir/proc/kernel/pid_max"
+  fi
+  [ ! -e "$dir/values/ptrace-scope.txt" ] || cp "$dir/values/ptrace-scope.txt" "$dir/proc/kernel/yama/ptrace_scope"
+  [ ! -e "$dir/values/apparmor-userns.txt" ] ||
+    cp "$dir/values/apparmor-userns.txt" "$dir/proc/kernel/apparmor_restrict_unprivileged_userns"
+  for tool in bash cat cut sha256sum sort; do
+    ln -s "$(type -P "$tool")" "$dir/bin/$tool"
+  done
+  for tool in uname getconf id; do
+    ln -s "$work/host-standins/$tool" "$dir/bin/$tool"
+  done
+  [ ! -e "$dir/values/sudo-n-true.status" ] || ln -s "$work/host-standins/sudo" "$dir/bin/sudo"
+  env -i PATH="$dir/bin" HOST_VALUES="$dir/values" LEGION_PLATFORM_PROC_SYS="$dir/proc" \
+    "$dir/bin/bash" "$here/platform-identity.sh" --host > "$dir/out" 2> "$dir/err" || status=$?
+  echo "$status" > "$dir/status"
+}
+# host_line <case> <name>: the case's line of that name, LEGION_ID_<name>=<digest>.
+host_line() { grep "^LEGION_ID_$2=" "$work/host/$1/out" || true; }
+# same_lines <case> <other case> <name>...: true when each named line of the two runs is one line.
+same_lines() {
+  local name
+  for name in "${@:3}"; do
+    [ -n "$(host_line "$1" "$name")" ] && [ "$(host_line "$1" "$name")" = "$(host_line "$2" "$name")" ] || { echo false; return; }
+  done
+  echo true
+}
+# moved <case> <other case> <name>: true when the named line of each run is there and they differ.
+moved() {
+  [ -n "$(host_line "$1" "$3")" ] && [ -n "$(host_line "$2" "$3")" ] && [ "$(host_line "$1" "$3")" != "$(host_line "$2" "$3")" ] &&
+    echo true || echo false
+}
+
+# Each row: the file a value is read from, the value the case gives it, and the line it is in. A
+# uname row gives the release or the machine, the other word of uname.txt staying as it was.
+host_rows='uname-release 9.9.9-stand-in KERNEL
+uname-machine riscv64 KERNEL
+clk-tck.txt 250 KERNEL
+pid-max.txt 32768 KERNEL
+ptrace-scope.txt 2 KERNEL
+id-ru.txt 4242 USER
+id-u.txt 4243 USER
+id-rg.txt 4244 USER
+id-g.txt 4245 USER
+id-G.txt 4246 USER
+sudo-n-true.status 1 NAMESPACES
+apparmor-userns.txt 2 NAMESPACES'
+for runner in amd64 arm64 browser; do
+  echo "case: --host over the $runner runner's values"
+  host_values "$runner" "$runner"
+  run_host "$runner"
+  check "$runner: exits 0" "$(is "$(< "$work/host/$runner/status")" 0)"
+  check "$runner: prints LEGION_ID_KERNEL, LEGION_ID_USER and LEGION_ID_NAMESPACES, each of 64 hex digits, and nothing else" \
+    "$(is "$(sed 's/=[0-9a-f]\{64\}$/=<digest>/' "$work/host/$runner/out")" \
+      "$(printf 'LEGION_ID_%s=<digest>\n' KERNEL USER NAMESPACES)")"
+  while read -r -u 3 file new line; do
+    host_values row "$runner"
+    read -r release machine < "$work/host/row/values/uname.txt"
+    case $file in
+      uname-release) value row uname.txt "$new $machine" ;;
+      uname-machine) value row uname.txt "$release $new" ;;
+      *) value row "$file" "$new" ;;
+    esac
+    run_host row
+    check "$runner: $file $new exits 0" "$(is "$(< "$work/host/row/status")" 0)"
+    check "$runner: $file $new moves LEGION_ID_$line" "$(moved row "$runner" "$line")"
+    # shellcheck disable=SC2046 # the two other names, one word each
+    check "$runner: and no other line" \
+      "$(same_lines row "$runner" $(printf '%s\n' KERNEL USER NAMESPACES | grep -vx "$line"))"
+  done 3<<< "$host_rows"
+done
+
+echo "case: --host keeps real and effective IDs, and uids and gids, apart"
+host_values equal amd64
+value equal id-ru.txt 1001
+value equal id-u.txt 1001
+value equal id-rg.txt 118
+value equal id-g.txt 118
+run_host equal
+host_values swapped amd64
+value swapped id-ru.txt 118
+value swapped id-u.txt 118
+value swapped id-rg.txt 1001
+value swapped id-g.txt 1001
+run_host swapped
+check "equal real and effective IDs give another LEGION_ID_USER than the same numbers swapped" "$(moved equal swapped USER)"
+host_values real amd64
+value real id-ru.txt 1001
+value real id-u.txt 0
+run_host real
+host_values effective amd64
+value effective id-ru.txt 0
+value effective id-u.txt 1001
+run_host effective
+check "a real and an effective uid swapped give another LEGION_ID_USER" "$(moved real effective USER)"
+
+echo "case: --host reads the groups in any order alike"
+host_values ordered amd64
+value ordered id-G.txt "4 100 118 999"
+run_host ordered
+host_values reordered amd64
+value reordered id-G.txt "999 118 100 4"
+run_host reordered
+check "the groups in another order give the same three lines" \
+  "$(is "$( [ -s "$work/host/ordered/out" ] && cat "$work/host/ordered/out")" "$(cat "$work/host/reordered/out")")"
+
+echo "case: --host reads a missing AppArmor setting as absent"
+host_values no-apparmor amd64
+drop no-apparmor apparmor-userns.txt
+run_host no-apparmor
+host_values absent-apparmor amd64
+value absent-apparmor apparmor-userns.txt absent
+run_host absent-apparmor
+check "it exits 0" "$(is "$(< "$work/host/no-apparmor/status")" 0)"
+check "it moves LEGION_ID_NAMESPACES" "$(moved no-apparmor amd64 NAMESPACES)"
+check "to the line of the value absent" "$(same_lines no-apparmor absent-apparmor NAMESPACES)"
+check "and no other line" "$(same_lines no-apparmor amd64 KERNEL USER)"
+
+# failed_host <case> <what>: the case's run exits 1 and prints no line, with the reason on stderr.
+failed_host() {
+  run_host "$1"
+  check "$2: exits 1" "$(is "$(< "$work/host/$1/status")" 1)"
+  check "$2: prints no line" "$(is "$(wc -c < "$work/host/$1/out" | tr -d ' ')" 0)"
+  check "$2: says why on stderr" "$(is "$( [ -s "$work/host/$1/err" ] && echo said)" said)"
+}
+echo "case: --host prints no line where a read fails"
+for tool in uname getconf id; do
+  host_values "fail-$tool" amd64
+  value "fail-$tool" "fail-$tool" ""
+  failed_host "fail-$tool" "a failed $tool"
+done
+host_values unreadable amd64
+value unreadable pid-max.unreadable ""
+failed_host unreadable "a kernel.pid_max that cannot be read"
+
+echo "case: --host on this machine"
+set +e
+host=$(identity --host 2> "$work/host.err")
+status=$?
+set -e
+check "it exits 0" "$(is "$status" 0)"
+check "it prints the three lines and nothing else" \
+  "$(is "$(sed 's/=[0-9a-f]\{64\}$/=<digest>/' <<< "$host")" "$(printf 'LEGION_ID_%s=<digest>\n' KERNEL USER NAMESPACES)")"
+check "the same on a second run" "$(is "$(identity --host 2> /dev/null)" "$host")"
 
 summary "platform-identity.sh"

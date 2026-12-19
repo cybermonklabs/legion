@@ -32,6 +32,11 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  expect lines list.
   every-test-target-placed       some CI unit runs each test target: the full route as targets.py
                                  selects it, or what that route leaves the test to instead.
+  image-loaders-built            each oci_load outside //bazel/images is one built_image_loader
+                                 (bazel/images/defs.bzl) made, called in its package's BUILD file
+                                 (its generator_function): its tag is then derived from its own
+                                 label, which docker_refusal (bazel/sh/defs.bzl) holds a test's env
+                                 to, so no test starts an image under a tag another loader gives.
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
                                  bazel/tree-aggregates.sh --check passes: each tree aggregate lists
                                  the packages under its directory.
@@ -61,6 +66,10 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
+# The package whose loaders bazel/images/defs.bzl's ci_image_loaders makes, each of an oci.pull,
+# and the macro that makes every other loader, deriving its tag from its own label.
+PULLED_LOADERS = "//bazel/images:"
+BUILT_IMAGE_LOADER = "built_image_loader"
 F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
@@ -402,6 +411,19 @@ def every_test_target_placed():
         problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
 
 
+def image_loaders_built():
+    rules = graph()
+    if rules is None:
+        return
+    for name, rule in sorted(rules.rules.items()):
+        if rule.kind != "oci_load" or name.startswith(PULLED_LOADERS):
+            continue
+        if rules.values(name, "generator_function") != (BUILT_IMAGE_LOADER,):
+            problems.append(f"{name}: an oci_load outside //bazel/images that {BUILT_IMAGE_LOADER} (bazel/images/defs.bzl) "
+                            "did not make, so its tag is none derived from its label and a test may start its image "
+                            f"under a tag another loader gives: call {BUILT_IMAGE_LOADER} in its package's BUILD file")
+
+
 def tree_aggregates_complete():
     with tempfile.TemporaryDirectory() as root:
         for directory in ("d/a/b", "d/n/p"):
@@ -436,6 +458,7 @@ def main(argv):
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("every-test-target-placed", every_test_target_placed),
+        ("image-loaders-built", image_loaders_built),
         ("tree-aggregates-complete", tree_aggregates_complete),
     ]
     failed = False
