@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -60,9 +59,7 @@ func runtimePersonOrderAsk(t *testing.T, h *mergeBotRuntime, head, choice, text 
 }
 
 func TestMergeBotPersonOrderRuntime(t *testing.T) {
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process person-order proof")
-	}
+	testdb.SkipWithoutServer(t)
 	for _, tc := range []struct {
 		name, mode, headChange, answerText, choice     string
 		noOrder, withdraw, failedTitle, narrow, follow bool
