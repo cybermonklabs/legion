@@ -160,6 +160,31 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	}
 }
 
+// A placement refusal on the live write's table check (verifyTableAnchorSnapshots) means the
+// document changed between the prevalidation read and the write's read, so no anchor can be
+// promised under unchanged state: the check makes no trials, and its refusal names no anchor.
+func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n:::requirement{#r1}\nRule.\n:::\n")
+	if err != nil {
+		t.Fatalf("parse the document: %v", err)
+	}
+	deleteRow := model.EditOp{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}
+	snapshot, _, table, err := tableAnchorCheck(newBatchTree(tree), deleteRow)
+	if err != nil || !table {
+		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
+	}
+	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
+	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "")
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
+		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
+	}
+	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 {
+		t.Fatalf("the refusal offers %v, want no anchor: %v", offered, err)
+	}
+}
+
 func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
