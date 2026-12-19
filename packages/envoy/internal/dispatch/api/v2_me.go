@@ -858,7 +858,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 }
 
 // markHiddenMarkTargets is r with the targets writes mark that its credential does not read now
-// marked (markHiddenOf), for PATCH /api/v2/me/marks, whose body names each mark's target: a
+// marked (markHiddenTargets), for PATCH /api/v2/me/marks, whose body names each mark's target: a
 // document of a project it does not read (documentProjectsByID), and an ask of one, marked as an
 // ask or as its thread (askProjectsByID). requireMarkTarget's read of each such target then
 // answers it as one that does not exist, before anything is written. A route whose path names the
@@ -880,11 +880,7 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 			asks = append(asks, canonical)
 		}
 	}
-	r, err := s.markHiddenOf(r, documentProjectsByID, documents)
-	if err != nil {
-		return r, err
-	}
-	return s.markHiddenOf(r, askProjectsByID, asks)
+	return s.markHiddenTargets(r, documents, asks)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events

@@ -147,14 +147,15 @@ func markPathKeyHidden(r *http.Request) *http.Request {
 	return markHidden(r, nil, []string{r.PathValue("key")})
 }
 
-// markHiddenOf is r marked with those of ids, each in canonical form, that statement
-// (documentProjectsByID or askProjectsByID) reads as of a project r's caller does not read now
-// (hiddenFromCaller), for a request that names them in its body: a read of one of them by its id
+// markHiddenTargets is r marked with those of documents and asks, each an id in canonical form,
+// that belong to a project r's caller does not read now (hiddenFromCaller, documentProjectsByID
+// and askProjectsByID), for a request that names them in its body: a read of one of them by its id
 // then answers it as an id no row has. The caller is r's credential as optionalActor resolves it,
-// and its projects are read once for the request (requestWithViewer), only where one of ids
-// belongs to a project.
-func (s *server) markHiddenOf(r *http.Request, statement string, ids []string) (*http.Request, error) {
-	if len(ids) == 0 {
+// and its projects are read once for the request (requestWithViewer), only where one of the ids
+// belongs to a project. Each read names its statement as a constant, so the keyed-write guard
+// reads it (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks).
+func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*http.Request, error) {
+	if len(documents) == 0 && len(asks) == 0 {
 		return r, nil
 	}
 	caller, _, err := s.optionalActor(r)
@@ -162,11 +163,18 @@ func (s *server) markHiddenOf(r *http.Request, statement string, ids []string) (
 		return r, err
 	}
 	r = requestWithViewer(r, caller)
-	hidden, err := s.hiddenFromCaller(r.Context(), statement, ids)
-	if err != nil || len(hidden) == 0 {
+	hiddenDocuments, err := s.hiddenFromCaller(r.Context(), documentProjectsByID, documents)
+	if err != nil {
 		return r, err
 	}
-	return markHidden(r, slices.Sorted(maps.Keys(hidden)), nil), nil
+	hiddenAsks, err := s.hiddenFromCaller(r.Context(), askProjectsByID, asks)
+	if err != nil {
+		return r, err
+	}
+	if len(hiddenDocuments) == 0 && len(hiddenAsks) == 0 {
+		return r, nil
+	}
+	return markHidden(r, slices.Concat(slices.Sorted(maps.Keys(hiddenDocuments)), slices.Sorted(maps.Keys(hiddenAsks))), nil), nil
 }
 
 // hidesID answers whether ctx carries a mark on the ask or document id names, in any spelling
