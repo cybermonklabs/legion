@@ -678,9 +678,13 @@ func daemonMessages(t *testing.T, logs, msg string) []map[string]any {
 	return records
 }
 
+// twoTreeClaimEvidence is a receipt's record of a claim as the running server's operator view serves
+// it. A server at or above the claim-words entry serves a claim word as `state` and `inTurn` beside
+// it; one below the entry serves the stored state and no `inTurn`, which decodes as false and which
+// the receipt checker reads only beside the word `running` (scripts/e2e/lib/two-tree-required-pairings.py).
 func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
 	return map[string]any{"token": c.Token, "tree": c.Tree, "issue": c.Issue, "role": c.Role,
-		"generation": c.Generation, "state": c.State, "session": c.Session, "sessionFile": c.SessionFile,
+		"generation": c.Generation, "state": c.State, "inTurn": c.InTurn, "session": c.Session, "sessionFile": c.SessionFile,
 		"pluginContract": c.PluginContract, "locator": c.Locator, "updateRound": c.UpdateRound,
 		"processGone": c.ProcessGone}
 }
