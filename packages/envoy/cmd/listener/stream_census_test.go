@@ -332,7 +332,7 @@ func TestTheCensusCountsRecipientsByKind(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
-		if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 		selection, err := js.KeyValue(ctx, consumernames.SessionBucket)
@@ -598,7 +598,7 @@ func TestTheCensusWaitsForCompleteEligibilityEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
-		if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 		selection, err := js.KeyValue(ctx, consumernames.SessionBucket)
@@ -688,7 +688,7 @@ func TestTheCensusWaitsForCompleteEligibilityEvidence(t *testing.T) {
 	t.Run("a held fresh batch remains visible and recovers", func(t *testing.T) {
 		rig := newFrontierRig(t)
 		conn := testnats.Connect(t, rig.url)
-		selection, err := consumernames.CreateSessionBucket(rig.ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+		selection, err := consumernames.CreateSessionBucket(rig.ctx, conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 		if err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}

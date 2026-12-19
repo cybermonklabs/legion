@@ -1734,9 +1734,9 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // registry another. Both registries take the time left to the shared give-up (untilGiveUp), so no
 // call a row needs answered ends at 10 s, and so do the JetStream requests of the bus client they
 // are opened on, whose own bounds are held too (heldClient).
-func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, sessionOptions ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	return setupSessionsTestAt(t, testnats.URL(t), clocktest.New(time.Now()), interests, live)
+	return setupSessionsTestAt(t, testnats.URL(t), clocktest.New(time.Now()), interests, live, sessionOptions...)
 }
 
 // setupSessionsTestOn is setupSessionsTest on the server uri names, for a row with a server of its
@@ -1746,8 +1746,9 @@ func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string
 	return setupSessionsTestAt(t, uri, clocktest.New(time.Now()), interests, live)
 }
 
-// setupSessionsTestAt is setupSessionsTestOn with both registries on clock, which the row moves.
-func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+// setupSessionsTestAt is setupSessionsTestOn with both registries on clock, which the row moves;
+// sessionOptions follow the session registry's own.
+func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string, sessionOptions ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClientOn(t, uri)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now))
@@ -1755,10 +1756,10 @@ func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, intere
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
 		session.WithSessionReplicas(1),
 		session.WithSessionRequestWait(untilGiveUp(t)),
-		session.WithSessionClock(clock.Now))
+		session.WithSessionClock(clock.Now)}, sessionOptions...)...)
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
