@@ -465,13 +465,14 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // answers the loss lets the guard go while the connection is waited for, and is made again, the
 // records read again, once it is back (keptRoleGuard.awaitReconnect); one whose wait did not find
 // the connection back ends the handover with the loss. A read of the records that fails otherwise
-// is logged at WARN, and the lanes are handed over with no pass run.
+// is logged at WARN, unless ctx has ended (the listener's stop, or the handover's window, which a
+// read waiting for the grant probe's slot meets), and the lanes are handed over with no pass run.
 func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) error {
 	locked := bus.WithLockHeld(ctx)
 	for {
 		records, err := passRecords(locked, cfg, role)
 		if lostConnection(err) == nil {
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
