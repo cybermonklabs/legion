@@ -284,7 +284,10 @@ again at one only where a request for new work on it would run as today. A membe
 history shows its merge starts a next change at its release, one that is closed waits for the read
 of its merge, and a member of a live tree is another architect's: each is refused
 `ISSUE_OUTSIDE_TREE`. A member Dispatch shows done, which no release takes, is refused
-`ISSUE_ALREADY_RELEASED`. Legion runs only those steps,
+`ISSUE_ALREADY_RELEASED`. A child of the architect's own tree parked at done, which such a release
+leaves of each record it moves beneath the member and a person's backlog leaves of a child, takes
+its plan the same way where its next todo, from `release_children` or `rerun_child`, runs it again
+at a first step: the plan waits at generation 0, and that step runs it. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles

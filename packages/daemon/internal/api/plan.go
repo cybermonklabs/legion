@@ -306,7 +306,11 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 // generation the plan is given at and, for an issue the record holds in another tree, the
 // architect's tree its plan waits for (adopting, intake.PlanGiven.Adopting). A recorded issue is
 // its tree's architects', the root's or a sub-architect's (ownedIssue, by record.ArchitectOfTree,
-// the rule every architect operation holds it to), and its plan is given at its generation. One
+// the rule every architect operation holds it to), and its plan is given at its generation, but
+// for a child parked at done whose next todo runs it again at a first step
+// (record.ReentersAtFirstStep): what an adoption leaves of each record it moves beneath a released
+// member, and a person's move to the backlog of a child. Its plan is given at generation 0, where
+// it waits for that step, as the plan of a child not recorded yet does. One
 // the daemon has not recorded — a child before release_children records it — is the tree's when
 // Dispatch's parent chain reaches the tree (treeChain) and it has not entered the workflow,
 // triage, backlog, icebox or todo, and its plan is given at generation 0, where it waits for the
@@ -330,6 +334,25 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 		return credential.Grant{}, 0, "", false
 	}
 	if recorded != nil && owned {
+		// A child parked at done runs again at a first step at its next todo, a new generation whose
+		// first step takes the newest plan its owner gave: its plan waits at generation 0 for that
+		// step, as an unrecorded child's does (record.ReentersAtFirstStep).
+		// The read locks the merge read row it reads (record.Store.PendingMergeRead), so it runs in a
+		// transaction of its own that may take that lock, and writes nothing.
+		var reenters bool
+		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			reenters, err = record.ReentersAtFirstStep(ctx, s.records, tx, *recorded)
+			return err
+		})
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether a child parked at done runs again at a first step", "issue", issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
+			return credential.Grant{}, 0, "", false
+		}
+		if reenters {
+			return grant, 0, "", true
+		}
 		return grant, recorded.Generation, "", true
 	}
 	if recorded != nil {

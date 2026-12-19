@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -143,7 +144,8 @@ func (s *Postgres) MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (M
 // MergeReadsOf is what a request for new work on issue at done is decided from, read through store
 // and writing nothing: the merge read its request already waits for (nil for none) and its merge
 // history (MergeHistoryOf). The workflow's RouteRequest decides by them, and RequestRunsToday asks
-// the same question of them without deciding it.
+// the same question of them without deciding it. PendingMergeRead locks the row it reads, so a
+// caller reads them in a transaction that may take a lock, never a read-only one.
 func MergeReadsOf(ctx context.Context, store Store, tx pgx.Tx, issue string) (*PendingMergeRead, MergeHistoryRow, error) {
 	pending, err := store.PendingMergeRead(ctx, tx, issue)
 	if err != nil {
@@ -178,6 +180,22 @@ func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 		return false, err
 	}
 	return !ClosedHistory(issue, pending), nil
+}
+
+// ReentersAtFirstStep says, writing nothing, whether issue, a child of its tree parked at done
+// (StandsAt phase.Done) and no next change of its own, runs again at a first step at the next
+// request for new work on it: that request runs as today (RequestRunsToday), so its todo, from a
+// person, rerun_child or release_children, re-enters it at a new generation (workflow's
+// ReenterChild), whose first step takes the newest plan its owner gave. An adoption leaves such a
+// record of each record it moves beneath a released member, and a person's move to the backlog
+// leaves one of a child. register_plan takes such a record's plan at generation 0, to wait for that
+// step (api's planOwner, workflow's waitsAtZero). A tree's root at done is admission's to re-admit,
+// so it is none.
+func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
+	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || OnNextChange(issue) {
+		return false, nil
+	}
+	return RequestRunsToday(ctx, store, tx, issue)
 }
 
 // MergeHistoryRows reads the merge history of each recorded issue of project through the same

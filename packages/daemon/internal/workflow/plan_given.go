@@ -795,18 +795,24 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 	return ended
 }
 
-// waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after
-// the route read it unrecorded, still waits there for the issue's first step: the issue stands
-// before that step (beforeItsWork), and its generation holds no plan the step keeps — none, or
-// only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
+// waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded, still
+// waits there for the issue's next first step. An issue the route read unrecorded waits while it
+// stands before that step (beforeItsWork), and its generation holds no plan the step keeps — none,
+// or only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
 // (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
 // too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
 // one its run walks, the default steps the step wrote or a plan of its owner's, the run went on
-// without the one given at generation 0.
+// without the one given at generation 0. A child parked at done waits for the run its next todo
+// starts where that todo runs it again at a first step (record.ReentersAtFirstStep): that run is
+// a new generation, whose first step takes the newest plan its owner gave, whatever the parked
+// generation holds.
 // versionRefusal reads the group only after this judgement, so a plan given at generation 0 for an
 // issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
 // PLAN_NOT_TAKEN while it still waits.
 func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if reenters, err := record.ReentersAtFirstStep(ctx, e.store, tx, issue); err != nil || reenters {
+		return reenters, err
+	}
 	if !beforeItsWork(issue) {
 		return false, nil
 	}

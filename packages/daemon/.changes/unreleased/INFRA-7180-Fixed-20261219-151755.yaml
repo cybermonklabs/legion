@@ -11,7 +11,12 @@ body: |-
   it. The route decides as the release does: a member whose merge history shows its merge, whose
   release starts a next change, a closed one, whose release waits for its merge read, and a member
   of a live tree are still refused `403 ISSUE_OUTSIDE_TREE`, and a member Dispatch shows done is
-  refused `409 ISSUE_ALREADY_RELEASED`.
+  refused `409 ISSUE_ALREADY_RELEASED`. The same holds for a child of the architect's own tree
+  parked at done, as an adoption leaves each record it moves beneath a released member and a
+  person's backlog leaves a child: where its next todo, from `release_children` or `rerun_child`,
+  runs it again at a first step, its plan waits at generation 0 and that step runs it, where
+  `register_plan` answered `409 PLAN_REFUSED` ("started its work before Legion took plans") or
+  `409 TASK_DONE`.
 time: 2026-12-19T15:17:55Z
 custom:
   Issue: INFRA-7180
