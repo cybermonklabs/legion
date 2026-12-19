@@ -258,8 +258,19 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 				upload(side, shape.live)
 			}
 		}
+		// Logged as each shape ends, so a run that a later shape cuts short still shows these.
+		t.Logf("%s: the shortest upload took %v, one time per binary in the order given", shape.name, timesOf(times, index))
 	}
 	return times
+}
+
+// timesOf is each binary's time of shape index, in the order of times.
+func timesOf(times [][]time.Duration, index int) []time.Duration {
+	of := make([]time.Duration, len(times))
+	for side := range times {
+		of[side] = times[side][index]
+	}
+	return of
 }
 
 // A whole-document upload over the documents its pairing finds hardest - many blocks of one
@@ -343,12 +354,14 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 			}
 			artifacts[side] = stored.Artifact.ID
 			settledAndIndexed(t, ctx, server, artifacts[side])
+			anchoring := time.Now()
 			for number, anchor := range anchors {
 				anchor["artifact"] = artifacts[side]
 				p.call(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/comments", encodeJSON(t, map[string]any{
 					"body": fmt.Sprintf("Anchored comment %d.", number+1), "anchor": anchor,
 				}), http.StatusCreated)
 			}
+			t.Logf("%s: creating its %d anchored comments under binary %d took %s", shape.name, len(anchors), side, time.Since(anchoring))
 		}
 		for side, server := range servers {
 			settledAndIndexed(t, ctx, server, artifacts[side])
@@ -365,6 +378,8 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 				t.Fatalf("upload %s (%s): %s", name, shape.name, answer)
 			}
 		}
+		// Logged as each shape ends, so a run that a later shape cuts short still shows these.
+		t.Logf("%s, %d anchored comments: the upload took %v, one time per binary in the order given", shape.name, anchoredComments, timesOf(times, index))
 	}
 	return times
 }

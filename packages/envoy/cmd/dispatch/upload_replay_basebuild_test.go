@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -203,20 +204,15 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 
 // settledReplay is settledDocument with a bound a document of a megabyte settles within: its
 // settlement reads, stamps and indexes every block of the text, which can take minutes in a slow
-// pod where a small document takes a second.
+// pod where a small document takes a second. It reads the pending-settlement row until the
+// server's own timer has settled the document, and only then closes the rooms with the quiesce
+// hook, so each later upload loads its room from the store: the hook stops every settle timer and
+// ends a settlement that has not opened its transaction (docs.Service.Quiesce), so asking it while
+// the document still owes one would cancel the settlement the wait is for.
 func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Minute)
-	testwait.UntilPolling(t, 2*oneAnswerSettleDelay, fmt.Sprintf("%s to owe no settlement", artifactID), func() (string, bool) {
-		// A server still settling a document of many thousands of blocks answers the quiesce hook
-		// after the hook's own wait, which then times out; the wait asks again until its deadline.
-		answer := p.send(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", asUser(dispatchTestLogin))
-		if answer.status == http.StatusGatewayTimeout && answer.code() == "TEST_HOOK_TIMEOUT" && time.Now().Before(deadline) {
-			return "the quiesce hook timed out", false
-		}
-		if answer.status != http.StatusOK {
-			t.Fatalf("POST /api/v1/artifacts/_test/quiesce: %s, want 200", answer)
-		}
+	owes := func() bool {
 		var owed bool
 		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
@@ -224,8 +220,51 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 		if owed && time.Now().After(deadline) {
 			t.Fatalf("%s still owes a settlement after 15m", artifactID)
 		}
-		return "owed", !owed
-	})
+		return owed
+	}
+	for {
+		testwait.UntilPolling(t, 2*oneAnswerSettleDelay, fmt.Sprintf("%s to owe no settlement", artifactID), func() (string, bool) {
+			return "owed", !owes()
+		})
+		// A server still settling another document answers the quiesce hook after the hook's own
+		// wait, which then times out; the wait asks again until its deadline.
+		answer := quiesceWithin(t, ctx, p, 2*time.Minute)
+		if answer.status == http.StatusGatewayTimeout && answer.code() == "TEST_HOOK_TIMEOUT" && time.Now().Before(deadline) {
+			continue
+		}
+		if answer.status != http.StatusOK {
+			t.Fatalf("POST /api/v1/artifacts/_test/quiesce: %s, want 200", answer)
+		}
+		if !owes() {
+			return
+		}
+	}
+}
+
+// quiesceWithin asks p's quiesce hook and fails the test if no answer comes within bound: the hook
+// answers within its own wait, so a process that answers nothing is stuck, and the package's
+// client, which sets no timeout, would leave the wait blocked until the binary's deadline.
+func quiesceWithin(t *testing.T, ctx context.Context, p *dispatchProcess, bound time.Duration) httpAnswer {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url("/api/v1/artifacts/_test/quiesce"), nil)
+	if err != nil {
+		t.Fatalf("build the quiesce request: %v", err)
+	}
+	for name, values := range asUser(dispatchTestLogin) {
+		request.Header[name] = values
+	}
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST /api/v1/artifacts/_test/quiesce: no answer within %s: %v", bound, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the quiesce hook's answer: %v", err)
+	}
+	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
 }
 
 // replayFindings is what a replay found against one build: the blocks both texts hold that R5
