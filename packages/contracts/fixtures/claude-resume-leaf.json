@@ -974,166 +974,1118 @@
       "leaf": "answer",
       "chain": ["question", "answer"]
     },
-    { "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "2026-01-01T00:00:09.900Z" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z" },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "2026-01-01T00:00:09.900Z" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, repaired, the turn written after them: from the later Send, the newest row below the answer, now the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "2026-01-01T00:00:09.900Z" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } }
-      ], "outcome": "resumes", "leaf": "later-send", "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"] },
-    { "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "2026-01-01T00:00:09.900Z" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } },
+    {
+      "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, repaired, the turn written after them: from the later Send, the newest row below the answer, now the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "later-send",
+      "chain": ["question", "answer", "lost-send", "repaired-answer", "later-send"]
+    },
+    {
+      "name": "a lost turn, a later Send whose time parses below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
         { "type": "last-prompt", "leafUuid": "newer-answer", "legion": { "repair": "leaf" } }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z" },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z" },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, repaired, the turn written after them: from the answer, now the file's last row, as the pass below it leaves the later Send out", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, repaired, the turn written after them: from the answer, now the file's last row, as the pass below it leaves the later Send out",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } }
-      ], "outcome": "resumes", "leaf": "repaired-answer", "chain": ["question", "answer", "lost-send", "repaired-answer"] },
-    { "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with no time below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
         { "type": "last-prompt", "leafUuid": "newer-answer", "legion": { "repair": "leaf" } }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z" },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z" },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, repaired, the turn written after them: the pass below the answer, now the file's last row, takes the later Send, and Claude Code exits", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, repaired, the turn written after them: the pass below the answer, now the file's last row, takes the later Send, and Claude Code exits",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } }
-      ], "outcome": "exits", "leaf": null, "chain": [] },
-    { "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the answer: from the answer", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "outcome": "exits",
+      "leaf": null,
+      "chain": []
+    },
+    {
+      "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the answer: from the answer",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
         { "type": "last-prompt", "leafUuid": "repaired-answer", "legion": { "repair": "leaf" } }
-      ], "outcome": "resumes", "leaf": "repaired-answer", "chain": ["question", "answer", "lost-send", "repaired-answer"] },
-    { "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
+      ],
+      "outcome": "resumes",
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send with an empty time below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
         { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
         { "type": "last-prompt", "leafUuid": "newer-answer", "legion": { "repair": "leaf" } }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "not-a-time" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z" },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "not-a-time" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
-    { "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, repaired, the turn written after them: the pass below the answer, now the file's last row, takes the later Send, and Claude Code exits", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "not-a-time" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } }
-      ], "outcome": "exits", "leaf": null, "chain": [] },
-    { "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the answer: from the answer", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "not-a-time" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } },
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, as restored: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "not-a-time"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, never lost, the turn in its place: from the newer answer, the file's last row",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "not-a-time"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, repaired, the turn written after them: the pass below the answer, now the file's last row, takes the later Send, and Claude Code exits",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "not-a-time"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "outcome": "exits",
+      "leaf": null,
+      "chain": []
+    },
+    {
+      "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the answer: from the answer",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "not-a-time"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
         { "type": "last-prompt", "leafUuid": "repaired-answer", "legion": { "repair": "leaf" } }
-      ], "outcome": "resumes", "leaf": "repaired-answer", "chain": ["question", "answer", "lost-send", "repaired-answer"] },
-    { "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost", "measured_on": ["2.1.310", "2.1.311"], "rows": [
-        { "type": "user", "uuid": "question", "parentUuid": null, "timestamp": "2026-01-01T00:00:00.000Z" },
-        { "type": "assistant", "uuid": "answer", "parentUuid": "question", "timestamp": "2026-01-01T00:00:00.100Z" },
-        { "type": "user", "uuid": "later-send", "parentUuid": "repaired-answer", "timestamp": "not-a-time" },
-        { "type": "user", "uuid": "newer-question", "parentUuid": null, "timestamp": "2026-01-01T00:00:33.000Z" },
-        { "type": "assistant", "uuid": "newer-answer", "parentUuid": "newer-question", "timestamp": "2026-01-01T00:00:33.100Z" },
-        { "type": "user", "uuid": "lost-send", "parentUuid": "answer", "timestamp": "2026-01-01T00:00:05.000Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" } },
-        { "type": "assistant", "uuid": "repaired-answer", "parentUuid": "lost-send", "timestamp": "2026-01-01T00:00:05.100Z", "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" } },
+      ],
+      "outcome": "resumes",
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "a lost turn, a later Send whose time does not parse below its answer, and a newer conversation after them, repaired, with Legion's last-prompt row naming the newer answer: from the newer answer, as never lost",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "not-a-time"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
         { "type": "last-prompt", "leafUuid": "newer-answer", "legion": { "repair": "leaf" } }
-      ], "outcome": "resumes", "leaf": "newer-answer", "chain": ["newer-question", "newer-answer"] },
+      ],
+      "outcome": "resumes",
+      "leaf": "newer-answer",
+      "chain": ["newer-question", "newer-answer"]
+    },
+    {
+      "name": "Claude Code's last-prompt row naming the answer before a lost turn, a later Send below it and a newer conversation after them, as restored: from the answer, as the file's last row does not reach it",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
+      "name": "Claude Code's last-prompt row naming the answer before a lost turn, a later Send below it and a newer conversation after them, never lost, the turn in its place: from the answer, as the file's last row does not reach it",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
+    {
+      "name": "Claude Code's last-prompt row naming the answer before a lost turn, a later Send below it and a newer conversation after them, repaired, the turn written after them: from the turn's answer, now the file's last row, which reaches the row named",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "Claude Code's last-prompt row naming the answer before a lost turn, a later Send below it and a newer conversation after them, repaired, with Legion's last-prompt row naming the answer: from the turn's answer still, as the file's last row reaches the row named",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        { "type": "last-prompt", "leafUuid": "answer", "legion": { "repair": "leaf" } }
+      ],
+      "outcome": "resumes",
+      "leaf": "repaired-answer",
+      "chain": ["question", "answer", "lost-send", "repaired-answer"]
+    },
+    {
+      "name": "Claude Code's last-prompt row naming the answer before a lost turn, a later Send below it and a newer conversation after them, repaired, with Legion's explicit last-prompt row naming the answer: from the answer, as never lost",
+      "measured_on": ["2.1.310", "2.1.311"],
+      "rows": [
+        {
+          "type": "user",
+          "uuid": "question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "answer",
+          "parentUuid": "question",
+          "timestamp": "2026-01-01T00:00:00.100Z"
+        },
+        { "type": "last-prompt", "leafUuid": "answer" },
+        {
+          "type": "user",
+          "uuid": "later-send",
+          "parentUuid": "repaired-answer",
+          "timestamp": "2026-01-01T00:00:09.900Z"
+        },
+        {
+          "type": "user",
+          "uuid": "newer-question",
+          "parentUuid": null,
+          "timestamp": "2026-01-01T00:00:33.000Z"
+        },
+        {
+          "type": "assistant",
+          "uuid": "newer-answer",
+          "parentUuid": "newer-question",
+          "timestamp": "2026-01-01T00:00:33.100Z"
+        },
+        {
+          "type": "user",
+          "uuid": "lost-send",
+          "parentUuid": "answer",
+          "timestamp": "2026-01-01T00:00:05.000Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "echo" }
+        },
+        {
+          "type": "assistant",
+          "uuid": "repaired-answer",
+          "parentUuid": "lost-send",
+          "timestamp": "2026-01-01T00:00:05.100Z",
+          "legion": { "parent": "observed", "repair": "lost_row", "row": "assistant" }
+        },
+        {
+          "type": "last-prompt",
+          "leafUuid": "answer",
+          "explicit": true,
+          "legion": { "repair": "leaf" }
+        }
+      ],
+      "outcome": "resumes",
+      "leaf": "answer",
+      "chain": ["question", "answer"]
+    },
     {
       "name": "a parent with no time on the chain: the walk takes it, with no step past it",
       "measured_on": ["2.1.310", "2.1.311"],

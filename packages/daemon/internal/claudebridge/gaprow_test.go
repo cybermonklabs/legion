@@ -138,15 +138,15 @@ func requireGapRow(t *testing.T, lines []transcriptLine, parent, log string) {
 }
 
 // requireLeafRow fails t unless lines end with one last-prompt row labelled as Legion's, naming
-// leaf, of the session, written as Claude Code writes one with no prompt and no explicit mark.
-func requireLeafRow(t *testing.T, lines []transcriptLine, leaf, log string) {
+// leaf, of the session, written as Claude Code writes one with no prompt, explicit where explicit.
+func requireLeafRow(t *testing.T, lines []transcriptLine, leaf string, explicit bool, log string) {
 	t.Helper()
 	rows := leafLines(lines)
 	switch {
 	case len(rows) != 1:
 		t.Fatalf("the transcript holds %d last-prompt rows of Legion's, want one: %+v; the bridge logged:\n%s", len(rows), lines, log)
-	case rows[0].LeafUUID != leaf || rows[0].SessionID != sessionID || rows[0].Explicit || !maps.Equal(rows[0].Legion, map[string]string{"repair": "leaf"}):
-		t.Fatalf("Legion's last-prompt row is %+v, want one naming %s of the session, labelled as Legion's leaf row", rows[0], leaf)
+	case rows[0].LeafUUID != leaf || rows[0].SessionID != sessionID || rows[0].Explicit != explicit || !maps.Equal(rows[0].Legion, map[string]string{"repair": "leaf"}):
+		t.Fatalf("Legion's last-prompt row is %+v, want one naming %s of the session, explicit %t, labelled as Legion's leaf row; the bridge logged:\n%s", rows[0], leaf, explicit, log)
 	case lines[len(lines)-1].Type != "last-prompt" || lines[len(lines)-1].Legion == nil:
 		t.Fatalf("the file's last line is %+v, want Legion's last-prompt row", lines[len(lines)-1])
 	}
@@ -245,7 +245,7 @@ func TestTheStartWritesALastPromptRowOnlyWhereClaudeCodeWouldResumeBeforeTheLate
 			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), restoredRows, r.log.String())
 			lines := linesAt(t, rigTranscript(r))
 			if row.leaf {
-				requireLeafRow(t, lines, laterSend, r.log.String())
+				requireLeafRow(t, lines, laterSend, false, r.log.String())
 			} else if rows := leafLines(lines); len(rows) != 0 {
 				t.Fatalf("the start wrote last-prompt rows %+v, though Claude Code resumes from the repaired answer; the bridge logged:\n%s", rows, r.log)
 			}
@@ -272,23 +272,33 @@ const timelessSendRow = `{"parentUuid":null,"isSidechain":false,"userType":"exte
 // back and leaves that as it is. A file that ends with Claude Code's last-prompt row naming no row
 // starts a fresh conversation, as after a person's own clear: the start writes no gap row and no
 // last-prompt row naming a row, and after the turn, whose rows would end that clear, Legion's
-// last-prompt row naming none. A file whose resume exits, as where the row Claude Code would resume
-// from has no time, whether its parent is missing or it has none, gets no row a resume reads: no
-// gap row and no last-prompt row.
+// last-prompt row naming none. A start whose write a crash cut after the turn's answer, before that
+// row, leaves the next start to finish the repair: judged without the turn it finds there, the file
+// before the repair resumes no earlier row, so that start writes the same row; one that judged the
+// file with the turn in it would find the clear ended, write no such row, and leave Claude Code to
+// resume the conversation from before the person's clear. A file whose resume exits, as where the
+// row Claude Code would resume from has no time, whether its parent is missing or it has none, gets
+// no row a resume reads: no gap row and no last-prompt row.
 func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 	for _, row := range []struct {
 		name, restored string
 		restoredRows   int
 		want           resumeOutcome
+		cut            bool
 	}{
-		{"a fresh conversation", claudeRow(repairParent, "") + claudeWithdrawn, 1, resumesEmpty},
-		{"an exit from a row with no time whose parent is missing", claudeRow(repairParent, "") + laterSendRow("") + claudeLastPrompt(laterSend), 2, resumeExits},
-		{"an exit from a row with no time and no parent", claudeRow(repairParent, "") + timelessSendRow + claudeLastPrompt(laterSend), 2, resumeExits},
+		{"a fresh conversation", claudeRow(repairParent, "") + claudeWithdrawn, 1, resumesEmpty, false},
+		{"a fresh conversation, the repair write cut after the answer", claudeRow(repairParent, "") + claudeWithdrawn, 1, resumesEmpty, true},
+		{"an exit from a row with no time whose parent is missing", claudeRow(repairParent, "") + laterSendRow("") + claudeLastPrompt(laterSend), 2, resumeExits, false},
+		{"an exit from a row with no time and no parent", claudeRow(repairParent, "") + timelessSendRow + claudeLastPrompt(laterSend), 2, resumeExits, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })
 			startedOn(r)
 			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), row.restoredRows, r.log.String())
+			done := []string{dispatchUUID, observedAnswer}
+			if row.cut {
+				r, done = finishingStart(t, cutAfterAnswer(t, r), turnRows...), nil
+			}
 			lines := linesAt(t, rigTranscript(r))
 			if gaps := gapLines(lines); len(gaps) != 0 {
 				t.Fatalf("the start wrote gap rows %+v; the bridge logged:\n%s", gaps, r.log)
@@ -311,7 +321,7 @@ func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 			if leaf, got := resumeOf(t, string(data)).leaf(); got != row.want {
 				t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want %d; the bridge logged:\n%s", leaf, got, row.want, r.log)
 			}
-			requireDone(t, r, dispatchUUID, observedAnswer)
+			requireDone(t, r, done...)
 		})
 	}
 }
@@ -353,8 +363,9 @@ func TestTheStartLeavesAResumeThatStopsAtARowWithNoTime(t *testing.T) {
 // resume: nothing more where the turn rests on the row with no time; past the later Send, the gap
 // row before it and Legion's last-prompt row naming it, the newest row whose resume holds the turn.
 // It logs no exit and records the repair done. A start that judged the file without the turn would
-// log an exit in both and write neither row; past the later Send, whose resume needs them, it would
-// also leave the repair owed until the next start.
+// log an exit in both and write neither row; past the later Send, its reread, judging the file the
+// same way, would record the repair done with a resume from the turn's answer that drops the later
+// Send.
 func TestTheStartJudgesAnExitWithTheTurnItWritesBack(t *testing.T) {
 	timelessParent := `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"an earlier answer"}]},"uuid":"` + repairParent + `"}` + "\n"
@@ -379,7 +390,7 @@ func TestTheStartJudgesAnExitWithTheTurnItWritesBack(t *testing.T) {
 				}
 			} else {
 				requireGapRow(t, lines, observedAnswer, r.log.String())
-				requireLeafRow(t, lines, row.leaf, r.log.String())
+				requireLeafRow(t, lines, row.leaf, false, r.log.String())
 			}
 			requireDone(t, r, dispatchUUID, observedAnswer)
 			if strings.Contains(r.log.String(), "finds no conversation and exits") {
@@ -426,11 +437,14 @@ func cutAfterAnswer(t *testing.T, r *rig) string {
 	return string(written[:at+end+1])
 }
 
+// turnRows is the uuid of each row of the turn the repair writes back, in order.
+var turnRows = []string{dispatchUUID, observedCall, observedResult, observedAnswer}
+
 // finishingStart runs the next start on restored, the transcript a cut write left, from the journal
-// of the turn with the repair of its rows owed, and waits for Claude Code to start.
-func finishingStart(t *testing.T, restored string) *rig {
+// of the turn with the repair of rows owed, and waits for Claude Code to start.
+func finishingStart(t *testing.T, restored string, rows ...string) *rig {
 	t.Helper()
-	owed := rawRecord{"kind": repairOwedKind, "rows": []string{dispatchUUID, observedCall, observedResult, observedAnswer}}
+	owed := rawRecord{"kind": repairOwedKind, "rows": rows}
 	r := lostRig(t, nil, append(observedSeed(t), owed), func(config string) {
 		owed["path"] = restoredTranscript(config)
 		writeRestored(t, restoredTranscript(config), restored)
@@ -478,7 +492,7 @@ func TestTheStartResumesWhatTheFileWouldHoldHadNoRowBeenLost(t *testing.T) {
 			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 4, r.log.String())
 			done := []string{dispatchUUID, observedAnswer}
 			if row.cut {
-				r, done = finishingStart(t, cutAfterAnswer(t, r)), nil
+				r, done = finishingStart(t, cutAfterAnswer(t, r), turnRows...), nil
 			}
 			data, err := os.ReadFile(rigTranscript(r))
 			if err != nil {
@@ -491,38 +505,112 @@ func TestTheStartResumesWhatTheFileWouldHoldHadNoRowBeenLost(t *testing.T) {
 			if gaps := gapLines(lines); len(gaps) != 0 {
 				t.Fatalf("the start wrote gap rows %+v; the bridge logged:\n%s", gaps, r.log)
 			}
-			requireLeafRow(t, lines, newerAnswer, r.log.String())
+			requireLeafRow(t, lines, newerAnswer, false, r.log.String())
 			requireDone(t, r, done...)
 		})
 	}
 }
 
-// A file that ends with a person's clear, Claude Code's own last-prompt row naming no row, whose
-// repair a crash cut after the turn's answer, before Legion's last-prompt row naming no row,
-// leaves the next start to finish it. Judged without the turn it finds there, the file before the
-// repair resumes no earlier row, so that start writes Legion's last-prompt row naming no row after
-// the turn, records the repair done, and Claude Code still takes the next Send in a fresh
-// conversation. A start that judged the file with the turn in it would find the clear ended, write
-// no such row, and leave Claude Code to resume the conversation from before the person's clear.
-func TestAStartThatFinishesACutRepairKeepsAPersonsClear(t *testing.T) {
-	first := lostRig(t, nil, observedSeed(t), func(config string) {
-		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+claudeWithdrawn)
-	})
-	startedOn(first)
-	r := finishingStart(t, cutAfterAnswer(t, first))
-	lines := linesAt(t, rigTranscript(r))
-	leaves, last := leafLines(lines), lines[len(lines)-1]
-	if len(leaves) != 1 || leaves[0].LeafUUID != "" || !leaves[0].Explicit || last.Type != "last-prompt" || last.Legion == nil {
-		t.Fatalf("the start wrote last-prompt rows %+v, want one of Legion's naming no row, explicitly, as the file's last line; the bridge logged:\n%s", leaves, r.log)
+// An older conversation of Claude Code's own after the lost turn's parent: a question with no
+// parent and its answer, older than the turn. Their first 24 characters differ from every observed
+// row's.
+const (
+	olderQuestion = "f9000000-0000-4000-8000-000000000005"
+	olderAnswer   = "f9000000-0000-4000-8000-000000000006"
+	olderRows     = `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"an older question"}]},"uuid":"` + olderQuestion +
+		`","timestamp":"2026-12-16T09:30:00.000Z"}` + "\n" +
+		`{"parentUuid":"` + olderQuestion + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"an older answer"}]},"uuid":"` + olderAnswer +
+		`","timestamp":"2026-12-16T09:30:00.100Z"}` + "\n"
+)
+
+// A later Send whose time does not parse rests on the answer the start writes back, and stands in
+// the file before the turn's parent, which an older conversation of Claude Code's own ends. Claude
+// Code writes no Send before its turn's parent, so no other input reaches this rule. The file as it
+// stands resumes from the older answer, its last row: the pass below the last row finds no row,
+// though the later Send's time, as a string, ranks newest. Had no row been lost, the turn would
+// stand last in the file, after the older conversation, which is older than the turn, and Claude
+// Code would exit, as the pass below the turn's answer takes the later Send. The repaired file
+// would exit the same way, so the start names the row the file resumed from before the repair,
+// the older answer, in Legion's last-prompt row, and records the repair done: the resume is the one
+// the file had, and the repair moves nobody into an exit. A start whose write a crash cut after the
+// answer, before that row, leaves the next start to finish the repair the same way.
+func TestTheStartKeepsTheResumeTheFileHadWhereTheNeverLostFileWouldExit(t *testing.T) {
+	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
+		`","timestamp":"not-a-time"}` + "\n"
+	restored := later + claudeRow(repairParent, "") + olderRows
+	if leaf, outcome := resumeOf(t, restored).leaf(); leaf != olderAnswer || outcome != resumesRows {
+		t.Fatalf("a resume of the restored file resumes from %q with outcome %d, want the older answer, %s", leaf, outcome, olderAnswer)
 	}
+	for _, row := range []struct {
+		name string
+		cut  bool
+	}{
+		{"a whole repair write", false},
+		{"the repair write cut after the answer", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+			startedOn(r)
+			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 4, r.log.String())
+			done := []string{dispatchUUID, observedAnswer}
+			if row.cut {
+				r, done = finishingStart(t, cutAfterAnswer(t, r), turnRows...), nil
+			}
+			lines := linesAt(t, rigTranscript(r))
+			if gaps := gapLines(lines); len(gaps) != 0 {
+				t.Fatalf("the start wrote gap rows %+v; the bridge logged:\n%s", gaps, r.log)
+			}
+			requireLeafRow(t, lines, olderAnswer, false, r.log.String())
+			requireDone(t, r, done...)
+			data, err := os.ReadFile(rigTranscript(r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leaf, outcome := resumeOf(t, string(data)).leaf(); leaf != olderAnswer || outcome != resumesRows {
+				t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want the older answer, %s; the bridge logged:\n%s", leaf, outcome, olderAnswer, r.log)
+			}
+		})
+	}
+}
+
+// Claude Code's last-prompt row names the turn's parent, written before the turn as Claude Code
+// writes the session's metadata, and a later Send resting on the turn's answer and a newer
+// conversation of Claude Code's own follow. Claude Code moves a last-prompt row's leaf on to the
+// file's last row only where that row rests on it, so the file as it stands, and as it would stand
+// had no row been lost, resumes from the turn's parent: the newer answer, their last row, rests on
+// no row before it (claude-resume-leaf.json, measured on 2.1.310 and 2.1.311). Written back after
+// the newer conversation, the turn's answer is the file's last row and rests on the parent, so
+// Claude Code would resume the turn, and a last-prompt row naming the parent would change nothing.
+// So the start writes the turn and Legion's last-prompt row naming the parent, explicit, which
+// Claude Code resumes from as named, and records the repair done: Claude Code resumes as it would
+// have had no row been lost.
+func TestTheStartWritesAnExplicitLastPromptRowWhereClaudeCodeWouldMovePastIt(t *testing.T) {
+	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
+		`","timestamp":"` + laterWithinStep + `"}` + "\n"
+	restored := claudeRow(repairParent, "") + claudeLastPrompt(repairParent) + later + newerRows
+	if leaf, outcome := resumeOf(t, restored).leaf(); leaf != repairParent || outcome != resumesRows {
+		t.Fatalf("a resume of the restored file resumes from %q with outcome %d, want the turn's parent, %s", leaf, outcome, repairParent)
+	}
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	startedOn(r)
+	repairedTurn(t, lostRowsAt(t, rigTranscript(r)), 4, r.log.String())
+	lines := linesAt(t, rigTranscript(r))
+	if gaps := gapLines(lines); len(gaps) != 0 {
+		t.Fatalf("the start wrote gap rows %+v; the bridge logged:\n%s", gaps, r.log)
+	}
+	requireLeafRow(t, lines, repairParent, true, r.log.String())
+	requireDone(t, r, dispatchUUID, observedAnswer)
 	data, err := os.ReadFile(rigTranscript(r))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if leaf, outcome := resumeOf(t, string(data)).leaf(); outcome != resumesEmpty {
-		t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want a fresh conversation; the bridge logged:\n%s", leaf, outcome, r.log)
+	if leaf, outcome := resumeOf(t, string(data)).leaf(); leaf != repairParent || outcome != resumesRows {
+		t.Fatalf("a resume of the repaired file resumes from %q with outcome %d, want the turn's parent, %s; the bridge logged:\n%s", leaf, outcome, repairParent, r.log)
 	}
-	requireDone(t, r)
 }
 
 // A crash after the start wrote the turn back with its gap row or its last-prompt row, before the
@@ -547,7 +635,7 @@ func TestTheGapRowAndTheLastPromptRowAreWrittenOnceAcrossARepeat(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			due := []string{dispatchUUID, observedCall, observedResult, observedAnswer}
+			due := slices.Clone(turnRows)
 			if row.gap {
 				due = append(due, gapRowID(laterSend))
 			}
@@ -558,12 +646,7 @@ func TestTheGapRowAndTheLastPromptRowAreWrittenOnceAcrossARepeat(t *testing.T) {
 				}
 				written = written[:bytes.LastIndexByte(written[:at], '\n')+40]
 			}
-			owed := rawRecord{"kind": repairOwedKind, "rows": due}
-			second := lostRig(t, nil, append(observedSeed(t), owed), func(config string) {
-				owed["path"] = restoredTranscript(config)
-				writeRestored(t, restoredTranscript(config), string(written))
-			})
-			startedOn(second)
+			second := finishingStart(t, string(written), due...)
 			again, err := os.ReadFile(rigTranscript(second))
 			if err != nil {
 				t.Fatal(err)
@@ -590,7 +673,7 @@ func TestTheGapRowAndTheLastPromptRowAreWrittenOnceAcrossARepeat(t *testing.T) {
 			if row.gap {
 				requireGapRow(t, lines, observedAnswer, second.log.String())
 			} else {
-				requireLeafRow(t, lines, laterSend, second.log.String())
+				requireLeafRow(t, lines, laterSend, false, second.log.String())
 			}
 			if wrote := strings.Contains(second.log.String(), "writes Legion's gap row"); wrote != row.cut {
 				t.Fatalf("the next start wrote the gap row %t, want %t; the bridge logged:\n%s", wrote, row.cut, second.log)

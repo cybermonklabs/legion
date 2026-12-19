@@ -229,6 +229,11 @@ func coverageResumeCases() []coverageResumeCase {
 		{"newer conversation, later Send with an unreadable time, repaired", nil},
 		{"newer conversation, later Send with an unreadable time, repaired, naming the answer", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"newer conversation, later Send with an unreadable time, repaired, naming the newer answer", []string{"NEWQ", "NEWA", "SEND"}},
+		{"newer conversation after a stale last-prompt row, as restored", []string{"Q", "A", "SEND"}},
+		{"newer conversation after a stale last-prompt row, never lost", []string{"Q", "A", "SEND"}},
+		{"newer conversation after a stale last-prompt row, repaired", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"newer conversation after a stale last-prompt row, repaired, naming the first answer", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
+		{"newer conversation after a stale last-prompt row, repaired, naming the first answer explicitly", []string{"Q", "A", "SEND"}},
 		{"unreadable time off the chain", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"checkpoint descent", []string{"Q", "A", "LOST", "REPAIRED", "SEND"}},
 		{"explicit checkpoint", []string{"Q", "A", "SEND"}},
@@ -296,42 +301,6 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 	later := row("LATER", "MISSING", "user", 9900)
 	checkpoint := map[string]any{"type": "last-prompt", "leafUuid": ids["LATER"], "sessionId": run.session}
 	rows := []map[string]any{q, a, later, checkpoint, lost, repaired}
-	// The turn LOST, REPAIRED lost, a later Send resting on its answer, and a newer conversation of
-	// Claude Code's own, NEWQ and NEWA, after them: the file as restored, without the turn; as it
-	// would stand had no row been lost, the turn in its place; and as a repair leaves it, the turn
-	// written after the newer conversation, with no last-prompt row or with Legion's naming the
-	// turn's answer or the newer answer.
-	if shape, ok := strings.CutPrefix(name, "newer conversation, later Send with "); ok {
-		at, file, _ := strings.Cut(shape, ", ")
-		later["parentUuid"] = ids["REPAIRED"]
-		switch at {
-		case "no time":
-			delete(later, "timestamp")
-		case "an empty time":
-			later["timestamp"] = ""
-		case "an unreadable time":
-			later["timestamp"] = "not-a-time"
-		}
-		newer := []map[string]any{row("NEWQ", "", "user", 33000), row("NEWA", "NEWQ", "assistant", 33100)}
-		repairedRows := append(append([]map[string]any{q, a, later}, newer...), lost, repaired)
-		leaf := func(key string) map[string]any {
-			return map[string]any{"type": "last-prompt", "leafUuid": ids[key], "sessionId": run.session, "legion": map[string]string{"repair": labelLeaf}}
-		}
-		switch file {
-		case "as restored":
-			rows = append([]map[string]any{q, a, later}, newer...)
-		case "never lost":
-			delete(lost, "legion")
-			delete(repaired, "legion")
-			rows = append([]map[string]any{q, a, lost, repaired, later}, newer...)
-		case "repaired":
-			rows = repairedRows
-		case "repaired, naming the answer":
-			rows = append(repairedRows, leaf("REPAIRED"))
-		case "repaired, naming the newer answer":
-			rows = append(repairedRows, leaf("NEWA"))
-		}
-	}
 	switch name {
 	case "zero gap":
 		later["timestamp"] = stamp(5100)
@@ -464,6 +433,65 @@ func coverageResumeTranscript(run *coverageRun, name, prefix string) string {
 			"uuid": ids["GAP"], "parentUuid": ids["REPAIRED"], "isSidechain": false, "timestamp": stamp(35099),
 			"cwd": run.cwd, "sessionId": run.session, "content": gapRowText,
 			"legion": map[string]string{"repair": labelGapRow, "missing": ids["MISSING"]}})
+	default:
+		// The turn LOST, REPAIRED lost, a later Send resting on its answer, and a newer conversation of
+		// Claude Code's own, NEWQ and NEWA, after them, with or without Claude Code's last-prompt row
+		// naming A written before the turn, stale once the newer conversation ends the file off A's
+		// chain: the file as restored, without the turn; as it would stand had no row been lost, the
+		// turn in its place; and as a repair leaves it, the turn written after the newer conversation,
+		// with no last-prompt row or with Legion's naming A, the turn's answer or the newer answer.
+		var at, file string
+		stale := false
+		if shape, ok := strings.CutPrefix(name, "newer conversation, later Send with "); ok {
+			at, file, _ = strings.Cut(shape, ", ")
+		} else if file, stale = strings.CutPrefix(name, "newer conversation after a stale last-prompt row, "); stale {
+			at = "a valid time"
+		} else {
+			t.Fatalf("coverage case %q names no transcript", name)
+		}
+		later["parentUuid"] = ids["REPAIRED"]
+		switch at {
+		case "a valid time":
+		case "no time":
+			delete(later, "timestamp")
+		case "an empty time":
+			later["timestamp"] = ""
+		case "an unreadable time":
+			later["timestamp"] = "not-a-time"
+		default:
+			t.Fatalf("coverage case %q names no time of the later Send", name)
+		}
+		head := []map[string]any{q, a}
+		if stale {
+			head = append(head, map[string]any{"type": "last-prompt", "leafUuid": ids["A"], "sessionId": run.session})
+		}
+		newer := []map[string]any{row("NEWQ", "", "user", 33000), row("NEWA", "NEWQ", "assistant", 33100)}
+		repairedRows := slices.Concat(head, []map[string]any{later}, newer, []map[string]any{lost, repaired})
+		leaf := func(key string) map[string]any {
+			return map[string]any{"type": "last-prompt", "leafUuid": ids[key], "sessionId": run.session, "legion": map[string]string{"repair": labelLeaf}}
+		}
+		switch file {
+		case "as restored":
+			rows = slices.Concat(head, []map[string]any{later}, newer)
+		case "never lost":
+			delete(lost, "legion")
+			delete(repaired, "legion")
+			rows = slices.Concat(head, []map[string]any{lost, repaired, later}, newer)
+		case "repaired":
+			rows = repairedRows
+		case "repaired, naming the first answer":
+			rows = append(repairedRows, leaf("A"))
+		case "repaired, naming the first answer explicitly":
+			explicit := leaf("A")
+			explicit["explicit"] = true
+			rows = append(repairedRows, explicit)
+		case "repaired, naming the answer":
+			rows = append(repairedRows, leaf("REPAIRED"))
+		case "repaired, naming the newer answer":
+			rows = append(repairedRows, leaf("NEWA"))
+		default:
+			t.Fatalf("coverage case %q names no file of the newer conversation", name)
+		}
 	}
 	cwd, err := filepath.EvalSymlinks(run.cwd)
 	if err != nil {
