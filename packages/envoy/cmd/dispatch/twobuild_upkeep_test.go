@@ -6,7 +6,6 @@ package main
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/head_coverage_query.sql the two-build tests compare the head route with the source
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -105,6 +104,9 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	b := newTwoBuilds(t)
+	if b.build.commit == defectsCheckoutCommit(t) {
+		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
+	}
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, nil)
@@ -145,28 +147,23 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	// before's model holds every document call until the route read: no store lands between the
 	// route's read and the source statement's.
 	model := heldUpkeepModelOf(t, func([]string) bool { return true })
-	// The release before's block index starts before it registers and races its registration, so
-	// the test holds the registry's lock, which each admission of processes.Register takes first
-	// (rankFirstRegistryLock), until the boot pass has written a mark: the window that leaves marks
-	// standing opens on every run.
-	registry, err := db.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("open the transaction that holds the registry's lock: %v", err)
-	}
-	t.Cleanup(func() { _ = registry.Rollback(context.Background()) })
+	// The release before's block index starts before it registers, and its first pass can wait out
+	// a period the head's last pass served, so its registration can come first. The test holds the
+	// registry's lock, which each admission of processes.Register takes first
+	// (rankFirstRegistryLock), until the boot pass has written a window mark: the window that leaves
+	// marks standing opens on every run.
+	registry := rankAcrossHolder(t, t.Context(), db)
 	if _, err := registry.Exec(t.Context(), `select pg_advisory_xact_lock($1)`, rankFirstRegistryLock); err != nil {
 		t.Fatalf("hold the registry's lock: %v", err)
 	}
-	options := b.options(model.env)
-	options.WebDist = b.build.path("web")
-	b.a = b.build.executable().start(t, b.databaseURL(t), options)
-	upkeepWaitFor(t, db, "the release before's boot block index to leave a mark before it registers", `select exists (
-		select from search_upkeep_marks where source = any($1) and id <> all(coalesce($2::bigint[], '{}')))`, upkeep.OwnSources, setupMarks)
-	if err := registry.Rollback(t.Context()); err != nil {
-		t.Fatalf("release the registry's lock: %v", err)
-	}
-	waitTwoBuildHealthy(t, b.a)
-	older := b.a
+	older := b.launchPrevious(t, model.env)
+	testwait.Until(t, "the release before's boot block index to leave a window mark before it registers", func() (bool, bool) {
+		requireBooting(t, older)
+		return true, upkeepSQLBool(t, db, `select exists (select from search_upkeep_marks
+			where source = 'window' and kind = 'document_block' and id <> all(coalesce($1::bigint[], '{}')))`, setupMarks)
+	})
+	releaseRankAcrossHolder(t, t.Context(), registry)
+	waitTwoBuildHealthy(t, older)
 	requireEarlierUpkeep(t, db)
 	// The marks of the writes made before the release before registered. They stay until a head
 	// activates again.
