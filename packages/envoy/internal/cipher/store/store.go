@@ -218,10 +218,11 @@ var earlierTexts = pgmigrate.EarlierTexts{Versions: map[int]string{
 	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201", // oauth_refresh_tokens_redeemable
 }}
 
-// MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
-// bytes, in path order: the same set Migrate applies digests the same, and any edit to it moves
-// the digest. storetest names the database it migrates once and clones for each test by it, so a
-// tree with other migrations never clones a database migrated by a different set.
+// MigrationsDigest is the SHA-256, in hex, of the embedded migration files and the applied text
+// each version records. It hashes the SHA-256 of each file's path, length and bytes in path order,
+// a zero byte, then each version and its applied checksum in version order. The broker's storetest
+// uses it to name its shared template, so a change to either the files or the recorded texts
+// selects a different template on a server that outlives a test run.
 func MigrationsDigest() (string, error) {
 	h := sha256.New()
 	err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
@@ -239,7 +240,16 @@ func MigrationsDigest() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("digest the embedded migrations: %w", err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	migrations, err := loadMigrationSet(migrationFiles, earlierTexts)
+	if err != nil {
+		return "", fmt.Errorf("load the embedded migrations: %w", err)
+	}
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%s\x00", hex.EncodeToString(h.Sum(nil)))
+	for _, migration := range migrations {
+		fmt.Fprintf(digest, "%d %s\n", migration.Version, migration.AppliedChecksum())
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // versionTable is the table this runner records each applied migration in.
@@ -304,14 +314,24 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateWith(ctx, fsys, pgmigrate.EarlierTexts{})
 }
 
+// loadMigrationSet reads the migrations and the earlier texts the runner records for them.
+// MigrationsDigest uses the same set as Migrate so the template name reflects what boot records.
+func loadMigrationSet(fsys fs.FS, texts pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
+	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	if err := pgmigrate.RecordEarlierTexts(migrations, texts); err != nil {
+		return nil, err
+	}
+	return migrations, nil
+}
+
 // migrateWith is migrate, recording as applied the earlier texts texts names (Migrate passes the
 // embedded set's, earlierTexts).
 func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts) (err error) {
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+	migrations, err := loadMigrationSet(fsys, texts)
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
-	}
-	if err := pgmigrate.RecordEarlierTexts(migrations, texts); err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
 	hasConcurrent := false

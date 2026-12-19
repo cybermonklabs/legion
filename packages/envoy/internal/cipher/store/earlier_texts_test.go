@@ -2,7 +2,12 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -113,5 +118,52 @@ func TestEveryEditedBrokerFileListsTheTextItRecords(t *testing.T) {
 	}
 	if got := unlistedEdits(control, earlierTexts); !slices.Equal(got, []string{"0002_control.up.sql"}) {
 		t.Errorf("control: the check named %v, want the edited file with no entry, 0002_control.up.sql, alone", got)
+	}
+}
+
+// The digest naming the broker's shared template includes both the files and the text Migrate
+// records as applied for each version. A runner change that changes the recorded text while
+// leaving the files untouched must select a different template. The old files-only digest is the
+// control: it must differ from the digest the runner's recorded texts produce.
+func TestMigrationsDigestNamesTheTextsTheRunnerRecords(t *testing.T) {
+	t.Parallel()
+	files := sha256.New()
+	if err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(migrationFiles, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(files, "%s\x00%d\x00", path, len(data))
+		_, err = files.Write(data)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	filesOnly := hex.EncodeToString(files.Sum(nil))
+	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+		t.Fatal(err)
+	}
+	var recorded strings.Builder
+	for _, m := range set {
+		fmt.Fprintf(&recorded, "%d %s\n", m.Version, m.AppliedChecksum())
+	}
+	expected := sha256.Sum256([]byte(filesOnly + "\x00" + recorded.String()))
+	want := hex.EncodeToString(expected[:])
+	if want == filesOnly {
+		t.Fatal("control: the recorded-text digest equals the files-only digest")
+	}
+	got, err := MigrationsDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("MigrationsDigest = %s, want %s, the digest of files and recorded texts, not files alone %s", got, want, filesOnly)
 	}
 }

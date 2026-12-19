@@ -28,9 +28,10 @@
 //     the copy, and even marked a template it hands the copy a schema and tables that login owns.
 //     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
 //     template per login and migration set, which drop database reclaims when no run is using it.
-//     The name comes from the embedded migration files (store.MigrationsDigest) and the login
-//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
-//     template the earlier code built; drop it there to build it again.
+//     The name comes from the embedded migration files and the applied text each version records
+//     (store.MigrationsDigest), and the login. A change to other migration runner behavior that
+//     leaves the files and recorded texts as they are reuses the template the earlier code built;
+//     drop it there to build it again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.
@@ -144,10 +145,10 @@ const templateLockKey = "envoy broker storetest template"
 const lockDatabase = "postgres"
 
 // template is the name of the database every test's own database is copied from: the template of
-// the server URL's login and migration set, broker_template_<16 hex digits of
+// the server URL's login, migration set and recorded texts, broker_template_<16 hex digits of
 // store.MigrationsDigest>_<loginKey of the login>, owned by that login (a copy of a database
 // another login owns is refused, the package comment says why), migrated once by the first
-// process of that login to ask and left on the server for the next run of the same migration set.
+// process of that login to ask and left on the server for the next run of the same set and texts.
 // It uses that database without the lock when it exists and is valid (datconnlimit <> -2).
 // Otherwise it takes templateLockKey through the shared wait (takeTemplateLock), whose give-up
 // fails t naming the lock, and looks again. If there is still no valid template, it drops any
