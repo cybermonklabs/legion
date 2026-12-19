@@ -1,0 +1,12 @@
+# keep-false-publish (NT-10): the executor publishes with keep false, as notify's Publish did before
+# cybermonklabs/legion#10289, so Envoy never answers 202 and no session takes a copy kept at a
+# publish; keptCopyTaken becomes unreachable.
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -376,5 +376,5 @@
+     now >= r.ready,
+     (forwardFails or lose) implies spent.losses < BUDGET.losses,
+-    val keep = keepFor
++    val keep = false
+     val key = ROW_KEY
+     val live = laneLive(r.target)

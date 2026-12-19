@@ -1,0 +1,13 @@
+# replay-while-held: an operator's replay of a given-up message applies while admission holds a
+# newer row of its issue, as GiveUps.Replay did before cybermonklabs/legion#10366 (through the
+# handlers' fence of the record's sequence alone, engine_dispatch.go:108), so an event the held row
+# already superseded moves the copy; violates appliedOnce.
+--- a/tests/models/dispatch-intake/dispatch_intake.qnt
++++ b/tests/models/dispatch-intake/dispatch_intake.qnt
+@@ -146,5 +146,5 @@
+ 
+   /// Whether a replay of the given-up message at index at may apply now: no row of its issue is held.
+-  def replayWaits(at: int): bool = not(owed.held.exists(h => h.issue == issueAt(at)))
++  def replayWaits(at: int): bool = true
+ 
+   /// Whether admission holds a row the issue reconcile read for the consumer, rather than applying

@@ -1,0 +1,13 @@
+# reached-at-stored (NT-12): the core ends the notice as reached at Envoy's 200 holder, as the daemon
+# at origin/infra-3570/notice-core 53fce86d read it (noticeOutcome), before the holder's session
+# acknowledged the frame; a holder that loses the role first never took it, and #10420's takeover
+# copies the frame to the kept lane; violates reachedMeansTaken.
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -224,5 +224,5 @@
+   def resulted(outcome: str): { notice: Notice, rows: Set[Row], watch: Watch } =
+     if (outcome == OK_STORED)
+-      { notice: { ...notice, held: true, outstanding: false }, rows: rows, watch: watch }
++      { notice: { ...notice, phase: REACHED, outstanding: false }, rows: rows, watch: watch }
+     else if (outcome == OK_HELD)
+       { notice: { ...notice, held: true, outstanding: false }, rows: rows, watch: watch }

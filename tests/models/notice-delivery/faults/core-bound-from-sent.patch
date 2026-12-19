@@ -1,0 +1,22 @@
+# core-bound-from-sent (NT-16): the notice core at origin/infra-3570/notice-core 5e58256c asks Envoy
+# for the full keep at every publish and publishes again after a failed answer until its bound, the
+# first publish at the target plus the keep plus Envoy's lag (onResult .failed and mustMove,
+# Cores/Notice/Step.lean:110-123). A publish stored or kept late in that span lives past the bound:
+# the core sends the notice to the controller while a session of the role can still take the copy,
+# with no at-once move; violates exactlyOnePair.
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -229,5 +229,5 @@
+     else if (not(takes(viewOf(notice.target))))
+       movedOn
+-    else if (now + 1 >= notice.sent + KEEP)
++    else if (now >= notice.sent + FALLBACK)
+       { notice: { ...notice, outstanding: false }, rows: rows, watch: watch }
+     else
+@@ -381,5 +381,5 @@
+     val delivered = copies.exists(c => c.lane == r.target and c.key == key and (c.state == STORED or c.state == TAKEN))
+     val standing = copies.exists(c => c.lane == r.target and c.key == key and c.state == KEPT and not(expired(c)))
+-    val window = keepLeft(r)
++    val window = KEEP
+     val outcome = if (delivered) OK_STORED
+       else if (live and not(forwardFails)) OK_STORED

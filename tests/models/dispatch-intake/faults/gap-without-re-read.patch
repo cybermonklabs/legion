@@ -1,0 +1,12 @@
+# gap-without-re-read: a consumer made past a gap tells the issue reconcile nothing (no
+# DispatchGap), so an event the stream deleted never reaches the daemon; violates
+# everyChangeReaches.
+--- a/tests/models/dispatch-intake/dispatch_intake.qnt
++++ b/tests/models/dispatch-intake/dispatch_intake.qnt
+@@ -287,5 +287,5 @@
+     all {
+       consumer' = { exists: true, next: if (intake.position < 0) stream.length() else intake.position },
+-      owed' = if (gap) { ...owed, every: true } else owed,
++      owed' = owed,
+     },
+     dispatch' = dispatch, log' = log, published' = published, stream' = stream,

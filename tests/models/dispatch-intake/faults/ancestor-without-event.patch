@@ -1,0 +1,12 @@
+# ancestor-without-event: a reopen under a closed parent moves the parent with no event of its
+# own, so the daemon never hears the parent reopen; violates everyChangeReaches.
+--- a/tests/models/dispatch-intake/dispatch_intake.qnt
++++ b/tests/models/dispatch-intake/dispatch_intake.qnt
+@@ -206,5 +206,6 @@
+     val reopensParent = i == CHILD and dispatch.get(CHILD).status == DONE and status != DONE and
+       dispatch.get(PARENT).status == DONE
+-    val first = if (reopensParent) commit(dispatch, log, PARENT, TODO) else (dispatch, log)
++    val first = if (reopensParent) (dispatch.set(PARENT, { status: TODO, seq: dispatch.get(PARENT).seq + 1 }), log)
++      else (dispatch, log)
+     val second = commit(first._1, first._2, i, status)
+     all {

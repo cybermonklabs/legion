@@ -1,0 +1,14 @@
+# lost-answer-as-failed (NT-14): a publish whose answer did not come is given to the core as failed
+# rather than held (notify.ErrAnswerLost, Outcome.held). Every attempt goes under the row's key, and
+# a report matches the notice and the target, not the attempt, so the core publishes again under
+# the same key while an earlier attempt's copy stands, and that copy's dead letter then moves the
+# notice on after a session took the later attempt's frame; violates exactlyOnePair.
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -392,5 +392,5 @@
+         else if (not(live) and keep and not(standing)) copies.union(Set({ lane: r.target, key: key, until: now + skew + window, short: window < KEEP, state: KEPT, over: false }))
+         else copies,
+-      answers' = answers.union(Set({ attempt: r.attempt, target: r.target, outcome: if (lose) OK_HELD else outcome })),
++      answers' = answers.union(Set({ attempt: r.attempt, target: r.target, outcome: if (lose) FAILED else outcome })),
+       rows' = rows.exclude(Set(r)).union(Set({ ...r, carried: true })),
+     },

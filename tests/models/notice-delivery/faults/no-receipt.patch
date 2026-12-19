@@ -1,0 +1,12 @@
+# no-receipt: Envoy sends no receipt when a session takes a frame or a kept copy, as today's listener
+# sends none (role_keep.go:1631, "no holder answers a receipt"), so the core waits out its bound on
+# a notice a session already took and sends the controller a second copy; violates exactlyOnePair.
+--- a/tests/models/notice-delivery/notice_delivery.qnt
++++ b/tests/models/notice-delivery/notice_delivery.qnt
+@@ -246,5 +246,5 @@
+ 
+   /// The receipt Envoy sends the sender once a session's consumer acknowledged copy c (#10420).
+-  def receiptOf(c: Copy): Set[Report] = Set({ lane: c.lane, key: c.key, took: true, due: now + LETTER })
++  def receiptOf(c: Copy): Set[Report] = Set()
+ 
+   def laneLive(lane: str): bool = if (lane == ROLE) role.live else ctrl.live

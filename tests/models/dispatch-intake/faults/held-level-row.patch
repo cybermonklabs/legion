@@ -1,0 +1,13 @@
+# held-level-row: admission holds a level row for the Dispatch consumer as it holds a row that
+# moves the copy (admit's applySummary with hold set, before summaryLevel), so the copy keeps its
+# old sequence while an older event of the issue arrives and moves it back; violates appliedOnce.
+# This is the window at cybermonklabs/legion#10366's first head.
+--- a/tests/models/dispatch-intake/dispatch_intake.qnt
++++ b/tests/models/dispatch-intake/dispatch_intake.qnt
+@@ -153,5 +153,5 @@
+   /// LinksKnown), so the copy takes its sequence. The boot listing's rows carry no links, and every
+   /// one behind the copy is held (bootHoldsRow).
+-  pure def holdsRow(copy: Row, row: Row): bool = row.seq > copy.seq and row.status != copy.status
++  pure def holdsRow(copy: Row, row: Row): bool = row.seq > copy.seq
+ 
+   /// Whether admission holds a row the boot's listing read for the consumer: every row behind the

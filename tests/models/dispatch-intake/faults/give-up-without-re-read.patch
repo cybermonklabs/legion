@@ -1,0 +1,11 @@
+# give-up-without-re-read: a give-up tells the issue reconcile nothing (no DispatchGivenUp), so
+# the status change its message carried never reaches the daemon; violates everyChangeReaches.
+--- a/tests/models/dispatch-intake/dispatch_intake.qnt
++++ b/tests/models/dispatch-intake/dispatch_intake.qnt
+@@ -161,5 +161,5 @@
+   /// The give-up's wake of the issue reconcile (wakeOnGiveUps, giveup.go:524-548, which calls
+   /// ConsumerSpec.DispatchGivenUp, the daemon's wakeIssueReconcile, issue_reconcile.go:56-64).
+-  pure def oweOnGiveUp(o: Owed, issue: str): Owed = { ...o, issues: o.issues.union(Set(issue)) }
++  pure def oweOnGiveUp(o: Owed, issue: str): Owed = o
+ 
+   /// The daemon's copy of an issue after the issue reconcile reads Dispatch's row of it
