@@ -466,10 +466,12 @@ test("every registration and both deregistrations carry the one client instance 
   const handoff = sessionHandoffFile(stateDirectory, 785)
   await writeSessionHandoff(handoff, "ses_old")
   /** What each call carried, with the instance id as the client's own API has it: optional, so
-   * a call that sent none shows as one and the assertions below catch it. */
+   * a call that sent none shows as one and the assertions below catch it; and a deregistration's
+   * timeout, which only the shutdown's one attempt sets. */
   interface InstanceCall {
     readonly sessionID: string
     readonly clientInstanceID?: string | undefined
+    readonly timeoutMs?: number | undefined
   }
   const subscribes: InstanceCall[] = []
   const deregistrations: InstanceCall[] = []
