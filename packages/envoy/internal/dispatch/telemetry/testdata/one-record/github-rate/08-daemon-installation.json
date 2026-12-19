@@ -9,7 +9,7 @@
     "deployment": "box-lnx-7",
     "project": "LINUX",
     "program": "legion-daemon",
-    "process": "box-lnx-7:4242",
+    "process": "box-lnx-7/4242",
     "process_started_at": "2026-12-17T08:00:00Z",
     "seq": 1,
     "read_at": "2026-12-18T11:00:30Z",

@@ -3,7 +3,9 @@ package telemetry_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +152,11 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "cause": "primary_limit", "detail": ""}}), "", inForm, "['holds_set.until']"},
 		{25, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "200", "count": 1}}}}), "", inForm, "['callers.calls.status_class']"},
 		{26, func(map[string]any) {}, "broker", inForm, "['source']"},
+		{27, set("app_id", "5341305"), "", inForm, "['app_id']"},
+		{28, set("windows", []any{map[string]any{"resource": "core", "limit": 15000, "remaining": "14990", "used": 10, "reset": "2026-12-18T10:41:56Z"}}), "", inForm, "['windows.remaining']"},
+		{29, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "2xx", "count": "1"}}}}), "", inForm, "['callers.calls.count']"},
+		{30, set("holds_set", []any{map[string]any{"hold_id": "installation:171974194@1797588090000", "scope_kind": "installation", "scope_id": "171974194",
+			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "until": "2026-12-18T10:01:30Z", "cause": "primary_limit", "detail": map[string]any{"strikes": 3}}}), "", inForm, "['holds_set.detail']"},
 	}
 	insert := "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"
 	var want strings.Builder
@@ -190,7 +197,7 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		t.Errorf("events.github_rate holds (seq, read_at, malformed):\n%s\nwant:\n%s", got, want.String())
 	}
 	var counted strings.Builder
-	for _, field := range []string{"callers.calls.status_class", "holds_set.until", "leaving", "previous_read_at", "read_at", "source", "windows.reset"} {
+	for _, field := range slices.Sorted(maps.Keys(malformed)) {
 		fmt.Fprintf(&counted, "%s\t%d\n", field, malformed[field])
 	}
 	if got := store.Query(t, telemetrytest.Reader, "SELECT field, sum(messages) FROM events.github_rate_malformed GROUP BY field ORDER BY field"); got != strings.TrimSuffix(counted.String(), "\n") {

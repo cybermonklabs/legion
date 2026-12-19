@@ -9,7 +9,7 @@
     "deployment": "dispatch",
     "project": "",
     "program": "dispatch",
-    "process": "dispatch-6b9f7c-x2k4p:1",
+    "process": "dispatch-6b9f7c-x2k4p/1",
     "process_started_at": "2026-12-18T09:58:00.123456789Z",
     "seq": 1,
     "read_at": "2026-12-18T10:00:32Z",
@@ -24,7 +24,7 @@
     ],
     "holds_set": [
       {"hold_id": "user:1024025@1797588120000", "scope_kind": "user", "scope_id": "1024025", "stops": "all", "stops_name": "",
-       "started_at": "2026-12-18T10:00:05Z", "until": "2026-12-18T10:02:00Z", "cause": "secondary_limit", "detail": null}
+       "started_at": "2026-12-18T10:00:05Z", "until": "2026-12-18T10:02:00Z", "cause": "secondary_limit", "detail": ""}
     ]
   }
 }

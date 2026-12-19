@@ -9,7 +9,7 @@
     "deployment": "dispatch",
     "project": "",
     "program": "dispatch",
-    "process": "dispatch-6b9f7c-x2k4p:1",
+    "process": "dispatch-6b9f7c-x2k4p/1",
     "process_started_at": "2026-12-18T09:58:00.123456789Z",
     "seq": 1,
     "read_at": "2026-12-18T10:00:31Z",
@@ -28,7 +28,7 @@
       {"hold_id": "app:5341305@1797591600000", "scope_kind": "app", "scope_id": "5341305", "stops": "caller", "stops_name": "webhook_redelivery",
        "started_at": "2026-12-18T10:00:25Z", "until": "2026-12-18T11:00:00Z", "cause": "budget_floor", "detail": "the App budget is under its floor until its reset"},
       {"hold_id": "redeliver:backoff@1797588600000", "scope_kind": "app", "scope_id": "5341305", "stops": "caller", "stops_name": "webhook_redelivery",
-       "started_at": "2026-12-18T10:00:20Z", "until": "2026-12-18T10:10:00Z", "cause": "own_backoff", "detail": {"strikes": 3}}
+       "started_at": "2026-12-18T10:00:20Z", "until": "2026-12-18T10:10:00Z", "cause": "own_backoff", "detail": "3 refusals in a row"}
     ]
   }
 }

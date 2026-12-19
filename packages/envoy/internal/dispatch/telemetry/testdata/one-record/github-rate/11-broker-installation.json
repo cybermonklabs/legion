@@ -9,7 +9,7 @@
     "deployment": "envoy-broker",
     "project": "",
     "program": "broker",
-    "process": "envoy-broker-5d8c9-zt2wq:1",
+    "process": "envoy-broker-5d8c9-zt2wq/1",
     "process_started_at": "2026-12-18T06:00:00Z",
     "seq": 391,
     "read_at": "2026-12-18T12:30:01Z",

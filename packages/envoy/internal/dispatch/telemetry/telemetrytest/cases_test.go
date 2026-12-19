@@ -2,6 +2,7 @@ package telemetrytest
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -91,18 +92,22 @@ func TestAWorkflowJobPublishIsTheEnvelopeTheCILaneStores(t *testing.T) {
 	}
 }
 
-// A github-rate publish is the message INFRA-3663's intake plan (section W1-I) defines: on the
-// subject I1 gives each scope, the account made one subject token; source the payload's program;
-// source_event_id and dedupe_key the id I3 builds, with process_started_at in unix nanoseconds;
-// and the payload compact. Each build mints a new event_id, which names no copy: the id stays.
-// Where the publish gives a subject, an id or a source, the message takes it instead.
+// A github-rate publish is the message INFRA-3663's intake plan (section W1-I, at v17) defines: on
+// the subject I1 gives each scope, the account made one subject token; source the payload's
+// program; source_event_id and dedupe_key the id I3 builds, with process_started_at in unix
+// nanoseconds; event_id and trace_id 32 lowercase hex; the summary worded as the lane's example of
+// the kind words it, with the calls and holds the payload counts; and the payload compact. Each
+// build mints a new event_id, which names no copy: the id stays. Where the publish gives a
+// subject, an id or a source, the message takes it instead.
 func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 	t.Parallel()
 	payload := func(scopeKind, scopeID string) json.RawMessage {
 		return json.RawMessage(`{"scope_kind": "` + scopeKind + `", "scope_id": "` + scopeID + `", "app_id": 5341305, "installation_id": 171974194,
-			"account": "acme.widgets", "deployment": "dispatch", "project": "", "program": "dispatch", "process": "dispatch-6b9f7c-x2k4p:1",
+			"account": "acme.widgets", "deployment": "dispatch", "project": "", "program": "dispatch", "process": "dispatch-6b9f7c-x2k4p/1",
 			"process_started_at": "2026-12-18T09:58:00.123456789Z", "seq": 7, "read_at": "2026-12-18T10:06:30Z",
-			"previous_read_at": "2026-12-18T10:05:30Z", "leaving": false, "windows": [], "callers": [], "holds_set": []}`)
+			"previous_read_at": "2026-12-18T10:05:30Z", "leaving": false, "windows": [],
+			"callers": [{"caller": "api", "calls": [{"resource": "core", "status_class": "2xx", "count": 40}, {"resource": "core", "status_class": "304", "count": 2}]}, {"caller": "idle", "calls": []}],
+			"holds_set": [{"hold_id": "installation:171974194@1797588090000"}]}`)
 	}
 	const started = "1797587880123456789"
 	for _, row := range []struct {
@@ -111,13 +116,13 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 		subject, id, source, summary string
 	}{
 		{"installation", Publish{Route: "github-rate", Payload: payload("installation", "171974194")},
-			"notifications.ci.acme_widgets._.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p:1." + started + ".installation.171974194.7", "dispatch", "github_rate dispatch installation 171974194 seq 7"},
+			"notifications.ci.acme_widgets._.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".installation.171974194.7", "dispatch", "github rate dispatch installation 171974194 seq 7: 42 calls, 1 hold"},
 		{"app", Publish{Route: "github-rate", Payload: payload("app", "5341305")},
-			"notifications.ci._app.5341305.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p:1." + started + ".app.5341305.7", "dispatch", "github_rate dispatch app 5341305 seq 7"},
+			"notifications.ci._app.5341305.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".app.5341305.7", "dispatch", "github rate dispatch app 5341305 seq 7: 42 calls, 1 hold"},
 		{"none", Publish{Route: "github-rate", Payload: payload("none", "dispatch")},
-			"notifications.ci._none.dispatch.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p:1." + started + ".none.dispatch.7", "dispatch", "github_rate dispatch none dispatch seq 7"},
+			"notifications.ci._none.dispatch.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p/1." + started + ".none.dispatch.7", "dispatch", "github rate dispatch none dispatch seq 7: 42 calls, 1 hold"},
 		{"given", Publish{Route: "github-rate", Payload: payload("none", "dispatch"), Subject: "notifications.ci._none.other.github_rate", ID: "github-rate.given", Source: "broker"},
-			"notifications.ci._none.other.github_rate", "github-rate.given", "broker", "github_rate dispatch none dispatch seq 7"},
+			"notifications.ci._none.other.github_rate", "github-rate.given", "broker", "github rate dispatch none dispatch seq 7: 42 calls, 1 hold"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -148,8 +153,9 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 			if want, _ := compact(row.publish.Payload); got.Payload != want {
 				t.Errorf("payload %s, want the case's payload compact %s", got.Payload, want)
 			}
-			if got.EventID == "" || got.EventID == second.EventID || second.SourceEventID != got.SourceEventID {
-				t.Errorf("two builds carry event_id %q and %q and ids %q and %q; want a new event_id each and one id", got.EventID, second.EventID, got.SourceEventID, second.SourceEventID)
+			hex := regexp.MustCompile(`^[0-9a-f]{32}$`)
+			if !hex.MatchString(got.EventID) || !hex.MatchString(got.TraceID) || got.EventID == second.EventID || second.SourceEventID != got.SourceEventID {
+				t.Errorf("two builds carry event_id %q and %q (trace_id %q) and ids %q and %q; want a new event_id of 32 lowercase hex each, and one id", got.EventID, second.EventID, got.TraceID, got.SourceEventID, second.SourceEventID)
 			}
 		})
 	}

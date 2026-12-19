@@ -6,9 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 // GithubRateKind is the CI lane's kind of a program's GitHub API use message: INFRA-3663's intake
@@ -52,15 +51,43 @@ type githubRateIdentity struct {
 	Process          string `json:"process"`
 	ProcessStartedAt string `json:"process_started_at"`
 	Seq              uint64 `json:"seq"`
+	Callers          []struct {
+		Calls []struct {
+			Count uint64 `json:"count"`
+		} `json:"calls"`
+	} `json:"callers"`
+	HoldsSet []json.RawMessage `json:"holds_set"`
+}
+
+// summary is the envelope's payload_summary of a message of identity, as the lane's example of the
+// kind words it (INFRA-3663's ci-lane-examples-json, version 1): "github rate dispatch
+// installation 171974194 seq 157: 57 calls, 1 hold".
+func (identity githubRateIdentity) summary() string {
+	calls := uint64(0)
+	for _, caller := range identity.Callers {
+		for _, each := range caller.Calls {
+			calls += each.Count
+		}
+	}
+	plural := func(n uint64, noun string) string {
+		if n == 1 {
+			return fmt.Sprintf("%d %s", n, noun)
+		}
+		return fmt.Sprintf("%d %ss", n, noun)
+	}
+	return fmt.Sprintf("github rate %s %s %s seq %d: %s, %s", identity.Program, identity.ScopeKind, identity.ScopeID, identity.Seq,
+		plural(calls, "call"), plural(uint64(len(identity.HoldsSet)), "hold"))
 }
 
 // GithubRateMessage is a github-rate publish's message, built anew at each call as a lane
-// publisher builds its envelope: on the subject I1 gives its scope (or p.Subject), source the
-// payload's program (or p.Source), source_event_id and dedupe_key the message id I3 builds from
-// the payload (or p.ID), a new event_id, trace id and issued_at, and the payload compact. The
-// event_id has no meaning for a copy: a message published again carries a new one and its own id.
-// A payload whose process_started_at is not RFC 3339 needs p.ID, since I3 builds the id from that
-// time in unix nanoseconds.
+// publisher builds its envelope (INFRA-3663's intake plan v17, the envelope rules for every
+// non-GitHub producer, and its example of the kind): on the subject I1 gives its scope (or
+// p.Subject), source the payload's program (or p.Source), source_event_id and dedupe_key the
+// message id I3 builds from the payload (or p.ID), a new event_id and trace_id (id.New: 32
+// lowercase hex), issued_at in unix milliseconds, and the payload compact. The event_id has no
+// meaning for a copy: a message published again carries a new one and its own id. A payload whose
+// process_started_at is not RFC 3339 needs p.ID, since I3 builds the id from that time in unix
+// nanoseconds.
 func (p Publish) GithubRateMessage() (Message, error) {
 	payload, err := compact(p.Payload)
 	if err != nil {
@@ -70,13 +97,13 @@ func (p Publish) GithubRateMessage() (Message, error) {
 	if err := json.Unmarshal([]byte(payload), &identity); err != nil {
 		return Message{}, fmt.Errorf("github-rate: read the payload's identity: %w", err)
 	}
-	id := p.ID
-	if id == "" {
+	messageID := p.ID
+	if messageID == "" {
 		started, err := time.Parse(time.RFC3339Nano, identity.ProcessStartedAt)
 		if err != nil {
 			return Message{}, fmt.Errorf("github-rate: process_started_at %q gives no message id (%w); give the publish its id", identity.ProcessStartedAt, err)
 		}
-		id = GithubRateID(identity.Program, identity.Deployment, identity.Process, started, identity.ScopeKind, identity.ScopeID, identity.Seq)
+		messageID = GithubRateID(identity.Program, identity.Deployment, identity.Process, started, identity.ScopeKind, identity.ScopeID, identity.Seq)
 	}
 	subject := p.Subject
 	if subject == "" {
@@ -92,15 +119,15 @@ func (p Publish) GithubRateMessage() (Message, error) {
 		return Message{}, errors.New("github-rate: the payload names no program and the publish no source")
 	}
 	item := contracts.Envelope{
-		EventID:        uuid.NewString(),
+		EventID:        id.New(),
 		Source:         source,
-		SourceEventID:  id,
+		SourceEventID:  messageID,
 		Topic:          subject,
-		DedupeKey:      id,
+		DedupeKey:      messageID,
 		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: fmt.Sprintf("github_rate %s %s %s seq %d", identity.Program, identity.ScopeKind, identity.ScopeID, identity.Seq),
+		PayloadSummary: identity.summary(),
 		Payload:        payload,
-		TraceID:        uuid.NewString(),
+		TraceID:        id.New(),
 	}
 	data, err := json.Marshal(item)
 	if err != nil {
