@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "webhook_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
@@ -50,6 +51,7 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+        "//packages/envoy/topology:testdata/ci-events-readings.json",  # keep
     ],
     embed = [":webhook"],
     deps = [

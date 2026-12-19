@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "topology_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 171.2 s
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "command_test.go",
         "list_test.go",

@@ -289,6 +289,7 @@ filegroup(
 # and a publication that fails partway leaves no staging directory.
 harness_test(
     name = "bun_checkout_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "bun-checkout.test.sh",
     data = ["bun-checkout.sh"],
 )
