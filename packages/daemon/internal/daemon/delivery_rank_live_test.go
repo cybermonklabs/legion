@@ -232,7 +232,14 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	p0Bound := 1
 	cfg.AdmissionP0Bound = &p0Bound
 	cfg.EnvoyURL = "http://" + testport.Refused(t)
+<<<<<<< dda324570aea6f1fcebca1e555f05b3e98b8dacc
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(server.token+"\n"), 0600); err != nil {
+=======
+	// The daemon's read-only bearer, which Dispatch's whole read presents (rankProject.stateProxy),
+	// as a deployment's daemon serves its state to the state_token_file bearer.
+	cfg.StateTokenFile = writeSecret(t, "state-token", "rank-state-"+randomSuffix(t)+randomSuffix(t))
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(b.server.token+"\n"), 0600); err != nil {
+>>>>>>> 1b8bfa73d58e1bfcd9731316ddb47055b1ce8e91
 		t.Fatal(err)
 	}
 	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": cfg.Project, "name": "Delivery rank " + letter}, nil)
