@@ -333,7 +333,8 @@ that no reference allows fails. The clean comes first so that every run checks e
 `bun run lint:lengths` rewrites the file-length baseline using Biome's counts.
 For a pull request, retain only ceilings measured at its base, never a higher ceiling for changed code.
 `bun run ratchets -- --base <ref>` compares the baselines with that base and refuses growth.
-CI runs `bun run check:modules` and the ratchets against the change base as `//packages/dispatch:check_modules` and `:ratchets`, in the checkout, through `bash packages/dispatch/scripts/baselines-ci.sh check:modules` and `bash packages/dispatch/scripts/baselines-ci.sh ratchets`; with no base, the ratchets compare nothing and say so.
+CI runs `bun run check:modules` and the ratchets against the change base as `//packages/dispatch:check_modules` and `:ratchets`, in the checkout, through `bash packages/dispatch/scripts/baselines-ci.sh check:modules` and `bash packages/dispatch/scripts/baselines-ci.sh ratchets`.
+Under the no-base fact `CI_COMPARISON_KIND=none`, the ratchets compare nothing and say so, and `check:modules` takes the merge base of `HEAD` and `origin/main` for its move exception; with no base and no such fact, `baselines-ci.sh ratchets` exits 2.
 
 CI checks the same four programs as four Bazel targets that run at once, one for each program
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and

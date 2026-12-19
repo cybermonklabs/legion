@@ -336,7 +336,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
     `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
 
-85. Biome's warnings in a copied file, fixed as Biome asks: a checked read in place of each non-null assertion, and an optional chain where Biome asks for one; a failed read still fails its test.
+91. Biome's warnings in a copied file, fixed as Biome asks: a checked read in place of each non-null assertion, and an optional chain where Biome asks for one; a failed read still fails its test.
     A read is checked by an assertion that narrows its value: an `assert` whose signature is `asserts condition`, or an `if` that throws that assertion's message.
     A read through an optional chain or call is checked by the case's own assertion on its result, which a missing value fails.
     `src/tests/dispatch-links.test.ts` takes the link's `toDOM` from the mark the case found to be a link, in place of the schema's `link` mark.

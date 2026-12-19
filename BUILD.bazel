@@ -382,27 +382,12 @@ exports_files(
 # keep
 exports_files(
     [
+        ".dependency-cruiser.json",
         ".markdownlint.jsonc",
         ".ryl.toml",
         ".sqruff",
     ],
     visibility = [
-        "//tools/quality/internal/tools:__pkg__",
-    ],
-)
-
-# The module rules and the two known-breach files of packages/dispatch's `check:modules`, which
-# its targets check_modules and ratchets read in the checkout; tools/quality's test reads the
-# rules too.
-# keep
-exports_files(
-    [
-        ".dependency-cruiser-known-feature-cycles.json",
-        ".dependency-cruiser-known-violations.json",
-        ".dependency-cruiser.json",
-    ],
-    visibility = [
-        "//packages/dispatch:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
     ],
 )

@@ -375,8 +375,9 @@ bun_script_test(
 # root's .dependency-cruiser.json over the tracked scripts of this package and of the proof editor,
 # with its two known-breach files, and the feature-directory cycles. It reads the change base's
 # move registry for the move exception, so it runs in the checkout with the base that
-# with-legion-base.sh hands it (MODULES_BASE); git fetches a file of the base that the blobless
-# checkout lacks as it reads it (requires-network). Under the no-base fact it checks the head alone.
+# with-legion-base.sh hands it (BASELINES_BASE); git fetches a file of the base that the blobless
+# checkout lacks as it reads it (requires-network). Under the no-base fact it takes the merge base
+# of HEAD and origin/main for the move exception, and grants none where there is no such base.
 step_test(
     name = "check_modules",
     command = [
@@ -432,24 +433,19 @@ step_test(
     ],
 )
 
-# The guidance group finds citations in every tracked file; the names group
-# (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
-# for the package's old name, since a file anywhere in the repository can break two of its rules;
-# the scripts group reads workflows, guides and both packages; the shims group reads the scripts
-# of both packages for files that only re-export. Keep the whole tree and its index, as the native
-# census does, with the install, whose typescript the names and shims groups parse with, in this
-# test's private copy.
+# Every group of web/scripts/census/groups/ but design, which census_design runs, so a group file
+# added there runs here with no edit to this target. The guidance group finds citations in every
+# tracked file; the names group (web/scripts/census/groups/names.ts) reads the imports of every
+# tracked file and greps them all for the package's old name, since a file anywhere in the
+# repository can break two of its rules; the scripts group reads workflows, guides and both
+# packages; the shims group reads the scripts of both packages for files that only re-export. Keep
+# the whole tree and its index, as the native census does, with the install, whose typescript the
+# names and shims groups parse with, in this test's private copy.
 bun_script_test(
     name = "census_structure",
     bun_args = [
-        "--group",
-        "guidance",
-        "--group",
-        "names",
-        "--group",
-        "scripts",
-        "--group",
-        "shims",
+        "--skip",
+        "design",
     ],
     data = ["//:tree"],
     git_index = True,

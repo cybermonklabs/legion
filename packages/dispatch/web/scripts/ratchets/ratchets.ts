@@ -36,8 +36,8 @@ import { type Dirent, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { withoutGitVariables } from "../census/git";
-import { movesOf } from "../moves";
+import { git } from "../census/git";
+import { movesOf, REGISTRY } from "../moves";
 
 /** One entry of a baseline, which a reader gives. Equal entries have the same rule and key. */
 export interface RatchetEntry {
@@ -56,9 +56,8 @@ export interface RatchetReader {
   read(treeRoot: string): Promise<RatchetEntry[] | null>;
 }
 
-/** The directory of the readers, and the registry of moves, from the repository root. */
+/** The directory of the readers, from the repository root. */
 const READERS = "packages/dispatch/web/scripts/ratchets/readers";
-const REGISTRY = "tools/moves/registry/";
 
 const USAGE = "usage: bun run ratchets -- --base <ref>";
 
@@ -99,31 +98,6 @@ function messageOf(error: unknown): string {
 /** `count`, then the noun for one or for many. */
 function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
-}
-
-/** Runs git in `cwd`; throws where it does not start. */
-function spawnGit(cwd: string, args: readonly string[]) {
-  try {
-    return Bun.spawnSync(["git", ...args], {
-      cwd,
-      env: withoutGitVariables(process.env),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  } catch (error) {
-    throw new Error(`git ${args.join(" ")} did not start: ${messageOf(error)}`);
-  }
-}
-
-/** What git printed in `cwd`; throws where it fails. */
-function git(cwd: string, args: readonly string[]): string {
-  const run = spawnGit(cwd, args);
-  if (!run.success) {
-    throw new Error(
-      `git ${args.join(" ")} exited ${run.exitCode}: ${run.stderr.toString().trim()}`
-    );
-  }
-  return run.stdout.toString();
 }
 
 /** The ref `args` name, or null where they are not `--base <ref>`. */
@@ -323,7 +297,7 @@ async function compare(
   const tree = mkdtempSync(join(tmpdir(), "ratchets-base-"));
   let added = false;
   try {
-    git(head, ["worktree", "add", "--detach", tree, base]);
+    await git(["worktree", "add", "--detach", tree, base], head);
     added = true;
     console.log(`base: ${ref} = ${base}, checked out at ${tree}`);
     console.log(`readers: ${readers.map((reader) => reader.name).join(", ")}`);
@@ -332,10 +306,10 @@ async function compare(
       const atHead = await entriesOf(reader, head, "head");
       reads.push({ name: reader.name, head: atHead, base: await entriesOf(reader, tree, "base") });
     }
-    return report(reads, movesOf(head, base));
+    return report(reads, await movesOf(head, base));
   } finally {
     try {
-      if (added) git(head, ["worktree", "remove", "--force", tree]);
+      if (added) await git(["worktree", "remove", "--force", tree], head);
     } finally {
       rmSync(tree, { recursive: true, force: true });
     }
@@ -349,16 +323,19 @@ async function main(args: string[]): Promise<number> {
     return 2;
   }
   try {
-    const head = git(process.cwd(), ["rev-parse", "--show-toplevel"]).trim();
-    const resolved = spawnGit(head, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-    if (!resolved.success) throw new Error(`--base ${ref} names no commit`);
+    const head = (await git(["rev-parse", "--show-toplevel"], process.cwd())).trim();
+    // `rev-parse --verify --quiet` exits 1 and prints nothing for a name that is no commit.
+    const base = (
+      await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], head, [0, 1])
+    ).trim();
+    if (base === "") throw new Error(`--base ${ref} names no commit`);
     const readers = await readersOf(join(head, READERS));
     console.log(`head: ${head}`);
     if (readers.length === 0) {
       console.log(`ratchets: UNKNOWN, no reader file in ${join(head, READERS)}`);
       return 2;
     }
-    return await compare(head, ref, resolved.stdout.toString().trim(), readers);
+    return await compare(head, ref, base, readers);
   } catch (error) {
     console.error(`ratchets: ${messageOf(error)}`);
     return 2;

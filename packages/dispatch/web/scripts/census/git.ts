@@ -1,5 +1,5 @@
-/** The one way the census and its groups run git: with none of this process's `GIT_*` variables,
- *  reading each pipe to its end. */
+/** How the census runner, the tracked-file lists, the move registry and `ratchets` run git: with
+ *  none of this process's `GIT_*` variables, reading each pipe to its end. */
 
 /** `environment` without a `GIT_*` name. A pod hands every process its own (`GIT_CONFIG_*`), and
  *  a `GIT_DIR` or `GIT_LITERAL_PATHSPECS` would outrank the working directory or the pathspecs,

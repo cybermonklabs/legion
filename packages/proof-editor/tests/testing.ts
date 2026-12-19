@@ -44,4 +44,4 @@ export {
   typeInto,
   typeParagraph,
   varBytes,
-} from "../tests/pending-fixture";
+} from "./pending-fixture";

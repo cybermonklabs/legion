@@ -1096,80 +1096,6 @@
     "owner": "INFRA-7732"
   },
   {
-    "type": "cycle",
-    "from": "packages/proof-editor/src/hard-break-before-html.ts",
-    "to": "packages/proof-editor/src/remark-plugins.ts",
-    "unresolvedTo": "./remark-plugins.js",
-    "dependencyTypes": ["local", "import"],
-    "rule": {
-      "name": "no-circular",
-      "severity": "error"
-    },
-    "cycle": [
-      {
-        "name": "packages/proof-editor/src/remark-plugins.ts",
-        "dependencyTypes": ["local", "import"]
-      },
-      {
-        "name": "packages/proof-editor/src/lib-headless.ts",
-        "dependencyTypes": ["local", "type-only", "import"]
-      },
-      {
-        "name": "packages/proof-editor/src/hard-break-before-html.ts",
-        "dependencyTypes": ["local", "import"]
-      }
-    ],
-    "owner": "INFRA-7732"
-  },
-  {
-    "type": "cycle",
-    "from": "packages/proof-editor/src/lib-headless.ts",
-    "to": "packages/proof-editor/src/hard-break-before-html.ts",
-    "unresolvedTo": "./hard-break-before-html.js",
-    "dependencyTypes": ["local", "import"],
-    "rule": {
-      "name": "no-circular",
-      "severity": "error"
-    },
-    "cycle": [
-      {
-        "name": "packages/proof-editor/src/hard-break-before-html.ts",
-        "dependencyTypes": ["local", "import"]
-      },
-      {
-        "name": "packages/proof-editor/src/remark-plugins.ts",
-        "dependencyTypes": ["local", "import"]
-      },
-      {
-        "name": "packages/proof-editor/src/lib-headless.ts",
-        "dependencyTypes": ["local", "type-only", "import"]
-      }
-    ],
-    "owner": "INFRA-7732"
-  },
-  {
-    "type": "cycle",
-    "from": "packages/proof-editor/src/lib-headless.ts",
-    "to": "packages/proof-editor/src/remark-plugins.ts",
-    "unresolvedTo": "./remark-plugins.js",
-    "dependencyTypes": ["local", "import"],
-    "rule": {
-      "name": "no-circular",
-      "severity": "error"
-    },
-    "cycle": [
-      {
-        "name": "packages/proof-editor/src/remark-plugins.ts",
-        "dependencyTypes": ["local", "import"]
-      },
-      {
-        "name": "packages/proof-editor/src/lib-headless.ts",
-        "dependencyTypes": ["local", "type-only", "import"]
-      }
-    ],
-    "owner": "INFRA-7732"
-  },
-  {
     "type": "dependency",
     "from": "packages/dispatch/web/src/features/doc/schema.ts",
     "to": "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json",
@@ -1180,18 +1106,6 @@
       "severity": "error"
     },
     "owner": "INFRA-6472"
-  },
-  {
-    "type": "dependency",
-    "from": "packages/proof-editor/src/testing.ts",
-    "to": "packages/proof-editor/tests/pending-fixture.ts",
-    "unresolvedTo": "../tests/pending-fixture",
-    "dependencyTypes": ["local", "export"],
-    "rule": {
-      "name": "production-imports-no-test",
-      "severity": "error"
-    },
-    "owner": "INFRA-7732"
   },
   {
     "type": "dependency",
@@ -1676,7 +1590,7 @@
   {
     "type": "dependency",
     "from": "packages/dispatch/web/src/components/PeoplePicker.tsx",
-    "to": "node_modules/.bun/@tanstack+react-query@5.102.8+0f58469d5b3bd39f/node_modules/@tanstack/react-query/build/legacy/index.cjs",
+    "to": "@tanstack/react-query",
     "unresolvedTo": "@tanstack/react-query",
     "dependencyTypes": ["npm", "import"],
     "rule": {
