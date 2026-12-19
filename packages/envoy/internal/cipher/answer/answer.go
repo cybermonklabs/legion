@@ -12,10 +12,11 @@
 //   - and, for a refusal, writes one line at WARN under RefusalMessage naming the answer id, the
 //     status, the code, the method, the route, the caller's class and identity, the secret names
 //     the request named (SecretNames: the first of them, up to 32 KiB of names as the line writes
-//     them, and how many it named), and the caller's X-Correlation-Id when it sent one. Those
-//     fields are RefusalLine's, which the airlock's proxy port writes its refusal line by too, and
-//     each text field of them is cut to FieldBytes (ClipFields), so whatever the caller sends,
-//     the line stays one Cloud Logging entry.
+//     them, and how many it named), the hint its writer noted for it (NoteHint), the caller's
+//     X-Correlation-Id when it sent one, and what the handler noted of why it refused and whom
+//     (NoteRefusal). Those fields are RefusalLine's, which the airlock's proxy port writes its
+//     refusal line by too, and each text field of them is cut to FieldBytes (ClipFields), so
+//     whatever the caller sends, the line stays one Cloud Logging entry.
 //
 // A refusal is an answer with a status from 400 to 499, but for an upstream's own answer a handler
 // carries to its caller (NoteCarried), which is counted served and writes no line. Three of them
@@ -30,15 +31,21 @@
 // are counted and write no refusal line. The edge's access log (cmd/cipherd), outside this
 // recorder, writes a line of its own for every request the edge answers.
 //
-// The line never holds a secret's value or the refusal's message text: it names the code, and the
-// code is read from the answer (refusalCode), not the words around it.
+// The line never holds a secret's value. It names the code, and the code is read from the answer
+// (refusalCode), not the words around it, and it holds no refusal's message but for one sentence:
+// a hint its writer noted (NoteHint), for a refusal whose code names dozens of causes, since the
+// OAuth provider's library answers invalid_request to every malformed or refused request. The
+// token route also notes a fixed cause for an invalid_grant (NoteRefusal), whose code alone does
+// not say which of its causes refused the trade; that cause names no value of the request.
 //
 // What a handler knows and the answer does not, it notes on the request's Recorder, which
 // FromContext and FromWriter reach: the caller it authenticated (NoteCaller), the secrets the
 // request named (NoteSecrets), the code of a refusal whose body names none, such as the
-// approval page's HTML (NoteCode), an upstream's answer it carries as it came (NoteCarried), and a
-// caller that went away before its answer (NoteCallerEnded). A request with no Recorder notes
-// nothing, so a handler notes whether or not it runs behind Middleware.
+// approval page's HTML (NoteCode), why a refusal was given where its code alone does not say
+// (NoteHint), why it refused and the session and subject the request named (NoteRefusal), an
+// upstream's answer it carries as it came (NoteCarried), and a caller that went away before its
+// answer (NoteCallerEnded). A request with no Recorder notes nothing, so a handler notes whether
+// or not it runs behind Middleware.
 //
 // It is a leaf: the standard library, internal/metrics and internal/clock, so the packages that
 // note on it (api, approval, oauth, requests) take nothing else through it.
@@ -197,6 +204,10 @@ type Recorder struct {
 	caller  string
 	secrets SecretNames
 	code    string
+	// hint is why the refusal was given where its code alone does not say (NoteHint).
+	hint string
+	// refusal is what the handler noted of why it refused and whom (NoteRefusal).
+	refusal RefusalNote
 	// callerEnded is whether the caller went away before the answer (NoteCallerEnded).
 	callerEnded bool
 	// quiet is whether this answer is counted and writes no refusal line (NoteQuiet).
@@ -354,6 +365,51 @@ func (rec *Recorder) NoteQuiet() {
 	rec.mu.Unlock()
 }
 
+// RefusalNote is what a handler knows of a refusal beyond its code, which the refusal's line
+// names (NoteRefusal), each field "" where the handler knows none.
+type RefusalNote struct {
+	// Reason is fixed words of the broker's for why it refused, naming no value the request
+	// carried, since an agent reads the line. The line writes it as reason, among the fields
+	// before correlation_id, where the airlock's proxy port writes its own reason.
+	Reason string
+	// Session is the session name the refused request named or was decided under, and Subject
+	// who it named as its subject. The line writes them as session and subject, after
+	// correlation_id, where the airlock's proxy port writes the session of its grant.
+	Session, Subject string
+}
+
+// NoteRefusal names, for this answer's refusal line, why the handler refused and whom: the token
+// route notes it for an invalid_grant (oauth's writeError). The last note wins. An answer that is
+// no refusal, or that writes no line, writes none of it. Session may hold a name the caller chose,
+// so the line cuts each field to FieldBytes, as it cuts every text field (ClipFields), and the
+// broker's placeholder mask writes a placeholder in any of them as its mark; a reader that hands
+// the line to an agent leaves out a session that is not a plain name.
+func (rec *Recorder) NoteRefusal(note RefusalNote) {
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.refusal = note
+	rec.mu.Unlock()
+}
+
+// fields is the note's fields as a refusal's line writes them: extras, a port's own fields that
+// come before correlation_id, with reason after them, and the fields that come after
+// correlation_id, session and subject; each only where the note names it.
+func (n RefusalNote) fields(extras []any) ([]any, []any) {
+	if n.Reason != "" {
+		extras = append(extras, "reason", n.Reason)
+	}
+	var trailing []any
+	if n.Session != "" {
+		trailing = append(trailing, "session", n.Session)
+	}
+	if n.Subject != "" {
+		trailing = append(trailing, "subject", n.Subject)
+	}
+	return extras, trailing
+}
+
 // NoteCarried marks this answer as an upstream's own, carried to the caller as it came: GitHub's
 // answer to an App operation the broker made (POST /v1/github/app-operations). The status is the
 // upstream's and the broker refused nothing, so a 4xx is not held, gains no answer_id, writes no
@@ -481,22 +537,27 @@ type RefusalLine struct {
 	Secrets SecretNames
 	// Correlation is the caller's X-Correlation-Id as CorrelationID keeps it, empty for none.
 	Correlation string
+	// Hint is why the refusal was given where its code alone does not say (Recorder.NoteHint),
+	// empty for none.
+	Hint string
 }
 
 // refusalLineFields is the room Fields makes for a line's attributes, keys and values counted
-// alike, before it appends them: the line's own at most, 22 (its seven pairs, the names' three
-// pairs and correlation_id's pair), and the most a port adds, the airlock's proxy port's 22 (host,
-// reason, path and client_address before correlation_id; issue, ci_check_run_id, session,
-// runtime, slot, placeholder_grant and placeholder_sha256_prefix after it), so no port's line
-// grows its list. A port that adds more is appended past it.
-const refusalLineFields = 44
+// alike, before it appends them: the line's own at most, 24 (its seven pairs, the names' three
+// pairs, hint's pair and correlation_id's pair), and the most a port adds, the airlock's proxy
+// port's 28 (host, reason, path and client_address before correlation_id; issue, ci_check_run_id,
+// session, runtime, slot, placeholder_grant, placeholder_sha256_prefix, not_live, ended_at and
+// revoked_by after it), so no port's line grows its list. A port that adds more is appended past
+// it.
+const refusalLineFields = 52
 
 // Fields is the line's attributes as slog takes them, in the one order every port writes:
 // answer_id, status, code, method, route, caller_class, caller, the names
-// (SecretNames.AppendFields), then extras, a port's own fields that come before correlation_id,
-// then correlation_id when the caller sent one, then trailing, a port's own fields that come
-// after it. The API port has none of either, the edge names port=edge as its one extra, and the
-// airlock's proxy port names its host, reason, path and client address as extras, and what it
+// (SecretNames.AppendFields), hint when one was noted, then extras, a port's own fields that come
+// before correlation_id, then correlation_id when the caller sent one, then trailing, a port's own
+// fields that come after it. The API port names what its handler noted (RefusalNote: reason as an
+// extra, session and subject as trailing), the edge names port=edge as an extra beside that, and
+// the airlock's proxy port names its host, reason, path and client address as extras, and what it
 // knows of the grant and the placeholder the call presented as trailing.
 //
 // Every text field of the line, extras and trailing included, is cut by Clip here (ClipFields),
@@ -518,6 +579,9 @@ func (l RefusalLine) Fields(extras []any, trailing ...any) []any {
 		"caller", l.Caller,
 	)
 	fields = l.Secrets.AppendFields(fields)
+	if l.Hint != "" {
+		fields = append(fields, "hint", l.Hint)
+	}
 	fields = append(fields, extras...)
 	if l.Correlation != "" {
 		fields = append(fields, "correlation_id", l.Correlation)
@@ -535,6 +599,20 @@ func (rec *Recorder) NoteCode(code string) {
 	}
 	rec.mu.Lock()
 	rec.code = code
+	rec.mu.Unlock()
+}
+
+// NoteHint names why the refusal about to be written was given, where its code alone does not
+// say: an OAuth refusal's hint, the sentence its error_description adds to the fixed words of its
+// error. The line names it as hint, cut to FieldBytes as every text field is, and names no hint
+// for an empty one. A writer notes no credential: an OAuth hint names what to fix and repeats no
+// token.
+func (rec *Recorder) NoteHint(hint string) {
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.hint = hint
 	rec.mu.Unlock()
 }
 
@@ -664,7 +742,7 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 		rec.Header().Set(Header, rec.id)
 	}
 	rec.mu.Lock()
-	class, caller, secrets, noted, ended, quiet, carried := rec.class, rec.caller, rec.secrets, rec.code, rec.callerEnded, rec.quiet, rec.carried
+	class, caller, secrets, noted, hint, refused, ended, quiet, carried := rec.class, rec.caller, rec.secrets, rec.code, rec.hint, rec.refusal, rec.callerEnded, rec.quiet, rec.carried
 	rec.mu.Unlock()
 
 	body := rec.body.Bytes()
@@ -682,12 +760,13 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 	default:
 		if Refused(rec.status, answerCode) && !rec.unrouted(r) && !quiet {
 			line := RefusalLine{ID: rec.id, Status: rec.status, Code: answerCode, Method: r.Method, Route: r.Pattern,
-				CallerClass: class, Caller: caller, Secrets: secrets, Correlation: rec.correlation}
+				CallerClass: class, Caller: caller, Secrets: secrets, Correlation: rec.correlation, Hint: hint}
 			var extras []any
 			if rec.port != "" {
 				extras = []any{"port", rec.port}
 			}
-			slog.Warn(RefusalMessage, line.Fields(extras)...)
+			extras, trailing := refused.fields(extras)
+			slog.Warn(RefusalMessage, line.Fields(extras, trailing...)...)
 		}
 		countAt(answers, rec.status, answerCode, class, rec.port)
 	}

@@ -107,6 +107,43 @@ func (s *Store) ClaimHolds(ctx context.Context, project string, token claim.Toke
 	return holds, nil
 }
 
+// HeldSession is one session id the table holds for a claim (a hold of kind supervise.HoldSessionID):
+// the claim that recorded it first, and when the table took it.
+type HeldSession struct {
+	Claim      claim.Token
+	Session    string
+	RecordedAt time.Time
+}
+
+// HeldSessions is every session id the table holds for a claim of project, in no order: each
+// session a claim registered or resumed since the table existed, and each the claims recorded when
+// it was made (migration 20261116144907_claim_sessions), whatever became of the claim since. A name
+// held for no claim is no claim's, and is left out; an operator's release of a claim's names
+// (ReleaseHolds) deletes those it frees. One statement, through the table's primary key.
+func (s *Store) HeldSessions(ctx context.Context, project string) ([]HeldSession, error) {
+	var held []HeldSession
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select claim, name, recorded_at from claim_sessions where project = $1 and kind = $2 and claim <> ''`,
+			project, string(supervise.HoldSessionID))
+		if err != nil {
+			return err
+		}
+		var errCollect error
+		held, errCollect = pgx.CollectRows(rows, func(row pgx.CollectableRow) (HeldSession, error) {
+			var h HeldSession
+			var token string
+			err := row.Scan(&token, &h.Session, &h.RecordedAt)
+			h.Claim = claim.Token(token)
+			return h, err
+		})
+		return errCollect
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions held for the claims of project %s: %w", project, err)
+	}
+	return held, nil
+}
+
 // ReleaseHolds is an operator's release, in one transaction (supervise.Store.ReleaseHolds): it
 // deletes every one of holds the table holds for c's claim within c's project, writes c, the claim
 // as the release leaves it, and answers the names it deleted in kind and then name order. A name
@@ -250,10 +287,11 @@ func sortedHolds(recorders ...map[supervise.Hold][]claim.Token) []supervise.Hold
 // holds nothing.
 //
 // It is one read of the claims and one insert of every name, whatever the project's size, both
-// inside the boot's budget: a statement per name was one round trip per name, which at a project
-// of 7,508 claims and 33,786 names took 4.2 s on a loopback and would take the whole 30 s budget at
-// Cloud SQL's round trip (review R2-1 of #4220). The insert takes the names in kind and name order,
-// the order HoldSessions takes them in, so it never deadlocks with a registration.
+// inside the bound of the one boot call that runs them (the daemon's holdRecordedSessions): a
+// statement per name was one round trip per name, which at a project of 7,508 claims and 33,786
+// names took 4.2 s on a loopback and would take the whole of that bound at Cloud SQL's round trip.
+// The insert takes the names in kind and name order, the order HoldSessions takes them in, so it
+// never deadlocks with a registration.
 func (s *Store) HoldRecordedSessions(ctx context.Context, project, dispatchProject string, now time.Time) (int, error) {
 	held := 0
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

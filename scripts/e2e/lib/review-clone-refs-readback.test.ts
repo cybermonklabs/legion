@@ -87,6 +87,10 @@ const args = [
   "readback-test",
   "--node-selector",
   "example.com/class=stand-in",
+  "--label",
+  "owner=alice",
+  "--label",
+  "project=acme",
   "--out",
   "gs://example-bucket/readback-test",
 ];
