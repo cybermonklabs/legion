@@ -3179,6 +3179,20 @@ go_code_rules_vet(
     tags = ["exclusive"],
 )
 
+# The command code_rules_vet runs: checkout.sh in the tree of its declared files (source_tree), the
+# module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
+# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
+# keep
+sh_binary(
+    name = "go_vet_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+        "//:go_work",
+    ],
+)
+
 # The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:tree).
 # keep
 sh_binary(
