@@ -55,27 +55,29 @@ names a variable one of whose assignments shows it (tags=odatrace,testhooks; -ta
 through its words, another such variable, or a shell function of the file it runs whose words name
 testhooks; an append under a guard earns no credit, since it may not run. A guard is an if, elif,
 while or until condition, a case branch, or the command before && or ||, which guards what follows
-it across a line break and through a brace group it opens. One assignment is enough, not each:
-a script that runs in more than one module assigns such a variable by the module (red-at-base.sh's
-module_tags, forced-order.sh's tags), testhooks on the way that runs the Envoy module, and the
-check cannot tell that way from the module's test.
+it across line breaks (blank and comment lines among them) and through a brace group or subshell
+it opens. One assignment is enough, not each: a script that runs in more than one module assigns
+such a variable by the module (red-at-base.sh's module_tags, forced-order.sh's tags), testhooks on
+the way that runs the Envoy module, and the check cannot tell that way from the module's test.
 
 A word that expands a variable ("${flags[@]}", $flags) passes, in its place among the command's
 values, the -tags value of its assignments' words, read by ways. Each plain assignment is a way the
 variable may stand (the unset variable, where it has none); a way is its words, then the appends
-(+=) after it in their order, of which go applies the last -tags. A guarded append may not run, so
-the value it adds may not be passed, and after it both that value and the one before it must hold
-testhooks. The variable holds testhooks where it does in each way that passes a -tags, so
-flags="-tags testhooks"; [ -n "$E2E" ] && flags="-tags e2e" fails as $flags. A way that passes no
--tags decides nothing, so flags="-race"; [ -n "$X" ] && flags="-tags testhooks"; go test -tags e2e
-$flags passes: red-at-base.sh's module_tags assigns the name tags a comma list, which passes no
--tags, and its callers assign the same name the -tags words module_tags prints. Its words read as a
-command's (a=(-tags testhooks "${b[@]}") applies b's), and a variable a command fills (mapfile -t
-line_tags < <(module_tags "$dir")) reads through the shell functions it runs, whose value holds
-testhooks where one of their commands' does. A name=(go test ...) array takes the -tags values of
-the appends after its own assignment. Variables and functions that read one another in a cycle are
-solved together, once. A word that merely holds the text testhooks (bin=$work/testhooks.test)
-passes no tag.
+(+=) after it in their order, up to the next plain assignment not under a guard, which replaces
+them; go applies the way's last -tags. A guarded append may not run, so the value it adds may not
+be passed, and after it both that value and the one before it must hold testhooks. The variable
+holds testhooks where it does in each way that passes a -tags, so flags="-tags testhooks"; [ -n
+"$E2E" ] && flags="-tags e2e" fails as $flags: a flag variable carries a whole -tags word, and a way
+whose word lacks testhooks runs the command without it (value variables are judged apart, for the
+module reason above). A way that passes no -tags decides nothing, so flags="-race"; [ -n "$X" ] &&
+flags="-tags testhooks"; go test -tags e2e $flags passes: red-at-base.sh's module_tags assigns the
+name tags a comma list, which passes no -tags, and its callers assign the same name the -tags words
+module_tags prints. Its words read as a command's (a=(-tags testhooks "${b[@]}") applies b's), and
+a variable a command fills (mapfile -t line_tags < <(module_tags "$dir")) reads through the shell
+functions it runs, whose value holds testhooks where one of their commands' does. A name=(go test
+...) array takes the -tags values of the appends after its own assignment, by the same bound.
+Variables and functions that read one another in a cycle are solved together, once. A word that
+merely holds the text testhooks (bin=$work/testhooks.test) passes no tag.
 
 A go command in a shell function that passes on the function's arguments ("$@") is read once for
 each call, at the call's line, with the call's -tags values in the place of the arguments (run() {
@@ -101,12 +103,14 @@ the path its string literals spell joined at "/" (join(root, "packages", "envoy"
 step names that does not resolve so (a variable, an expression) leaves the module unknown: the
 check reads no variable's value and no name for a module. From a directory of the tree in no
 module (the root, whose go.work binds the modules), the module is the one its package arguments
-name (./packages/envoy/...), else unknown; an import path of the Envoy module among them
-(github.com/sjawhar/envoy/..., .../infra/... its infra module) names that module whatever the
-directory. In a Go or Python file of another module than the Envoy module (packages/daemon,
-packages/envoy/infra, tools/...) that does not name packages/envoy, a command whose directory the
-check cannot read runs in the file's module, since such a file's spawns serve its own module's
-tests; in an Envoy module file, a script, a workflow or a package.json, the module stays unknown.
+name (./packages/envoy/...), else unknown. An import path of the Envoy module among the package
+arguments (github.com/sjawhar/envoy/..., .../infra/... its infra module) adds that module to the
+directory's, and decides alone where it names the Envoy module itself or where every package
+argument is such a path. In a Go or Python file of another module than the Envoy module
+(packages/daemon, packages/envoy/infra, tools/...) that does not name packages/envoy, a command
+whose directory the check cannot read runs in the file's module, since such a file's spawns serve
+its own module's tests; in an Envoy module file, a script, a workflow or a package.json, the module
+stays unknown.
 
 A command fails when its module is envoy and its tags lack testhooks ("lacks testhooks"), or when
 its module is unknown and its tags lack testhooks ("module unknown"), so that it is fixed or
@@ -126,7 +130,12 @@ holds, a cd in a shell function's body (which holds after each call of the funct
 command or a job's env, a reassignment or guarded assignment of a flag variable whose words pass no
 -tags (flags=(-tags testhooks), then a guarded flags=(-short), passes), and prose (*.md, *.txt,
 comments). It credits an append in a subshell, in a function body no call reaches, or in a for
-body over a list that may be empty.
+body over a list that may be empty. It judges an array where it is defined, so a definition that a
+later plain assignment of the same name replaces before any read fails on its own words: a false
+failure, which fails closed (cmd=(go test ./...), then cmd=(go test -tags testhooks ./...)). Arrays
+that expand one another in a cycle are solved in rounds that need not settle on one answer, so
+their verdict can turn on the order of the file; a chain of about 130 arrays, each expanding the
+next, raises a RecursionError, which fails closed.
 
 --base REV compares the tree with REV, a revision of the root's git history, in place of the check.
 CI does not run it: a later change that drops a tag on purpose would fail it, and a CI checkout's
@@ -323,8 +332,8 @@ class Cmd:
 
 class Assign:
     """One assignment of a shell variable: its words (None where a command such as mapfile or
-    read fills it), its text, whether it appends (+=), and whether it runs under a guard (an if,
-    elif, while or until condition, a case branch, or the command before && or ||)."""
+    read fills it), its text, whether it appends (+=), and whether it runs under a guard (the
+    module docstring says what guards)."""
 
     __slots__ = ("values", "raw", "append", "guarded")
 
@@ -392,10 +401,9 @@ class ShellUnit:
 
     # parsing
 
-    def parse(self, tokens, scope, guarded=False):
+    def parse(self, tokens, scope):
         """Reads the tokens into commands, each with its scope's directory and function and whether
-        it runs under a guard: an if, elif, while or until condition over its body, a case's
-        pattern over its branch, or the command before a && or || over what follows."""
+        it runs under a guard (the module docstring says what guards)."""
         stack = [scope]
         words, redirs = [], []
         expect_target = False
@@ -409,9 +417,17 @@ class ShellUnit:
         def flush():
             nonlocal words, redirs
             if words or redirs:
-                in_guard = guarded or any(guards) or andor or any(s.guard for s in stack)
-                self.emit(words, redirs, stack[-1], in_guard)
+                self.emit(words, redirs, stack[-1], any(guards) or andor or stack[-1].guard)
             words, redirs = [], []
+
+        def open_scope(kind, func=None):
+            """A brace group or subshell runs in the directory of the commands around it and under
+            their guard, the && or || before it among them; a function body, where it is called."""
+            top = stack[-1]
+            if func is None:
+                stack.append(Scope(top.cd, top.func, kind, top.guard or andor))
+            else:
+                stack.append(Scope(None, func, kind, top.guard))
 
         while k < n:
             kind, val, _ = tokens[k]
@@ -429,9 +445,7 @@ class ShellUnit:
                 if not words and not w.quoted:
                     v = w.value
                     if v == "{":
-                        kind = "func" if pending_func else "brace"
-                        cd = None if pending_func else stack[-1].cd
-                        stack.append(Scope(cd, pending_func or stack[-1].func, kind, andor and not pending_func))
+                        open_scope("func" if pending_func else "brace", pending_func)
                         pending_func = None
                         continue
                     if v == "}":
@@ -469,7 +483,7 @@ class ShellUnit:
                     if v in KEYWORDS:
                         continue
                 if len(words) == 2 and words[0].value == "function" and w.value == "{" and not w.quoted:
-                    stack.append(Scope(None, words[1].value, "func"))
+                    open_scope("func", words[1].value)
                     words = []
                     continue
                 words.append(w)
@@ -480,8 +494,12 @@ class ShellUnit:
             if kind == "nl":
                 if not (cases and cases[-1] == "pattern"):
                     flush()
-                    # A list that ends in && or || goes on past the line break.
-                    if not (k > 1 and tokens[k - 2][0] == "op" and tokens[k - 2][1] in ("&&", "||")):
+                    # A list that ends in && or || goes on past line breaks, blank and comment
+                    # lines among them.
+                    j = k - 2
+                    while j >= 0 and tokens[j][0] == "nl":
+                        j -= 1
+                    if not (j >= 0 and tokens[j][0] == "op" and tokens[j][1] in ("&&", "||")):
                         andor = False
                 continue
             op = val
@@ -506,8 +524,7 @@ class ShellUnit:
                     k += 1
                     continue
                 flush()
-                cd = None if pending_func else stack[-1].cd
-                stack.append(Scope(cd, pending_func or stack[-1].func, "sub", andor and not pending_func))
+                open_scope("sub", pending_func)
                 pending_func = None
                 continue
             if op == ")":
@@ -536,11 +553,11 @@ class ShellUnit:
             self.func_cmds[scope.func].append([w.value for w in words + redirs])
         for w in words + redirs:
             for sub in w.subs:
-                self.parse(sub, Scope(scope.cd, scope.func, "sub"), guarded)
+                self.parse(sub, Scope(scope.cd, scope.func, "sub", guarded))
             if w.array is not None:
                 for a in w.array:
                     for sub in a.subs:
-                        self.parse(sub, Scope(scope.cd, scope.func, "sub"), guarded)
+                        self.parse(sub, Scope(scope.cd, scope.func, "sub", guarded))
                 if w.array:
                     name = ASSIGN.fullmatch(w.value).group(1)
                     # The array's own assignment is recorded after this command, at this index.
@@ -599,15 +616,15 @@ class ShellUnit:
         for j, w in enumerate(words):
             if w.value in ("bash", "sh") or w.value.endswith(("/bash", "/sh")):
                 rest = [x.value for x in words[j + 1 :]]
-                inner = Scope(scope.cd, scope.func, "sub")
+                inner = Scope(scope.cd, scope.func, "sub", guarded)
                 operand = shell_c_operand(rest)
                 if operand is not None:
                     text = words[j + 1 + operand]
-                    self.parse(lex_shell(text.value, text.line), inner, guarded)
+                    self.parse(lex_shell(text.value, text.line), inner)
                 elif reads_stdin(rest):
                     for r in redirs:
                         if r.heredoc is not None:
-                            self.parse(lex_shell(*r.heredoc), inner, guarded)
+                            self.parse(lex_shell(*r.heredoc), inner)
                 break
 
     @staticmethod
@@ -699,13 +716,14 @@ class ShellUnit:
         return self._callers[func]
 
     def command_modules(self, cmd, args, cdir):
-        """The modules of a go command, args the words after its subcommand: its -C directory, the
-        explicit directory of the commands that run its array, its cd, else the file's location.
-        A directory it names but cannot read leaves the module unknown; an import path of the Envoy
-        module among its package arguments names that module whatever the directory."""
-        named = import_modules(args)
-        if named:
-            return named
+        """The modules of a go command, args the words after its subcommand: its directory's
+        (directory_modules), with the import paths among its package arguments (with_imports)."""
+        return with_imports(args, self.directory_modules(cmd, args, cdir))
+
+    def directory_modules(self, cmd, args, cdir):
+        """Its -C directory's, the explicit directory's of the commands that run its array, its
+        cd's, else the file's location's. A directory it names but cannot read leaves the module
+        unknown."""
         if cdir is not None:
             return self.dir_modules(cd_state(self.expand_self(cdir), cmd.cd), args)
         if cmd.array_of:
@@ -959,26 +977,43 @@ GO_VALUE_FLAGS = {
 }
 
 
-def import_modules(args):
-    """The modules the Envoy module's import paths among a go command's package arguments name:
-    github.com/sjawhar/envoy/... the Envoy module, .../infra/... its infra module."""
-    out = set()
-    for a in until_args_end(args):
-        if a == ENVOY_IMPORT or a.startswith(ENVOY_IMPORT + "/"):
-            rest = a[len(ENVOY_IMPORT) :]
-            out.add("packages/envoy/infra" if rest == "/infra" or rest.startswith("/infra/") else ENVOY)
+def package_args(args):
+    """The package arguments among a go command's words after its subcommand, up to -args or --:
+    each word that is neither a flag nor a flag's value."""
+    out, i = [], 0
+    words = until_args_end(args)
+    while i < len(words):
+        a = words[i]
+        i += 2 if a in GO_VALUE_FLAGS else 1
+        if not a.startswith("-"):
+            out.append(a)
     return out
+
+
+def with_imports(args, found):
+    """The modules found, the modules of a go command's directory, with those its package
+    arguments name as import paths of the Envoy module (github.com/sjawhar/envoy/... the Envoy
+    module, .../infra/... its infra module) added; those decide alone where they name the Envoy
+    module itself or where no other package argument remains. A directory the check cannot read
+    leaves the module unknown."""
+    named, rest = set(), False
+    for a in package_args(args):
+        if a == ENVOY_IMPORT or a.startswith(ENVOY_IMPORT + "/"):
+            tail = a[len(ENVOY_IMPORT) :]
+            named.add("packages/envoy/infra" if tail == "/infra" or tail.startswith("/infra/") else ENVOY)
+        else:
+            rest = True
+    if ENVOY in named or (named and not rest):
+        return named
+    return found | named if found else found
 
 
 def package_modules(modules, base, args):
     """The modules the package arguments of a go command run in the tree directory base name, ./x
     and x/... read from base; empty where none names a module."""
-    out, i = set(), 0
-    words = until_args_end(args)
-    while i < len(words):
-        a = words[i]
-        i += 2 if a in GO_VALUE_FLAGS else 1
-        if a.startswith("-") or "$" in a or "`" in a:
+    out = set()
+    for a in package_args(args):
+        if "$" in a or "`" in a:
             continue
         recursive = a == "..." or a.endswith("/...")
         path = a[:-3].rstrip("/") if recursive else a
@@ -1050,6 +1085,11 @@ class TagValue:
     def __init__(self, text, holds, tags, optional=False):
         self.text, self.holds, self.tags, self.optional = text, holds, tags, optional
 
+    def __eq__(self, other):
+        if not isinstance(other, TagValue):
+            return NotImplemented
+        return all(getattr(self, f) == getattr(other, f) for f in self.__slots__)
+
 
 # Among a command's -tags values, the place of a word that passes on its function's arguments
 # ($@, $1), which a call's -tags values take.
@@ -1074,22 +1114,25 @@ def ways(assigns):
 
 
 def appends_after(assigns, i):
-    return [a for a in assigns[i + 1 :] if a.append]
-
-
-def same(a, b):
-    """Whether two values agree: two TagValues by their fields, anything else by ==."""
-    if isinstance(a, TagValue) and isinstance(b, TagValue):
-        return (a.text, a.holds, a.tags, a.optional) == (b.text, b.holds, b.tags, b.optional)
-    return a == b
+    """The appends after assignment i, up to the next plain assignment that is not under a guard,
+    which replaces what they would add to."""
+    out = []
+    for a in assigns[i + 1 :]:
+        if a.append:
+            out.append(a)
+        elif not a.guarded:
+            break
+    return out
 
 
 class Solver:
     """Values computed once each, by key. Keys that read one another in a cycle are solved
     together, as Tarjan's strongly connected components: a key read while its cycle is unfinished
     reads as its latest value (bottom at first), and once the cycle is closed each of its keys is
-    computed again until none changes, so each cycle is solved once, not once for each path into
-    it."""
+    computed again, for at most one round more than the cycle has keys, until none changes; so
+    each cycle is solved once, not once for each path into it. A value cycle's values only grow,
+    so its rounds settle; arrays that expand one another in a cycle need not, and their answer can
+    turn on the order of their keys."""
 
     def __init__(self):
         self.done, self.latest, self.computes = {}, {}, {}
@@ -1120,7 +1163,7 @@ class Solver:
                     changed = False
                     for k in cycle:
                         value = self.run(k)
-                        if not same(value, self.latest[k]):
+                        if value != self.latest[k]:
                             self.latest[k], changed = value, True
                     if not changed:
                         break
@@ -1351,7 +1394,8 @@ class CodeReader:
         if found[1] is not None:
             cdir = args[1] if args[0].lit == "-C" else Arg(found[1], found[1], args[0].line)
         text = "go " + " ".join(a.text for a in args)
-        modules = import_modules([a.lit or "" for a in args[found[2] :]]) or self.argv_modules(k, c, argv_c, pos, cdir)
+        packages = [a.lit or "" for a in args[found[2] :]]
+        modules = with_imports(packages, self.argv_modules(k, c, argv_c, pos, cdir))
         return Found(tk.toks[k][2], text, self.argv_value(args), modules, argv_key(args))
 
     def argv_value(self, args):
@@ -1618,7 +1662,7 @@ def bazel_invocations(path, text, modules):
             modules_found = unit.dir_modules(cd, values[si + 1 :])
         else:
             modules_found = modules.location(path)
-        modules_found = import_modules(values[si + 1 :]) or modules_found
+        modules_found = with_imports(values[si + 1 :], modules_found)
         key = untagged(values, gi)
         yield Found(args[gi].line, " ".join(values[gi:]), value, modules_found, key, bazel_target(tk, c))
 

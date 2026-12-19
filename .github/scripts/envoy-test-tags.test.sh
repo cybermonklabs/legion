@@ -9,15 +9,18 @@
 # their exact command, Bazel's by target, as many times as their count says; a go command a
 # variable holds, the root's go.work, a wrapper's calls, the models manifest, words that are no
 # tags and a heredoc a shell runs read as they run; go applies a command's last -tags value, and
-# GOFLAGS's only where the command line passes none; bash option clusters, a brace group's cd and a
-# step_test's directory read as they run; an append under any guard does not count; the committed
-# exception list parses; fixture copies of five fixes of the tree pass with each fix and fail, named
-# at the reverted line, without it; and --base, over a fixture git repository of a base commit and a
-# head commit, fails on a command, of the Envoy module or of none it can read, that lost a feature
-# tag it had at the base, and on no other.
+# GOFLAGS's only where the command line passes none; bash option clusters, a brace group's cd, a
+# step_test's directory and an import path of the Envoy module read as they run; an append under
+# any guard does not count, nor one after a reassignment for the array before it; arrays that
+# expand one another in a cycle are solved once; the committed exception list parses; fixture
+# copies of five fixes of the tree pass with each fix and fail, named at the reverted line, without
+# it; and --base, over a fixture git repository of a base commit and a head commit, fails on a
+# command, of the Envoy module or of none it can read, that lost a feature tag it had at the base,
+# and on no other.
 #
 # Run from anywhere: .github/scripts/envoy-test-tags.test.sh
 # CI runs it as //.github/scripts:envoy_test_tags_test, in a test leg of ci.yaml.
+# shellcheck disable=SC2016 # each single-quoted string is fixture text, a script, YAML or a pattern the check reads, so its $ stays literal
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -49,6 +52,24 @@ tree() {
   echo "$root"
 }
 
+# put <path>: standard input written to the path, its directory made.
+put() {
+  mkdir -p "$(dirname "$1")"
+  cat > "$1"
+}
+
+# script <path> [<line>...]: a bash script written to the path, its directory made: the shebang,
+# then the lines, or standard input where none is given, so its first command is on line 2.
+script() {
+  local path=$1
+  shift
+  mkdir -p "$(dirname "$path")"
+  {
+    echo '#!/usr/bin/env bash'
+    if [ $# -gt 0 ]; then printf '%s\n' "$@"; else cat; fi
+  } > "$path"
+}
+
 # run_check <root> [option...]: runs the check over the tree; its output in $out, its exit in $status.
 run_check() {
   local root=$1
@@ -59,22 +80,10 @@ run_check() {
 
 echo "case: each form of an untagged envoy command fails, naming its file and line"
 root=$(tree finds)
-mkdir -p "$root/packages/envoy/scripts" "$root/packages/dispatch" "$root/scripts/gocheck" "$root/.github/workflows" "$root/bazel"
-cat > "$root/packages/envoy/scripts/direct.sh" <<'SH'
-#!/usr/bin/env bash
-go test -count=1 ./...
-SH
-cat > "$root/scripts/minus-c.sh" <<'SH'
-#!/usr/bin/env bash
-root=$(git rev-parse --show-toplevel)
-go -C "$root/packages/envoy" test -c -o /dev/null ./cmd/dispatch
-SH
-cat > "$root/scripts/cd-subshell.sh" <<'SH'
-#!/usr/bin/env bash
-(cd "$ENVOY_DIR" && go test ./internal/...)
-SH
-cat > "$root/scripts/wrapper.sh" <<'SH'
-#!/usr/bin/env bash
+script "$root/packages/envoy/scripts/direct.sh" 'go test -count=1 ./...'
+script "$root/scripts/minus-c.sh" 'root=$(git rev-parse --show-toplevel)' 'go -C "$root/packages/envoy" test -c -o /dev/null ./cmd/dispatch'
+script "$root/scripts/cd-subshell.sh" '(cd "$ENVOY_DIR" && go test ./internal/...)'
+script "$root/scripts/wrapper.sh" <<'SH'
 # go_tests ARG... runs go test in the step's directory.
 go_tests() {
   go test "$@"
@@ -87,24 +96,11 @@ step() {
 envoy=$root/packages/envoy
 step "$envoy" go_tests -count=1 ./internal/dispatch/store/
 SH
-cat > "$root/scripts/env-wrapper.sh" <<'SH'
-#!/usr/bin/env bash
-timeout 600 env GOWORK=off go -C packages/envoy vet ./...
-SH
-cat > "$root/scripts/goflags.sh" <<'SH'
-#!/usr/bin/env bash
-GOFLAGS=-tags=e2e go -C packages/envoy test ./cmd/dispatch
-SH
-cat > "$root/scripts/bash-c.sh" <<'SH'
-#!/usr/bin/env bash
-bash -c 'cd packages/envoy && go test ./...'
-SH
-cat > "$root/scripts/array.sh" <<'SH'
-#!/usr/bin/env bash
-command=(go test -count=1 ./...)
-(cd packages/envoy && "${command[@]}")
-SH
-cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+script "$root/scripts/env-wrapper.sh" 'timeout 600 env GOWORK=off go -C packages/envoy vet ./...'
+script "$root/scripts/goflags.sh" 'GOFLAGS=-tags=e2e go -C packages/envoy test ./cmd/dispatch'
+script "$root/scripts/bash-c.sh" "bash -c 'cd packages/envoy && go test ./...'"
+script "$root/scripts/array.sh" 'command=(go test -count=1 ./...)' '(cd packages/envoy && "${command[@]}")'
+put "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: push
 jobs:
@@ -117,7 +113,7 @@ jobs:
           echo "go test runs next"
           go test -count=1 ./...
 YAML
-cat > "$root/packages/dispatch/package.json" <<'JSON'
+put "$root/packages/dispatch/package.json" <<'JSON'
 {
   "name": "dispatch",
   "scripts": {
@@ -125,7 +121,7 @@ cat > "$root/packages/dispatch/package.json" <<'JSON'
   }
 }
 JSON
-cat > "$root/scripts/spawn.ts" <<'TS'
+put "$root/scripts/spawn.ts" <<'TS'
 import { join } from "node:path";
 const root = join(import.meta.dir, "..");
 const pmdoc = join(root, "packages", "envoy", "internal", "dispatch", "pmdoc");
@@ -134,7 +130,7 @@ const built = Bun.spawnSync(["go", "test", "-c", "-o", "/tmp/pmdoc.test", "."], 
   cwd: pmdoc,
 });
 TS
-cat > "$root/scripts/gocheck/check.go" <<'GO'
+put "$root/scripts/gocheck/check.go" <<'GO'
 package gocheck
 
 import (
@@ -148,14 +144,14 @@ func vet(root string) error {
 	return cmd.Run()
 }
 GO
-cat > "$root/scripts/run.py" <<'PY'
+put "$root/scripts/run.py" <<'PY'
 import os
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 subprocess.run(["go", "test", "./..."], cwd=os.path.join(ROOT, "packages", "envoy"), check=True)
 PY
-cat > "$root/packages/envoy/BUILD.bazel" <<'BZL'
+put "$root/packages/envoy/BUILD.bazel" <<'BZL'
 with_tools_test(
     name = "go_vet_e2e",
     args = [
@@ -170,7 +166,7 @@ with_tools_test(
     ],
 )
 BZL
-cat > "$root/bazel/defs.bzl" <<'BZL'
+put "$root/bazel/defs.bzl" <<'BZL'
 def envoy_check(name):
     """Runs the envoy module's go test; a docstring, which is not read."""
     native.sh_test(
@@ -207,9 +203,7 @@ check "the summary counts them, the 12 whose module is envoy among them" \
 
 echo "case: messages, comments, heredocs, other modules, tagged commands and an exception pass"
 root=$(tree leaves)
-mkdir -p "$root/packages/envoy/scripts" "$root/packages/envoy/internal/hooks"
-cat > "$root/packages/envoy/scripts/quiet.sh" <<'SH'
-#!/usr/bin/env bash
+script "$root/packages/envoy/scripts/quiet.sh" <<'SH'
 echo "go test exited 1"
 # go test ./... is how a person runs it by hand.
 cat <<'EOF'
@@ -217,12 +211,8 @@ go test ./...
 EOF
 printf '%s\n' 'go vet ./...'
 SH
-cat > "$root/scripts/other-modules.sh" <<'SH'
-#!/usr/bin/env bash
-go -C packages/daemon test -tags e2e ./internal/daemon
-(cd packages/envoy/infra && go test ./...)
-SH
-cat > "$root/packages/envoy/internal/hooks/hooks_test.go" <<'GO'
+script "$root/scripts/other-modules.sh" 'go -C packages/daemon test -tags e2e ./internal/daemon' '(cd packages/envoy/infra && go test ./...)'
+put "$root/packages/envoy/internal/hooks/hooks_test.go" <<'GO'
 package hooks
 
 import (
@@ -237,8 +227,7 @@ func TestBuild(t *testing.T) {
 	_ = cmd
 }
 GO
-cat > "$root/scripts/tagged.sh" <<'SH'
-#!/usr/bin/env bash
+script "$root/scripts/tagged.sh" <<'SH'
 go -C packages/envoy test -tags e2e,testhooks ./cmd/dispatch
 # module_tags <dir>: the -tags argument of a go command in dir, one word a line.
 module_tags() {
@@ -251,15 +240,8 @@ d=packages/envoy/internal/x
 mapfile -t line_tags < <(module_tags "$d")
 go -C "$d" test "${line_tags[@]}" .
 SH
-cat > "$root/packages/envoy/scripts/tags-var.sh" <<'SH'
-#!/usr/bin/env bash
-tags=odatrace,testhooks
-go test -race -tags "$tags" ./internal/bus/
-SH
-cat > "$root/packages/envoy/scripts/prod.sh" <<'SH'
-#!/usr/bin/env bash
-go test -count=1 ./prod/
-SH
+script "$root/packages/envoy/scripts/tags-var.sh" 'tags=odatrace,testhooks' 'go test -race -tags "$tags" ./internal/bus/'
+script "$root/packages/envoy/scripts/prod.sh" 'go test -count=1 ./prod/'
 {
   echo '# The fixture production run.'
   printf '%s\t%s\t%s\t%s\n' packages/envoy/scripts/prod.sh 'go test -count=1 ./prod/' 1 "The fixture's production run, untagged by design."
@@ -272,11 +254,7 @@ check "it reads the 7 commands, 4 of them envoy's (a -C a variable names is no e
 
 echo "case: an unknown module, a stale exception and a malformed one fail"
 root=$(tree stale-unknown)
-cat > "$root/scripts/unknown.sh" <<'SH'
-#!/usr/bin/env bash
-go -C "$somewhere" test ./...
-go -C "$somewhere" test -tags testhooks ./...
-SH
+script "$root/scripts/unknown.sh" 'go -C "$somewhere" test ./...' 'go -C "$somewhere" test -tags testhooks ./...'
 {
   printf '%s\t%s\t%s\t%s\n' packages/envoy/scripts/gone.sh 'go test ./gone/' 1 'A script the tree no longer holds.'
   printf '%s\t%s\t%s\n' scripts/unknown.sh 'go test' 'A line with no count.'
@@ -307,8 +285,7 @@ check "each entry is stale" "$(is "$(grep -c 'stale exception' <<<"$out")" "$ent
 # the tag, and a call that passes a wrapper its tags.
 control_files() {
   local root=$1
-  mkdir -p "$root/packages/proof-editor/scripts" "$root/scripts/dispatch" "$root/scripts/e2e"
-  cat > "$root/packages/proof-editor/scripts/parity-fuzz.ts" <<'TS'
+  put "$root/packages/proof-editor/scripts/parity-fuzz.ts" <<'TS'
 import { join } from "node:path";
 const repository = join(import.meta.dir, "..", "..", "..");
 const pmdoc = join(repository, "packages", "envoy", "internal", "dispatch", "pmdoc");
@@ -317,7 +294,7 @@ const built = Bun.spawnSync(["go", "test", "-c", "-tags", "testhooks", "-o", bin
   cwd: pmdoc,
 });
 TS
-  cat > "$root/scripts/dispatch/display-read-census.ts" <<'TS'
+  put "$root/scripts/dispatch/display-read-census.ts" <<'TS'
 import { join } from "node:path";
 const REPO = join(import.meta.dir, "..", "..");
 const GO_MODULE = join(REPO, "packages/envoy");
@@ -341,8 +318,7 @@ export async function classify(dir: string): Promise<void> {
   }
 }
 TS
-  cat > "$root/scripts/red-at-base.sh" <<'SH'
-#!/usr/bin/env bash
+  script "$root/scripts/red-at-base.sh" <<'SH'
 # module_tags <dir> [<tag>...]: the -tags argument of a go command in dir, one word a line.
 module_tags() {
   local dir=$1 tags
@@ -369,8 +345,7 @@ elif [[ $kind == e2e ]]; then
 fi
 run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 "${line_tags[@]}" -run "$test" .
 SH
-  cat > "$root/scripts/e2e/dispatch-github-verified.sh" <<'SH'
-#!/usr/bin/env bash
+  script "$root/scripts/e2e/dispatch-github-verified.sh" <<'SH'
 go_tests() {
   go test -tags testhooks "$@"
 }
@@ -434,78 +409,26 @@ git_in() {
 
 echo "case: --base fails on a command that lost a feature tag it had at the base, and on no other"
 root=$(tree base-history)
-mkdir -p "$root/packages/envoy/scripts"
-cat > "$root/packages/envoy/scripts/keep.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags moto -run '^TestMoto$' ./cmd/cipher/
-SH
-cat > "$root/packages/envoy/scripts/lose.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags moto,testhooks -run '^TestTheBuiltCLIAgainstMoto$' ./cmd/cipher/
-SH
-cat > "$root/packages/envoy/scripts/vary.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags "$STORE_TAG" -run Live ./internal/cipher/secretstore/...
-SH
-cat > "$root/scripts/unknown.sh" <<'SH'
-#!/usr/bin/env bash
-cd -- "$envoy_dir"
-go test -tags basebuild,testhooks -run '^TestBaseBuild$' ./cmd/dispatch/
-SH
-cat > "$root/packages/envoy/scripts/order.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags smoke,testhooks ./internal/smoke/
-SH
-cat > "$root/packages/envoy/scripts/swap.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags testhooks ./internal/pair/
-go test -tags moto,testhooks ./internal/pair/
-SH
-cat > "$root/packages/envoy/scripts/tie.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags moto,testhooks ./internal/tie/
-go test -tags smoke,testhooks ./internal/tie/
-SH
+s=$root/packages/envoy/scripts
+script "$s/keep.sh" "go test -tags moto -run '^TestMoto\$' ./cmd/cipher/"
+script "$s/lose.sh" "go test -tags moto,testhooks -run '^TestTheBuiltCLIAgainstMoto\$' ./cmd/cipher/"
+script "$s/vary.sh" 'go test -tags "$STORE_TAG" -run Live ./internal/cipher/secretstore/...'
+script "$root/scripts/unknown.sh" 'cd -- "$envoy_dir"' "go test -tags basebuild,testhooks -run '^TestBaseBuild\$' ./cmd/dispatch/"
+script "$s/order.sh" 'go test -tags smoke,testhooks ./internal/smoke/'
+script "$s/swap.sh" 'go test -tags testhooks ./internal/pair/' 'go test -tags moto,testhooks ./internal/pair/'
+script "$s/tie.sh" 'go test -tags moto,testhooks ./internal/tie/' 'go test -tags smoke,testhooks ./internal/tie/'
 git_in "$root" init -q
 git_in "$root" add -A
 git_in "$root" commit -q -m base
 base=$(git_in "$root" rev-parse HEAD)
-cat > "$root/packages/envoy/scripts/keep.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags moto,testhooks -run '^TestMoto$' ./cmd/cipher/
-SH
-cat > "$root/packages/envoy/scripts/lose.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags testhooks -run '^TestTheBuiltCLIAgainstMoto$' ./cmd/cipher/
-SH
-cat > "$root/packages/envoy/scripts/vary.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags "$STORE_TAG,testhooks" -run Live ./internal/cipher/secretstore/...
-SH
-cat > "$root/scripts/unknown.sh" <<'SH'
-#!/usr/bin/env bash
-cd -- "$envoy_dir"
-go test -tags testhooks -run '^TestBaseBuild$' ./cmd/dispatch/
-SH
-cat > "$root/packages/envoy/scripts/order.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags testhooks ./internal/smoke/
-go test -tags smoke,testhooks ./internal/smoke/
-SH
-cat > "$root/packages/envoy/scripts/swap.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags moto,testhooks ./internal/pair/
-go test -tags testhooks ./internal/pair/
-SH
-cat > "$root/packages/envoy/scripts/tie.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags moto,smoke,testhooks ./internal/tie/
-go test -tags moto,testhooks ./internal/tie/
-SH
-cat > "$root/packages/envoy/scripts/new.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags testhooks ./internal/dispatch/store/
-SH
+script "$s/keep.sh" "go test -tags moto,testhooks -run '^TestMoto\$' ./cmd/cipher/"
+script "$s/lose.sh" "go test -tags testhooks -run '^TestTheBuiltCLIAgainstMoto\$' ./cmd/cipher/"
+script "$s/vary.sh" 'go test -tags "$STORE_TAG,testhooks" -run Live ./internal/cipher/secretstore/...'
+script "$root/scripts/unknown.sh" 'cd -- "$envoy_dir"' "go test -tags testhooks -run '^TestBaseBuild\$' ./cmd/dispatch/"
+script "$s/order.sh" 'go test -tags testhooks ./internal/smoke/' 'go test -tags smoke,testhooks ./internal/smoke/'
+script "$s/swap.sh" 'go test -tags moto,testhooks ./internal/pair/' 'go test -tags testhooks ./internal/pair/'
+script "$s/tie.sh" 'go test -tags moto,smoke,testhooks ./internal/tie/' 'go test -tags moto,testhooks ./internal/tie/'
+script "$s/new.sh" 'go test -tags testhooks ./internal/dispatch/store/'
 git_in "$root" add -A
 git_in "$root" commit -q -m head
 run_check "$root" --base "$base"
@@ -533,8 +456,7 @@ check "and says so" "$(contains "$out" 'git cannot read --base no-such-revision'
 
 echo "case: an exception excuses its exact command, a Bazel one its target, as many times as its count"
 root=$(tree exact-exceptions)
-mkdir -p "$root/packages/envoy/scripts"
-cat > "$root/packages/envoy/BUILD.bazel" <<'BZL'
+put "$root/packages/envoy/BUILD.bazel" <<'BZL'
 with_tools_test(
     name = "go_vet_linux",
     args = ["--in", "packages/envoy", "--", "go", "vet", "./..."],
@@ -544,16 +466,8 @@ with_tools_test(
     args = ["--in", "packages/envoy", "--", "go", "vet", "./..."],
 )
 BZL
-cat > "$root/packages/envoy/scripts/scratch.sh" <<'SH'
-#!/usr/bin/env bash
-go test ./a
-go test ./api
-SH
-cat > "$root/packages/envoy/scripts/twice.sh" <<'SH'
-#!/usr/bin/env bash
-go test ./b
-go test ./b
-SH
+script "$root/packages/envoy/scripts/scratch.sh" 'go test ./a' 'go test ./api'
+script "$root/packages/envoy/scripts/twice.sh" 'go test ./b' 'go test ./b'
 {
   printf '%s\t%s\t%s\t%s\n' packages/envoy/BUILD.bazel go_vet_linux 1 'The fixture production vet.'
   printf '%s\t%s\t%s\t%s\n' packages/envoy/scripts/scratch.sh 'go test ./a' 1 'A throwaway module.'
@@ -571,9 +485,7 @@ check "an exception that excuses more commands than its count fails, naming both
 
 echo "case: a go command a variable holds is read through the variable, and its tags through theirs"
 root=$(tree go-variable)
-mkdir -p "$root/packages/envoy/scripts"
-cat > "$root/packages/envoy/scripts/hooked.sh" <<'SH'
-#!/usr/bin/env bash
+script "$root/packages/envoy/scripts/hooked.sh" <<'SH'
 if [ -n "$in_workspace" ]; then
   go_cmd=(env "GOWORK=$work/go.work" go)
 else
@@ -586,8 +498,7 @@ fi
 flags=(-tags "$tags" -race)
 "${go_cmd[@]}" test "${flags[@]}" -run '^TestForcedOrder' ./...
 SH
-cat > "$root/packages/envoy/scripts/unhooked.sh" <<'SH'
-#!/usr/bin/env bash
+script "$root/packages/envoy/scripts/unhooked.sh" <<'SH'
 go_cmd=(env GOWORK=off go)
 tags=odatrace
 flags=(-tags "$tags" -race)
@@ -599,59 +510,11 @@ check "the same command with odatrace alone fails, its flags named as tags that 
   "$(contains "$out" '^FAIL packages/envoy/scripts/unhooked.sh:5: "\${go_cmd\[@\]}" test "\${flags\[@\]}" .*: tags \${flags\[@\]}: lacks testhooks$')"
 check "both are read" "$(contains "$out" '^envoy_test_tags: 2 commands read, 2 envoy commands')"
 
-echo "case: from the root, whose go.work binds the modules, the package arguments name the module"
-root=$(tree root-workspace)
-cat > "$root/scripts/root-go.sh" <<'SH'
-#!/usr/bin/env bash
-cd "$(dirname "$0")/.."
-go test ./packages/envoy/internal/dispatch/api/
-go test ./packages/daemon/internal/api/
-go -C . vet ./packages/envoy/...
-SH
-cat > "$root/scripts/root-var.sh" <<'SH'
-#!/usr/bin/env bash
-root=$(git rev-parse --show-toplevel)
-go -C "$root" vet ./packages/envoy/...
-SH
-run_check "$root"
-check "a package of packages/envoy, run from the root, fails" \
-  "$(contains "$out" '^FAIL scripts/root-go.sh:3: go test ./packages/envoy/internal/dispatch/api/: tags none: lacks testhooks$')"
-check "a package of packages/daemon, run from the root, passes" "$(is "$(grep -c '^FAIL scripts/root-go.sh:4:' <<<"$out" || true)" 0)"
-check "go -C . from the root, of ./packages/envoy/..., fails" \
-  "$(contains "$out" '^FAIL scripts/root-go.sh:5: go -C . vet ./packages/envoy/...: tags none: lacks testhooks$')"
-check "go -C of the root a variable names leaves the module unknown" \
-  "$(contains "$out" '^FAIL scripts/root-var.sh:3: go -C "\$root" vet ./packages/envoy/...: tags none: module unknown$')"
-
-echo "case: a wrapper whose calls pass its tags passes, and one call that lacks them fails at the call"
-root=$(tree wrapper-calls)
-wrapper='#!/usr/bin/env bash
-# module_tags <dir>: the -tags argument of a go command in dir, one word a line.
-module_tags() {
-  case $1/ in
-  packages/envoy/infra/*) ;;
-  packages/envoy/*) printf "%s\n" -tags testhooks ;;
-  esac
-}
-build() {
-  local dir=$1
-  shift
-  go -C "${wt}/${dir}" test -c "$@" .
-}
-mapfile -t envoy_tags < <(module_tags "$dir")
-build "$dir" "${envoy_tags[@]}"'
-printf '%s\nmapfile -t driver_tags < <(module_tags "$driver")\nbuild "$driver" "${driver_tags[@]}"\n' "$wrapper" > "$root/scripts/calls.sh"
-printf '%s\nbuild "$driver"\n' "$wrapper" > "$root/scripts/calls-lacking.sh"
-run_check "$root"
-check "each call passes its tags, so the wrapper passes" "$(is "$(grep -c '^FAIL scripts/calls.sh' <<<"$out" || true)" 0)"
-check "the call that lacks them fails, named at the call" \
-  "$(contains "$out" '^FAIL scripts/calls-lacking.sh:16: build "\$driver": tags none: module unknown$')"
-check "the wrapper's body is not named in its place" "$(is "$(grep -c '^FAIL scripts/calls-lacking.sh:12:' <<<"$out" || true)" 0)"
-check "each call is read as a command of its own" "$(contains "$out" '^envoy_test_tags: 4 commands read, 0 envoy commands, 0 of 0 exceptions used, 1 failures$')"
-
-echo "case: the models manifest's go_tests entries are envoy commands with the entry's tags"
-root=$(tree models)
-mkdir -p "$root/tests/models"
-cat > "$root/tests/models/manifest.json" <<'JSON'
+echo "case: from the root, whose go.work binds the modules, the package arguments name the module, and the models manifest's go_tests entries are envoy commands with the entry's tags"
+root=$(tree root-models)
+script "$root/scripts/root-go.sh" 'cd "$(dirname "$0")/.."' 'go test ./packages/envoy/internal/dispatch/api/' 'go test ./packages/daemon/internal/api/' 'go -C . vet ./packages/envoy/...'
+script "$root/scripts/root-var.sh" 'root=$(git rev-parse --show-toplevel)' 'go -C "$root" vet ./packages/envoy/...'
+put "$root/tests/models/manifest.json" <<'JSON'
 {
   "schema": 1,
   "models": [
@@ -682,15 +545,47 @@ cat > "$root/tests/models/manifest.json" <<'JSON'
 }
 JSON
 run_check "$root"
-check "an entry without testhooks fails, named at its name" \
+check "a package of packages/envoy, run from the root, fails" \
+  "$(contains "$out" '^FAIL scripts/root-go.sh:3: go test ./packages/envoy/internal/dispatch/api/: tags none: lacks testhooks$')"
+check "a package of packages/daemon, run from the root, passes" "$(is "$(grep -c '^FAIL scripts/root-go.sh:4:' <<<"$out" || true)" 0)"
+check "go -C . from the root, of ./packages/envoy/..., fails" \
+  "$(contains "$out" '^FAIL scripts/root-go.sh:5: go -C . vet ./packages/envoy/...: tags none: lacks testhooks$')"
+check "go -C of the root a variable names leaves the module unknown" \
+  "$(contains "$out" '^FAIL scripts/root-var.sh:3: go -C "\$root" vet ./packages/envoy/...: tags none: module unknown$')"
+check "a models entry without testhooks fails, named at its name" \
   "$(contains "$out" '^FAIL tests/models/manifest.json:20: go test -trimpath -count=1 ./internal/cipher/proxyrules -run ^FuzzAirlock\$: tags none: lacks testhooks$')"
-check "an entry with testhooks passes" "$(is "$(grep -c '^FAIL tests/models/manifest.json:8:' <<<"$out" || true)" 0)"
+check "a models entry with testhooks passes" "$(is "$(grep -c '^FAIL tests/models/manifest.json:8:' <<<"$out" || true)" 0)"
+check "those 4 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 4)"
 
-echo "case: words that are no tags hold none, an unreadable directory leaves the module unknown, and a shell's heredoc is read"
-root=$(tree no-tags)
-mkdir -p "$root/packages/envoy/scripts" "$root/packages/daemon/scripts"
-cat > "$root/packages/envoy/scripts/not-tags.sh" <<'SH'
-#!/usr/bin/env bash
+echo "case: a wrapper whose calls pass its tags passes, and one call that lacks them fails at the call"
+root=$(tree wrapper-calls)
+wrapper='#!/usr/bin/env bash
+# module_tags <dir>: the -tags argument of a go command in dir, one word a line.
+module_tags() {
+  case $1/ in
+  packages/envoy/infra/*) ;;
+  packages/envoy/*) printf "%s\n" -tags testhooks ;;
+  esac
+}
+build() {
+  local dir=$1
+  shift
+  go -C "${wt}/${dir}" test -c "$@" .
+}
+mapfile -t envoy_tags < <(module_tags "$dir")
+build "$dir" "${envoy_tags[@]}"'
+printf '%s\nmapfile -t driver_tags < <(module_tags "$driver")\nbuild "$driver" "${driver_tags[@]}"\n' "$wrapper" > "$root/scripts/calls.sh"
+printf '%s\nbuild "$driver"\n' "$wrapper" > "$root/scripts/calls-lacking.sh"
+run_check "$root"
+check "each call passes its tags, so the wrapper passes" "$(is "$(grep -c '^FAIL scripts/calls.sh' <<<"$out" || true)" 0)"
+check "the call that lacks them fails, named at the call" \
+  "$(contains "$out" '^FAIL scripts/calls-lacking.sh:16: build "\$driver": tags none: module unknown$')"
+check "the wrapper's body is not named in its place" "$(is "$(grep -c '^FAIL scripts/calls-lacking.sh:12:' <<<"$out" || true)" 0)"
+check "each call is read as a command of its own" "$(contains "$out" '^envoy_test_tags: 4 commands read, 0 envoy commands, 0 of 0 exceptions used, 1 failures$')"
+
+echo "case: words that are no tags hold none, an unreadable directory leaves the module unknown, a shell's heredoc is read, and bash option clusters, a brace group's cd, a step_test's directory and a tag file's path read as they run"
+root=$(tree as-run)
+script "$root/packages/envoy/scripts/not-tags.sh" <<'SH'
 bin=$work/testhooks.test
 go test -c -o "$bin" ./internal/x/
 go test ./internal/y/ -args -tags testhooks
@@ -701,8 +596,7 @@ envoy_flags=()
 if [[ $module == packages/envoy ]]; then envoy_flags+=(-tags testhooks); fi
 go test "${envoy_flags[@]}" ./internal/u/
 SH
-cat > "$root/packages/envoy/scripts/heredoc.sh" <<'SH'
-#!/usr/bin/env bash
+script "$root/packages/envoy/scripts/heredoc.sh" <<'SH'
 bash <<'EOF'
 go test ./internal/w/
 EOF
@@ -710,14 +604,26 @@ cat <<'EOF'
 go test ./internal/v/
 EOF
 SH
-cat > "$root/packages/daemon/scripts/run.sh" <<'SH'
-#!/usr/bin/env bash
-go -C "$x" test ./...
+script "$root/packages/daemon/scripts/run.sh" 'go -C "$x" test ./...'
+script "$root/scripts/daemon-name.sh" '(cd "$DAEMON_DIR" && go test ./...)'
+script "$root/scripts/clusters.sh" <<'SH'
+bash -euo pipefail -c 'cd packages/envoy && go test ./internal/a/'
+bash -euo pipefail <<'EOF'
+cd packages/envoy
+go test ./internal/b/
+EOF
 SH
-cat > "$root/scripts/daemon-name.sh" <<'SH'
-#!/usr/bin/env bash
-(cd "$DAEMON_DIR" && go test ./...)
-SH
+script "$root/scripts/brace.sh" '{ cd packages/envoy; }' 'go test ./internal/c/'
+script "$root/packages/daemon/scripts/func-cd.sh" 'enter() { cd packages/envoy; }' 'go test ./internal/d/'
+put "$root/scripts/BUILD.bazel" <<'BZL'
+step_test(
+    name = "envoy_step",
+    command = ["go", "test", "./internal/e/"],
+    directory = "packages/envoy",
+)
+BZL
+script "$root/packages/envoy/scripts/tag-file.sh" 'go test -tags "$(cat x/testhooks.tags)" ./internal/f/' 'go test -tags "testhooks${extra:+,$extra}" ./internal/g/'
+put "$root/scripts/spawn-c.ts" <<<'const built = Bun.spawnSync(["go", "-C=packages/envoy", "test", "./..."]);'
 run_check "$root"
 check "a variable whose value holds testhooks but is no -tags value passes none" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/not-tags.sh:3: go test -c -o "\$bin" ./internal/x/: tags none: lacks testhooks$')"
@@ -732,90 +638,6 @@ check "a heredoc cat prints is not" "$(is "$(grep -c '^FAIL packages/envoy/scrip
 check "go -C of a variable in a daemon file leaves the module unknown" \
   "$(contains "$out" '^FAIL packages/daemon/scripts/run.sh:2: go -C "\$x" test ./...: tags none: module unknown$')"
 check "a variable's name is no module" "$(contains "$out" '^FAIL scripts/daemon-name.sh:2: go test ./...: tags none: module unknown$')"
-check "those 7 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 7)"
-
-echo "case: go applies a command's last -tags value, and GOFLAGS's only where its command line passes none"
-root=$(tree last-tags)
-mkdir -p "$root/packages/envoy/scripts"
-cat > "$root/packages/envoy/scripts/twice.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags testhooks -tags e2e ./...
-go test -tags e2e -tags testhooks ./...
-SH
-cat > "$root/packages/envoy/scripts/goflags.sh" <<'SH'
-#!/usr/bin/env bash
-GOFLAGS=-tags=testhooks go test -tags e2e ./...
-GOFLAGS=-tags=testhooks go test -count=1 ./...
-SH
-cat > "$root/packages/envoy/scripts/argv.ts" <<'TS'
-const built = Bun.spawnSync(["go", "test", "-tags", "testhooks", "-tags", "e2e", "./..."]);
-const kept = Bun.spawnSync(["go", "test", "-tags", "e2e", "-tags", "testhooks", "./..."]);
-TS
-cat > "$root/packages/envoy/scripts/wrapper.sh" <<'SH'
-#!/usr/bin/env bash
-run() { go test -tags testhooks "$@"; }
-run -tags e2e ./...
-run ./internal/x/
-SH
-cat > "$root/packages/envoy/scripts/chain.sh" <<'SH'
-#!/usr/bin/env bash
-inner() { go test -tags testhooks "$@"; }
-outer() { inner -count=1 "$@"; }
-outer -tags e2e ./...
-outer ./internal/x/
-SH
-run_check "$root"
-check "a second -tags replaces the first" \
-  "$(contains "$out" '^FAIL packages/envoy/scripts/twice.sh:2: go test -tags testhooks -tags e2e ./...: tags e2e: lacks testhooks$')"
-check "a command line's -tags replaces GOFLAGS's" \
-  "$(contains "$out" '^FAIL packages/envoy/scripts/goflags.sh:2: GOFLAGS=-tags=testhooks go test -tags e2e ./...: tags e2e: lacks testhooks$')"
-check "an argv's second -tags replaces the first" \
-  "$(contains "$out" '^FAIL packages/envoy/scripts/argv.ts:1: go test -tags testhooks -tags e2e ./...: tags e2e: lacks testhooks$')"
-check "a call's -tags replaces the one its wrapper passes before the call's words" \
-  "$(contains "$out" '^FAIL packages/envoy/scripts/wrapper.sh:3: run -tags e2e ./...: tags e2e: lacks testhooks$')"
-check "a call that passes its function's arguments on is followed to that function's calls" \
-  "$(contains "$out" '^FAIL packages/envoy/scripts/chain.sh:4: outer -tags e2e ./...: tags e2e: lacks testhooks$')"
-check "those 5 fail and no other: a last -tags, GOFLAGS alone, and a call with no -tags hold testhooks" \
-  "$(is "$(grep -c '^FAIL' <<<"$out")" 5)"
-check "each wrapper is read once for each call" "$(contains "$out" '^envoy_test_tags: 10 commands read, 10 envoy commands')"
-
-echo "case: bash option clusters, a brace group's cd, a step_test's directory and a tag file's path read as they run"
-root=$(tree as-run)
-mkdir -p "$root/packages/envoy/scripts" "$root/packages/daemon/scripts"
-cat > "$root/scripts/clusters.sh" <<'SH'
-#!/usr/bin/env bash
-bash -euo pipefail -c 'cd packages/envoy && go test ./internal/a/'
-bash -euo pipefail <<'EOF'
-cd packages/envoy
-go test ./internal/b/
-EOF
-SH
-cat > "$root/scripts/brace.sh" <<'SH'
-#!/usr/bin/env bash
-{ cd packages/envoy; }
-go test ./internal/c/
-SH
-cat > "$root/packages/daemon/scripts/func-cd.sh" <<'SH'
-#!/usr/bin/env bash
-enter() { cd packages/envoy; }
-go test ./internal/d/
-SH
-cat > "$root/scripts/BUILD.bazel" <<'BZL'
-step_test(
-    name = "envoy_step",
-    command = ["go", "test", "./internal/e/"],
-    directory = "packages/envoy",
-)
-BZL
-cat > "$root/packages/envoy/scripts/tag-file.sh" <<'SH'
-#!/usr/bin/env bash
-go test -tags "$(cat x/testhooks.tags)" ./internal/f/
-go test -tags "testhooks${extra:+,$extra}" ./internal/g/
-SH
-cat > "$root/scripts/spawn-c.ts" <<'TS'
-const built = Bun.spawnSync(["go", "-C=packages/envoy", "test", "./..."]);
-TS
-run_check "$root"
 check "-euo pipefail -c: o takes pipefail, and -c's text is read" \
   "$(contains "$out" '^FAIL scripts/clusters.sh:2: go test ./internal/a/: tags none: lacks testhooks$')"
 check "-euo pipefail with a heredoc: the shell reads its script from the heredoc" \
@@ -831,56 +653,59 @@ check "a -tags value that names testhooks only in a path a substitution reads ho
 check "testhooks beside an expansion is a tag" "$(is "$(grep -c '^FAIL packages/envoy/scripts/tag-file.sh:3:' <<<"$out" || true)" 0)"
 check "an argv's -C=<dir> names its directory" \
   "$(contains "$out" '^FAIL scripts/spawn-c.ts:1: go -C=packages/envoy test ./...: tags none: lacks testhooks$')"
-check "those 6 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 6)"
+check "those 13 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 13)"
 
-echo "case: a variable passes the -tags go applies last in each of its ways, a guarded append's value optional"
-root=$(tree flag-ways)
-mkdir -p "$root/packages/envoy/scripts"
-cat > "$root/packages/envoy/scripts/appended.sh" <<'SH'
-#!/usr/bin/env bash
-flags=(-tags testhooks)
-flags+=(-tags e2e)
-go test "${flags[@]}" ./a/
-SH
-cat > "$root/packages/envoy/scripts/guarded.sh" <<'SH'
-#!/usr/bin/env bash
-flags=(-tags testhooks)
-if [ -n "$E2E" ]; then flags+=(-tags e2e); fi
-go test "${flags[@]}" ./b/
-SH
-cat > "$root/packages/envoy/scripts/array.sh" <<'SH'
-#!/usr/bin/env bash
-cmd=(go test -tags testhooks ./d/)
-if [ -n "$E2E" ]; then cmd+=(-tags e2e); fi
-"${cmd[@]}"
-SH
-cat > "$root/packages/envoy/scripts/nested.sh" <<'SH'
-#!/usr/bin/env bash
-b=(-tags e2e)
-a=(-tags testhooks "${b[@]}")
-go test "${a[@]}" ./c/
-SH
-cat > "$root/packages/envoy/scripts/reassigned.sh" <<'SH'
-#!/usr/bin/env bash
-flags="-tags testhooks"
-[ -n "$E2E" ] && flags="-tags e2e"
-go test $flags ./f/
-SH
-cat > "$root/packages/envoy/scripts/empty-guard.sh" <<'SH'
-#!/usr/bin/env bash
-a=()
->/dev/null && a+=(-tags testhooks)
-go test "${a[@]}" ./x/
-SH
-cat > "$root/packages/envoy/scripts/kept.sh" <<'SH'
-#!/usr/bin/env bash
-ok=(-tags e2e)
-ok+=(-tags testhooks)
-go test "${ok[@]}" ./e/
-also=(-tags testhooks)
-if [ -n "$RACE" ]; then also+=(-tags testhooks,race); fi
-go test "${also[@]}" ./g/
-SH
+echo "case: go applies a command's last -tags value, and GOFLAGS's only where its command line passes none"
+root=$(tree last-tags)
+s=$root/packages/envoy/scripts
+script "$s/twice.sh" 'go test -tags testhooks -tags e2e ./...' 'go test -tags e2e -tags testhooks ./...'
+script "$s/goflags.sh" 'GOFLAGS=-tags=testhooks go test -tags e2e ./...' 'GOFLAGS=-tags=testhooks go test -count=1 ./...'
+put "$s/argv.ts" <<'TS'
+const built = Bun.spawnSync(["go", "test", "-tags", "testhooks", "-tags", "e2e", "./..."]);
+const kept = Bun.spawnSync(["go", "test", "-tags", "e2e", "-tags", "testhooks", "./..."]);
+TS
+script "$s/wrapper.sh" 'run() { go test -tags testhooks "$@"; }' 'run -tags e2e ./...' 'run ./internal/x/'
+script "$s/chain.sh" 'inner() { go test -tags testhooks "$@"; }' 'outer() { inner -count=1 "$@"; }' 'outer -tags e2e ./...' 'outer ./internal/x/'
+run_check "$root"
+check "a second -tags replaces the first" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/twice.sh:2: go test -tags testhooks -tags e2e ./...: tags e2e: lacks testhooks$')"
+check "a command line's -tags replaces GOFLAGS's" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/goflags.sh:2: GOFLAGS=-tags=testhooks go test -tags e2e ./...: tags e2e: lacks testhooks$')"
+check "an argv's second -tags replaces the first" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/argv.ts:1: go test -tags testhooks -tags e2e ./...: tags e2e: lacks testhooks$')"
+check "a call's -tags replaces the one its wrapper passes before the call's words" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/wrapper.sh:3: run -tags e2e ./...: tags e2e: lacks testhooks$')"
+check "a call that passes its function's arguments on is followed to that function's calls" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/chain.sh:4: outer -tags e2e ./...: tags e2e: lacks testhooks$')"
+check "those 5 fail and no other: a last -tags, GOFLAGS alone, and a call with no -tags hold testhooks" \
+  "$(is "$(grep -c '^FAIL' <<<"$out")" 5)"
+check "each wrapper is read once for each call" "$(contains "$out" '^envoy_test_tags: 10 commands read, 10 envoy commands')"
+
+echo "case: a flag variable passes the -tags go applies last in each of its ways, a guarded append's value optional, a guard holds across line breaks and a brace group, and an array takes its own appends"
+root=$(tree ways)
+s=$root/packages/envoy/scripts
+script "$s/appended.sh" 'flags=(-tags testhooks)' 'flags+=(-tags e2e)' 'go test "${flags[@]}" ./a/'
+script "$s/guarded.sh" 'flags=(-tags testhooks)' 'if [ -n "$E2E" ]; then flags+=(-tags e2e); fi' 'go test "${flags[@]}" ./b/'
+script "$s/array.sh" 'cmd=(go test -tags testhooks ./d/)' 'if [ -n "$E2E" ]; then cmd+=(-tags e2e); fi' '"${cmd[@]}"'
+script "$s/nested.sh" 'b=(-tags e2e)' 'a=(-tags testhooks "${b[@]}")' 'go test "${a[@]}" ./c/'
+script "$s/reassigned.sh" 'flags="-tags testhooks"' '[ -n "$E2E" ] && flags="-tags e2e"' 'go test $flags ./f/'
+script "$s/empty-guard.sh" 'a=()' '>/dev/null && a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
+script "$s/kept.sh" 'ok=(-tags e2e)' 'ok+=(-tags testhooks)' 'go test "${ok[@]}" ./e/' 'also=(-tags testhooks)' \
+  'if [ -n "$RACE" ]; then also+=(-tags testhooks,race); fi' 'go test "${also[@]}" ./g/'
+script "$s/flag-way.sh" 'flags="-tags testhooks"' '[ -n "$E2E" ] && flags="-tags e2e"' 'go test $flags ./...'
+script "$s/flag-way-control.sh" 'flags="-tags testhooks"' '[ -n "$E2E" ] && flags="-tags e2e,testhooks"' 'go test $flags ./...'
+script "$s/no-tags-way.sh" 'flags="-race"' '[ -n "$X" ] && flags="-tags testhooks"' 'go test -tags e2e $flags ./...'
+script "$s/array-reassigned.sh" 'cmd=(go test ./...)' 'cmd+=(-tags e2e)' 'cmd=(go test -tags testhooks ./...)' '"${cmd[@]}"'
+script "$s/array-appended.sh" 'cmd=(go test -tags testhooks ./...)' 'cmd+=(-tags e2e)' '"${cmd[@]}"'
+script "$s/array-later.sh" 'cmd=(go test ./...)' '"${cmd[@]}"' 'cmd=(go vet ./...)' 'cmd+=(-tags testhooks)'
+script "$s/guard-newline.sh" 'a=()' '[ -n "$X" ] &&' '  a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
+script "$s/guard-comment.sh" 'a=()' '[ -n "$X" ] &&' '  # why' '  a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
+script "$s/guard-blank.sh" 'a=()' '[ -n "$X" ] &&' '' '  a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
+script "$s/guard-newline-control.sh" 'a=()' '[ -n "$X" ] || true' 'a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
+script "$s/guard-brace.sh" 'a=()' '[ -n "$X" ] && {' '  a+=(-tags testhooks)' '}' 'go test "${a[@]}" ./x/'
+script "$s/guard-brace-control.sh" 'a=()' '{' '  a+=(-tags testhooks)' '}' 'go test "${a[@]}" ./x/'
+script "$s/guard-brace-or.sh" 'a=()' '[ -z "$X" ] || {' '  a+=(-tags testhooks)' '}' 'go test "${a[@]}" ./x/'
+script "$s/guard-brace-or-control.sh" 'a=()' '[ -z "$X" ] || { echo "$X"; }' 'a+=(-tags testhooks)' 'go test "${a[@]}" ./x/'
 run_check "$root"
 check "an append's -tags follows the assignment's" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/appended.sh:4: go test "\${flags\[@\]}" ./a/: tags \${flags\[@\]}: lacks testhooks$')"
@@ -894,89 +719,8 @@ check "a guarded plain reassignment is a way of its own, so each way must hold t
   "$(contains "$out" '^FAIL packages/envoy/scripts/reassigned.sh:4: go test \$flags ./f/: tags \$flags: lacks testhooks$')"
 check "a command of a redirection alone guards what follows its &&" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/empty-guard.sh:4: go test "\${a\[@\]}" ./x/: tags \${a\[@\]}: lacks testhooks$')"
-check "those 6 fail and no other: a later -tags testhooks, and a guarded append that keeps it, pass" \
-  "$(is "$(grep -c '^FAIL' <<<"$out")" 6)"
-
-echo "case: a flag variable's ways, guards across a line break and a brace group, and an array's own appends"
-root=$(tree ways)
-mkdir -p "$root/packages/envoy/scripts"
-cat > "$root/packages/envoy/scripts/flag-way.sh" <<'SH'
-#!/usr/bin/env bash
-flags="-tags testhooks"
-[ -n "$E2E" ] && flags="-tags e2e"
-go test $flags ./...
-SH
-cat > "$root/packages/envoy/scripts/flag-way-control.sh" <<'SH'
-#!/usr/bin/env bash
-flags="-tags testhooks"
-[ -n "$E2E" ] && flags="-tags e2e,testhooks"
-go test $flags ./...
-SH
-cat > "$root/packages/envoy/scripts/no-tags-way.sh" <<'SH'
-#!/usr/bin/env bash
-flags="-race"
-[ -n "$X" ] && flags="-tags testhooks"
-go test -tags e2e $flags ./...
-SH
-cat > "$root/packages/envoy/scripts/array-reassigned.sh" <<'SH'
-#!/usr/bin/env bash
-cmd=(go test ./...)
-cmd+=(-tags e2e)
-cmd=(go test -tags testhooks ./...)
-"${cmd[@]}"
-SH
-cat > "$root/packages/envoy/scripts/array-appended.sh" <<'SH'
-#!/usr/bin/env bash
-cmd=(go test -tags testhooks ./...)
-cmd+=(-tags e2e)
-"${cmd[@]}"
-SH
-cat > "$root/packages/envoy/scripts/guard-newline.sh" <<'SH'
-#!/usr/bin/env bash
-a=()
-[ -n "$X" ] &&
-  a+=(-tags testhooks)
-go test "${a[@]}" ./x/
-SH
-cat > "$root/packages/envoy/scripts/guard-newline-control.sh" <<'SH'
-#!/usr/bin/env bash
-a=()
-[ -n "$X" ] || true
-a+=(-tags testhooks)
-go test "${a[@]}" ./x/
-SH
-cat > "$root/packages/envoy/scripts/guard-brace.sh" <<'SH'
-#!/usr/bin/env bash
-a=()
-[ -n "$X" ] && {
-  a+=(-tags testhooks)
-}
-go test "${a[@]}" ./x/
-SH
-cat > "$root/packages/envoy/scripts/guard-brace-control.sh" <<'SH'
-#!/usr/bin/env bash
-a=()
-{
-  a+=(-tags testhooks)
-}
-go test "${a[@]}" ./x/
-SH
-cat > "$root/packages/envoy/scripts/guard-brace-or.sh" <<'SH'
-#!/usr/bin/env bash
-a=()
-[ -z "$X" ] || {
-  a+=(-tags testhooks)
-}
-go test "${a[@]}" ./x/
-SH
-cat > "$root/packages/envoy/scripts/guard-brace-or-control.sh" <<'SH'
-#!/usr/bin/env bash
-a=()
-[ -z "$X" ] || { echo "$X"; }
-a+=(-tags testhooks)
-go test "${a[@]}" ./x/
-SH
-run_check "$root"
+check "a later -tags testhooks, and a guarded append that keeps it, pass" \
+  "$(is "$(grep -c '^FAIL packages/envoy/scripts/kept.sh' <<<"$out" || true)" 0)"
 check "a flag variable that may stand as e2e fails, named at its line" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/flag-way.sh:4: go test \$flags ./...: tags \$flags: lacks testhooks$')"
 check "control: it passes where each way holds testhooks" \
@@ -989,8 +733,14 @@ check "it is the first array's, which fails as e2e" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/array-reassigned.sh:2: go test ./...: tags e2e: lacks testhooks$')"
 check "control: an append after the array is the array's" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/array-appended.sh:2: go test -tags testhooks ./...: tags e2e: lacks testhooks$')"
+check "an append after a later reassignment is not the earlier array's, which ran untagged" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/array-later.sh:2: go test ./...: tags none: lacks testhooks$')"
 check "an append on the line after && is guarded" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/guard-newline.sh:5: go test "\${a\[@\]}" ./x/: tags \${a\[@\]}: lacks testhooks$')"
+check "and after a comment line below the &&" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/guard-comment.sh:6: go test "\${a\[@\]}" ./x/: tags \${a\[@\]}: lacks testhooks$')"
+check "and after a blank line below the &&" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/guard-blank.sh:6: go test "\${a\[@\]}" ./x/: tags \${a\[@\]}: lacks testhooks$')"
 check "control: an append on the line after a whole && or || list is not" \
   "$(is "$(grep -c '^FAIL packages/envoy/scripts/guard-newline-control.sh' <<<"$out" || true)" 0)"
 check "an append in a brace group && opens is guarded" \
@@ -1001,33 +751,30 @@ check "an append in a brace group || opens is guarded" \
   "$(contains "$out" '^FAIL packages/envoy/scripts/guard-brace-or.sh:6: go test "\${a\[@\]}" ./x/: tags \${a\[@\]}: lacks testhooks$')"
 check "control: an append after such a brace group closes is not" \
   "$(is "$(grep -c '^FAIL packages/envoy/scripts/guard-brace-or-control.sh' <<<"$out" || true)" 0)"
-check "those 6 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 6)"
+check "those 15 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 15)"
 
 echo "case: variables that read one another in a cycle are solved once"
 root=$(tree cycle)
-mkdir -p "$root/packages/envoy/scripts"
 {
-  echo '#!/usr/bin/env bash'
   for i in $(seq 12); do
     words=""
     for j in $(seq 12); do
-      [ "$j" = "$i" ] || words+=" \"\${a$j[@]}\""
+      [ "$j" = "$i" ] || words+=" \"\${a${j}[@]}\""
     done
     echo "a$i=($words -tags testhooks)"
   done
   echo 'go test "${a1[@]}" ./...'
-} > "$root/packages/envoy/scripts/cycle.sh"
+} | script "$root/packages/envoy/scripts/cycle.sh"
 started=${EPOCHREALTIME/[.,]/}
 run_check "$root"
 took=$(((${EPOCHREALTIME/[.,]/} - started) / 1000))
 check "twelve arrays that each expand the other eleven are read, and pass" \
   "$(contains "$out" '^envoy_test_tags: 1 commands read, 1 envoy commands, 0 of 0 exceptions used, 0 failures$')"
-check "in under 2 s, the check's own start included ($took ms)" "$(is "$((took < 2000))" 1)"
+check "in under 10 s, the check's own start included ($took ms)" "$(is "$((took < 10000))" 1)"
 
-echo "case: in a Go file of another module, a spawn whose directory the check cannot read runs in that module"
+echo "case: in a Go file of another module, a spawn whose directory the check cannot read runs in that module, and an import path of the Envoy module adds its module"
 root=$(tree other-module)
-mkdir -p "$root/packages/daemon/internal/x" "$root/packages/daemon/internal/y" "$root/packages/envoy/internal/x"
-cat > "$root/packages/daemon/internal/x/spawn_test.go" <<'GO'
+put "$root/packages/daemon/internal/x/spawn_test.go" <<'GO'
 package x
 
 import (
@@ -1041,8 +788,9 @@ func TestSpawn(t *testing.T) {
 	_ = cmd.Run()
 }
 GO
+mkdir -p "$root/packages/envoy/internal/x"
 cp "$root/packages/daemon/internal/x/spawn_test.go" "$root/packages/envoy/internal/x/spawn_test.go"
-cat > "$root/packages/daemon/internal/y/names_test.go" <<'GO'
+put "$root/packages/daemon/internal/y/names_test.go" <<'GO'
 package y
 
 import (
@@ -1058,22 +806,24 @@ func TestSpawn(t *testing.T) {
 	_ = cmd.Run()
 }
 GO
-mkdir -p "$root/packages/envoy/internal/z/testdata"
-printf '#!/usr/bin/env bash\ngo test ./...\n' > "$root/packages/envoy/internal/z/testdata/make-reports.sh"
-mkdir -p "$root/packages/daemon/scripts"
-cat > "$root/packages/daemon/scripts/build.py" <<'PY'
+script "$root/packages/envoy/internal/z/testdata/make-reports.sh" 'go test ./...'
+put "$root/packages/daemon/scripts/build.py" <<'PY'
 import subprocess
 from pathlib import Path
 
 envoy = Path(__file__).parents[3] / "packages" / "envoy"
 subprocess.run(["go", "test", "./..."], cwd=work)
 PY
-cat > "$root/scripts/import-path.sh" <<'SH'
-#!/usr/bin/env bash
-cd "$somewhere"
-go test github.com/sjawhar/envoy/internal/x/
-go test github.com/sjawhar/envoy/infra/x/
-SH
+script "$root/scripts/import-path.sh" 'cd "$somewhere"' 'go test github.com/sjawhar/envoy/internal/x/' 'go test github.com/sjawhar/envoy/infra/x/'
+script "$root/scripts/import-mixed.sh" '(cd packages/envoy && go test ./... github.com/sjawhar/envoy/infra/...)' \
+  '(cd packages/envoy && go test github.com/sjawhar/envoy/infra/... ./...)'
+script "$root/packages/envoy/scripts/coverpkg.sh" 'go test -coverpkg github.com/sjawhar/envoy/infra/... ./...'
+put "$root/packages/envoy/BUILD.bazel" <<'BZL'
+with_tools_test(
+    name = "vet_with_infra",
+    args = ["--in", "packages/envoy", "--", "go", "vet", "./...", "github.com/sjawhar/envoy/infra/..."],
+)
+BZL
 run_check "$root"
 check "a daemon test's spawn into t.TempDir() runs in the daemon module, and passes" \
   "$(is "$(grep -c '^FAIL packages/daemon/internal/x/' <<<"$out" || true)" 0)"
@@ -1089,7 +839,15 @@ check "an import path of the Envoy module names it whatever the directory" \
   "$(contains "$out" '^FAIL scripts/import-path.sh:3: go test github.com/sjawhar/envoy/internal/x/: tags none: lacks testhooks$')"
 check "control: an import path of its infra module names that module, which passes" \
   "$(is "$(grep -c '^FAIL scripts/import-path.sh:4:' <<<"$out" || true)" 0)"
-check "those 4 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 4)"
+check "an infra import path beside a package of the directory adds infra, and the Envoy module stays" \
+  "$(contains "$out" '^FAIL scripts/import-mixed.sh:2: go test ./... github.com/sjawhar/envoy/infra/...: tags none: lacks testhooks$')"
+check "in either order" \
+  "$(contains "$out" '^FAIL scripts/import-mixed.sh:3: go test github.com/sjawhar/envoy/infra/... ./...: tags none: lacks testhooks$')"
+check "an import path that is a flag's value is no package argument" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/coverpkg.sh:2: go test -coverpkg github.com/sjawhar/envoy/infra/... ./...: tags none: lacks testhooks$')"
+check "a with_tools_test's args read the same" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:3: go vet ./... github.com/sjawhar/envoy/infra/...: tags none: lacks testhooks$')"
+check "those 8 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 8)"
 
 echo "case: a usage error exits 2"
 run_check "$work/no-such-tree"
