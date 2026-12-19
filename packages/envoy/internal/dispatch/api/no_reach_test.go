@@ -71,25 +71,27 @@ var contractsOf = map[apiVersion]versionContracts{
 	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
 }
 
-// TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
-// tuple store is a second way to hold what Dispatch already held, so the risk it carries is
-// reach: a new read that answers more than the read it stands beside, or an old read that
-// quietly answers something else. Each sub-test holds one half of that.
-func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
-	t.Parallel()
-	t.Run("the person read is one route and takes no kind, filter or traversal", onePersonRead)
+// theStoreAddsNoReachAndNoReadChangesShape is TestTheStoreAddsNoReachAndNoReadChangesShape's walk
+// of served and hooked, the composed routes without the test hooks and with them, and is this
+// child's negative control. The node and tuple store is a second way to hold what Dispatch already
+// held, so the risk it carries is reach: a new read that answers more than the read it stands
+// beside, or an old read that quietly answers something else. Each sub-test holds one half of that.
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served, hooked []apiRoute) {
+	t.Run("the person read is one route and takes no kind, filter or traversal", func(t *testing.T) { onePersonRead(t, hooked) })
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("every route the table held before this child keeps the shape the contracts declare", declaredShapesUnchanged)
-	t.Run("a declared shape is not an authorization", threeBadRequests)
+	t.Run("every route the table held before this child keeps the shape the contracts declare", func(t *testing.T) {
+		declaredShapesUnchanged(t, hooked)
+	})
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 	t.Run("the comment read and the block read are unchanged, in answer and in plan", readsUnchanged)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
 
-// onePersonRead: the store's one new read is one row of the table, with its own description and
-// its own auth mode, and nothing in it lets a caller choose what the store is asked.
-func onePersonRead(t *testing.T) {
-	rows := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+// onePersonRead: the store's one new read is one row of rows, the composed routes with the test
+// hooks in, with its own description and its own auth mode, and nothing in it lets a caller choose
+// what the store is asked.
+func onePersonRead(t *testing.T, rows []apiRoute) {
 	var found []apiRoute
 	for _, route := range rows {
 		if strings.HasPrefix(route.Pattern, "/api/v1/people/") {
@@ -337,11 +339,11 @@ func routeNames(routes []apiRoute) []string {
 	return names
 }
 
-// routesBeforeThisChild is every row of the table but the one this child added.
-func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
+// routesBeforeThisChild is every row of table, the composed routes, but the one this child added.
+func routesBeforeThisChild(t *testing.T, table []apiRoute) []apiRoute {
 	t.Helper()
 	var rows []apiRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: testHooks}}).routes() {
+	for _, route := range table {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
 		}
@@ -353,7 +355,8 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 	return rows
 }
 
-// declaredShapesUnchanged walks every route the table held before this child and reads the shape
+// declaredShapesUnchanged walks every route of table, the composed routes with the test hooks in,
+// that the table held before this child, and reads the shape
 // it answers out of what the contracts package declares for the version it is mounted under: an
 // /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
 // /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
@@ -369,9 +372,9 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // every schema of each document, field for field. And the version's module re-exports its
 // generated module whole, which this test holds, so what a consumer imports is what the table
 // answers.
-func declaredShapesUnchanged(t *testing.T) {
+func declaredShapesUnchanged(t *testing.T, table []apiRoute) {
 	root := repositoryRoot(t)
-	routes := routesBeforeThisChild(t, true)
+	routes := routesBeforeThisChild(t, table)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		files := contractsOf[version]
 		documentPath := openAPIDocumentPathOf(version)
@@ -474,16 +477,17 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     without them, status and rows alike, as the base build answered it; and a route the /api/v2
 //     decoder reads (decoded), which refuses every query key its row does not declare (R4),
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
-func threeBadRequests(t *testing.T) {
+func threeBadRequests(t *testing.T, table []apiRoute) {
 	// The store of the dashboard builds' files holds one source map, which the traversal probe's
 	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
-	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
-	// a route the server does not serve answers 404 to every caller rather than refusing one.
-	rows := routesBeforeThisChild(t, false)
+	// The production table, the composed routes without the test hooks: a test hook is mounted
+	// only where Deps.TestHooksEnabled is set, and a route the server does not serve answers 404 to
+	// every caller rather than refusing one.
+	rows := routesBeforeThisChild(t, table)
 
 	for _, route := range rows {
 		if route.Auth == authPublic {

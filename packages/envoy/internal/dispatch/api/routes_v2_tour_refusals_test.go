@@ -259,14 +259,16 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// TestV2RouteTourRefusalsAreListedOnTheirOperations sends, for each step of the route tour, the
+// v2RouteTourRefusalsAreListedOnTheirOperations is
+// TestV2RouteTourRefusalsAreListedOnTheirOperations's walk, on a tour that looks each step's route
+// up in table, the composed routes with their test hooks in (routeTour.walking). It sends, for
+// each step of the route tour, the
 // refusals the tour's own subtests send - a query key the route does not declare
 // (unknown-keys), each path value that names no stored object (missing-objects), no credential
 // on a route that is not public (unauthenticated) - and the refusals of tourRefusals, and holds
 // each answer to its operation in the committed /api/v2 document (holdRefusal).
-func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
+	tour := newRouteTour(t).walking(table)
 	contract := newTourContract(t)
 	steps := tourSteps()
 	first := map[string]tourStep{}

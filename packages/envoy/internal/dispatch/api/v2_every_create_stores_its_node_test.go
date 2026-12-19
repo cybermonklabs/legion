@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 )
 
-// TestEveryV2CreateStoresItsNode holds every /api/v2 POST row, and each /api/v2 route that answers
+// everyV2CreateStoresItsNode is TestEveryV2CreateStoresItsNode's walk of routes, the composed
+// routes with the test hooks in. It holds every /api/v2 POST row, and each /api/v2 route that answers
 // for a create of /api/v1, to leaving no row of a project-owned kind without its node in the
 // project, or between the parties, the row belongs to, as TestEveryCreateStoresItsNode holds every
 // /api/v1 POST row. It reads the successor of each /api/v1 POST row postCalls names from the table
@@ -30,13 +31,11 @@ import (
 // the empty body, whose answer it does not read; it settles every document the calls left owing a
 // settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
 // any row left without a node, with no project, or with another than its row's.
-func TestEveryV2CreateStoresItsNode(t *testing.T) {
-	t.Parallel()
+func everyV2CreateStoresItsNode(t *testing.T, routes []apiRoute) {
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	emptyBody := map[string]bool{}
 	for _, route := range servedAt(apiV1, routes) {
 		name := route.Method + " " + route.Pattern

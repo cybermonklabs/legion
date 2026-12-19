@@ -726,7 +726,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	})
 }
 
-// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
+// theV2GoingTableIsTheSuccessorsOfTheV1Table is TestTheV2GoingTableIsTheSuccessorsOfTheV1Table's
+// walk of routes, the composed routes: each tool's /api/v2 rows are the routes that
 // answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
 // row that names no Successor has
 // no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
@@ -734,21 +735,17 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // row whose successor is its own /api/v2 mount;
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
-func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
-	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
-	// the package reads at Register.
-	served := &server{}
-	routes := served.routes()
+func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []apiRoute) {
 	declared := map[string]bool{}
 	successors := map[string]string{}
-	for _, row := range v1Declarations() {
+	for _, row := range v1Declarations(routes) {
 		name := row.Method + " " + row.Pattern
 		declared[name] = true
 		if row.Successor.Method != "" {
 			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
 		}
 	}
-	for _, row := range served.routeRows() {
+	for _, row := range routeRowsOf(routes) {
 		if row.Versions == bothVersions {
 			name := row.Method + " /api/v1" + row.Pattern
 			declared[name] = true

@@ -1080,6 +1080,9 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 	return response
 }
 
+// everyResolvingIDRouteAnswersTheNotFoundItNames is
+// TestEveryResolvingIDRouteAnswersTheNotFoundItNames's walk of table, the composed routes with
+// their test hooks in, whose /api/v2 half runs on a tour that walks table too (routeTour.walking).
 // A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
 // file's declaration states it, and a routeRow its IDs column - and the prefix layer answers a
 // prefix that names none with that code, copied there by hand (resolvePathValue). This drives
@@ -1091,8 +1094,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
 // is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
-func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
-	t.Parallel()
+func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []apiRoute) {
 	// Every route the table mounts, the test hooks' one that takes a document id included.
 	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
@@ -1105,7 +1107,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		// Each /api/v2 route is driven by the route tour, below.
 		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
@@ -1153,7 +1155,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		stepOf := func(name, param string) (tourStep, bool) {
 			var first *tourStep

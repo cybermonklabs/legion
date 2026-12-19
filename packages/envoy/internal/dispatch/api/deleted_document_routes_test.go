@@ -332,15 +332,15 @@ func deletedAnswerFaults(mounted []string, answers map[string]deletedDocumentAns
 	return faults
 }
 
-// TestEveryRouteKeyedByADocumentHasItsDeletedAnswer walks every route /api/v1 and /api/v2 mount,
-// read from the table alone with no database, and holds deletedDocumentAnswers to it
+// everyRouteKeyedByADocumentHasItsDeletedAnswer is
+// TestEveryRouteKeyedByADocumentHasItsDeletedAnswer's walk of routes, the composed routes: it walks
+// every route /api/v1 and /api/v2 mount, every module's, read from the composed routes alone with
+// no database, and holds deletedDocumentAnswers to it
 // (deletedAnswerFaults): each route that names a document by its id or its slug, and each route
 // of documentReachingRoutes, has one answer for a deleted document, and each entry names a route
 // the walk takes. Its controls add a made-up route under /artifacts/{id} to the walk, and an
 // entry for it to the answers, and each is refused by name.
-func TestEveryRouteKeyedByADocumentHasItsDeletedAnswer(t *testing.T) {
-	t.Parallel()
-	routes := (&server{}).routes()
+func everyRouteKeyedByADocumentHasItsDeletedAnswer(t *testing.T, routes []apiRoute) {
 	var mounted []string
 	for _, route := range append(servedAt(apiV1, routes), servedAt(apiV2, routes)...) {
 		mounted = append(mounted, route.Method+" "+route.Pattern)

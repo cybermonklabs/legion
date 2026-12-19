@@ -794,8 +794,10 @@ func withAsOfValue(t *testing.T, target, value string) string {
 	return parsed.RequestURI()
 }
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
-// kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
+// everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk over table, the composed routes
+// with their test hooks in, and is the check t-routes: each route of kind answers, read with as_of
+// at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of four callers. Every read at the cut is made first, once
 // the world has settled and the event horizon has reached it; the cut is the database's clock
 // after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
@@ -809,8 +811,9 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
-// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
-// 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
+// Each read at the cut must reach the row's own route (the GET rows of table route it to its
+// pattern, getRowsOf) and be served: 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED
+// for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
 // the present, for one caller at least, so no row passes because nothing it reads moved.
@@ -826,8 +829,7 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
-func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
-	t.Parallel()
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []apiRoute) {
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
@@ -838,17 +840,14 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			brokerTestPerson, asOfOtherPerson, brokerTestPerson)
 	}
-	mux, ok := rig.handler.(*http.ServeMux)
-	if !ok {
-		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
-	}
+	rows := getRowsOf(table)
 	rig.settle(t)
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]asOfAnswer{}
 	for rowIndex, row := range asOfEqualityRows {
 		for readIndex, read := range row.reads(world) {
-			if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
+			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
 				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.route, read.target, pattern)
 			}
 			for callerIndex, caller := range callers {
@@ -1604,11 +1603,11 @@ func abbreviateAnswer(body []byte) string {
 	return text[:most] + fmt.Sprintf("… (%d bytes)", len(text))
 }
 
-// TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
-// their declarations state (declaredReads), both ways and each once: a route that answers as_of
-// with no row, and a row whose route does not answer as_of, each fail by name.
-func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
-	t.Parallel()
+// everyAnswersRouteHasAnEqualityRow is TestEveryAnswersRouteHasAnEqualityRow's walk of routes, the
+// composed routes with their test hooks in. It holds the harness's rows to the routes of kind
+// answers their declarations state (declaredReads), both ways and each once: a route that answers
+// as_of with no row, and a row whose route does not answer as_of, each fail by name.
+func everyAnswersRouteHasAnEqualityRow(t *testing.T, routes []apiRoute) {
 	rows := map[string]bool{}
 	var problems []string
 	for _, row := range asOfEqualityRows {
@@ -1618,7 +1617,7 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 		rows[row.route] = true
 	}
 	answers := map[string]bool{}
-	for name, entry := range declaredReads() {
+	for name, entry := range declaredReads(declarationsOf(routes)) {
 		if entry.AsOf == asOfAnswers {
 			answers[name] = true
 		}

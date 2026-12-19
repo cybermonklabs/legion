@@ -172,10 +172,11 @@ func tourSteps() []tourStep {
 	return steps
 }
 
-// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
-// and holds each step to what every route answers alike:
+// v2RouteTour is TestV2RouteTour's walk of table, the composed routes with their test hooks in: it
+// walks every /api/v2 route of table the rules of /api/v2 bind, one step at least each, and holds
+// each step to what every route answers alike:
 //
-//   - every-route-has-a-step: a mounted route with no step fails, so the tour covers the table.
+//   - every-route-has-a-step: a composed route with no step fails, so the tour covers the table.
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
 //     members and content type. A route with no recorded answer fails (R6).
@@ -197,22 +198,16 @@ func tourSteps() []tourStep {
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
 //
-// Each subtest runs beside the others, on a tour of its own (newRouteTour) with steps of its own
-// (tourSteps): unknown-keys fingerprints the whole database around each write step and replays
-// counts the whole event log, so a write a subtest beside them made on a shared tour would read
-// as the step's own.
-func TestV2RouteTour(t *testing.T) {
-	t.Parallel()
-
+// Each subtest runs beside the others, on a tour of its own (newRouteTour) that walks table
+// (routeTour.walking), with steps of its own (tourSteps): unknown-keys fingerprints the whole
+// database around each write step and replays counts the whole event log, so a write a subtest
+// beside them made on a shared tour would read as the step's own.
+func v2RouteTour(t *testing.T, table []apiRoute) {
 	t.Run("every-route-has-a-step", func(t *testing.T) {
 		t.Parallel()
-		// The route table the tour's server mounts: routes() of a server with its test hooks in, which
-		// needs no store or tour, as the package's other tests of the table read it.
 		routes := map[string]bool{}
-		for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-			if route.v2Bound() {
-				routes[route.Method+" "+route.Pattern] = true
-			}
+		for name := range v2BoundRoutes(table) {
+			routes[name] = true
 		}
 		steps := tourSteps()
 		stepped := map[string]bool{}
@@ -227,14 +222,14 @@ func TestV2RouteTour(t *testing.T) {
 		}
 		if len(missing) > 0 {
 			t.Errorf("%d of the %d /api/v2 routes have no step of the route tour:\n\t%s\n"+
-				"Add each its step in its group's routes_v2_tour_<group>_test.go (addTourSteps).",
+				"Add each its step in its module's file, module_<module>_test.go (AddTourSteps).",
 				len(missing), len(routes), strings.Join(missing, "\n\t"))
 		}
 	})
 
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		contract := newTourContract(t)
 		recorded := map[string]bool{}
@@ -264,7 +259,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
@@ -296,7 +291,7 @@ func TestV2RouteTour(t *testing.T) {
 	// and fails the skip counter (scripts/database-skips.sh).
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -325,7 +320,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
@@ -353,7 +348,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			if tour.stepRoute(t, step).Auth == authPublic {
@@ -374,7 +369,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			route := tour.stepRoute(t, step)
@@ -420,7 +415,7 @@ func TestV2RouteTour(t *testing.T) {
 	// JSON; it never skips, which the skip counter would fail (scripts/database-skips.sh).
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		held := 0
 		for _, step := range steps {
@@ -452,6 +447,26 @@ func TestV2RouteTour(t *testing.T) {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
+}
+
+// walking is tour with the routes it walks and looks each step's route up in (requireMounted) read
+// off table, the composed routes, rather than off its own server's table: the /api/v2 routes of
+// every module the rules of /api/v2 bind (v2BoundRoutes).
+func (tour *routeTour) walking(table []apiRoute) *routeTour {
+	tour.routes = v2BoundRoutes(table)
+	return tour
+}
+
+// v2BoundRoutes is each route of table the rules of /api/v2 bind (apiRoute.v2Bound), by "<method>
+// <pattern>": every /api/v2 route but the rows of the INFRA-979 tree and the test hooks.
+func v2BoundRoutes(table []apiRoute) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range table {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 // stepRoute is the mounted route step calls, looked up as the tests of the tour look one up
