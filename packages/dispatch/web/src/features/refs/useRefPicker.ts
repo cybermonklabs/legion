@@ -14,7 +14,7 @@ import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useCachedAgentText } from "./AgentName";
-import { agentRowsReadKey, useAgentRows } from "./agent-registry";
+import { agentRowsQuery, useAgentRows } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
@@ -485,7 +485,7 @@ export function useRefPicker({
   const queryClient = useQueryClient();
   useLayoutEffect(() => {
     if (readsParties) {
-      requestQueryRead(queryClient, agentRowsReadKey());
+      requestQueryRead(queryClient, agentRowsQuery().queryKey);
       requestQueryRead(queryClient, usersQuery().queryKey);
     }
     if (readsCollaborators) {

@@ -14,7 +14,7 @@ import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { openInteractiveScope, READ_SCOPE_QUIET_MS } from "../../api/read-purpose";
 import type { Agent } from "../../api/types";
-import { agentsQuery, namesValues } from "../refs/agent-registry";
+import { namesValues } from "../refs/agent-registry";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -99,9 +99,10 @@ test("a live view's first read, once its code lands after the quiet wait, is the
     }),
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // The lists the column of open agents draws, read already and fresh, so the press that opens
-  // the view reads none of them: a read of its own would hold the scope open by itself.
-  client.setQueryData(agentsQuery().queryKey, [planner]);
+  // What the column of open agents draws, read already and fresh, so the press that opens the
+  // view reads none of it: a read of its own would hold the scope open by itself. The column names
+  // its agents through the chunk of the roster their names make (`useAgentText`); no list of every
+  // session is held, so none is seeded.
   seedChunk(client, namesValues({ sessions: [PLANNER] }), [planner]);
   client.setQueryData(userAgentStateQuery().queryKey, {});
   const view = render(

@@ -23,11 +23,10 @@ import { asUser } from "./users";
 // view says what the row asserts (`spendPageTimeUntil`, `e2e/agents.ts`), rather than waiting
 // them out.
 //
-// Under a refilling list each of the shell's 15 s polls of the registry
-// (`AGENT_REGISTRY_POLL_MS`) makes the chip drop its note and the filter its own until the
-// retries are refused again. So each view is asserted with the page's clock held still at a
-// moment it says the list refills; `holdPageClockWhen` (`e2e/agents.ts`) says why the clock is
-// held.
+// Under a refilling list each retry of the refused read makes the chip drop its note and the
+// filter its own until it is refused again. So each view is asserted with the page's clock held
+// still at a moment it says the list refills; `holdPageClockWhen` (`e2e/agents.ts`) says why the
+// clock is held.
 
 const holder = { session_id: "claim-refill-session", title: "Claim refill holder" };
 const REFILLING = "The agent list is refilling. Try again in a moment.";

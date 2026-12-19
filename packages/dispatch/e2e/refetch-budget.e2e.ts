@@ -21,7 +21,6 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
-import { TIMED_POLL_COUNT, TIMED_POLL_HEADER, TIMED_POLLS, tagTimedPolls } from "./timed-polls";
 import { isLiveSocket, loadsDocument } from "./traffic";
 import { asUser } from "./users";
 

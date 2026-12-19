@@ -29,7 +29,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
 import { askQuery, blockQuery } from "./reference-target";
-import { WHOLE_TEXT, WHOLE_TEXT } from "./task-comments";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /**

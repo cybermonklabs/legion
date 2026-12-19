@@ -6,6 +6,11 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  errorFrame,
+  type FakeLiveSockets,
+  installFakeLiveSockets,
+} from "../../__tests__/live-socket-harness";
 import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../__tests__/shared-api";
@@ -15,6 +20,7 @@ import {
   createApiClient,
   type ReadAdmission,
 } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import { issueCollaboratorsQuery, issueCoverageQuery, usersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { readInBackground, watchReadGestures } from "../../api/read-purpose";
@@ -31,7 +37,7 @@ import type {
 import * as readersPlace from "../doc/readers-place";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
-import { AgentRegistryViews, agentsQuery } from "./agent-registry";
+import { AgentRegistryViews, agentRowsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {
@@ -356,11 +362,29 @@ test("the mention trigger reads parties only, including people outside the issue
   expect(page.search).not.toHaveBeenCalled();
 });
 
+/** Fake live sockets whose Dispatch refuses every view of the roster, as a process of an older
+ *  build does (`INVALID_FRAME`): the picker's view of every session then reads
+ *  `GET /api/v1/agents` once in its place, through the client its read was started with, so that
+ *  route read carries the read's purpose and a row can see who it went as. */
+function refuseRosterViews(): FakeLiveSockets {
+  return installFakeLiveSockets({
+    opensAtOnce: true,
+    heard: (socket, frame) => {
+      if (frame.type === "subscribe" && frame.view.kind === "agents") {
+        socket.receive(errorFrame(frame.sub, "INVALID_FRAME", "view kind agents is unknown"));
+      }
+    },
+  });
+}
+
 // A typed key opens no scope of a person's read (`read-purpose.ts`), yet the picker a typed
 // trigger opens is a person's search, whose rows wait on its lists. So the picker opens a scope
 // itself as it starts reading them. The page's watch of presses is on here, and nothing is pressed:
-// the field takes the focus, and the trigger and the letter after it are typed.
+// the field takes the focus, and the trigger and the letter after it are typed. The agents come
+// from the live roster, which sends no request; its view is refused here, so the one request it
+// makes, its route read, shows whose read it is.
 test("a picker a typed trigger opens reads its lists as the person's", async () => {
+  const sockets = refuseRosterViews();
   // Each read the picker sends, as `<purpose> <path>`, with no answer: the row reads only what
   // each named itself.
   const sent: string[] = [];
@@ -396,17 +420,20 @@ test("a picker a typed trigger opens reads its lists as the person's", async () 
   } finally {
     stopWatching();
     view.unmount();
+    liveSocketFor(client).close();
     client.clear();
+    sockets.restore();
   }
 });
 
 /** Each list a picker reads, by the path it is read at, and a background read of it as another
- *  reader of the page starts one: the shell's registry poll, or another control's read of the
- *  people, the issue's collaborators or the project's components. */
+ *  reader of the page starts one: the route read of the roster's view of every session that its
+ *  refusal sends (`refuseRosterViews`), or another control's read of the people, the issue's
+ *  collaborators or the project's components. */
 const PICKER_LISTS = {
   agents: {
     path: "/api/v1/agents",
-    start: (client: QueryClient) => client.prefetchQuery(agentsQuery()),
+    start: (client: QueryClient) => client.prefetchQuery(agentRowsQuery()),
   },
   architecture: {
     path: "/api/v1/projects/CORE/architecture",
@@ -427,7 +454,8 @@ const PICKER_LISTS = {
 // and the picker's own observer of the list, there before the trigger enabled it, joins that read
 // without promoting it. So the picker asks for each list it starts reading by its key: the read
 // already out goes once, as the person's, beside the lists read fresh, and the page's own
-// unrelated read still waits.
+// unrelated read still waits. The roster's views are refused in every row, so the agents are one
+// of those requests: the route read another reader's refusal left out, or the picker's own.
 for (const [list, trigger] of [
   ["agents", "@"],
   ["users", "@"],
@@ -435,6 +463,7 @@ for (const [list, trigger] of [
   ["architecture", `${BRACKETS}r`],
 ] as const) {
   test(`read ownership: a picker a typed trigger opens sends the ${list} read already out once, as the person's, while admission stays shut`, async () => {
+    const sockets = refuseRosterViews();
     // Each read the picker sends, as `<purpose> <path>`, with no answer.
     const sent: string[] = [];
     let claims = 0;
@@ -496,7 +525,9 @@ for (const [list, trigger] of [
       );
     } finally {
       view.unmount();
+      liveSocketFor(client).close();
       client.clear();
+      sockets.restore();
     }
   });
 }

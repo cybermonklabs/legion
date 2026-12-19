@@ -820,7 +820,7 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 	for _, event := range page {
 		g.stream.Publish(event)
 		if !g.ahead.skip(event.Event.ID) && marking {
-			g.marks.Publish(markOf(event.Event))
+			g.marks.Publish(listMarkOf(event.Event))
 			r.server.listMarks.marksOrdered.Add(1)
 		}
 	}
@@ -969,9 +969,9 @@ func (s *server) readMarksAhead(ctx context.Context, mark, limit int64, gaps []i
 	return found, rows.Err()
 }
 
-// markOf is the mark of an event the ordered feed publishes, the mark readMarksAhead reads of the
-// same row: its payload is the raw JSON readEventRows read, whose fields read as ->> reads them.
-func markOf(event model.Event) listMark {
+// listMarkOf is the mark of an event the ordered feed publishes, the mark readMarksAhead reads of
+// the same row: its payload is the raw JSON readEventRows read, whose fields read as ->> reads them.
+func listMarkOf(event model.Event) listMark {
 	mark := listMark{
 		ID: event.ID, Type: event.Type, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
 		OwnerSeq: event.Seq, Project: event.Project,
