@@ -70,7 +70,11 @@ var errSearchPlanNoStatement = errors.New("explain a search: its words give Post
 // The statement is the one a server whose search indexes are all built sends: a search answered
 // degraded indexes_building reads around the missing ones in another statement
 // (searchParameters.statements). The plan is the one Postgres makes for these arguments; a
-// connection that has run the statement several times may run a generic plan of it instead.
+// connection that has run the statement several times may run a generic plan of it instead. A
+// search whose vector arms run beside its keyword read sends the vector form cut in two, its arms'
+// statement on a second connection and its page statement (searchMeaningSplit); this explains the
+// one statement, which answers the same rows and which the search runs whenever that connection
+// cannot be had.
 func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPlanRequest) (SearchPlan, error) {
 	parameters, err := searchPlanParameters(request)
 	if err != nil {

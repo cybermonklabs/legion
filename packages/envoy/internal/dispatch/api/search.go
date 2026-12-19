@@ -988,6 +988,10 @@ type searchStatements struct {
 	// vector arm reaches a project the search reads (meaningVectorReachIn). A set that ranks neither
 	// documents nor comments has no such arm, and vectors is the set's own meaning statements.
 	vectors *searchMeaningForms
+	// splits is each of vectors' statements cut in two at its vector arms, keyed by that statement
+	// (searchMeaningSplit), which runMeaningSearch runs in its place where its arms run beside its
+	// keyword read; nil for a set with no vector arm.
+	splits map[string]searchMeaningSplit
 }
 
 // searchMeaningForms is a set's seven meaning statements of the present (searchBM25MeaningPage):
@@ -1120,22 +1124,23 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
 	pair.bm25CountUntil = count(searchOneProject, searchUntil)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
-	writeSearchMeaningForms(&pair.searchMeaningForms, k, exclude, missing, false)
+	writeSearchMeaningForms(&pair.searchMeaningForms, k, exclude, missing, nil)
 	pair.vectors = &pair.searchMeaningForms
 	if k.hasVectorArm() {
-		pair.vectors = &searchMeaningForms{}
-		writeSearchMeaningForms(pair.vectors, k, exclude, missing, true)
+		pair.vectors, pair.splits = &searchMeaningForms{}, map[string]searchMeaningSplit{}
+		writeSearchMeaningForms(pair.vectors, k, exclude, missing, pair.splits)
 	}
 }
 
 // writeSearchMeaningForms writes each of texts' statements for the candidate kinds k, the exclusion
-// exclude and the search indexes missing. Without vectors the statements leave the document and
+// exclude and the search indexes missing. With splits nil the statements leave the document and
 // comment arms out, as searchMeaningUnindexedKinds says: each keyword candidate takes the meaning of
-// its own windows (searchOwnWindowLegs). With vectors they read those arms from meaning_vectors
+// its own windows (searchOwnWindowLegs). Otherwise they read those arms from meaning_vectors
 // (searchMeaningVectorArms), over what the statement binds after the bm25 read's four arrays and the
-// capped count's answer (searchBM25Params.vectors, meaningVectorParams); the page's meaning lists
-// take the set's own kinds, the vector arms' among them.
-func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, vectors bool) {
+// capped count's answer (searchBM25Params.vectors, meaningVectorParams), and the page's meaning lists
+// take the set's own kinds, the vector arms' among them; and each statement cut in two at its vector
+// arms goes into splits under the statement (splitMeaningVectorStatement).
+func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, splits map[string]searchMeaningSplit) {
 	for _, form := range texts.forms() {
 		seen := searchMeaningSeenParam
 		if form.window == searchUntil {
@@ -1143,14 +1148,18 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude s
 		}
 		meaningKinds := k | searchMeaningUnindexedKinds
 		p := searchBM25ParamsFor(12, seen, form.window)
-		arms := searchQOpenerIn(12, form.window, true, form.projects) + searchMeaningArms(seen, form.scope, form.window, meaningKinds)
-		pageKinds := meaningKinds
-		if vectors {
-			p = p.withVectors(missing)
-			arms += searchMeaningVectorArms(form.window, seen, meaningVectorParamsFrom(p.vectors), k)
-			pageKinds = k
+		opener := searchQOpenerIn(12, form.window, true, form.projects)
+		arms := searchMeaningArms(seen, form.scope, form.window, meaningKinds)
+		if splits == nil {
+			*form.text = opener + arms + searchBM25MeaningPage(form.projects, form.window, k, meaningKinds, exclude, p, missing)
+			continue
 		}
-		*form.text = arms + searchBM25MeaningPage(form.projects, form.window, k, pageKinds, exclude, p, missing)
+		p = p.withVectors(missing)
+		vectorParams := meaningVectorParamsFrom(p.vectors)
+		vectorArms := searchMeaningVectorArms(form.window, seen, vectorParams, k)
+		page := searchBM25MeaningPage(form.projects, form.window, k, k, exclude, p, missing)
+		*form.text = opener + arms + vectorArms + page
+		splits[*form.text] = splitMeaningVectorStatement(opener, arms, vectorArms, page, vectorParams, k)
 	}
 }
 
@@ -3459,13 +3468,19 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
 // statement timeout and otherwise leaves the error unchanged.
+//
+// Where the statement's vector arms reach a project, a search of the present runs them beside its
+// keyword read, on a second connection that imports its transaction's snapshot, and then the page
+// statement over their rows (search_meaning_vectors_parallel.go); where that connection cannot be
+// had in time, or the arms fail, it runs the one statement after the keyword read, as before.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningRead(ctx, parameters, bound)
+	armsMark, beside := s.meaningArmsMark(ctx, parameters)
+	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, bound, beside)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3475,6 +3490,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	// (meaningVectorReachIn): nothing at a cut; reached is false where reading it failed.
 	var reach meaningVectorReach
 	reached := true
+	// split is the statement cut in two at its vector arms, where it has them (searchMeaningSplit).
+	var split searchMeaningSplit
 	if parameters.versions != nil {
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
@@ -3506,13 +3523,20 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 				statement = statements.meaningSeveralJoinedUntil
 			}
 		}
+		split = set.splits[statement]
 	}
 	if reach.runs() {
 		shape += searchShapeVectors
 	}
 	parameters.noteShape(ctx, shape)
 	arguments := searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
+	var arms *meaningArms
 	if parameters.versions == nil {
+		if snapshot != "" && split.arms != "" && reach.runs() {
+			arms = s.startMeaningArms(armsMark, snapshot, split.arms, split.armsArguments(arguments, reach),
+				meaningVectorReadProjects(parameters), time.Now().Add(bound))
+			defer arms.stop()
+		}
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
@@ -3528,6 +3552,21 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		arguments = searchBM25StatementArguments(arguments, read)
 		if reach.runs() {
 			arguments = append(arguments, reach.arguments()...)
+		}
+	}
+	if arms != nil {
+		answer, err := arms.wait(ctx)
+		if err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		switch {
+		case answer.err == nil:
+			statement, arguments = split.page, append(arguments, answer.gate)
+			for _, rows := range answer.rows {
+				arguments = append(arguments, rows)
+			}
+		case answer.held && ctx.Err() == nil:
+			slog.WarnContext(ctx, meaningArmsFailedLine, "error", answer.err, "search_key", parameters.logKey)
 		}
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)

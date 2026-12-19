@@ -57,6 +57,20 @@ type serverSearchState struct {
 	// is a large one.
 	forceMeaningVectorWalk  bool
 	meaningVectorExactBound int64
+	// meaningArmsInline, meaningArmsExport, beforeMeaningArmsOpen and keepMeaningArms are tests'
+	// seams in a search whose vector arms run beside its keyword read
+	// (search_meaning_vectors_parallel.go), zero on every server the deployment builds.
+	// meaningArmsInline runs the arms in the one meaning statement, as a search with no second
+	// connection does: a test's reference. meaningArmsExport, where not "", replaces the snapshot's
+	// export (meaningArmsExportSQL), so a test makes it fail. beforeMeaningArmsOpen is handed the
+	// statement that opens the arms' transaction once the arms hold their connection, and answers
+	// the one to send, so a test commits a write between the export and the import, or holds the
+	// arms running. keepMeaningArms leaves running the arms of a search that ended before they
+	// answered (meaningArms.stop), the control of the test that reads them cancelled.
+	meaningArmsInline     bool
+	meaningArmsExport     string
+	beforeMeaningArmsOpen func(open string) string
+	keepMeaningArms       bool
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

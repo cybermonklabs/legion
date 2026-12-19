@@ -32,7 +32,10 @@ import (
 // search's record names, and its plan is an executed one. Its arguments are the ones the search
 // bound, the BM25 read's answer, the capped count's and the walked projects among them, but for
 // the credential and the viewer: the search's caller is a person, alice, and ExplainSearch reads
-// as a caller who sees every project.
+// as a caller who sees every project. The server runs its vector arms inline
+// (server.meaningArmsInline), as a search with no second connection does: ExplainSearch explains
+// that one statement, and a search whose arms run beside its keyword read sends it cut in two, with
+// the same rows (TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows).
 func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	t.Parallel()
 	const title, spec, words = "Celestial navigation device maintenance", "Celestial navigation upkeep notes.", "celestial navigation"
@@ -43,6 +46,7 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	trace := &searchPlanTrace{}
 	residency := NewMeaningVectorResidency()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, meaningVectors: residency})
+	served.meaningArmsInline = true
 	createInteractionIssue(t, handler, "PLAN", title, spec)
 	processAllPending(t, database, embedder)
 	// Settled first, so nothing writes the issue or its spec between a search and its explain, and
