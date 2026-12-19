@@ -200,8 +200,7 @@ type callerWorld struct {
 	broker   *ciphertokentest.StubBroker
 	key      *brokerCaller
 	cookies  map[string]*http.Cookie
-	// personalTokens is alice's personal tokens, each minted for one set of scopes and one list
-	// of projects (personalToken).
+	// personalTokens is alice's personal tokens, each minted for one set of scopes (personalToken).
 	personalTokens map[string]string
 	// iapAssertion is the assertion the proxy signed for alice.
 	iapAssertion string
@@ -627,20 +626,14 @@ func (w *callerWorld) says(answer ciphertoken.Introspection) string {
 	return token
 }
 
-// personalToken is alice's personal token holding scopes and listing projects, minted once for
-// each set and list.
-func (w *callerWorld) personalToken(t *testing.T, projects []string, scopes ...string) string {
+// personalToken is alice's personal token holding scopes, minted once for each set.
+func (w *callerWorld) personalToken(t *testing.T, scopes ...string) string {
 	t.Helper()
-	name := strings.Join(scopes, " ") + "|" + strings.Join(projects, " ")
+	name := strings.Join(scopes, " ")
 	if token, minted := w.personalTokens[name]; minted {
 		return token
 	}
 	token := personalTokenOwnedBy(t, w.database, "alice", scopes...)
-	hash := sha256.Sum256([]byte(token))
-	if _, err := w.database.Pool.Exec(context.Background(), `update agent_tokens set projects = $2 where token_hash = $1`,
-		hash[:], projects); err != nil {
-		t.Fatalf("list %v on alice's personal token: %v", projects, err)
-	}
 	w.personalTokens[name] = token
 	return token
 }

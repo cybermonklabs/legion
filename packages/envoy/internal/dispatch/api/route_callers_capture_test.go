@@ -128,12 +128,13 @@ func (s callerSend) rekeyed() callerSend {
 }
 
 // capturedCaller is one kind of caller every mount's valid request is sent as. Each kind that acts
-// for a person acts for alice, who owns every project, and each that lists projects lists the
-// projects of the request's rows (callerTarget), or names the one project its shape names, so a
-// caller the route admits reaches the handler with sight of the request's target. The shared
-// token, the service-account tokens, an approve-only token, a machine nobody signed in on and an
-// account entry naming no project, which list nothing, and the other project's daemon, which names
-// its own, see none of them.
+// for a person acts for alice, who owns every project, and each broker token that lists projects
+// lists the projects of the request's rows (callerTarget), or names the one project its shape
+// names, so a caller the route admits reaches the handler with sight of the request's target. A
+// personal token lists no project, so it sees no private project, every project of a world being
+// private; the shared token, the service-account tokens, an approve-only token, a machine nobody
+// signed in on and an account entry naming no project, which list nothing, and the other project's
+// daemon, which names its own, see none of the request's rows either.
 type capturedCaller struct {
 	// id names the kind in a row of the table, and what says what its credential is.
 	id, what string
@@ -158,21 +159,21 @@ var capturedCallers = []capturedCaller{
 			return request
 		}},
 	{id: "shared", what: "the deployment's shared token", present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string { return "agent-token" })},
-	{id: "personal-person", what: "alice's personal token that holds person and lists the request's projects",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personalToken(t, target.projects, model.ScopePerson)
+	{id: "personal-person", what: "alice's personal token that holds person; a personal token lists no project",
+		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t, model.ScopePerson)
 		})},
 	{id: "personal-person-login", what: "the same personal token, sending the Dispatch-Login alice: a write that names who pressed it runs only for that person at a browser",
-		present: callerPressed(callerPresentsBearer(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personalToken(t, target.projects, model.ScopePerson)
+		present: callerPressed(callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t, model.ScopePerson)
 		}), "alice")},
-	{id: "personal-noscope", what: "alice's personal token that holds no scope and lists the request's projects",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personalToken(t, target.projects)
+	{id: "personal-noscope", what: "alice's personal token that holds no scope",
+		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t)
 		})},
-	{id: "personal-person-approve", what: "alice's personal token that holds person and approve and lists the request's projects",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personalToken(t, target.projects, model.ScopePerson, model.ScopeApprove)
+	{id: "personal-person-approve", what: "alice's personal token that holds person and approve",
+		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.personalToken(t, model.ScopePerson, model.ScopeApprove)
 		})},
 	{id: "session-own", what: "the broker token of the session the request names: the {session_id} of its path, else the session its body names " +
 		"as its writer, else the one session every request of its world is made for; acting for alice, under the project scope person listing " +
