@@ -273,12 +273,14 @@ func reviewedPartOf(head string) string {
 	return " " + reviewround.CommitLabel + ": " + head + "."
 }
 
-// handoffPartOf is the sentence, with its leading space, that a task names the handoff record of
-// word at version on issue with, filled in from the one copy of it that handoff_line_extract.txt
-// holds, read as TestTheHandoffLineExtractIsTheSentenceTheTaskWrites reads it (handoffSentence),
-// which holds it equal to what task writes. The record is the one word's writer reported, of a
-// completion that carried no session and no report, as the facts these tests apply carry none. So
-// a test of a whole task reads the line from that copy and keeps no copy of its own.
+// handoffPartOf is the lines, with their leading space, that a task names the handoff record of
+// word at version on issue with, up to the opening of the fenced block its report stands in,
+// filled in from the one copy of them that handoff_line_extract.txt holds, read as
+// TestTheHandoffLineExtractIsTheSentenceTheTaskWrites reads it (handoffSentence), which holds it
+// equal to what task writes. The record is the one word's writer reported, of a completion that
+// carried no session, as the facts these tests apply carry none; the report itself is each
+// test's to read. So a test of a whole task reads the line from that copy and keeps no copy of its
+// own.
 func handoffPartOf(t *testing.T, issue, word string, version int) string {
 	t.Helper()
 	var writer claim.Role
@@ -290,8 +292,12 @@ func handoffPartOf(t *testing.T, issue, word string, version int) string {
 	if writer == "" {
 		t.Fatalf("no phase ends with a %s handoff", word)
 	}
-	filled := strings.NewReplacer("{word}", word, "{version}", strconv.Itoa(version), "{issue}", issue, "{role}", string(writer), "{session}", "", "{report}", "")
-	return " " + filled.Replace(handoffSentence(t))
+	lines, _, ok := strings.Cut(handoffSentence(t), "{report}")
+	if !ok {
+		t.Fatalf("%s names no {report}", handoffLineExtract)
+	}
+	filled := strings.NewReplacer("{word}", word, "{version}", strconv.Itoa(version), "{issue}", issue, "{role}", string(writer), "{session}", "")
+	return " " + filled.Replace(lines)
 }
 
 // endsNamingNoCommit says whether task ends with the daemon's sentence naming no commit,

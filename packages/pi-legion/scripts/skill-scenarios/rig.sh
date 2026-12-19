@@ -3068,15 +3068,16 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
     '{key:$key, repo:$repo, pr:$pr, branch:("legion/" + $key), head:$head}' >"$R/world.json"
 }
 
-# handoff_line WORD VERSION ISSUE ROLE SESSION REPORT prints the sentence the daemon's task names a
-# predecessor's handoff record in (task, packages/daemon/internal/workflow/effects_tasks.go), read
-# from the daemon's copy of it with its placeholders filled. That copy is the one a workflow test
-# holds to the task the daemon writes (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the
-# rig keeps no sentence of its own that could drift from the daemon's.
+# handoff_line WORD VERSION ISSUE ROLE SESSION REPORT prints the lines the daemon's task names a
+# predecessor's handoff record in (task, packages/daemon/internal/workflow/effects_tasks.go), the
+# report in a fenced block that names its author, read from the daemon's copy of them with their
+# placeholders filled. That copy is the one a workflow test holds to the task the daemon writes
+# (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig keeps no sentence of its own
+# that could drift from the daemon's.
 handoff_line() {
   local extract=$root/packages/daemon/internal/workflow/handoff_line_extract.txt line
-  line=$(awk 'body { print; exit } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
-  [[ -n $line ]] || fail "$extract holds no sentence after the blank line under its header"
+  line=$(awk 'body { print } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
+  [[ -n $line ]] || fail "$extract holds no lines after the blank line under its header"
   line=${line//"{word}"/"$1"}
   line=${line//"{version}"/"$2"}
   line=${line//"{issue}"/"$3"}
