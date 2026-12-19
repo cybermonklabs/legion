@@ -1207,13 +1207,26 @@ func identifierTimedOut(err error) bool {
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
+// identifierTimeoutMarker begins the error text of a harness call that identifierTimedOut judged a
+// timeout, so a reader of the failure tells a timeout by the harness's word, never by Go's
+// wording of it, which varies with where the deadline ends the request.
+const identifierTimeoutMarker = "timed out: "
+
+// identifierCallError is err as a harness call's failure states it, marked where it is a timeout.
+func identifierCallError(err error) string {
+	if identifierTimedOut(err) {
+		return identifierTimeoutMarker + err.Error()
+	}
+	return err.Error()
+}
+
 // identifierListenerCallFailure is the failure of a harness HTTP call to a native listener that
 // failed with err, which its caller reports once: t.Fatal on the test's goroutine, t.Error off it.
 // Where err is a timeout and target is a listener this test process runs, it first takes that
 // listener's goroutine dump (goroutineDump) and then answers a failure naming the call, the
-// listener and its pid; where the harness has already ended target's listener for its dump, it
-// answers one naming that end. It answers "" for any other call or error, which its caller fails
-// as it fails any call.
+// listener, its pid and the marked error (identifierCallError); where the harness has already
+// ended target's listener for its dump, it answers one naming that end. It answers "" for any
+// other call or error, which its caller fails as it fails any call.
 func identifierListenerCallFailure(t testing.TB, method, target string, err error) string {
 	t.Helper()
 	l := identifierNativeListenerAt(target)
@@ -1226,7 +1239,7 @@ func identifierListenerCallFailure(t testing.TB, method, target string, err erro
 		return ""
 	}
 	dump := l.goroutineDump(t)
-	return fmt.Sprintf("%s %s: %s (pid %d) did not answer: %v; %s", method, target, l.name(), l.Cmd.Process.Pid, err, dump)
+	return fmt.Sprintf("%s %s: %s (pid %d) did not answer: %s; %s", method, target, l.name(), l.Cmd.Process.Pid, identifierCallError(err), dump)
 }
 
 func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerProcess, binary string) {
@@ -1356,9 +1369,9 @@ func TestIdentifierTimedOutListenerCallDumpsThatListenerFirst(t *testing.T) {
 		if n := call(); n != 1 || len(failures) != 1 {
 			t.Fatalf("the timed-out call failed %d check(s) with %q, want one failure", n, failures)
 		}
-		want := fmt.Sprintf("dump kept=true: GET %s: envoy-listener-stand-in (pid %d) did not answer: ", called.url("/v1/sessions"), called.Cmd.Process.Pid)
-		if !strings.HasPrefix(failures[0], want) || !strings.Contains(failures[0], "Client.Timeout") || !strings.HasSuffix(failures[0], "; its goroutine dump is kept in "+dumpFile) {
-			t.Fatalf("failure %q, want it to begin %q, hold the timeout and name the dump file it was kept in before it", failures[0], want)
+		want := fmt.Sprintf("dump kept=true: GET %s: envoy-listener-stand-in (pid %d) did not answer: %s", called.url("/v1/sessions"), called.Cmd.Process.Pid, identifierTimeoutMarker)
+		if !strings.HasPrefix(failures[0], want) || !strings.HasSuffix(failures[0], "; its goroutine dump is kept in "+dumpFile) {
+			t.Fatalf("failure %q, want it to begin %q and name the dump file it was kept in", failures[0], want)
 		}
 		if dump, err := os.ReadFile(dumpFile); err != nil || string(dump) != "goroutine 1 [stand-in]:\n" {
 			t.Fatalf("dump file holds %q (%v), want what the listener wrote after SIGQUIT alone", dump, err)
@@ -1406,8 +1419,8 @@ func TestIdentifierTimedOutCallToAnotherServerTakesNoDump(t *testing.T) {
 		witness := &identifierFailureWitness{TB: tb, failed: func(msg string) { failures = append(failures, msg) }}
 		doHTTPRequest(witness, client, http.MethodGet, silent.URL+"/v1/sessions", "", nil, "")
 	})
-	if n != 1 || len(failures) != 1 || !strings.Contains(failures[0], "Client.Timeout") || strings.Contains(failures[0], "goroutine dump") {
-		t.Fatalf("the timed-out call failed %d check(s) with %q, want doHTTPRequest's own timeout failure", n, failures)
+	if want := "GET " + silent.URL + "/v1/sessions: " + identifierTimeoutMarker; n != 1 || len(failures) != 1 || !strings.HasPrefix(failures[0], want) || strings.Contains(failures[0], "goroutine dump") {
+		t.Fatalf("the timed-out call failed %d check(s) with %q, want doHTTPRequest's own timeout failure, beginning %q", n, failures, want)
 	}
 	select {
 	case <-listener.Exited:
@@ -1416,6 +1429,29 @@ func TestIdentifierTimedOutCallToAnotherServerTakesNoDump(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(store.dir); err != nil || len(entries) != 0 {
 		t.Fatalf("the private store holds %d file(s) (%v), want none", len(entries), err)
+	}
+}
+
+// TestIdentifierCallErrorMarksOnlyATimeout holds identifierCallError to marking exactly the errors
+// identifierTimedOut judges timeouts, whatever Go's wording of them.
+func TestIdentifierCallErrorMarksOnlyATimeout(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		err    error
+		marked bool
+	}{
+		{"a client timeout", &url.Error{Op: "Get", URL: "http://127.0.0.1:1/v1/sessions", Err: context.DeadlineExceeded}, true},
+		{"a refused connection", &url.Error{Op: "Get", URL: "http://127.0.0.1:1/v1/sessions", Err: syscall.ECONNREFUSED}, false},
+		{"a canceled request", &url.Error{Op: "Get", URL: "http://127.0.0.1:1/v1/sessions", Err: context.Canceled}, false},
+		{"a plain error", errors.New("unexpected EOF"), false},
+	} {
+		want := c.err.Error()
+		if c.marked {
+			want = identifierTimeoutMarker + want
+		}
+		if got := identifierCallError(c.err); got != want {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
+		}
 	}
 }
 
@@ -6763,7 +6799,7 @@ func doHTTPRequestWithTE(t testing.TB, client *http.Client, method, target, host
 		if failure := identifierListenerCallFailure(t, method, target, err); failure != "" {
 			t.Fatal(failure)
 		}
-		t.Fatalf("%s %s: %v", method, target, err)
+		t.Fatalf("%s %s: %s", method, target, identifierCallError(err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
@@ -6771,7 +6807,7 @@ func doHTTPRequestWithTE(t testing.TB, client *http.Client, method, target, host
 		if failure := identifierListenerCallFailure(t, method, target, err); failure != "" {
 			t.Fatal(failure)
 		}
-		t.Fatalf("%s %s read body: %v", method, target, err)
+		t.Fatalf("%s %s read body: %s", method, target, identifierCallError(err))
 	}
 	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
 }
