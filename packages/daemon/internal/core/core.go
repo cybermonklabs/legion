@@ -3,7 +3,7 @@
 // obligations. A core emits Open once, in the step that applies the event that creates the
 // obligation; Close in the step that applies its work outcome; Moot in the step that applies a
 // withdrawing event of its producer. The composed step owns everything after that: the creation
-// time, the deadline and the points, the owner and controller notices, the outage item and the
+// time, the deadline and the points, the owner notice and the issue's alert, the outage item and the
 // carriage of a notice. A core stores no deadline or point of an obligation.
 package core
 

@@ -215,8 +215,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
-		if value.Kind == CoreObligationControllerNotice && value.Obligation == nil {
-			return fmt.Errorf("a core obligation controller notice requires its obligation")
+		if (value.Kind == CoreObligationControllerNotice || value.Kind == CoreObligationAlertNotice) && value.Obligation == nil {
+			return fmt.Errorf("a core obligation %s notice requires its obligation", value.Kind)
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)

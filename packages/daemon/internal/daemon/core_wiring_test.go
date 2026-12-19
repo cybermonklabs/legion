@@ -187,7 +187,7 @@ func TestTheBootTellsTheWorkflowCoreOfEachIssueOfItsProject(t *testing.T) {
 // issue of another project on the same database is left to that project's daemon: its row stays
 // and its key is spent by nobody. The daemon's one clock, its runner's and its outbox's, stands
 // three minutes on, past the work point (two minutes, the deliver bound) and short of the
-// controller point, as a daemon down that long boots. The outbox holds every other row (hold), so
+// alert point, as a daemon down that long boots. The outbox holds every other row (hold), so
 // only the points run.
 func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
 	t.Parallel()

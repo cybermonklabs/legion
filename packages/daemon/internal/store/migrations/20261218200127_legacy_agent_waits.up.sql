@@ -48,12 +48,12 @@
 --
 -- It is a snapshot. It restates, frozen at this migration, what the Go of the release it ships with
 -- does, and depends on no application code that changes later: the composed table's limits
--- (core/daemon/table.go:63-71, DefaultLimits: runner 10 s, turn 60 s, start 3600 s, work limit of
--- core.StartBound 900 s; Budget :84-87, start + 2 turns + 5 runners) and its open (:305-332: the
--- work point at + the work limit, the deadline the work point + the budget, the controller point the
--- deadline less start/2 + turn + 3 runners, the outage point the deadline less a runner, Highest
--- raised, three ask_point effects); the JSON of the composed state (core/daemon/workflow.go:14-17,
--- table.go:106-138, saved by corerun/workflowcore/composed.go:218-224) and of a core_point row
+-- (core/daemon/table.go:65-73, DefaultLimits: runner 10 s, turn 60 s, start 3600 s, work limit of
+-- core.StartBound 900 s; Budget :86-91, start/2 + turn + 4 runners) and its open (:311-338: the
+-- work point at + the work limit, the deadline the work point + the budget, the alert point the
+-- deadline less 2 runners, the outage point the deadline less a runner, Highest raised, three
+-- ask_point effects); the JSON of the composed state (core/daemon/workflow.go:14-17,
+-- table.go:110-142, saved by corerun/workflowcore/composed.go:218-224) and of a core_point row
 -- (record/outbox_core_point.go:19-26); the owner walk (record/owning_architect.go OwningIssue: up
 -- the issue's parents inside its tree to the first issue whose architect claim holds its role, else
 -- the tree root; supervise/machine.go:8412-8420 HoldsRole); and the claim token
@@ -65,6 +65,7 @@
 --
 -- Way back, with every daemon sharing this database stopped, before the way back of
 -- 20261217084907_core_agent_wait:
+--
 -- begin;
 -- delete from outbox o using legacy_agent_waits_migrated m
 --   where o.kind = 'core_point' and o.payload @> jsonb_build_object('core', 'workflow', 'obligation',
@@ -99,7 +100,7 @@ declare
   limit_turn constant bigint := 60000;
   limit_start constant bigint := 3600000;
   limit_work_start constant bigint := 900000;
-  budget constant bigint := limit_start + 2 * limit_turn + 5 * limit_runner;
+  budget constant bigint := limit_start / 2 + limit_turn + 4 * limit_runner;
   issue_key_pattern constant text := '^[A-Z][A-Z0-9]*-[0-9]+$';
   w record;
   current_issue record;
@@ -118,7 +119,7 @@ declare
   v_at bigint;
   v_work_point bigint;
   v_deadline bigint;
-  v_controller_point bigint;
+  v_alert_point bigint;
   v_outage_point bigint;
   v_last_effect bigint;
   v_point_name text;
@@ -236,13 +237,13 @@ begin
 
     v_work_point := v_at + limit_work_start;
     v_deadline := v_work_point + budget;
-    v_controller_point := v_deadline - (limit_start / 2 + limit_turn + 3 * limit_runner);
+    v_alert_point := v_deadline - 2 * limit_runner;
     v_outage_point := v_deadline - limit_runner;
     v_entry := jsonb_build_object(
       'ID', jsonb_build_object('Kind', 'start', 'Subject', v_subject, 'Episode', v_episode),
-      'Owner', v_owner_token, 'Created', v_at, 'WorkPoint', v_work_point, 'ControllerPoint', v_controller_point,
+      'Owner', v_owner_token, 'Created', v_at, 'WorkPoint', v_work_point, 'AlertPoint', v_alert_point,
       'OutagePoint', v_outage_point, 'Deadline', v_deadline, 'WorkDue', false, 'OwnerTold', false,
-      'ControllerTold', false, 'Outage', 0);
+      'Alerted', false, 'Outage', 0);
 
     -- Highest of (start, the subject) raised to e, or appended where the table holds none.
     select coalesce(t.state->'Table'->'Highest', '[]'::jsonb) into v_highest
@@ -264,9 +265,9 @@ begin
       where t.core = 'workflow' and t.project = w.project;
 
     -- The three points, under the ids the table's ask_point effects take.
-    foreach v_point_name in array array['work', 'controller', 'outage'] loop
+    foreach v_point_name in array array['work', 'alert', 'outage'] loop
       v_last_effect := v_last_effect + 1;
-      v_point_due := case v_point_name when 'work' then v_work_point when 'controller' then v_controller_point else v_outage_point end;
+      v_point_due := case v_point_name when 'work' then v_work_point when 'alert' then v_alert_point else v_outage_point end;
       insert into outbox (kind, issue, payload, attempts, next_at, last_error)
         values ('core_point', w.issue, jsonb_build_object('core', 'workflow', 'project', w.project, 'id', v_last_effect,
           'due', v_point_due, 'obligation', jsonb_build_object('kind', 'start', 'subject', v_subject, 'episode', v_episode),

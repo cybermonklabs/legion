@@ -13,10 +13,27 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+// The notices of the composed core's obligations. An owner notice tells the owner its obligation is
+// open after its work point. A controller notice tells the project's controller that a step's
+// start was refused because the deployment no longer defines its role or model (workflow's
+// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point (R7,
+// version of 2026-12-19): a ControllerNotice row of the alert class, which the outbox gives the
+// deployment's alert route, keyed by its row so the alert sink posts it once, and never the
+// controller (ObligationAlert writes it beside the issue's message).
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
 )
+
+// ObligationAlert is what R7's alert point writes for ref, an obligation still open there, as text:
+// the message on its issue (a Dispatch message, which its outbox row posts and retries until
+// Dispatch takes it) and one alert of the deployment's alert route (an alert-class row, which the
+// outbox delivers once, keyed by its row, and never to the controller). No agent carries either.
+// The two rows are queued in one transaction by the step's carrier.
+func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
+	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
+}
 
 // ObligationRef identifies the exact work obligation a carried notice acknowledges.
 type ObligationRef struct {

@@ -3,7 +3,7 @@ package record
 import "fmt"
 
 // CorePoint is one point of an obligation a composed core keeps (the composed step's ask_point:
-// the work, controller or outage point of an obligation it opened), carried whole on the outbox,
+// the work, alert or outage point of an obligation it opened), carried whole on the outbox,
 // so no table of the core holds it. The workflow core's composed runner queues it in the apply that
 // asks it, due at the point's runner time (the row's next_at), on the issue it is a point of. Its
 // lane (LaneCorePoint) runs it then and hands it to the core's runner, which applies the point's
@@ -14,7 +14,7 @@ import "fmt"
 // Core is the core that asked it ("workflow"), Project the Dispatch project whose obligation table
 // holds the obligation, ID the id of the ask_point effect, the point's identity in that project,
 // Due the point's runner time in Unix milliseconds, which the event carries as its source time,
-// Obligation the obligation it is a point of, and Point which point it is: "work", "controller" or
+// Obligation the obligation it is a point of, and Point which point it is: "work", "alert" or
 // "outage".
 type CorePoint struct {
 	Core       string        `json:"core"`
@@ -37,9 +37,9 @@ func (p CorePoint) validate() error {
 		return err
 	}
 	switch p.Point {
-	case "work", "controller", "outage":
+	case "work", "alert", "outage":
 	default:
-		return fmt.Errorf("a core point's point is %q, want work, controller or outage", p.Point)
+		return fmt.Errorf("a core point's point is %q, want work, alert or outage", p.Point)
 	}
 	return nil
 }
