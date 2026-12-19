@@ -512,6 +512,7 @@ MODULES = {
         "Cores.Workflow.Faults.FinishOwed",
         "Cores.Workflow.Faults.FinishedAttesterUncovered",
         "Cores.Workflow.Faults.FinishedOnMainRerun",
+        "Cores.Workflow.Faults.FirstJoinStalls",
         "Cores.Workflow.Faults.FirstStartRejoin",
         "Cores.Workflow.Faults.FlagOutlivesHead",
         "Cores.Workflow.Faults.GateAttesterUnreadWaits",
@@ -601,6 +602,7 @@ MODULES = {
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.Faults.WorkUnstoodWaits",
+        "Cores.Workflow.FirstJoinRules",
         "Cores.Workflow.GateLackRules",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
@@ -865,6 +867,9 @@ MODULES = {
         "Cores.Workflow.Faults.FinishedAttesterUncovered",
         "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.StaleInputOnMain",
+    ],
+    "Cores.Workflow.Faults.FirstJoinStalls": [
+        "Cores.Workflow.FirstJoinRules",
     ],
     "Cores.Workflow.Faults.FirstStartRejoin": [
         "Cores.Workflow.Step",
@@ -1190,6 +1195,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.WorkUnstoodRules",
+    ],
+    "Cores.Workflow.FirstJoinRules": [
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.GateLackRules": [
         "Cores.Workflow.GateUnreadRules",

@@ -7,7 +7,9 @@ import Cores.Workflow.CoverSpec
 
 doc.go lines 651-660: where Attests and the tree does not linger, each task whose attestation is complete is made done
 (`AttestationComplete`, the gate's words of lines 565-569); then each task whose join is ready is settled: one that
-implements nothing goes back to its first attesting place (`RejoinsIdle`, `RejoinsWaiting`, `Rejoined`, `AsksJoin`),
+implements nothing goes back to its first attesting place (`RejoinsIdle`, `RejoinsWaiting`, `Rejoined`, `AsksJoin`;
+among the waiting, `RejoinsUnjoined`, a wait for attestation before its first join, LEGION 2026-12-19 11:30:16Z:
+`unjoined_rejoins`),
 and any other that waits for attestation at a step whose work stands moves on (`MovesOn`, `EndsStep`). `AttestRule`
 states the three for one task. `settle_moves_frame` of ProofsSettle.lean is the frame, what the settle may move;
 `settle_moves` here is the rule, that frame and `AttestRule` for each task.
@@ -2995,6 +2997,23 @@ theorem reenters_after_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup
   refine ⟨?_, hat⟩
   rcases hw with hw | hw <;> rw [hw] <;> simp [WaitAttestation, WaitAgent]
 
+/-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
+`fj_moves`): where the tasks' ids are distinct, on a plan that attests and a tree that does not linger, a task waiting
+for attestation before its first join (`RejoinsUnjoined`: it implements nothing, has no joined head, and its work does
+not stand) is rejoined once every input it joins has passed again (its join ready): it is back at its first attesting
+place, running, waiting for its join at the next attempt with its Pass raised, and the join is asked. Its first
+attesting place is on its line. It is `AttestRule`'s rejoin of a waiting attester whose work does not stand
+(`rejoinsWaiting_of_unjoined`). -/
+theorem unjoined_rejoins (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hl : st.s.lingers = false) (j : Nat) (hj : j < st.s.tasks.length)
+    (hR : RejoinsUnjoined st.s (st.s.tasks.getD j default))
+    (hok : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
+    (settlePass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
+      ∃ m, (settlePass st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m := by
+  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
+  obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Or.inr (rejoinsWaiting_of_unjoined hR)) hok
+  exact ⟨h1, m, hm, h2⟩
+
 /-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered, the read having
 compared the inputs `x` needs now (none): its attestation is complete. -/
 def completeCase : Stepping :=
@@ -3231,6 +3250,8 @@ end Acceptance.Settle
 #guard_msgs in #print axioms SettleAttest.settle_rule
 /-- info: 'Workflow.SettleAttest.reenters_after_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.reenters_after_pass
+/-- info: 'Workflow.SettleAttest.unjoined_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleAttest.unjoined_rejoins
 /-- info: 'Workflow.SettleAttest.settle_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.settle_loop
 /-- info: 'Workflow.SettleAttest.finishPass_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
