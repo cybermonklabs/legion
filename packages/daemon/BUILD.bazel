@@ -280,7 +280,6 @@ go_vet(
         "//packages/daemon/internal/registrywrite:registrywrite_test_vet",
         "//packages/daemon/internal/reopenreport:reopenreport_test_vet",
         "//packages/daemon/internal/repocache:repocache_test_vet",
-        "//packages/daemon/internal/repocache/fakegcs:fakegcs_test_vet",
         "//packages/daemon/internal/reviewround:reviewround_test_vet",
         "//packages/daemon/internal/rolefile:rolefile_test_vet",
         "//packages/daemon/internal/runtime:runtime_test_vet",
