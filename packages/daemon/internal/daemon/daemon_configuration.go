@@ -286,8 +286,9 @@ type overrides struct {
 	// daemon's consumers, its API and its own passes apply each fact), once run has built both and
 	// before any claim is restored (supervision.start). It is the seam the pause's tests post the
 	// machines' events through and apply the listener's wakes, the CI settlements and the handoffs
-	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
-	// nothing.
+	// through (pause_rig_test.go). A daemon with no workflow hands its supervisor and no apply
+	// (nil) at the same point, for a test that waits on a claim's machine
+	// (handoff_compaction_test.go). nil, in production, is nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read

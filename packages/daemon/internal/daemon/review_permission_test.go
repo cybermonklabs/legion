@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A review decides a round only from an account with write access or higher, which the daemon
@@ -315,7 +316,7 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		w.permissionTTL = time.Millisecond
 		for range 2 {
 			read(t, w, "a-reader", false)
-			time.Sleep(2 * w.permissionTTL)
+			testwait.Eventually(t, "a-reader's kept answer to pass its window", func() bool { return noKeptPermissionStands(w) })
 		}
 		if calls != 2 {
 			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", calls)
@@ -345,12 +346,30 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if calls != 1 {
 			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", calls)
 		}
-		time.Sleep(1100 * time.Millisecond)
+		testwait.Until(t, "GitHub's rate limit to pass; the reading is when it ends", func() (time.Time, bool) {
+			w.permissionsMu.Lock()
+			defer w.permissionsMu.Unlock()
+			return w.limitedUntil, !time.Now().Before(w.limitedUntil)
+		})
 		read(t, w, "a-writer", true)
 		if calls != 2 {
 			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", calls)
 		}
 	})
+}
+
+// noKeptPermissionStands is whether every answer of no write access w keeps has passed its window
+// (keepNoWriteAccess), so that a review of any account reads GitHub again.
+func noKeptPermissionStands(w *workflowRuntime) bool {
+	w.permissionsMu.Lock()
+	defer w.permissionsMu.Unlock()
+	now := time.Now()
+	for _, until := range w.permissions {
+		if now.Before(until) {
+			return false
+		}
+	}
+	return true
 }
 
 // Minting the review App's token can itself meet GitHub's rate limit, answered as GitHub's own

@@ -866,16 +866,17 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	// takeTask is the agent starting a turn on a task it was sent and has not yet taken.
+	// takeTask is the agent starting a turn on a task it was sent and has not yet taken; some runs
+	// send none. Every send is started inside the run or the event that raises it, and no timer of
+	// the machines fires on its own (hourClock), so once the machine's sends have been handled
+	// (supervise.Machine.Wait) a task it sent is marked delivered.
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
-		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-					t.Fatalf("start the turn: %v", err)
-				}
-				return
+		machine.Wait()
+		if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
+				t.Fatalf("start the turn: %v", err)
 			}
 		}
 	}
