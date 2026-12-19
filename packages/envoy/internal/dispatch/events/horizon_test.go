@@ -774,12 +774,11 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 
 // An event writer that prepares its transaction (PREPARE TRANSACTION) leaves its backend: Postgres
 // lists it in pg_prepared_xacts, then moves its locks to the prepared transaction, which pg_locks
-// shows with no pid, so from then on the read of the event writers finds it only among the
-// prepared transactions. That read lists them after it has read pg_locks. A list read before
-// pg_locks and used again after it misses a writer that prepared between the two, and the
-// observation then proves an id above the writer's open event. Here the writer takes its
-// transaction id and inserts an event, a higher event commits, and the observation then waits
-// inside its read of the event writers, after its first step and before pg_locks
+// shows with no pid. eventWritersFrom takes one copy of pg_locks, where the preparing backend and
+// its prepared transaction share virtualtransaction throughout the transfer. Thus a writer that
+// prepares between the read's first step and its copy of pg_locks stays dated.
+// Here the writer takes its transaction id and inserts an event, a higher event commits, and the
+// observation then waits inside its read of the event writers, after its first step and before pg_locks
 // (pausedHorizonDB.withinWriters), on an advisory lock the test holds, while the writer prepares.
 // The horizon must stay below the writer's event until it commits. The server must allow
 // prepared transactions (max_prepared_transactions above 0). An event insert notifies

@@ -15,12 +15,12 @@ import (
 type FindingKind string
 
 const (
-	SequenceCall              FindingKind = "sequence call"
-	SequenceAlter             FindingKind = "sequence alter"
-	DynamicSQL                FindingKind = "dynamic SQL"
-	EventInsertWithoutColumns FindingKind = "event insert without columns"
-	EventInsertExplicitID     FindingKind = "event insert explicit id"
-	DerivedEventTable         FindingKind = "derived event table"
+	SequenceCall             FindingKind = "sequence call"
+	SequenceAlter            FindingKind = "sequence alter"
+	DynamicSQL               FindingKind = "dynamic SQL"
+	EventWriteWithoutColumns FindingKind = "event write without columns"
+	EventWriteExplicitID     FindingKind = "event write explicit id"
+	DerivedEventTable        FindingKind = "derived event table"
 )
 
 // Finding is one unsafe SQL construct. Name identifies a called function where there is one, and
@@ -51,13 +51,7 @@ type parsedStatement struct {
 
 // Analyze reads every statement and nested statement in sql with PostgreSQL's parser. Findings
 // with Safe set draw no event id; every other finding is an offence for its caller to report.
-func Analyze(sql string) (analysis Analysis, err error) {
-	defer func() {
-		if recover() != nil {
-			analysis = Analysis{}
-			err = fmt.Errorf("PostgreSQL parser panicked")
-		}
-	}()
+func Analyze(sql string) (Analysis, error) {
 	statements, err := parseStatements(sql)
 	if err != nil {
 		return Analysis{}, err
@@ -65,13 +59,47 @@ func Analyze(sql string) (analysis Analysis, err error) {
 	walker := sqlWalker{seen: map[Finding]bool{}}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
-		walker.walkSQLValue(statement.stmt)
+		if err := walker.walkSQLValue(statement.stmt); err != nil {
+			return Analysis{}, err
+		}
 	}
 	return Analysis{Findings: walker.findings}, nil
 }
 
+// parserPanicError is fatal even in nested SQL: retrying or reporting an unreadable construct
+// would hide the parser failure. value retains the original panic, not just its printed text.
+type parserPanicError struct {
+	value any
+}
+
+func (e *parserPanicError) Error() string {
+	return fmt.Sprintf("PostgreSQL parser panicked: %v", e.value)
+}
+
+func isFatalParserError(err error) bool {
+	_, fatal := err.(*parserPanicError)
+	return fatal
+}
+
+func parseSQLJSON(sql string) (string, error) {
+	return parseWithRecovery(pgparser.ParseToJSON, sql)
+}
+
+func parsePLpgSQLJSON(source string) (string, error) {
+	return parseWithRecovery(pgparser.ParsePlPgSqlToJSON, source)
+}
+
+func parseWithRecovery(parse func(string) (string, error), input string) (tree string, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = &parserPanicError{value: value}
+		}
+	}()
+	return parse(input)
+}
+
 func parseStatements(sql string) ([]parsedStatement, error) {
-	tree, err := pgparser.ParseToJSON(sql)
+	tree, err := parseSQLJSON(sql)
 	if err != nil {
 		return nil, err
 	}
@@ -129,25 +157,47 @@ func (w *sqlWalker) addFinding(finding Finding) {
 	}
 }
 
-// addAnalysis takes in the findings of SQL nested in the statement being walked (a routine body,
-// a constant EXECUTE, a ts_stat query, a PL/pgSQL expression). Their statement and location are
-// the nested text's, which a reader of the guard's message cannot find, and for an expression
-// they carry the guard's own wrapping, so each is named by the statement that holds it.
-func (w *sqlWalker) addAnalysis(analysis Analysis) {
-	for _, finding := range analysis.Findings {
-		finding.Statement, finding.Location = w.statement, w.location
-		w.addFinding(finding)
+// readNestedSQL adds findings only after a successful parse, attributing them to the statement
+// that holds the nested text. An ordinary error leaves the caller free to choose its fallback;
+// a parserPanicError must be returned without retrying or adding an unreadable finding.
+func (w *sqlWalker) readNestedSQL(sql string) error {
+	analysis, err := Analyze(sql)
+	if err != nil {
+		return err
 	}
+	for index := range analysis.Findings {
+		finding := &analysis.Findings[index]
+		finding.Statement, finding.Location = w.statement, w.location
+		w.addFinding(*finding)
+	}
+	return nil
 }
 
-func (w *sqlWalker) walkSQLValue(raw json.RawMessage) {
+func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
+	if err := w.readNestedSQL(sql); err != nil {
+		if isFatalParserError(err) {
+			return err
+		}
+		w.add(DynamicSQL, unreadable)
+	}
+	return nil
+}
+
+func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 	if object, ok := objectFields(raw); ok {
 		for kind, body := range object {
+			var err error
 			switch kind {
 			case "FuncCall":
-				w.readFunction(body)
+				err = w.readFunction(body)
 			case "InsertStmt":
 				w.readInsert(body)
+			case "MergeStmt":
+				w.readMerge(body)
+			case "UpdateStmt":
+				w.readUpdate(body)
+			case "CopyStmt":
+				w.readCopy(body)
 			case "CreateStmt":
 				w.readCreateTable(body)
 			case "CreateForeignTableStmt":
@@ -159,29 +209,37 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) {
 			case "RenameStmt", "AlterObjectSchemaStmt":
 				w.readAlterSequence(body, "relation")
 			case "DoStmt":
-				w.readRoutine(body, true)
+				err = w.readRoutine(body, true)
 			case "CreateFunctionStmt":
-				w.readRoutine(body, false)
+				err = w.readRoutine(body, false)
 			}
-			w.walkSQLValue(body)
+			if err != nil {
+				return err
+			}
+			if err := w.walkSQLValue(body); err != nil {
+				return err
+			}
 		}
-		return
+		return nil
 	}
 	if list, ok := rawList(raw); ok {
 		for _, value := range list {
-			w.walkSQLValue(value)
+			if err := w.walkSQLValue(value); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func (w *sqlWalker) readFunction(raw json.RawMessage) {
+func (w *sqlWalker) readFunction(raw json.RawMessage) error {
 	fields, ok := objectFields(raw)
 	if !ok {
-		return
+		return nil
 	}
 	name, ok := functionName(fields["funcname"])
 	if !ok {
-		return
+		return nil
 	}
 	location := w.location
 	if at := rawInt(fields["location"]); at > location {
@@ -196,36 +254,32 @@ func (w *sqlWalker) readFunction(raw json.RawMessage) {
 		w.add(DynamicSQL, name)
 	case "ts_stat":
 		// ts_stat(sqlquery text [, weights text]) runs its first argument.
-		w.readQueryArgument(fields, 0, name)
+		return w.readQueryArgument(fields, 0, name)
 	case "ts_rewrite":
 		// ts_rewrite(query, select) runs its second argument; ts_rewrite(query, target,
 		// substitute) takes three tsqueries and runs nothing.
 		if args, _ := rawList(fields["args"]); len(args) != 3 {
-			w.readQueryArgument(fields, 1, name)
+			return w.readQueryArgument(fields, 1, name)
 		}
 	}
+	return nil
 }
 
 // readQueryArgument reads the argument at index of a function that runs it as SQL text, as a
 // constant EXECUTE is read: a string constant is parsed and walked, and anything else is SQL the
 // guard cannot read.
-func (w *sqlWalker) readQueryArgument(fields map[string]json.RawMessage, index int, name string) {
+func (w *sqlWalker) readQueryArgument(fields map[string]json.RawMessage, index int, name string) error {
 	args, _ := rawList(fields["args"])
 	if index >= len(args) {
 		w.add(DynamicSQL, name)
-		return
+		return nil
 	}
 	query, ok := plainStringConstant(args[index])
 	if !ok {
 		w.add(DynamicSQL, name)
-		return
+		return nil
 	}
-	analysis, err := Analyze(query)
-	if err != nil {
-		w.add(DynamicSQL, "unreadable "+name)
-		return
-	}
-	w.addAnalysis(analysis)
+	return w.readNestedSQLOrFlag(query, "unreadable "+name)
 }
 
 // readAlterSequence reports an ALTER SEQUENCE, a rename or a move to another schema of
@@ -244,21 +298,91 @@ func (w *sqlWalker) readInsert(raw json.RawMessage) {
 	if !ok || !eventRelation(fields["relation"]) {
 		return
 	}
-	columns, exists := rawList(fields["cols"])
-	if !exists || len(columns) == 0 {
-		w.add(EventInsertWithoutColumns, "")
+	w.readInsertTargets(fields["cols"])
+	if conflict, ok := objectFields(fields["onConflictClause"]); ok && rawString(conflict["action"]) == "ONCONFLICT_UPDATE" {
+		w.readUpdateTargets(conflict["targetList"])
+	}
+}
+
+func (w *sqlWalker) readMerge(raw json.RawMessage) {
+	fields, ok := objectFields(raw)
+	if !ok || !eventRelation(fields["relation"]) {
+		return
+	}
+	clauses, _ := rawList(fields["mergeWhenClauses"])
+	for _, clause := range clauses {
+		body, ok := namedNode(clause, "MergeWhenClause")
+		if !ok {
+			continue
+		}
+		action, ok := objectFields(body)
+		if !ok {
+			continue
+		}
+		switch rawString(action["commandType"]) {
+		case "CMD_INSERT":
+			w.readInsertTargets(action["targetList"])
+		case "CMD_UPDATE":
+			w.readUpdateTargets(action["targetList"])
+		}
+	}
+}
+
+func (w *sqlWalker) readUpdate(raw json.RawMessage) {
+	fields, ok := objectFields(raw)
+	if ok && eventRelation(fields["relation"]) {
+		w.readUpdateTargets(fields["targetList"])
+	}
+}
+
+func (w *sqlWalker) readCopy(raw json.RawMessage) {
+	fields, ok := objectFields(raw)
+	if !ok || !eventRelation(fields["relation"]) || string(fields["is_from"]) != "true" {
+		return
+	}
+	columns, _ := rawList(fields["attlist"])
+	if len(columns) == 0 {
+		w.add(EventWriteWithoutColumns, "")
 		return
 	}
 	for _, column := range columns {
-		body, ok := namedNode(column, "ResTarget")
+		if strings.EqualFold(rawStringValue(column), "id") {
+			w.add(EventWriteExplicitID, "")
+			return
+		}
+	}
+}
+
+func (w *sqlWalker) readInsertTargets(raw json.RawMessage) {
+	targets, _ := rawList(raw)
+	if len(targets) == 0 {
+		w.add(EventWriteWithoutColumns, "")
+	} else if targetsIncludeID(targets) {
+		w.add(EventWriteExplicitID, "")
+	}
+}
+
+func (w *sqlWalker) readUpdateTargets(raw json.RawMessage) {
+	targets, _ := rawList(raw)
+	if targetsIncludeID(targets) {
+		w.add(EventWriteExplicitID, "")
+	}
+}
+
+// Row assignments carry one ResTarget per assigned column, just like single-column assignments.
+// Only these target names matter: an id read in a value expression is not an assignment to id.
+func targetsIncludeID(targets []json.RawMessage) bool {
+	for _, target := range targets {
+		body, ok := namedNode(target, "ResTarget")
 		if !ok {
 			continue
 		}
 		fields, ok := objectFields(body)
 		if ok && strings.EqualFold(rawString(fields["name"]), "id") {
-			w.add(EventInsertExplicitID, "")
+			return true
 		}
 	}
+	return false
 }
 
 func (w *sqlWalker) readCreateTable(raw json.RawMessage) {
@@ -319,10 +443,10 @@ func (w *sqlWalker) readAlterTable(raw json.RawMessage) {
 	}
 }
 
-func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) {
+func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
-		return
+		return nil
 	}
 	options := fields["options"]
 	if isDo {
@@ -336,11 +460,11 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) {
 		if language != "" && !strings.EqualFold(language, "sql") {
 			w.add(DynamicSQL, "unreadable "+language+" routine")
 		}
-		return
+		return nil
 	}
 	if !ok {
 		w.add(DynamicSQL, "unreadable routine")
-		return
+		return nil
 	}
 	if isDo && language == "" {
 		language = "plpgsql"
@@ -348,128 +472,131 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) {
 	for _, body := range bodies {
 		switch strings.ToLower(language) {
 		case "plpgsql":
+			var err error
 			if isDo {
-				w.readPLpgSQLBody(body)
+				err = w.readPLpgSQLBody(body)
 			} else {
-				w.readPLpgSQL(w.statement)
+				err = w.readPLpgSQL(w.statement)
+			}
+			if err != nil {
+				return err
 			}
 		case "sql":
-			analysis, err := Analyze(body)
-			if err != nil {
-				w.add(DynamicSQL, "unreadable SQL routine")
-				continue
+			if err := w.readNestedSQLOrFlag(body, "unreadable SQL routine"); err != nil {
+				return err
 			}
-			w.addAnalysis(analysis)
 		default:
 			w.add(DynamicSQL, "unreadable "+language+" routine")
 		}
 	}
+	return nil
 }
 
-func (w *sqlWalker) readPLpgSQLBody(body string) {
-	w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$" + body + "$event_id_guard$")
+func (w *sqlWalker) readPLpgSQLBody(body string) error {
+	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$" + body + "$event_id_guard$")
 }
 
-func (w *sqlWalker) readPLpgSQL(source string) {
-	tree, err := pgparser.ParsePlPgSqlToJSON(source)
+func (w *sqlWalker) readPLpgSQL(source string) error {
+	tree, err := parsePLpgSQLJSON(source)
 	if err != nil {
+		if isFatalParserError(err) {
+			return err
+		}
 		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
-		return
+		return nil
 	}
-	w.walkPLValue(json.RawMessage(tree))
+	return w.walkPLValue(json.RawMessage(tree))
 }
 
-func (w *sqlWalker) walkPLValue(raw json.RawMessage) {
+func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 	if object, ok := objectFields(raw); ok {
 		for kind, body := range object {
+			var err error
 			switch kind {
 			case "PLpgSQL_stmt_dynexecute":
-				w.readDynamicExecution(body)
-				continue
+				err = w.readDynamicExecution(body)
 			case "PLpgSQL_stmt_dynfors":
-				w.readDynamicField(body, "query")
-				continue
+				err = w.readDynamicField(body, "query", false)
 			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-				w.readDynamicField(body, "dynquery")
-				continue
+				err = w.readDynamicField(body, "dynquery", false)
 			case "PLpgSQL_expr":
-				w.readPLExpression(body)
-				continue
+				err = w.readPLExpression(body)
+			default:
+				err = w.walkPLValue(body)
 			}
-			w.walkPLValue(body)
+			if err != nil {
+				return err
+			}
 		}
-		return
+		return nil
 	}
 	if list, ok := rawList(raw); ok {
 		for _, value := range list {
-			w.walkPLValue(value)
+			if err := w.walkPLValue(value); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func (w *sqlWalker) readDynamicExecution(raw json.RawMessage) {
-	fields, ok := objectFields(raw)
-	if !ok {
-		w.add(DynamicSQL, "unreadable execute")
-		return
-	}
-	w.readDynamicExpression(fields["query"])
-	for name, value := range fields {
-		if name != "query" {
-			w.walkPLValue(value)
-		}
-	}
+func (w *sqlWalker) readDynamicExecution(raw json.RawMessage) error {
+	return w.readDynamicField(raw, "query", true)
 }
 
 // readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs. A
 // RETURN QUERY or an OPEN of a static query carries no dynquery: its query is an ordinary
-// expression, which the walk of the statement's other fields reads, so a field that is absent is
-// no dynamic SQL.
-func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string) {
+// expression, which the walk of the statement's other fields reads, so an optional field that is
+// absent is no dynamic SQL. An EXECUTE requires its query field.
+func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, required bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
 		w.add(DynamicSQL, "unreadable execute")
-		return
+		return nil
 	}
-	if value, present := fields[name]; present && string(value) != "null" {
-		w.readDynamicExpression(value)
+	value, present := fields[name]
+	if required || (present && string(value) != "null") {
+		if err := w.readDynamicExpression(value); err != nil {
+			return err
+		}
 	}
 	for field, value := range fields {
 		if field != name {
-			w.walkPLValue(value)
+			if err := w.walkPLValue(value); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func (w *sqlWalker) readDynamicExpression(raw json.RawMessage) {
+func (w *sqlWalker) readDynamicExpression(raw json.RawMessage) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
 		w.add(DynamicSQL, "unreadable execute")
-		return
+		return nil
 	}
 	fields, ok := objectFields(body)
 	if !ok {
 		w.add(DynamicSQL, "unreadable execute")
-		return
+		return nil
 	}
 	query := rawString(fields["query"])
-	constant, ok := constantSQL(query)
+	constant, ok, err := constantSQL(query)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		w.add(DynamicSQL, "execute")
-		return
+		return nil
 	}
-	analysis, err := Analyze(constant)
-	if err != nil {
-		w.add(DynamicSQL, "unreadable execute")
-		return
-	}
-	w.addAnalysis(analysis)
+	return w.readNestedSQLOrFlag(constant, "unreadable execute")
 }
 
-func (w *sqlWalker) readPLExpression(raw json.RawMessage) {
+func (w *sqlWalker) readPLExpression(raw json.RawMessage) error {
 	fields, ok := objectFields(raw)
 	if !ok {
-		return
+		return nil
 	}
 	query := rawString(fields["query"])
 	if rawInt(fields["parseMode"]) >= 3 {
@@ -477,15 +604,15 @@ func (w *sqlWalker) readPLExpression(raw json.RawMessage) {
 			query = right
 		}
 	}
-	analysis, err := Analyze(query)
-	if err != nil {
-		analysis, err = Analyze("/* event-id guard */ select " + query)
+	err := w.readNestedSQL(query)
+	if _, syntaxError := err.(*pgparser.Error); syntaxError {
+		return w.readNestedSQLOrFlag("/* event-id guard */ select "+query, "unreadable PL/pgSQL expression")
 	}
-	if err != nil {
+	if err != nil && !isFatalParserError(err) {
 		w.add(DynamicSQL, "unreadable PL/pgSQL expression")
-		return
+		return nil
 	}
-	w.addAnalysis(analysis)
+	return err
 }
 
 func routineParts(raw json.RawMessage) (language string, bodies []string, ok bool) {
@@ -512,32 +639,36 @@ func routineParts(raw json.RawMessage) (language string, bodies []string, ok boo
 	return language, bodies, len(bodies) > 0
 }
 
-func constantSQL(expression string) (string, bool) {
+func constantSQL(expression string) (string, bool, error) {
 	statements, err := parseStatements("/* event-id guard */ select " + expression)
+	if isFatalParserError(err) {
+		return "", false, err
+	}
 	if err != nil || len(statements) != 1 {
-		return "", false
+		return "", false, nil
 	}
 	selectBody, ok := namedNode(statements[0].stmt, "SelectStmt")
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	selectFields, ok := objectFields(selectBody)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	targets, ok := rawList(selectFields["targetList"])
 	if !ok || len(targets) != 1 {
-		return "", false
+		return "", false, nil
 	}
 	target, ok := namedNode(targets[0], "ResTarget")
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	targetFields, ok := objectFields(target)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
-	return plainStringConstant(targetFields["val"])
+	value, ok := plainStringConstant(targetFields["val"])
+	return value, ok, nil
 }
 
 func functionName(raw json.RawMessage) (string, bool) {

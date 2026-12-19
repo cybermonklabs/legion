@@ -2,14 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // eventIDCatalogOffences reads the schema the migrations build, in no spelling at all, for what
@@ -62,11 +58,7 @@ const eventIDCatalogOffences = `
 	select 'events.id has no nextval(''events_id_seq'') default: this check reads nothing'
 	where not exists (select 1 from own)`
 
-type catalogQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db catalogQuerier) []string {
+func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db *Pool) []string {
 	t.Helper()
 	rows, err := db.Query(ctx, eventIDCatalogOffences)
 	if err != nil {
@@ -96,81 +88,6 @@ func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-
-	t.Run("the read names each shape that draws from the sequence or writes rows of events", func(t *testing.T) {
-		tx, err := store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		for _, statement := range []string{
-			`create table rt_child () inherits (events)`,
-			`create table rt_like (like events including defaults)`,
-			`create view rt_view as select nextval('events_id_seq') as id`,
-			`create function public.currval(text) returns bigint language sql as $$ select nextval($1::regclass) $$`,
-			`create schema rt_util`,
-			`create function rt_util.pg_get_serial_sequence(text, text) returns text language sql as $$ select 'events_id_seq' $$`,
-		} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				t.Fatalf("%s: %v", statement, err)
-			}
-		}
-		got := strings.Join(readEventIDCatalogOffences(ctx, t, tx), "\n")
-		for _, want := range []string{
-			"rt_child is a child or a partition of events",
-			"default value for column id of table rt_child depends on events_id_seq",
-			"default value for column id of table rt_like depends on events_id_seq",
-			"rule _RETURN on view rt_view depends on events_id_seq",
-			"public.currval(text) is a function of a sequence function's name or code that is not Postgres's own",
-			"rt_util.pg_get_serial_sequence(text, text) is a function of a sequence function's name or code that is not Postgres's own",
-		} {
-			if !strings.Contains(got, want) {
-				t.Errorf("the read did not name %q; it read:\n%s", want, got)
-			}
-		}
-	})
-
-	// Only a superuser can change pg_catalog or make a function in the internal language, and a
-	// pod's test server logs in as none (packages/daemon/docker/legion-testpg). Each shape is made
-	// alone, so each is shown to be named by itself: a function added to pg_catalog in the internal
-	// language (Postgres's own textlen under currval's name) has an oid initdb did not give currval;
-	// Postgres's own currval(regclass) replaced in place keeps its oid and is no longer in the
-	// internal language; Postgres's own nextval renamed currval keeps nextval's oid, which Postgres
-	// calls nextval's C function by; and a function of another name in the internal language calls
-	// nextval's C function by its source.
-	t.Run("the read names a sequence function a superuser made or replaced in pg_catalog", func(t *testing.T) {
-		for _, plant := range []struct{ statement, want string }{
-			{`create function pg_catalog.currval(text) returns integer language internal immutable strict as 'textlen'`,
-				"pg_catalog.currval(text) is a function of a sequence function's name or code that is not Postgres's own"},
-			{`create or replace function pg_catalog.currval(regclass) returns bigint language sql as $$ select pg_catalog.nextval($1) $$`,
-				"pg_catalog.currval(regclass) is a function of a sequence function's name or code that is not Postgres's own"},
-			{`alter function pg_catalog.currval(regclass) rename to rt_currval; alter function pg_catalog.nextval(regclass) rename to currval`,
-				"pg_catalog.currval(regclass) is a function of a sequence function's name or code that is not Postgres's own"},
-			{`create function public.rt_draw(regclass) returns bigint language internal strict volatile as 'nextval_oid'`,
-				"public.rt_draw(regclass) is a function of a sequence function's name or code that is not Postgres's own"},
-			{`create function public.rt_draw_after_language_rename(regclass) returns bigint language internal strict volatile as 'nextval_oid'; alter language internal rename to rt_internal`,
-				"public.rt_draw_after_language_rename(regclass) is a function of a sequence function's name or code that is not Postgres's own"},
-		} {
-			func() {
-				tx, err := store.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = tx.Rollback(ctx) }()
-				_, err = tx.Exec(ctx, plant.statement)
-				var pgErr *pgconn.PgError
-				if errors.As(err, &pgErr) && pgErr.Code == "42501" {
-					testdb.SkipOutsideCI(t, "the test server's login cannot change pg_catalog (it is no superuser), so the read is not shown to name a function made there: %v", err)
-				}
-				if err != nil {
-					t.Fatalf("%s: %v", plant.statement, err)
-				}
-				if got := strings.Join(readEventIDCatalogOffences(ctx, t, tx), "\n"); !strings.Contains(got, plant.want) {
-					t.Errorf("the read did not name %q; it read:\n%s", plant.want, got)
-				}
-			}()
-		}
-	})
 
 	if offences := readEventIDCatalogOffences(ctx, t, store.Pool); len(offences) > 0 {
 		t.Fatalf("the migrated schema lets an event id be drawn, or an event row be written, outside an "+

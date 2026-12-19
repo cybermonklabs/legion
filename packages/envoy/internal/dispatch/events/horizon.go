@@ -19,25 +19,30 @@
 //
 // A is final once no event writer holds a transaction id below X. Take any transaction T that
 // owns an id g <= A and had not committed when S was taken. T held its transaction id before
-// nextval handed it g: that is the writer invariant, which Broker.Append must keep by taking its
-// transaction id before it inserts. nextval handed out g before it handed out A, because
-// events_id_seq has CACHE 1, so every backend draws from the one shared counter in time order.
-// A's row had committed before S was taken, and X was assigned after S. So xid(T) < X. T's insert
-// also locked events, RowExclusiveLock, before its default drew g, and holds that lock until T
+// nextval handed it g: that is the writer invariant. Broker.Append, the transactional migration
+// runner (Store.applyMigrationOnce), and legiontest.insertEvents keep it by taking their
+// transaction id before the event insert's default runs. nextval handed out g before it handed
+// out A, because events_id_seq has CACHE 1, so every backend draws from the one shared counter in
+// time order. A's row had committed before S was taken, and X was assigned after S. So xid(T) < X.
+// Its insert also locked events, RowExclusiveLock, before its default drew g, and holds it until T
 // ends, so T has been an event writer since before S. Postgres releases a transaction's locks only
 // after its commit is visible to every later snapshot, or after it has rolled back. So a read of
 // the event writers, run after S, that finds none below X shows T had ended: its row is visible
 // to every later statement, or it rolled back and g is a gap for good.
 //
-// Every event id is drawn by that insert's column default. The migrated catalog has no other
-// dependency on events_id_seq, no child or partition of events, and no replacement of Postgres's
-// sequence functions (store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence). Migration SQL is
-// parsed for draws, sequence/default changes, event inserts with an explicit id or no column
-// list, tables derived from events and unreadable dynamic SQL
-// (store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault). Go statements are held by review:
-// no draw outside the insert, no explicit event id and no table derived from events. The offline
-// seed resets the sequence only while no server serves its database. LatestEventID reads the
-// insert's currval through pg_catalog's own functions and draws nothing.
+// Online event writers draw each event id through the insert's column default. The migrated
+// catalog has no other dependency on events_id_seq, no child or partition of events, and no
+// replacement of Postgres's sequence functions
+// (store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence). Migration SQL is parsed for draws,
+// sequence/default changes, direct event-id writes that omit a column list or write id, tables
+// derived from events and unreadable dynamic SQL
+// (store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault). Go statements must keep the same
+// writer invariant and id-draw rule. The Go insert guard (api.TestOnlyTheBrokerInsertsEvents)
+// counts INSERT spelling, not COPY or UPDATE; Go review also covers indirect writer forms
+// outside the SQL guards' stated coverage. The offline seed fills an empty database it migrated,
+// using explicit ids and setval. No server is expected to serve that database; the seed does not
+// enforce server absence. LatestEventID reads the insert's currval through pg_catalog's own
+// functions and draws nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not

@@ -1356,20 +1356,18 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 }
 
 // write stores everything the trees built, one statement per table. Each statement takes its
-// table's columns as arrays and unnests them, so a history of thousands of rows costs nine round
-// trips (the project's row, four tables, the observations' transaction of three and one read of
-// whether the database has a keyword fill) rather than thousands. Spec.PlannedTree's and
-// Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one transaction of their own, since a
-// plan and a run are each a node with its tuples and only workflowstore.PutPlan and PutStep write
-// one. The project's row is kept where it exists already; one it makes names alice, the
-// history's person, as its default assignee, the column every project fills (store migration
-// 20261111210103). Each issue's last_seq is the seq of
+// table's columns as arrays and unnests them rather than sending a statement per row.
+// Spec.PlannedTree's and Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one
+// transaction of their own, since a plan and a run are each a node with its tuples and only
+// workflowstore.PutPlan and PutStep write one. The project's row is kept where it exists
+// already; one it makes names alice, the history's person, as its default assignee, the column
+// every project fills (store migration 20261111210103). Each issue's last_seq is the seq of
 // the last event written of it, 0 for one with none: an event the server writes takes the issue's
 // last_seq + 1, and events_issue_key_seq_key holds one event to each, so an issue left at 0 beside
 // events 1..n would refuse the next write the API makes to it.
 //
-// The events go in through insertEvents, the one insert into events this package holds, which
-// also nulls a keyword fill's stored reach (its doc says why).
+// The events go in through insertEvents, in a transaction of their own. It takes the writer's
+// xid before drawing an event id and also nulls a keyword fill's stored reach (its doc says why).
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	exec := func(what, statement string, args ...any) error {
 		if _, err := pool.Exec(ctx, statement, args...); err != nil {
@@ -1413,7 +1411,9 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 			return err
 		}
 	}
-	if err := insertEvents(ctx, pool, s.rows.eventRows); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return insertEvents(ctx, tx, s.rows.eventRows)
+	}); err != nil {
 		return fmt.Errorf("write the events of %s: %w", s.spec.Project, err)
 	}
 	if err := exec("handoffs", `
@@ -1471,18 +1471,14 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	})
 }
 
-// eventWriter is what insertEvents writes through: the pool Write writes a history through, or the
-// transaction WriteOneTreeCases writes its cases in.
-type eventWriter interface {
-	legion.Execer
-	store.Queryer
-}
-
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
 // them. It is the one insert into events this package holds, which api's
 // TestOnlyTheBrokerInsertsEvents counts (legionTestEventInserts): Write's history and
 // WriteOneTreeCases' cases both go in through it. Each event carries the seq its caller gave it,
 // and the caller keeps the issue's last_seq at the seq of its last event.
+//
+// Its keyword-fill read takes writer's transaction id before the insert draws any event id,
+// as events.Broker.Append does, so the horizon can date the writer.
 //
 // The events are dated in the history's past. A keyword fill serving the database, as a server
 // does when a command loads a history into it through Write, may have stored a reach above
@@ -1493,14 +1489,14 @@ type eventWriter interface {
 // lowering the reach; a seed of events dated in the past is a second case. The reach is nulled in
 // the same statement as the insert, and so in the same transaction, so no fill batch can store a
 // reach between the two. The fill computes the reach again once the events are committed.
-func insertEvents(ctx context.Context, writer eventWriter, events eventRows) error {
+func insertEvents(ctx context.Context, writer pgx.Tx, events eventRows) error {
 	statement := `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select issue, seq, kind, actor::jsonb, payload::jsonb, false, at
 		from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[])
 			as seeded(issue, seq, kind, actor, payload, at)`
 	var keywordFill bool
-	if err := writer.QueryRow(ctx, `select to_regclass('public.search_text_versions_fill') is not null`).Scan(&keywordFill); err != nil {
+	if err := writer.QueryRow(ctx, `select to_regclass('public.search_text_versions_fill') is not null, pg_current_xact_id()`).Scan(&keywordFill, nil); err != nil {
 		return fmt.Errorf("read whether the database has a keyword fill: %w", err)
 	}
 	if keywordFill {

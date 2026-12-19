@@ -1,0 +1,5 @@
+kind: Fixed
+body: The event horizon ignores maintenance locks and prepared transactions that hold no event write. Its lock-table read keeps undated event-write locks conservative and dates prepared writers through their own locks. Migration SQL and the migrated catalog are checked for event-id draws outside the event insert's default. Reads of the event just appended name PostgreSQL's own sequence functions, so a function in another schema cannot draw an id instead. Transactional migrations and the Legion test seeding helpers take their transaction id before inserting events so the event horizon stays conservative while they run. Local developer Postgres (`scripts/dev-postgres.sh`) starts with `max_prepared_transactions=10` beside its preloaded libraries and refuses reuse when either setting is missing.
+time: 2026-12-09T06:14:12.230222724Z
+custom:
+    Issue: pr8015

@@ -20,7 +20,8 @@ func eventWritersFrom(locks, xmax string) string {
 			` + xidWidenedSQL + ` as xid
 		from (
 			select *, transactionid::text::numeric as x from ` + locks + `
-			where locktype = 'transactionid' or (locktype = 'relation'
+			where (locktype = 'transactionid' and mode = 'ExclusiveLock' and granted)
+				or (locktype = 'relation' and mode = 'RowExclusiveLock' and granted
 				and database = (select oid from pg_database where datname = current_database())
 				and relation = 'public.events'::regclass)
 		) l, next
@@ -28,11 +29,9 @@ func eventWritersFrom(locks, xmax string) string {
 		select t.pid, (
 			select min(x.xid) from locks x
 			where x.virtualtransaction = t.virtualtransaction and x.locktype = 'transactionid'
-				and x.mode = 'ExclusiveLock' and x.granted
 		) as xid
 		from locks t
-		where t.locktype = 'relation' and t.granted and t.pid is distinct from pg_backend_pid()
-			and t.relation = 'public.events'::regclass and t.mode = 'RowExclusiveLock'
+		where t.locktype = 'relation' and t.pid is distinct from pg_backend_pid()
 	)`
 }
 
