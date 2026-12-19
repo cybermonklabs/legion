@@ -89,6 +89,51 @@ An entry whose agent is busy holds its start: `await_agent` keeps the start and 
 
 The workflow core has no `Limits`: its step reads none, so no theorem takes one.
 
+### Progress: guarantee 1 and 8a on #10082's copy (INFRA-6532)
+
+Guarantee 1 (LEGION 2026-12-17 22:45Z, shape A): after every fact, every open task of an issue that wants agents has a
+next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form, 2026-12-18 23:17Z):
+[ProgressStated.lean](ProgressStated.lean)'s `FactKeepsProgress` and `RunKeepsProgress` (`Inv s → Kept s → FactActs …
+→ notices reach → Inv ∧ Kept ∧ Progressing`), and 8a whole, `PlanCarriedOut` (the kept-tasks half, `step_keeps_tasks` and
+`run_keeps_tasks` of [DoneKept.lean](DoneKept.lean), and guarantee 1). [ProgressFinal.lean](ProgressFinal.lean) proves
+`fact_keeps_progress_step`, `run_keeps_progress_step` and `plan_carried_out_step`. The proof is b66fed97's
+(`origin/infra-6532/progress`) ported onto #10082's core: [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
+event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable), the report and
+writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](ProgressPassHead.lean),
+[ProgressKept.lean](ProgressKept.lean)), the close (ProgressClose*, ProgressRelease*), and the controls
+([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
+Faults/Progress*, Witnesses/Reach*).
+
+Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes
+false is a `sorry` in a branch of a case split on exactly that configuration, commented with its row of
+`classification-2026-12-18-md`, its after-cutover pull request and the kernel-checked control that reaches it; each gap
+is a `sorry` naming what closes it. `#print axioms` shows `sorryAx` exactly for the theorems that rest on them, and the
+three guarantee theorems are not in the entry's registered theorems (the gate's required set). The sorries:
+
+| Where | Case split on | Row / after-cutover PR | Control |
+| --- | --- | --- | --- |
+| ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |
+| same | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | merger report with no pull request (ClassifyB) / merger report with no pull request refused | `Stalls.mergeAtClosedPull_stalls` |
+| same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |
+| same | `StaleOwnEvidence` | Stale-evidence rerun… / stale evidence | `Stalls.staleEvidence_stalls` |
+| same | `FinishedAttesterUncovered` | same row / stale evidence's done-attester rerun (reach-rules) | `Stalls.finishedAttester_stalls` |
+| same | `PullMovedAfterPass` | Pull request moved after the pass… / pull moved + approval re-entry | `Stalls.pullMoved_stalls` |
+| same | `ApprovalNotAtHead` | same | `Stalls.approvalNotAtHead_stalls` |
+| same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
+| same | `MergeMissingAttestationHead` | p-after-cutover's item (19:41Z) / merge task rejoins for an attestation head | `Stalls.mergeMissingHead_stalls` |
+| same | `WorkNotStanding` | Review handler… / the review handler as an engine write | `Stalls.workNotStanding_stalls` |
+| same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
+| same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
+| same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | — |
+| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle with nothing carried, or waiting with no held start of the generation | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls` |
+| ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
+| same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | — |
+
+The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
+`treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082
+writes `completed := at`, so the row reads not completed and the run's report stays owed (M3); `report_releases` states
+`completed ≠ 0` only where `at ≠ 0` and takes no premise (production event times are positive).
+
 ## The input's contracts
 
 The step finds a task by `taskIndex`, which takes the first task with the id, as Go's does. With two tasks of one id, one task's pass of the settle moves the other, so what the settle moves holds only for a `State` whose task ids are distinct: [ProofsSettle.lean](ProofsSettle.lean)'s `settle_moves_frame` takes `(st.s.tasks.map (·.id)).Nodup`, and `settle_moves_false_dup` proves the statement false without it.

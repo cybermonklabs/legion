@@ -795,7 +795,7 @@ theorem writeKeeps : WriteKeeps := by
   | snapshot ra _ => exact Writes.ledger_keeps (Writes.keeps_snapshot _ ra) hnil hL
   | readmit s' hre =>
     by_cases hst : Writes.ReadmitStalls s'
-    · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: witness owed (G1Plants)
+    · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls` (ProgressStalls.lean)
       sorry
     · exact Writes.ledger_readmit hN hre hst hL
   | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
@@ -803,7 +803,7 @@ theorem writeKeeps : WriteKeeps := by
   | engineMove i t hi hid _ hcase => exact Writes.ledger_engineMove hN hi hid hcase hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
-    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: witness owed (G1Plants)
+    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry
   | unlisted s' =>
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite (ProgressProof's infra-6532/progress-b) ported to #10082

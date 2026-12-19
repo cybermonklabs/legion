@@ -436,38 +436,30 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
     · rw [List.mem_singleton] at h
       exact absurd (congrArg Owed.task h) hne
   unfold AwaitAgentRepeat.owes
-  cases htk : takesMergeAtMove s
-  · have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s) =
+  cases htk : takesMergeAtMove s t
+  · have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         false := by
-      show (step.phase == Merging && takesMergeAtMove s) = false
+      show (step.phase == Merging && takesMergeAtMove s t) = false
       rw [htk, Bool.and_false]
-    cases hb : (s.pullRequest.state == PullRequestMerged && s.pullRequest.mergedIntoIssueBase)
+    cases hb : (t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
     · -- the start owed
-      have hmb : (step.phase == Merging && ({ s, effects := [], «at» := at_ } : Stepping).s.pullRequest.state ==
-          PullRequestMerged && ({ s, effects := [], «at» := at_ } : Stepping).s.pullRequest.mergedIntoIssueBase) =
-          false := by
-        show (step.phase == Merging && s.pullRequest.state == PullRequestMerged &&
-          s.pullRequest.mergedIntoIssueBase) = false
-        rw [hm', Bool.true_and, hb]
+      have hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) = false := by
+        rw [hm', Bool.true_and]; exact hb
       rw [enterReady_agent_owe { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
         start.reason default start.failed ht hmb, hr, tellEnded_spec]
       split
       · exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho hne => hkept s.owed _ o ho hne⟩
       · exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho hne => hkept s.owed _ o ho hne⟩
-    · -- the merge already in the issue's base
-      have hmb : (step.phase == Merging && ({ s, effects := [], «at» := at_ } : Stepping).s.pullRequest.state ==
-          PullRequestMerged && ({ s, effects := [], «at» := at_ } : Stepping).s.pullRequest.mergedIntoIssueBase) =
-          true := by
-        show (step.phase == Merging && s.pullRequest.state == PullRequestMerged &&
-          s.pullRequest.mergedIntoIssueBase) = true
-        rw [hm', Bool.true_and, hb]
+    · -- the merge already in another issue's branch
+      have hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) = true := by
+        rw [hm', Bool.true_and]; exact hb
       rw [enterReady_agent_mergedBase { s, effects := [], «at» := at_ } t step start.claim start.movedBack
         start.report start.reason default start.failed ht hmb, tellEnded_spec]
       exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho _ => (List.mem_filter.1 ho).1⟩
-  · -- the merge already made taken (row 5's rule)
-    have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s) =
+  · -- the merge already made taken (row 5's rule, on the task's own pull request)
+    have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         true := by
-      show (step.phase == Merging && takesMergeAtMove s) = true
+      show (step.phase == Merging && takesMergeAtMove s t) = true
       rw [htk, hm']; rfl
     rw [enterReady_agent_take { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
       start.reason default start.failed ht, takeMerge_eq, tellEnded_spec]

@@ -9,7 +9,7 @@ import Cores.Workflow.C5Frames
 
 INFRA-6532. `held_releases` is M2's release lemma (`ProgressRelease.lean` lists every release lemma): where `t` waits
 for its agent on its held start `i` and nothing blocks it (no `OccupantHolds`, no `EarlierHolds`), the close's
-`AgentAvailable` at the issue's generation (`Step.lean:695-734`) releases it. `held_moves` reads the result as a next
+`AgentAvailable` at the issue's generation (`Step.lean:769-808`) releases it. `held_moves` reads the result as a next
 move (M1 or M7) or a finished task.
 
 The proof reads `agentAvailable`'s two loops as iterations (`forIn_iter`, `agentAvailable_iter`): the first keeps
@@ -56,7 +56,7 @@ theorem forIn_iter {α β : Type} (l : List α) (b : β) (G : β → β) (f : α
     rw [List.forIn_cons, hf]
     exact ih (G b)
 
-/-! ## The first pass: the stale held starts withdrawn (`Step.lean:699-708`) -/
+/-! ## The first pass: the stale held starts withdrawn (`Step.lean:773-782`) -/
 
 /-- One pass of the first loop. -/
 def mootStep (b : Stepping × Nat) : Stepping × Nat :=
@@ -137,7 +137,7 @@ theorem moot_result (s : State) (b0 : Stepping × Nat) (h0 : b0.1.s = s) (h1 : b
   obtain ⟨⟨e, he⟩, -⟩ := mootInv_iter h0' s.agentWaiters.length (Nat.le_refl _)
   exact ⟨e, by rw [he]; simp⟩
 
-/-! ## The second pass: the release of each held start that may start (`Step.lean:709-733`)
+/-! ## The second pass: the release of each held start that may start (`Step.lean:784-807`)
 
 A release is `ProgressCloseAvail`'s `Close.released`, `Close.heldHold`, `Close.releaseHeld` and `Close.releaseFree`
 (the held start `Close.heldW`, its task `Close.heldT` at `Close.heldIdx`). -/

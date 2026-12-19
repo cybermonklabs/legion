@@ -12,8 +12,8 @@ import Cores.Workflow.AwaitAgentRepeat
 on each stall #10082's copy leaves (`ProgressClose.lean`): first on the settle's stepping, where one more pass of the
 settle would change a task (`SettleUnfixed`), then on the close's result, one predicate each (`Excluded`'s fields).
 Each stall branch is a `sorry` commented with its classification row, its after-cutover pull request and the control
-that reaches it (`Workflow.Progress.Stalls`, `ProgressStalls.lean` on `infra-6532/g1-plants`); the gap's branches name
-the invariant `SelfCovered`. The last branch is the reading `close_progress`. The close-shaped counterexamples of the
+that reaches it (`Workflow.Progress.Stalls`, `ProgressStalls.lean` and `ProgressStallsReview.lean`); the gap's branches
+name the invariant `SelfCovered`. The last branch is the reading `close_progress`. The close-shaped counterexamples of the
 stalls are `Close.Cx.CloseCx` (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean`, `ProgressCloseCx3.lean`: `Inv` before and
 after, `CloseOK`, `Kept` of the result, the stall, and no `Progressing`), and `Close.Cx.factKeepsProgress_false`
 refutes `FactKeepsProgress step`.

@@ -8,7 +8,7 @@ import Cores.Workflow.SettleAttest
 /-!
 # What the close's `AgentAvailable` and the settle's last pass write (INFRA-6532)
 
-`closeFact` (`Progress.lean`) ends with `agentAvailable` at the issue's generation (`Step.lean:695-734`), no work point.
+`closeFact` (`Progress.lean`) ends with `agentAvailable` at the issue's generation (`Step.lean:769-808`), no work point.
 Over a state with no tree holds (`beneath`, `resting`, `openChildren` empty), `agentAvailable_frame` says what it writes
 of the tasks: their number, and at each index the task as it was or released from its wait for its agent (`Released`):
 it ran waiting for its agent, and now runs waiting for nothing, or, at a merge the step takes (`takeMerge`), is verifying;
@@ -27,7 +27,7 @@ Controls, on `C5Witness.freed`: the release is reached (`frame_released_witness`
 request leaves the task verifying (`frame_merge_witness`), and with an open child, which the frame's hypotheses exclude,
 the start is held for the children and the task at the index is neither kept nor released (`frame_held_control`).
 
-`returnLacking_keeps` says what the settle's last pass (`returnLacking`, `Step.lean:912-923`) leaves of the state's
+`returnLacking_keeps` says what the settle's last pass (`returnLacking`, `Step.lean:999-1010`) leaves of the state's
 fields and runs. Both rest on `Fields`, proved through every function the parts call, one lemma per function chosen by
 the head of the term (`fields_step`, after `SettleKeeps.kept_step`): no part writes the fields, and the runs change only
 by `putRun` and by `awaitChildren`'s `beforeWait` mark, both of which keep a run of every task and place.
@@ -514,7 +514,7 @@ theorem ready_running {s : State} {i : Nat} (h : agentWaitReady s i = true) :
       Bool.not_eq_true] at hc
     exact ⟨by simpa using hc.1.1.1, hc.1.1.2⟩
 
-/-! ## The release of a held start (`Step.lean:718-733`) -/
+/-! ## The release of a held start (`Step.lean:792-807`) -/
 
 /-- The task `y` is `x` released from its wait for its agent: `x` ran waiting for its agent, and `y` runs waiting for
 nothing, or (its merge taken, `takeMerge`) is verifying; its retro notices may be cleared (`holdsStart`). -/
@@ -532,7 +532,7 @@ abbrev heldIdx (st : Stepping) (i : Nat) : Nat := (taskIndex st.s.tasks (heldW s
 /-- The task it holds. -/
 abbrev heldT (st : Stepping) (i : Nat) : Task := st.s.tasks.getD (heldIdx st i) default
 
-/-- The release's first writes (`Step.lean:721-726`): the start's close, its wait withdrawn, its task's wait ended. -/
+/-- The release's first writes (`Step.lean:795-800`): the start's close, its wait withdrawn, its task's wait ended. -/
 def released (st : Stepping) (i : Nat) : Stepping :=
   let st1 := removeAgentWait (emit st { (default : Effect) with
     kind := EffectClose
@@ -540,16 +540,16 @@ def released (st : Stepping) (i : Nat) : Stepping :=
                outcome := Core.Started } }).2 i
   { st1 with s.tasks := putTask st1.s.tasks (heldIdx st i) { heldT st i with wait := "" } }
 
-/-- The hold's read of the released start (`Step.lean:727`). -/
+/-- The hold's read of the released start (`Step.lean:801`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
     default
 
-/-- The release where a hold holds the start (`Step.lean:729-731`). -/
+/-- The release where a hold holds the start (`Step.lean:803-805`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
   rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
 
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:732-733`). -/
+/-- The release where nothing holds it: its entry from the wait (`Step.lean:806-807`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
   enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack

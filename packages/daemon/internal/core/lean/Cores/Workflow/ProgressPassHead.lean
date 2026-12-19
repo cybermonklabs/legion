@@ -1093,7 +1093,7 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | engineMove => exact h
   | wanted => exact h
   | reviewWrite s' =>
-    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: witness owed (G1Plants)
+    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry
   | unlisted s' =>
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite (ProgressProof's infra-6532/progress-b) ported to #10082
