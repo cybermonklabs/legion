@@ -347,9 +347,11 @@ type DispatchPost struct {
 // under the message id of the send's dedupe key (bus.PublishAckByKeyWithinKeptFor), and for a
 // send whose dedupe key names the upstream event (contracts.DedupeKeyNamesTheUpstreamEvent): one
 // of Dispatch's, and an agent's send under a key minted once for its message, which
-// @legion/envoy-client mints for every send that names none. A repeat of any of them gets it. The
-// listener's sender limit reads the same verdict and charges
-// such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
+// @legion/envoy-client mints for every send that names none. A repeat of any of them gets it
+// inside that window. Past it, a repeat under a key of the caller's own form is stored and
+// delivered again, since no host recognises such a key. The listener's sender limit reads the
+// same verdict and charges such a repeat nothing (its senderCharge.published), unless the verdict
+// answers the bus's resend
 // after a lost connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
 // daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
 // whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
@@ -506,10 +508,11 @@ type PublishResponse struct {
 	// Duplicate reports that the stream already held another request's copy of this message,
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
 	// holds (the listener's publishHeld) as a send's does (SendResponse). A publish that names its
-	// idempotency_key gets a message id from its dedupe key whatever the key's form
-	// (bus.PublishAckByKeyOn), and so does one whose dedupe key names its event
+	// idempotency_key or its dedupe_key gets a message id from its dedupe key whatever the key's
+	// form (bus.PublishAckByKeyOn), and so does one whose dedupe key names its event
 	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), so a repeat of either
-	// gets it. A role send's 200 carries it for a forward the stream already held for its holder (the
+	// gets it inside DELIVERY_DUPLICATE_WINDOW_MS. A role send's 200 carries it for a forward the
+	// stream already held for its holder (the
 	// listener's roleSend.deliveredHeld), whatever the key's form, since every forward has a
 	// message id, and its 202 for a repeat whose kept copy is another request's (roleSend.kept).
 	// Beside Recipient it reports that the stream already held the hand-off of a role publish

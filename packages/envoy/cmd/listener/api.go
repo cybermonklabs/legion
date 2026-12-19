@@ -942,9 +942,15 @@ const senderStampReadTimeout = 1 * time.Second
 // A stale cache, or a read that does not answer while a reconnect or a write holds nats.go's lock,
 // gives no 413: the route goes on to its usual answers. The size check before each send (bus
 // checkEnvelopePayload, answered through writeNATSError) still refuses such an envelope, and bytes
-// added later by the sender stamp and a keep's headers.
-func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope) bool {
-	err := d.client.TooLargeToPublish(ctx, item)
+// added later by the sender stamp and a keep's headers. byKey is whether the route will publish the
+// envelope under the message id of its own dedupe key (a request that names its key), which the
+// check then measures (bus.Client.TooLargeToPublishByKey).
+func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
+	check := d.client.TooLargeToPublish
+	if byKey {
+		check = d.client.TooLargeToPublishByKey
+	}
+	err := check(ctx, item)
 	if err == nil {
 		return false
 	}
@@ -1135,7 +1141,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
+		if refuseTooLargeToPublish(ctx, w, d, record, item, body.IdempotencyKey != "") {
 			return
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
@@ -1688,9 +1694,10 @@ func publisherSourceRefusal(source string) string {
 // line per request with the answer; a confirmed send answers through it too.
 //
 // A publish to a topic the stream captures that the stream answers as a duplicate - a repeat under
-// the same idempotency_key, which the route makes the dedupe key publish.<key> and publishes under
-// that key's message id whatever its form (bus.PublishAckByKeyOn), or one whose dedupe key names
-// its event (contracts.DedupeKeyNamesTheUpstreamEvent) - stored nothing new, and is answered 200 with
+// the same idempotency_key, which the route makes the dedupe key publish.<key>, or under the same
+// explicit dedupe_key, either published under that key's message id whatever its form
+// (bus.PublishAckByKeyOn), or one whose dedupe key names its event
+// (contracts.DedupeKeyNamesTheUpstreamEvent) - stored nothing new, and is answered 200 with
 // duplicate and the copy the stream holds, read back at the sequence the verdict named
 // (publishHeld), as the send route answers its own repeat: never the envelope built for the
 // repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
@@ -1908,7 +1915,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
+		if refuseTooLargeToPublish(ctx, w, d, record, item, request.IdempotencyKey != "" || request.DedupeKey != "") {
 			return
 		}
 		// Every topic that would deliver to no session is refused by name: a session reads
@@ -1986,10 +1993,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
-		// A publish that names its idempotency_key is stored once under it whatever the key's form,
-		// as a send is.
+		// A publish that names its key, as idempotency_key or as an explicit dedupe_key, is stored
+		// once under it whatever the key's form, as a send is: the daemon publishes an outbox row's
+		// state message under the row's own dedupe_key again after a finish that failed.
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			if request.IdempotencyKey != "" {
+			if request.IdempotencyKey != "" || request.DedupeKey != "" {
 				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
 			}
 			return d.client.PublishAckOn(ctx, item, jetStream)

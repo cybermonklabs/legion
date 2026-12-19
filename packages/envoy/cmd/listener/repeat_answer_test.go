@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -156,6 +157,22 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		kept := heldCopy(t, rig.harness.client, subject)
 		first.requireHeld(t, "the first publish", kept, false)
 		repeat.requireHeld(t, "the repeated publish", kept, true)
+	})
+
+	// The daemon's own shape of that publish: its project's state lane, the outbox row's key, a
+	// payload, and keep and handoff false (notify.HTTPPublisher).
+	t.Run("case: a state message published again under its outbox row's dedupe_key answers 200 with the stored copy and duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		const sender = "ses_repeat_state_publish"
+		subject := "notifications.legion.repeat" + strings.ToLower(id.New()[:8]) + ".state"
+		fields := map[string]any{"dedupe_key": "legion-outbox:" + id.New(), "payload": `{"events":[]}`, "keep": false, "handoff": false}
+		first := held(t, rig.publishFrom(t, sender, subject, fields))
+		again := maps.Clone(fields)
+		again["message"] = "the repeat's own body"
+		repeat := held(t, rig.publishFrom(t, sender, subject, again))
+		kept := heldCopy(t, rig.harness.client, subject)
+		first.requireHeld(t, "the first publish", kept, false)
+		repeat.requireHeld(t, "the state message published again", kept, true)
 	})
 }
 
