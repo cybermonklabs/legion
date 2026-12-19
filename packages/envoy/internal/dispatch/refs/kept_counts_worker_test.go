@@ -11,7 +11,8 @@ import (
 // A worker that stores nothing, because the triggers are not the ones it trusts, while a mark
 // stands and its next read of what is left to fill is already due, waits keptCountRetry after each
 // such unit, and runs the next unit only when that wait ends: the units never reach the read of
-// what is left to fill, which alone moves that read's moment.
+// what is left to fill, which alone moves that read's moment. Once it trusts the storage again
+// and has counted what was left, its idle wait is that read's moment again.
 func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -39,4 +40,28 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	if !marked {
 		t.Fatal("a worker that trusts no storage deleted the ask's mark")
 	}
+	cancel()
+	<-done
+	worker.manifest = ""
+	for range 500 {
+		worked, err := worker.Pass(w.ctx)
+		if err != nil {
+			t.Fatalf("a unit under trusted storage: %v", err)
+		}
+		if !worked {
+			break
+		}
+	}
+	if worker.fillAfter.IsZero() {
+		t.Fatal("the worker counted what was left and set no moment for its next read of it")
+	}
+	idle, stop := context.WithCancel(w.ctx)
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		worker.wait(idle, clk, make(chan struct{}))
+	}()
+	clk.AwaitArmedAt(t, "the idle wait once the storage is trusted again", worker.fillAfter)
+	stop()
+	<-waited
 }
