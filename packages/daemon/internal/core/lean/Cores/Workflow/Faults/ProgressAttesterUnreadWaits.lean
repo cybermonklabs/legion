@@ -4,20 +4,23 @@ import Cores.Workflow.ProgressStated
 # ProgressAttesterUnreadWaits: row 5 (a passed attester with no run) as a plant of the whole step
 
 INFRA-6532 R12, row 5 of the model-coverage report, its third plant (the draft's section 5): before LEGION's decision of
-2026-12-17 08:05Z the settle's last pass only returned tasks (`returnsOnlyPass`, `Faults/AttesterUnreadWaits.lean:25-34`).
-A passed task that implements nothing (an attester), with no run in the current generation, has no implementation step
-to return to, its read is never asked (`queueAttestationRead` finds no run), and it is not done (no read of its own head
-stands): it waited forever.
+2026-12-17 08:05Z the settle's last pass did not rejoin a passed task it cannot read (`returnsOnlyPass`,
+`Faults/AttesterUnreadWaits.lean:25-34`, only returned tasks). A passed task that implements nothing (an attester), with
+no run in the current generation, has no implementation step to return to, its read is never asked
+(`queueAttestationRead` finds no run), and it is not done (no read of its own head stands): it waited forever.
 
-The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
-parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1032`), and the plant `stepWith` is `stepPass returnsOnlyPass`.
+The plant undoes that decision alone, in the whole step. `returnLackingWith returns rejoins` is the settle's last pass
+`returnLacking` (`Step.lean:1095-1106`) over its return case and its rejoin case, and `stepPass pass` is the copy's
+`step` with the settle's last pass a parameter; over the copy's cases (`returnsLacking`, `rejoinsUnread`) they are the
+copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is called only in `settle`, `Step.lean:1111`). The plant
+`stepWith` is the copy's step whose rejoin case takes a task that cannot be read only where it has not passed
+(`rejoinsReadable`: the merge task at its gate, LEGION 2026-12-18 08:34Z, stays); every other case of the pass is kept.
 
 The fact, on `Witnesses/UnreadReturn.lean`'s `attesterNoRun` before its re-admission (copied here with the running steps
 known): `a` done at `head-a`; `t` implements nothing, attests at its one place, needs `a`, passed at `head-t` with no read
 of `head-t`, its tester's run at place 1 standing, so its read is due (M4, `before_read`). The fact's one act is the
-engine's re-admission into the next generation, which carries the plan and no run (`EngineWrite.readmit`); then its
-close.
+engine's re-admission of the orphan into the next generation, which carries the plan and no run
+(`EngineWrite.readmitCarried`); then its close.
 
 - `refutes : ¬ FactKeepsProgress stepWith`: the fact leaves `t` open with no next move (`stuck`): passed, no run, so no
   read can be asked, nothing it waits for.
@@ -25,7 +28,7 @@ close.
   (`ProgressStated.lean`), fails on the same fact from `before`, which also keeps `Kept` (its one pass records a read
   head): its result holds none of them (`planted_excluded`). `t` carries its test's pass of `a` (`tPass`); without it
   the settle's pass, which the plant shares with the copy, rejoins `t` for its stale evidence (`ownEvidenceStale`,
-  `Step.lean:491-495`), and nothing stalls.
+  `Step.lean:505-509`), and nothing stalls.
 - `control`: the copy's `step` on the same fact rejoins `t`: running at its attesting place, waiting for its join (M5).
 -/
 
@@ -35,26 +38,38 @@ open Workflow Workflow.Progress
 
 /-! ## The plant -/
 
-/-- The settle's last pass before LEGION's decision of 2026-12-17 08:05Z (`Faults/AttesterUnreadWaits.lean:25-34`): its
-returns, and no rejoin. -/
-def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
+/-- `returnLacking` (`Step.lean:1095-1106`) over its return case `returns` and its rejoin case `rejoins`. -/
+def returnLackingWith (returns rejoins : State → Task → Bool) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let s0 := st.s
   let mut st := st
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
-    if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+    if returns s0 t && lastImplementation u != 0 then
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+    else if rejoins s0 t then
+      st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- `settle` (`Step.lean:1030-1033`) with its last pass `pass`. -/
+/-- Over the copy's cases, `returnLackingWith` is the copy's last pass. -/
+theorem returnLackingWith_copy : returnLackingWith returnsLacking rejoinsUnread = returnLacking := rfl
+
+/-- The rejoin case before LEGION's decision of 2026-12-17 08:05Z: the copy's `rejoinsUnread` (`Step.lean:1067-1070`),
+whose case of a task that cannot be read takes it only where it has not passed (`t.state != TaskPassed`), the case
+that decision added. -/
+def rejoinsReadable (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    !implements t && (unreadable s t && t.state != TaskPassed || pullMovedAfterPass t || gateReadLacksHead s t)
+
+/-- `settle` (`Step.lean:1109-1112`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1041-1052`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1120-1131`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -68,13 +83,13 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 
-/-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
-theorem stepPass_copy : stepPass returnLacking = step := by
+/-- Over the copy's cases, `stepPass` is the copy's step: it differs from it in the last pass's cases alone. -/
+theorem stepPass_copy : stepPass (returnLackingWith returnsLacking rejoinsUnread) = step := by
   funext s e
   rfl
 
-/-- The planted step: the copy's step with the settle's last pass `returnLacking` replaced by `returnsOnlyPass`. -/
-def stepWith : State → Event → State × List Effect := stepPass returnsOnlyPass
+/-- The planted step: the copy's step whose last pass does not rejoin a passed task that cannot be read. -/
+def stepWith : State → Event → State × List Effect := stepPass (returnLackingWith returnsLacking rejoinsReadable)
 
 /-! ## Reading `Inv` -/
 
@@ -96,7 +111,8 @@ local macro "inv_decide" : tactic => `(tactic| (
   try unfold NoHolds
   try unfold Ledger
   try unfold Occupants
-  try unfold Readmitted
+  try unfold RowsCarried
+  try unfold OpenRunsRemapped
   repeat' apply And.intro
   all_goals decide +kernel))
 
@@ -173,7 +189,7 @@ def tRun : Run :=
 
 /-- What `t`'s test kept when it passed: a pass of `a` at `head-a`, read at `head-t` (`attestationsKept`), so `t`'s
 own attestation covers its input. Without it `t`'s own evidence for `a` is stale (`ownEvidenceStale`): the settle's
-pass (`settlePass`, `Step.lean:491-495`), which the plant keeps as the copy has it, rejoins `t` before the planted last
+pass (`settlePass`, `Step.lean:505-509`), which the plant keeps as the copy has it, rejoins `t` before the planted last
 pass runs, and the fact leaves `t` waiting for its join, the next move M5. -/
 def tPass : Attestation :=
   { task := "a", attester := "t", position := 1, entry := 1, attempt := 0, sourceHead := "head-a",
@@ -186,6 +202,14 @@ def before : State :=
 
 /-- The re-admission into generation 1: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `attesterNoRun`). -/
 def readmitted : State := { before with generation := 1, runs := [] }
+
+/-- The re-admission is the engine's carried re-admission of an orphan (`EngineWrite.readmitCarried`): nothing lingers,
+the generation is new, each task stands as it stood, its evidence and the rows are carried, the old generation has no
+open run or owe to carry (`carriedRuns`, `carriedOwes`), and the record is the old one in the new generation with no
+run, no told mark and no merger owed. -/
+theorem readmit_write : EngineWrite before readmitted (handOffs readmitted) [] :=
+  .readmitCarried before readmitted [] (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by unfold RowsCarried; decide +kernel) (by unfold OpenRunsRemapped; decide +kernel) (by decide +kernel) rfl
 
 def acts : List Act := [.write readmitted]
 
@@ -201,8 +225,10 @@ def rank (id : String) : Nat := if id == "t" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` keeps `Kept`: its one pass, `tPass`, records the read head `head-t` (`PassReadHead`). -/
-theorem before_kept : Progress.Kept before := ⟨by unfold Progress.PassReadHead; decide +kernel⟩
+/-- `before` keeps `Kept`: its one pass, `tPass`, records the read head `head-t` (`PassReadHead`), and its one passed
+task, `t`, does not merge (`PassedNoMerge`). -/
+theorem before_kept : Progress.Kept before :=
+  ⟨by unfold Progress.PassReadHead; decide +kernel, by unfold Progress.PassedNoMerge; decide +kernel⟩
 
 /-- Before the fact `t` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
@@ -216,7 +242,7 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
     (h2 : IdsPositive (stepFn (stepFn readmitted (NewSettle 100)).1
       (NewAgentAvailable 100 (stepFn readmitted (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] before [] acts := by
-  refine ⟨trivial, handOffs readmitted, [], .readmit before readmitted (by inv_decide),
+  refine ⟨trivial, handOffs readmitted, [], readmit_write,
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
 /-- With the plant, `t` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for

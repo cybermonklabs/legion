@@ -602,7 +602,7 @@ theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
   have key : ∀ q : Stepping, q.s.rows = agentRows st.s.rows t step → rowOf q.s.rows x p r = rowOf st.s.rows x p r :=
     fun q hq => by rw [hq]; exact rowOf_agentRows _ _ _ hx p r
   have hemit : ∀ (q : Stepping) (e : Effect), (emit q e).2.s.rows = q.s.rows := fun _ _ => rfl
-  cases ht : (step.phase == Merging && takesMergeAtMove st.s)
+  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
         st.s.pullRequest.mergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]

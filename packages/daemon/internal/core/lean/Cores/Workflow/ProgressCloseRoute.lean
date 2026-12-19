@@ -110,8 +110,13 @@ def r1 : State := factOf step r0 acts1 210 []
 def aRun : OpenRun :=
   { generation := 3, task := "a", place := 1, role := Implementer, claim := "i", entry := 2, retroOpen := false }
 
-/-- The engine's start of `a`'s run (`EngineWrite.startRun`). -/
-def started (s : State) : State := { s with openRuns := s.openRuns ++ [aRun] }
+/-- The run the loader reads of that start. -/
+def aRunRow : Run :=
+  { (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 2, given := true }
+
+/-- The engine's start of `a`'s run (`EngineWrite.startRun`): the open run, the run, the role's entry, no sign-off to
+clear. -/
+def started (s : State) : State := startWrite s aRun aRunRow (withoutSignOffAt s aRun.task aRun.place)
 
 /-- `a`'s implementer's completion of entry 2 at the same commit `a1`. -/
 def implReport : Report :=
@@ -189,7 +194,9 @@ theorem r1_progressing (reaches : Notice → Prop) : Progressing reaches r1 := b
 /-! ## Fact 2: `a` passes again at `a1` -/
 
 theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
-  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun r1 aRun (by decide +kernel) (by decide +kernel),
+  refine ⟨trivial, [], [(aRun.task, aRun.place)],
+    .startRun r1 aRun aRunRow _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 

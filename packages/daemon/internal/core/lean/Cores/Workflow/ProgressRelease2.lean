@@ -279,7 +279,7 @@ theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim
       o ∈ H.s.owed.filter (fun o => !(fun o => o.task == Y.id && o.place == Y.«at» && o.role == step.role) o) := by
     intro o ho hne
     simp [ho, hne]
-  cases hT : (step.phase == Merging && takesMergeAtMove H.s)
+  cases hT : (step.phase == Merging && takesMergeAtMove H.s Y)
   · cases hmb : (step.phase == Merging && H.s.pullRequest.state == PullRequestMerged &&
         H.s.pullRequest.mergedIntoIssueBase)
     · rw [enterReady_agent_owe H Y step _ _ _ _ default _ hT hmb, ite_emit_s]

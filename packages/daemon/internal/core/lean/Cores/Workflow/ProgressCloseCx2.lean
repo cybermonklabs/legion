@@ -6,17 +6,18 @@ import Cores.Workflow.ProgressKept
 # Two configurations the close leaves with no next move (INFRA-6532)
 
 `CloseProgress step` (`ProgressWhole.lean`) is false over today's copy. `ProgressClose.lean` names each configuration of
-the close's result that has no next move (`Excluded`). This file builds a counterexample for two of them. Each has the
-shape: the state `s` keeps the invariant (`Inv`), the close with no engine acts between its events (`closeFact step s 5
-[]`, `mid = []`: `Settle`, then `AgentAvailable`) keeps it and meets its contract (`CloseOK step 5 [] s`: both events
-mint ids above 0), the result keeps `Kept` (every pass of its evidence records a read head), the named configuration
-holds of the close's result, and the issue, which wants agents, does not progress there.
+the close's result that has no next move (`Excluded`). This file builds two states the close leaves with no next move:
+the state `s` keeps the invariant (`Inv`), the close with no engine acts between its events (`closeFact step s 5 []`,
+`mid = []`: `Settle`, then `AgentAvailable`) keeps it and meets its contract (`CloseOK step 5 [] s`: both events mint
+ids above 0), and the issue, which wants agents, does not progress there.
 
 Neither is an ordering inside the settle: no pass of the settle handles them, and the close changes no task
 (`close_static`).
 
-* `cx_mergeMissingAttestationHead`: the merge task, which implements nothing, holds in its read no head a tester read.
-* `cx_headsRecorded`: a need passed at no commit and with no pull request.
+* `passedMerge_control`: a passed merge task, which implements nothing, holds in its read no head a tester read. No
+  exclusion names it now: the result breaks `Kept` (`PassedNoMerge`), which every fact keeps
+  (`ProgressPassedNoMerge.lean`), so no state a fact reaches from `Kept` holds it. It was `cx_mergeMissingAttestationHead`.
+* `cx_headsRecorded`: a need passed at no commit and with no pull request; the result keeps `Kept`.
 
 The three ordering configurations this file once held (`FinishOwed`, `StaleJoinUnrejoined`, `AttestationReleasable`,
 each from one pull-request event over the fixture `w`, `u`, `t`) are gone: the settle now runs its pass until a pass
@@ -91,7 +92,7 @@ def reviewStep : LineStep := { (default : LineStep) with phase := Reviewing, rol
 
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
 
-/-! ## `MergeMissingAttestationHead` -/
+/-! ## A passed merge task: `Kept` excludes it -/
 
 /-- `w` implements and is done at `hw`. -/
 def wDone : Task := { (default : Task) with
@@ -104,11 +105,14 @@ def vDone : Task := { (default : Task) with
   joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
 
 /-- `t` is the merge task, the plan's one sink: it tests `w`, then merges, implements nothing, needs `w` and `v`, and
-passed. Its join holds `v` at `hv`, `w` at `hw` and its own head, and no `attestation:w:v:1`. -/
+passed. Its join holds `v` at `hv`, `w` at `hw` and its own head, and no `attestation:w:v:1`. Its read of its own head
+compared what it needs now (`readInputs`: `attestation:w:v:1` at `r`, `v` at `hv`, `w` at `hw`), so it stands. -/
 def tM : Task := { (default : Task) with
   id := "t", line := [testStep, mergeStep], «at» := 2, state := TaskPassed, needs := ["w", "v"], passedHead := "h",
   joinedHead := "h",
-  joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }] }
+  joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }],
+  readComparedKnown := true,
+  readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }] }
 
 /-- `t` and `v` each attested `w` at `hw` passing. `v` read at `r`. -/
 def sM : State := { (default : State) with
@@ -123,24 +127,24 @@ def sM : State := { (default : State) with
 /-- The rank of the needs `v → w`, `t → w`, `t → v`. -/
 def rankM (x : String) : Nat := if x = "w" then 0 else if x = "v" then 1 else 2
 
-/-- **Finding `MergeMissingAttestationHead`: the case the fence's scope leaves.** LEGION's decision of 2026-12-18 08:34Z
-(#10082) keeps the attestation-head fence for a task that merges (`containsAttestationHeads`, `Attest.lean`), on the
-reading that the merge task, the plan's one sink, holds each tester's head through its joins. Here the merge task `t`
-implements nothing and needs both `w` and `v`, so the plan has one sink, as Go's plan check asks
-(`plan/validate.go:831`). Its join is current and its own evidence covers `w`, but its read holds no
-`attestation:w:v:1`: `v`, which does not read `t`, read `w` at `r`, and the read's answer (`EngineWrite.readAnswer`)
-holds whatever inputs the engine wrote. So the finish waits for `t`'s read to hold `r`. `returnLacking` returns only a
-task that implements (`readLacksInput`), the settle rejoins a passed task only where its join or its own evidence is
-stale, and the read of `t`'s own head stands, so no read is due. The close changes no task (`close_static`). `w` and
-`v` are done and `v`'s attestation covers `w`, so `t` waits for no task, and it has no next move. Go writes into the
-read's answer only the heads that are ancestors of the task's head (`daemon/outbox_task_attestations.go:85-103`). The
-copy states nothing of that. A guard on the read's answer, like the one asked for `PullMovedAfterPass` (`ReadAnswerOK`),
-or a rule for the merge task's fence may close this case. -/
-theorem cx_mergeMissingAttestationHead :
-    Inv sM ∧ Inv (closeFact step sM 5 []) ∧ CloseOK step 5 [] sM ∧ Kept (closeFact step sM 5 []) ∧
-      MergeMissingAttestationHead (closeFact step sM 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sM 5 []) := by
+/-- **A passed merge task, which `Kept` excludes.** LEGION's decision of 2026-12-18 08:34Z (#10082) keeps the
+attestation-head fence for a task that merges (`containsAttestationHeads`, `Attest.lean`), and its decision of 19:40Z
+rejoins the merge task that waits at its gate with a read lacking such a head (`gateReadLacksHead`;
+`Witnesses/ReachMergeMissing.lean`'s route now moves). Here the merge task `t` implements nothing, needs both `w` and
+`v` (one sink, as Go's plan check asks, `plan/validate.go:831`), and has passed. Its join is current and its own
+evidence covers `w`, but its read holds no `attestation:w:v:1`: `v`, which does not read `t`, read `w` at `r`. So the
+finish waits for `t`'s read to hold `r`, no rule takes `t`, the close changes no task (`close_static`), `t` waits for no
+task and has no next move. The state keeps `Inv`, and breaks `PassedNoMerge` (a passed task that merges): the copy
+passes a task only through `doneState`, which gives done to a task that merges, and the engine's move to passed takes
+a task that does not merge, so every fact keeps `PassedNoMerge` (`factOf_passedNoMerge`) and no state a fact reaches
+from `Kept` is this one. It was the exclusion `MergeMissingAttestationHead`'s counterexample
+(`cx_mergeMissingAttestationHead` at `infra-6532/progress-b` f790b3b4). -/
+theorem passedMerge_control :
+    Inv sM ∧ Inv (closeFact step sM 5 []) ∧ CloseOK step 5 [] sM ∧ ¬ PassedNoMerge sM ∧
+      ¬ Kept (closeFact step sM 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sM 5 []) := by
   refine ⟨by inv_dec rankM, by inv_dec rankM, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨by unfold PassReadHead; decide +kernel⟩, by decide +kernel, ?_⟩
+    by unfold PassedNoMerge; decide +kernel,
+    fun hK => absurd hK.passedNoMerge (by unfold PassedNoMerge; decide +kernel), ?_⟩
   exact not_progressing_at (t := (closeFact step sM 5 []).tasks.getD 2 default) (by decide +kernel)
     (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
@@ -176,7 +180,7 @@ theorem cx_headsRecorded :
     Inv sE ∧ Inv (closeFact step sE 5 []) ∧ CloseOK step 5 [] sE ∧ Kept (closeFact step sE 5 []) ∧
       ¬ HeadsRecorded (closeFact step sE 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sE 5 []) := by
   refine ⟨by inv_dec rankE, by inv_dec rankE, closeOK_nil (by decide +kernel) (by decide +kernel),
-    ⟨by unfold PassReadHead; decide +kernel⟩, fun h => ?_, ?_⟩
+    ⟨by unfold PassReadHead; decide +kernel, by unfold PassedNoMerge; decide +kernel⟩, fun h => ?_, ?_⟩
   · exact h ((closeFact step sE 5 []).tasks.getD 1 default) (by decide +kernel)
       ((closeFact step sE 5 []).tasks.getD 0 default) (by decide +kernel) (Or.inl (by decide +kernel))
       (by decide +kernel)
@@ -193,19 +197,15 @@ theorem close_static : (closeFact step sM 5 []).tasks = sM.tasks ∧ (closeFact 
 
 /-! ## The part is false -/
 
-/-- **`CloseProgress step` is false**, by `cx_mergeMissingAttestationHead`, at the close with no engine acts
+/-- **`CloseProgress step` is false**, by `passedMerge_control` (a state of `Inv`), at the close with no engine acts
 (`mid = []`). -/
 theorem closeProgress_false_heads : ¬ CloseProgress step := by
   intro h
-  obtain ⟨h0, h1, hC, -, -, hn⟩ := cx_mergeMissingAttestationHead
+  obtain ⟨h0, h1, hC, -, -, hn⟩ := passedMerge_control
   exact hn (h (fun _ => True) sM 5 [] h0 h1 hC (fun _ _ _ => trivial))
 
-/--
-info: 'Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms cx_mergeMissingAttestationHead
+/-- info: 'Workflow.Progress.Close.CxOrdering.passedMerge_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passedMerge_control
 
 /--
 info: 'Workflow.Progress.Close.CxOrdering.cx_headsRecorded' depends on axioms: [propext, Classical.choice, Quot.sound]
