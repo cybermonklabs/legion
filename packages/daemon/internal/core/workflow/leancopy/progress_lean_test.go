@@ -1235,7 +1235,8 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.reviewRound_stalls",
 	"Workflow.Progress.Stalls.settleFixpoint_stalls",
 	"Workflow.Progress.Stalls.readmit_stalls",
-	"Workflow.Progress.Stalls.readmit_start_stalls")
+	"Workflow.Progress.Stalls.readmit_start_stalls",
+	"Workflow.Progress.Stalls.readmit_agent_stalls")
 
 func TestLean_Progress_Stalls_Stalls_refutes(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.Stalls.refutes")
@@ -1295,6 +1296,10 @@ func TestLean_Progress_Stalls_readmit_stalls(t *testing.T) {
 
 func TestLean_Progress_Stalls_readmit_start_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_start_stalls")
+}
+
+func TestLean_Progress_Stalls_readmit_agent_stalls(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_agent_stalls")
 }
 
 var progressModProgressStallsReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStallsReview",
