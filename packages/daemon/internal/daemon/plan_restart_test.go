@@ -131,11 +131,11 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	startedBefore := r.lastStartRows(r.key, claim.RoleImplementer)
 	r.restartWith(between)
 	// Every start the second boot makes is a supervise row that its facts write in their own
-	// transactions (waitBoots), and a launch follows only such a row through the outbox, whose run
-	// first records itself as its claim's newest start (supervise.Machine.StartedBy). Once those
+	// transactions (waitBootsRepaired), and a launch follows only such a row through the outbox, whose
+	// run first records itself as its claim's newest start (supervise.Machine.StartedBy). Once those
 	// facts are applied, a start of the implementer is either still in the outbox or recorded on its
 	// claim, read in that order so that a row that runs between the two reads is seen at the second.
-	r.waitBoots(2)
+	r.waitBootsRepaired(2)
 	if queued := r.startsQueued(r.key, claim.RoleImplementer); queued != 0 {
 		return fmt.Errorf("the second boot queued %d starts of %s's implementer, want none of a step whose run had started", queued, r.key)
 	}
@@ -191,10 +191,24 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	return nil
 }
 
-// waitBoots waits for the record to hold count boots' own facts as applied: each boot's fact
-// (intake.DaemonBooted), which is its resume by rule and its admission pass, and the repair of the
-// owners' acceptances that the boot applies after it (intake.OwnersAcceptanceRepair).
+// waitBoots waits for the record to hold count boots' own facts as applied (intake.DaemonBooted):
+// each is a boot's resume by rule and its admission pass.
 func (r *ownerStepsRig) waitBoots(count int) {
+	r.t.Helper()
+	var applied int
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%d boots of the daemon to apply their facts", count), func() bool {
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
+			"boot:"+r.cfg.Project+":%").Scan(&applied); err != nil {
+			r.t.Fatalf("count the boots applied: %v", err)
+		}
+		return applied >= count
+	})
+}
+
+// waitBootsRepaired waits for the record to hold count boots' own facts as applied: each boot's
+// fact (intake.DaemonBooted), which is its resume by rule and its admission pass, and the repair of
+// the owners' acceptances that the boot applies after it (intake.OwnersAcceptanceRepair).
+func (r *ownerStepsRig) waitBootsRepaired(count int) {
 	r.t.Helper()
 	var boots, repairs int
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%d boots of the daemon to apply their facts", count), func() bool {
@@ -253,7 +267,7 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		r.restartWith(func() {})
 		// A start the second boot makes is a supervise row its facts write, which the outbox runs
 		// as its claim's newest start before any launch it asks (restartBetweenStartAndCompletion).
-		r.waitBoots(2)
+		r.waitBootsRepaired(2)
 		for _, key := range []string{stopped, parent} {
 			if starts := r.startsQueued(key, ""); starts != 0 {
 				t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
@@ -288,7 +302,7 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 				t.Fatalf("clear the stop of %s: %v", stopped, err)
 			}
 		})
-		r.waitBoots(2)
+		r.waitBootsRepaired(2)
 		r.awaitLaunch(r.tokenOf(stopped, claim.RoleTester))
 		t.Logf("control: with the hold cleared, the second boot launched %s's tester: %v", stopped, r.launchesOfRole(claim.RoleTester))
 	})
