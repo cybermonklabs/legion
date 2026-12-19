@@ -65,6 +65,7 @@ go_test(
         "step_techread_test.go",
         "step_test.go",
         "step_tree_test.go",
+        "take_own_pull_table_test.go",
         "unread_return_table_test.go",
         "words_test.go",
     ],

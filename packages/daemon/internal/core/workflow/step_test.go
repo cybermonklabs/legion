@@ -545,11 +545,17 @@ func retroReport(rating int64, reason string) Report {
 }
 
 // mergedAtRetro is atRetro with the task's pull request, acme/widgets#12, already merged as the
-// issue's own.
+// issue's own, as the loader gives it both to the state and to the task.
 func mergedAtRetro() State {
 	return with(atRetro(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = PullRequestMerged, "acme/widgets", 12
+		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = PullRequestMerged, "acme/widgets", 12
 	})
+}
+
+// intoIssueBase marks s's pull request and its first task's as merged into another issue's branch.
+func intoIssueBase(s *State) {
+	s.PullRequest.MergedIntoIssueBase, s.Tasks[0].PullMergedIntoIssueBase = true, true
 }
 
 // retroOwesMerger is start once the rated retro's completion at 300 moved the task into merging and
@@ -1703,10 +1709,10 @@ func sequences() []sequence {
 		{
 			name:    "a move into merging over a merge into another issue's branch starts no merger and takes nothing: the task stands at its merge",
 			control: "a merge into another issue's branch is taken as the issue's own; or a move into merging over a merge into another issue's branch owes the merger",
-			start:   with(mergedAtRetro(), func(s *State) { s.PullRequest.MergedIntoIssueBase = true }),
+			start:   with(mergedAtRetro(), intoIssueBase),
 			steps: []step{
 				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
-					s.PullRequest.MergedIntoIssueBase = true
+					intoIssueBase(s)
 					s.Applied = []Applied{{Key: "retro"}}
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
 						Completed: 300, Rating: 4, Reason: "fit"})
