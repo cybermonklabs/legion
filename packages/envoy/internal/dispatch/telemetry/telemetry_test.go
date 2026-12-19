@@ -358,6 +358,7 @@ type readerFile struct {
 					Bind    bool   `yaml:"bind"`
 				} `yaml:"nats_jetstream"`
 				Processors []struct {
+					Label   string `yaml:"label"`
 					Mapping string `yaml:"mapping"`
 				} `yaml:"processors"`
 			} `yaml:"inputs"`
@@ -387,7 +388,9 @@ var readerVariables = []string{
 }
 
 // The reader's configuration binds the two durables as they are, tags each message with its
-// stream, and inserts one batch at a time into events.bus_in's three columns, each insert bounded
+// stream, drops on the CI input alone, after the tag, the two kinds of message Dispatch's intake
+// reads and the store does not (TestTheCIReaderDropsDispatchsKindsAndAcknowledgesThem runs both
+// rules), and inserts one batch at a time into events.bus_in's three columns, each insert bounded
 // above the 2.5 s a test holds it; and it reads exactly the environment variables the deployment
 // sets.
 func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
@@ -403,8 +406,15 @@ func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 		if !input.NATS.Bind {
 			t.Errorf("the input of %s does not bind its durable, so it would make one", stream)
 		}
-		if want := `meta legion_stream = "` + stream + `"`; len(input.Processors) != 1 || input.Processors[0].Mapping != want {
-			t.Errorf("the input of %s tags its messages with %+v, want %q", stream, input.Processors, want)
+		if want := `meta legion_stream = "` + stream + `"`; len(input.Processors) == 0 || input.Processors[0].Mapping != want {
+			t.Errorf("the input of %s tags its messages with %+v, want %q first", stream, input.Processors, want)
+		}
+		var labels []string
+		for _, processor := range input.Processors[min(1, len(input.Processors)):] {
+			labels = append(labels, processor.Label)
+		}
+		if want := map[string][]string{"ENVOY_CI_EVENTS": {"drop_dispatch_kinds", "drop_dispatch_kind_repairs"}}[stream]; !slices.Equal(labels, want) {
+			t.Errorf("the input of %s runs the processors %v after its tag, want %v", stream, labels, want)
 		}
 	}
 	if want := map[string]string{"ENVOY_NOTIFICATIONS": "clickhouse-notifications", "ENVOY_CI_EVENTS": "clickhouse-ci"}; !maps.Equal(bound, want) {

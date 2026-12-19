@@ -50,10 +50,12 @@ const (
 
 // readerSetup is how a store runs its reader: the binary it runs as a subprocess, or else the image
 // it runs in a container, on the store's network where the store runs its own servers and on the
-// host's network where it was given running servers; the NATS servers and ClickHouse's native
-// interface as the reader reaches them; and the file every reader of the store logs to.
+// host's network where it was given running servers; the configuration it runs on, the schema's
+// own where empty; the NATS servers and ClickHouse's native interface as the reader reaches them;
+// and the file every reader of the store logs to.
 type readerSetup struct {
 	binary, image             string
+	config                    []byte
 	network                   *testcontainers.DockerNetwork
 	natsURL, clickHouseNative string
 	log                       string
@@ -65,12 +67,12 @@ type runningReader struct {
 }
 
 // StartReader starts the store's reader: Redpanda Connect on the configuration the schema ships
-// (telemetry.ReaderConfig), bound to the store's durables and inserting as Connect, which it makes
-// if the server lacks it and grants legion_bus_writer, so the migrations must have applied. It runs
-// Options.ReaderBinary as a subprocess where one is given, and Options.ReaderImage (ReaderImage by
-// default) in a container otherwise; it returns once the reader's HTTP server answers, and the
-// reader runs until StopReader or the test's end. Every reader of the store logs to one file,
-// ReaderLog.
+// (telemetry.ReaderConfig), or the one Options.ReaderConfig gives, bound to the store's durables
+// and inserting as Connect, which it makes if the server lacks it and grants legion_bus_writer, so
+// the migrations must have applied. It runs Options.ReaderBinary as a subprocess where one is
+// given, and Options.ReaderImage (ReaderImage by default) in a container otherwise; it returns
+// once the reader's HTTP server answers, and the reader runs until StopReader or the test's end.
+// Every reader of the store logs to one file, ReaderLog.
 func (s *Store) StartReader(t testing.TB) {
 	t.Helper()
 	if s.running != nil {
@@ -85,8 +87,11 @@ func (s *Store) StartReader(t testing.TB) {
 			t.Fatalf("make the reader's login: %s: %v", statement, err)
 		}
 	}
-	config := filepath.Join(t.TempDir(), "redpanda-connect.yaml")
-	if err := os.WriteFile(config, telemetry.ReaderConfig, 0o644); err != nil {
+	config, text := filepath.Join(t.TempDir(), "redpanda-connect.yaml"), s.reader.config
+	if len(text) == 0 {
+		text = telemetry.ReaderConfig
+	}
+	if err := os.WriteFile(config, text, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	log, err := os.OpenFile(s.reader.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)

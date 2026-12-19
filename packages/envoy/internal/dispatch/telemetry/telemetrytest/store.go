@@ -97,6 +97,10 @@ type Options struct {
 	// they run their own: a Bazel target's loaded tags (bazel/images/tags.bzl), since its Docker
 	// cannot pull a digest.
 	ClickHouseImage, NATSImage, ReaderImage string
+	// ReaderConfig is the configuration StartReader runs the reader on; empty, the one the schema
+	// ships (telemetry.ReaderConfig). A control that needs a reader without one of its rules gives
+	// a copy of it here.
+	ReaderConfig []byte
 	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
 	WithoutCI bool
@@ -146,7 +150,7 @@ func Start(t testing.TB, options Options) *Store {
 	t.Helper()
 	ctx := t.Context()
 	clickHouse, natsURL := options.ClickHouseURL, options.NATSURL
-	reader := readerSetup{binary: options.ReaderBinary, image: cmp.Or(options.ReaderImage, ReaderImage),
+	reader := readerSetup{binary: options.ReaderBinary, image: cmp.Or(options.ReaderImage, ReaderImage), config: options.ReaderConfig,
 		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
 	if clickHouse == "" || natsURL == "" {
 		servers := startContainers(t, cmp.Or(options.ClickHouseImage, Image), cmp.Or(options.NATSImage, testnats.HubImage))
