@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -148,140 +149,274 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	}
 }
 
-// caughtCreate passes every request to the hub but the first create whose subject is create, or
-// create and a dot: that one it passes to the hub first when forward is set, then runs between, if
-// any, and answers with answer(subject) in place of the hub's answer. creates counts those creates.
-type caughtCreate struct {
+// The start's subjects the tests below answer in place of the hub, and the lines it logs for the
+// two stores it makes.
+const (
+	ciStreamCreate   = "$JS.API.STREAM.CREATE." + ciLaneStreamName
+	ciDurableCreate  = "$JS.API.CONSUMER.CREATE." + ciLaneStreamName + "." + clickHouseDurable
+	ciDurableInfo    = "$JS.API.CONSUMER.INFO." + ciLaneStreamName + "." + clickHouseDurable
+	ciMadeStream     = "github ci lane: made stream " + ciLaneStreamName + " as its topology row declares it"
+	ciMadeDurable    = "github ci lane: made consumer " + clickHouseDurable + " on stream " + ciLaneStreamName + " as its topology row declares it"
+	ciAckWaitDiffers = "consumer " + clickHouseDurable + " on stream " + ciLaneStreamName + ": ack_wait is"
+)
+
+// answerFunc answers one request in place of the hub; hub sends the request to the hub and
+// returns the hub's answer.
+type answerFunc func(subject string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error)
+
+// scriptedHub passes every request to the hub but the n-th request on a subject of script, or below
+// it (the subject and a dot), which script[subject][n] answers while it holds one. sent counts the
+// requests on each subject of script, and hubAnswers holds each answer the hub gave a request an
+// answerFunc sent it, with its subject.
+type scriptedHub struct {
 	reconcile.Requester
-	create  string
-	forward bool
-	between func() error
-	answer  func(subject string) error
-	creates atomic.Int32
+	script     map[string][]answerFunc
+	sent       map[string]int
+	hubAnswers []hubAnswer
 }
 
-func (c *caughtCreate) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
-	if subject != c.create && !strings.HasPrefix(subject, c.create+".") || c.creates.Add(1) != 1 {
-		return c.Requester.RequestWithContext(ctx, subject, data)
-	}
-	if c.forward {
-		if _, err := c.Requester.RequestWithContext(ctx, subject, data); err != nil {
-			return nil, err
-		}
-	}
-	if c.between != nil {
-		if err := c.between(); err != nil {
-			return nil, err
-		}
-	}
-	return nil, c.answer(subject)
+type hubAnswer struct {
+	subject string
+	msg     *natsgo.Msg
 }
 
-// madeLine is how many times the start logs that it made a store, and whether that line names a
+func (s *scriptedHub) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	for prefix, answers := range s.script {
+		if subject != prefix && !strings.HasPrefix(subject, prefix+".") {
+			continue
+		}
+		n := s.sent[prefix]
+		s.sent[prefix]++
+		if n < len(answers) {
+			return answers[n](subject, func() (*natsgo.Msg, error) {
+				msg, err := s.Requester.RequestWithContext(ctx, subject, data)
+				if err == nil {
+					s.hubAnswers = append(s.hubAnswers, hubAnswer{subject, msg})
+				}
+				return msg, err
+			})
+		}
+	}
+	return s.Requester.RequestWithContext(ctx, subject, data)
+}
+
+// requireCreatesAccepted fails t for each create the hub answered with an error: a row whose
+// create reached the hub first means the hub to have carried it out.
+func (s *scriptedHub) requireCreatesAccepted(t *testing.T) {
+	t.Helper()
+	for _, answer := range s.hubAnswers {
+		if !strings.Contains(answer.subject, ".CREATE.") {
+			continue
+		}
+		var decoded struct{ Error any }
+		if err := json.Unmarshal(answer.msg.Data, &decoded); err != nil || decoded.Error != nil {
+			t.Errorf("the hub answered the create on %s with %s (%v), want it carried out", answer.subject, answer.msg.Data, err)
+		}
+	}
+}
+
+// pass sends the request to the hub and returns the hub's answer.
+func pass(_ string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error) { return hub() }
+
+// after sends the request to the hub, then answers it with answer in place of the hub's answer.
+func after(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
+	return func(subject string, hub func() (*natsgo.Msg, error)) (*natsgo.Msg, error) {
+		if _, err := hub(); err != nil {
+			return nil, err
+		}
+		return answer(subject)
+	}
+}
+
+// instead answers the request with answer and sends nothing to the hub.
+func instead(answer func(subject string) (*natsgo.Msg, error)) answerFunc {
+	return func(subject string, _ func() (*natsgo.Msg, error)) (*natsgo.Msg, error) { return answer(subject) }
+}
+
+// lostAnswer is the loss of a request's connection after its send (bus.ErrRequestLostWithConnection,
+// not unsent), as a drop that cut the reply off gives it.
+func lostAnswer(subject string) (*natsgo.Msg, error) {
+	return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrRequestLostWithConnection)
+}
+
+// temporarilyUnavailable is the answer each member that sees no meta leader gives a create.
+func temporarilyUnavailable(string) (*natsgo.Msg, error) {
+	return errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable")()
+}
+
+// madeLine is how many times the start logs that it made a store, and whether those lines name a
 // lost create answer.
 type madeLine struct {
 	count int
 	lost  bool
 }
 
-// A create whose answer the drop of its connection lost (bus.ErrRequestLostWithConnection, after
-// the send) is kept, and logged as made with create_answer_lost, once, when a later attempt finds
-// the store as its row declares it, and before the stream's consumers: without that line the
-// start, which made it, would log nothing for it. A kept create the hub did not carry out is made
-// again and logged once, as made; one the hub holds at other settings is logged as that
-// difference, not as made. A create that reached no responder is not kept: the store another
-// writer made in the meantime gets no line.
+// requireMadeLines fails t unless output logs that the start made the stream and the durable as
+// stream and durable say, with the stream's line before the durable's where it logs both.
+func requireMadeLines(t *testing.T, output string, stream, durable madeLine) {
+	t.Helper()
+	for _, store := range []struct {
+		msg  string
+		want madeLine
+	}{{ciMadeStream, stream}, {ciMadeDurable, durable}} {
+		wantLost := 0
+		if store.want.lost {
+			wantLost = store.want.count
+		}
+		lines, lost := linesIn(output, store.msg, nil), linesIn(output, store.msg, map[string]any{"create_answer_lost": true})
+		if len(lines) != store.want.count || len(lost) != wantLost {
+			t.Errorf("the start logged %q %d times, %d of them with create_answer_lost; want %d, %d:\n%s", store.msg, len(lines), len(lost), store.want.count, wantLost, output)
+		}
+	}
+	if s, d := strings.Index(output, `"msg":"`+ciMadeStream+`"`), strings.Index(output, `"msg":"`+ciMadeDurable+`"`); s >= 0 && d >= 0 && d < s {
+		t.Errorf("the start logged its durable's line before its stream's:\n%s", output)
+	}
+}
+
+// A create that may have reached the meta leader with no answer from it is kept, and logged as
+// made with create_answer_lost, once, when an attempt that ends with no error finds the store as
+// its row declares it, and before the stream's consumers: the loss of the reply with its
+// connection, and the "temporarily unavailable" a member that sees no meta leader answers while
+// the leader makes the store. Without that line the start, which made it, would log nothing for
+// it. A kept create the hub did not carry out is made again and logged once, as made; one lost
+// twice is logged once; an attempt that ends with an error logs no kept create. A create that
+// reached no responder is not kept: the store another writer made in the meantime gets no line.
 func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testing.T) {
 	t.Parallel()
-	durableCreate := "$JS.API.CONSUMER.CREATE." + ciLaneStreamName + "." + clickHouseDurable
-	streamCreate := "$JS.API.STREAM.CREATE." + ciLaneStreamName
-	lost := func(subject string) error {
-		return fmt.Errorf("bus: request to %q: %w", subject, bus.ErrRequestLostWithConnection)
-	}
 	for _, row := range []struct {
 		name            string
-		create          string
-		forward         bool
-		otherAckWait    bool
-		answer          func(string) error
-		creates         int32
+		script          map[string][]answerFunc
+		creates         int
 		stream, durable madeLine
-		warn            string
 	}{
-		{"the hub made the durable", durableCreate, true, false, lost, 1, madeLine{1, false}, madeLine{1, true}, ""},
-		{"the hub did not make the durable", durableCreate, false, false, lost, 2, madeLine{1, false}, madeLine{1, false}, ""},
-		{"the hub holds the durable at other settings", durableCreate, true, true, lost, 1, madeLine{1, false}, madeLine{0, false},
-			"consumer " + clickHouseDurable + " on stream " + ciLaneStreamName + ": ack_wait is"},
-		{"the hub made the stream", streamCreate, true, false, lost, 1, madeLine{1, true}, madeLine{1, false}, ""},
-		{"no responders, and another writer made the durable", durableCreate, true, false,
-			func(string) error { return natsgo.ErrNoResponders }, 1, madeLine{1, false}, madeLine{0, false}, ""},
+		{
+			name:    "the hub made the durable",
+			script:  map[string][]answerFunc{ciDurableCreate: {after(lostAnswer)}},
+			creates: 1, stream: madeLine{1, false}, durable: madeLine{1, true},
+		},
+		{
+			name:    "the hub did not make the durable",
+			script:  map[string][]answerFunc{ciDurableCreate: {instead(lostAnswer)}},
+			creates: 2, stream: madeLine{1, false}, durable: madeLine{1, false},
+		},
+		{
+			name:    "the hub made the stream",
+			script:  map[string][]answerFunc{ciStreamCreate: {after(lostAnswer)}},
+			creates: 1, stream: madeLine{1, true}, durable: madeLine{1, false},
+		},
+		{
+			name:    "a member that sees no meta leader answers, and the leader made the durable",
+			script:  map[string][]answerFunc{ciDurableCreate: {after(temporarilyUnavailable)}},
+			creates: 1, stream: madeLine{1, false}, durable: madeLine{1, true},
+		},
+		{
+			name:    "two creates of the durable lose their answers, and the hub made the second",
+			script:  map[string][]answerFunc{ciDurableCreate: {instead(lostAnswer), after(lostAnswer)}},
+			creates: 2, stream: madeLine{1, false}, durable: madeLine{1, true},
+		},
+		{
+			name: "the hub made the durable, and the next read of it fails once",
+			script: map[string][]answerFunc{
+				ciDurableCreate: {after(lostAnswer)},
+				ciDurableInfo:   {pass, instead(temporarilyUnavailable)},
+			},
+			creates: 1, stream: madeLine{1, false}, durable: madeLine{1, true},
+		},
+		{
+			name:    "no responders, and another writer made the durable",
+			script:  map[string][]answerFunc{ciDurableCreate: {after(func(string) (*natsgo.Msg, error) { return nil, natsgo.ErrNoResponders })}},
+			creates: 1, stream: madeLine{1, false}, durable: madeLine{0, false},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
-			conn := &caughtCreate{Requester: hub.conn, create: row.create, forward: row.forward, answer: row.answer}
-			if row.otherAckWait {
-				conn.between = func() error {
-					info, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t))
-					if err != nil {
-						return err
-					}
-					config := info.Config
-					config.AckWait = 2 * clickHouseAckWait
-					_, err = hub.js.UpdateConsumer(ciLaneStreamName, &config, testnats.MaxWait(t))
-					return err
-				}
-			}
+			conn := &scriptedHub{Requester: hub.conn, script: row.script, sent: map[string]int{}}
 			var output bytes.Buffer
 			if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
 				t.Fatalf("the start = %v, want the stream and the durable made or used", err)
 			}
-			if got := conn.creates.Load(); got != row.creates {
-				t.Fatalf("the start sent %d creates of %s, want %d", got, row.create, row.creates)
+			conn.requireCreatesAccepted(t)
+			create := ciDurableCreate
+			if _, ok := row.script[ciStreamCreate]; ok {
+				create = ciStreamCreate
 			}
-			if row.otherAckWait {
+			if got := conn.sent[create]; got != row.creates {
+				t.Fatalf("the start sent %d creates on %s, want %d", got, create, row.creates)
+			}
+			requireClickHousesDurable(t, hub.js, 3)
+			requireMadeLines(t, output.String(), row.stream, row.durable)
+		})
+	}
+}
+
+// A kept create whose store the next attempt finds held at other settings is logged as that
+// difference, not as made; a kept stream is still logged as made when the hub holds its durable,
+// which the start did not create, at other settings.
+func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t *testing.T) {
+	t.Parallel()
+	otherAckWait := 2 * clickHouseAckWait
+	for _, row := range []struct {
+		name   string
+		create string
+		// change runs on the hub after the caught create reached it, before its answer is lost.
+		change func(hub *ciLaneHub) error
+		stream madeLine
+	}{
+		{
+			name:   "the durable's create, and the hub changes its ack wait",
+			create: ciDurableCreate,
+			change: func(hub *ciLaneHub) error {
 				info, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t))
-				if err != nil || info.Config.AckWait != 2*clickHouseAckWait {
-					t.Fatalf("the hub's %s after the start is %+v (%v), want its ack wait left at %s", clickHouseDurable, info, err, 2*clickHouseAckWait)
+				if err != nil {
+					return err
 				}
-			} else {
-				requireClickHousesDurable(t, hub.js, 3)
-			}
-			lines := strings.Split(output.String(), "\n")
-			at := map[string]int{}
-			for _, want := range []struct {
-				name string
-				line madeLine
-			}{
-				{"stream", row.stream},
-				{"durable", row.durable},
-			} {
-				text := "github ci lane: made stream " + ciLaneStreamName + " as its topology row declares it"
-				if want.name == "durable" {
-					text = "github ci lane: made consumer " + clickHouseDurable + " on stream " + ciLaneStreamName + " as its topology row declares it"
-				}
-				count := 0
-				for i, line := range lines {
-					if !strings.Contains(line, text) {
-						continue
-					}
-					count++
-					at[want.name] = i
-					if lostAnswer := strings.Contains(line, `"create_answer_lost":true`); lostAnswer != want.line.lost {
-						t.Errorf("the start's line for its %s names a lost create answer: %t, want %t:\n%s", want.name, lostAnswer, want.line.lost, output.String())
+				config := info.Config
+				config.AckWait = otherAckWait
+				_, err = hub.js.UpdateConsumer(ciLaneStreamName, &config, testnats.MaxWait(t))
+				return err
+			},
+			stream: madeLine{1, false},
+		},
+		{
+			name:   "the stream's create, and another writer makes the durable at another ack wait",
+			create: ciStreamCreate,
+			change: func(hub *ciLaneHub) error {
+				for _, consumer := range ciEventsRow(t).Consumers {
+					if consumer.Config.Durable == clickHouseDurable {
+						config := consumer.Config
+						config.AckWait = otherAckWait
+						_, err := hub.js.AddConsumer(ciLaneStreamName, &config, testnats.MaxWait(t))
+						return err
 					}
 				}
-				if count != want.line.count {
-					t.Fatalf("the start logged %q %d times, want %d:\n%s", text, count, want.line.count, output.String())
+				return fmt.Errorf("the topology row declares no %s", clickHouseDurable)
+			},
+			stream: madeLine{1, true},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startCILaneHub(t)
+			changeThenLose := after(func(subject string) (*natsgo.Msg, error) {
+				if err := row.change(hub); err != nil {
+					return nil, err
 				}
+				return lostAnswer(subject)
+			})
+			conn := &scriptedHub{Requester: hub.conn, script: map[string][]answerFunc{row.create: {changeThenLose}}, sent: map[string]int{}}
+			var output bytes.Buffer
+			if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
+				t.Fatalf("the start = %v, want the stream and the durable made or used", err)
 			}
-			if stream, ok := at["stream"]; ok {
-				if durable, ok := at["durable"]; ok && durable < stream {
-					t.Errorf("the start logged its durable's line before its stream's:\n%s", output.String())
-				}
+			conn.requireCreatesAccepted(t)
+			info, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t))
+			if err != nil || info.Config.AckWait != otherAckWait {
+				t.Fatalf("the hub's %s after the start is %+v (%v), want its ack wait left at %s", clickHouseDurable, info, err, otherAckWait)
 			}
-			if row.warn != "" && !strings.Contains(output.String(), row.warn) {
-				t.Errorf("the start logged no %q:\n%s", row.warn, output.String())
+			requireMadeLines(t, output.String(), row.stream, madeLine{0, false})
+			if !strings.Contains(output.String(), ciAckWaitDiffers) {
+				t.Errorf("the start logged no %q:\n%s", ciAckWaitDiffers, output.String())
 			}
 		})
 	}
