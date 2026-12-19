@@ -231,11 +231,8 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
     InvAt P (report s t r).1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_appliedSame hc]; exact h
-  · rw [report_changedRetry hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_writeFailed hc] at hp ⊢; exact invAt_refuse h0 hp
   · rw [report_noRun hc] at hp ⊢
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
       with he | ⟨code, w, he⟩
