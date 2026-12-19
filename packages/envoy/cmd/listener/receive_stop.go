@@ -38,7 +38,7 @@ func (r *durableReceiver) end(ctx context.Context) {
 	// lease's signal reads this pod's connection alone again (durableReceiver.receiveUp).
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
-	r.relays.setOwned(nil)
+	r.relays.clearOwned(nil)
 	l := r.lease.Load()
 	switch {
 	case ctx.Err() == nil:

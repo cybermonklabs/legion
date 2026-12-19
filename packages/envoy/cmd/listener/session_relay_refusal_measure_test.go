@@ -228,7 +228,7 @@ func TestARefusedFrameWhoseSessionIsHandedOverIsLoggedWithTheReason(t *testing.T
 	// The copy stays unanswered, so the run holds it when it loses the session.
 	refuseOnce(t, standIn, frame)
 	fake.Advance(1200 * time.Millisecond)
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {
@@ -267,7 +267,7 @@ func TestARefusedFrameWhoseSessionGoesWhileItsRelayPausesIsLoggedWithTheReason(t
 	fake.Advance(relayReceiptWait + 500*time.Millisecond)
 	const paused = "session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out"
 	awaitLines(t, rig, paused, sessionID, 1)
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {
@@ -321,7 +321,7 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 	if lines := linesIn(rig.harness.logs.String(), refusedFrameEndLine, map[string]any{"session_id": sessionID}); len(lines) != 0 {
 		t.Fatalf("the relay of session %s wrote %v as it returned, the session still this listener's; want no line until the session leaves", sessionID, lines)
 	}
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {
@@ -416,7 +416,7 @@ func TestARefusedMessageTheRelayCopiesToItsRolesKeptLaneIsLoggedThen(t *testing.
 	requireFrames(t, []relayedFrame{refused}, marker)
 	refuseOnce(t, standIn, refused)
 	fake.Advance(400 * time.Millisecond)
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 2)
 	if len(lines) != 2 || lines[1]["stream_seq"] != float64(markerSeq) || lines[1]["end"] != "term_ended" {
@@ -1153,7 +1153,7 @@ func TestARefusedRoleMessageTheRelayGivesBackKeepsItsEntry(t *testing.T) {
 	standIn.reply(frame, relayReplyNak)
 	awaitLines(t, rig, "listener session relay gave a role message back to the server: its role's claim could not be read", sessionID, 1)
 	fake.Advance(600 * time.Millisecond)
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {

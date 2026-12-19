@@ -271,7 +271,7 @@ func TestARepositoryGapOutlivesAMoveToAnotherListener(t *testing.T) {
 // and a term that begins after it starts with none: the session's entry keeps the mark for the pod
 // that relays the session next, which may send and clear it before this pod relays again. Here the
 // edge withholds a GitHub event while no repository answer stands, so the relay notes the event's
-// mark; the term ends (durableReceiver.end, sessionRelays.setOwned), the mark is sent and cleared
+// mark; the term ends (durableReceiver.end, sessionRelays.clearOwned), the mark is sent and cleared
 // from the entry while this listener relays nothing, as the pod that relayed the session meanwhile
 // would, and a term begins again, whose first frame carries no gap mark. Control: with stopAll
 // keeping the noted marks, the mark outlives the term's end and the row fails.
@@ -298,7 +298,7 @@ func TestAReceiveTermsEndForgetsTheGapMarksItsRelaysNoted(t *testing.T) {
 	})
 	mark := noted()
 
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return noted() == "" }) {
 		t.Fatalf("the relay set still notes the gap mark %q for %s 10 s after its receive term ended: a mark noted under a term outlives it", noted(), sessionID)
 	}

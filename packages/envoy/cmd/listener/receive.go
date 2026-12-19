@@ -1000,14 +1000,12 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 	if l.StoodByForAnEarlierReceiver() {
 		r.logger.Error(leaseJoinedBesideReceiverLine, slog.String("consumer", r.consumer), slog.String("active_instance", status.ActiveInstance))
 	}
-	// The relays' term is replaced by one with a hand-over bound, then cleared, so the clear keeps
-	// that bound for the settle and the hand-back of each run it stops (sessionRelays.setOwned,
-	// sessionRelays.handOverLeft). A replace starts and stops nothing, and the term's context is the
-	// one the replaced term had.
+	// The relays' term is cleared with a hand-over bound of its own, which the settle and the
+	// hand-back of each run the clear stops are held to (sessionRelays.clearOwned,
+	// sessionRelays.handOverLeft).
 	decided := time.Now()
 	ends := decided.Add(l.handOverWait())
-	r.relays.setOwned(&relayTerm{ctx: ctx, handedOver: func() time.Duration { return max(0, time.Until(ends)) }})
-	r.relays.setOwned(nil)
+	r.relays.clearOwned(func() time.Duration { return max(0, time.Until(ends)) })
 	markCtx, cancel := context.WithTimeout(ctx, listenerStateRequestWait)
 	if _, err := l.MarkStandby(markCtx); err != nil && ctx.Err() == nil {
 		r.logger.Warn("standby mark not written; a holder that received beside this pod's binding restarts the session consumers at its cap instead",

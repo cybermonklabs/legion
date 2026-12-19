@@ -39,5 +39,5 @@ func nextPodTakesTerm(t *testing.T, rig *relayRig) {
 // oldPodsTermEnds lets the end of the old pod's term reach its relays (durableReceiver.end).
 func oldPodsTermEnds(t *testing.T, rig *relayRig) {
 	t.Helper()
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 }

@@ -62,7 +62,7 @@ func TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextH
 // The row above, for a term whose context ends, as a lost lease or the pod's stop ends it
 // (durableReceiver.serveTerm), while the relay loop, held in its lookup of another session
 // (relayLoopGate), has not yet cancelled the run. The row clears the relays' term
-// (sessionRelays.setOwned(nil)) before it ends the context, where durableReceiver.end clears it
+// (sessionRelays.clearOwned) before it ends the context, where durableReceiver.end clears it
 // after; the publish sends nothing in either order, since the clear and the context's end each end
 // the term's fence (sessionRelays.termContext), which ends its wait for the connection (relayNATS's
 // pullCtx) and leaves the bound at zero (sessionRelays.currentTerm).
@@ -80,7 +80,7 @@ func TestARelayWhoseFramePublishWaitedPastItsTermsEndSendsNothingAndTheNextHolde
 			gate.shut()
 			old.relays.enqueue("ses_frame_fence_held_loop_"+id.New(), relayCheck, 0)
 			testwait.Receive(t, "the relay loop to read the session cache's clock in its lookup of a session", gate.held)
-			old.relays.setOwned(nil)
+			old.relays.clearOwned(nil)
 			endTerm()
 		},
 	})
@@ -201,7 +201,7 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	// the session's consumer by now, so the run gives back nothing: neither its unanswered frame nor
 	// the message the server delivered to its pull. Whether nats.go had read that second message
 	// into the pull by the cut changes nothing here.
-	old.relays.setOwned(nil)
+	old.relays.clearOwned(nil)
 	if c.gate != nil {
 		c.gate.open()
 	}

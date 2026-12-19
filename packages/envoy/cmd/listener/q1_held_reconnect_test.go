@@ -162,7 +162,7 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 	l.awaitConnections(t, ctx)
 	// The relays start afresh, as at a listener's start: the trial before's are stopped first, so
 	// the restart whose read the hold keeps is the only one of its session.
-	l.relays.setOwned(nil)
+	l.relays.clearOwned(nil)
 	if !l.relays.runs.wait(ctx) {
 		t.Fatal("the session relays still ran at the test's deadline after their receive term ended")
 	}

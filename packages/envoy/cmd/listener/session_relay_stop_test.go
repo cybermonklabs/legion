@@ -139,7 +139,7 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 		}
 	})
 	t.Cleanup(srv.Freeze(t))
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 	if got := testwait.Receive(t, "the hand-over the ended receive term began", began); got != sessionID {
 		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}

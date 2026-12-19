@@ -112,7 +112,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	// The first listener lets the binding go, so its run hands over every frame it holds while the
 	// next owner's pull request is held.
 	mark := hooks.Mark()
-	old.relays.setOwned(nil)
+	old.relays.clearOwned(nil)
 	requireWholeRelayHandOver(t, old, sessionID, framesAtOneInstant)
 	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 	for _, seq := range stored {

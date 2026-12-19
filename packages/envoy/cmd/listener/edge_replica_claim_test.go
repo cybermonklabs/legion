@@ -162,7 +162,7 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 	awaitAcked(t, rig.consumers, sessionID, firstSeq)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })
 	rig.relays.setOwned(endlessTerm())
 	testwait.Eventually(t, "the session's relay to end for want of an admission", func() bool { return count("INFO", held) > 0 })

@@ -373,7 +373,7 @@ func TestARelayRestartWhoseTermEndsAfterItsRestartAtFloorStartsNoPull(t *testing
 // delivers with no lease: its relays serve a term with no loss deadline whose context is the
 // receive loop's own, which the decision leaves live. When the grant arrives over another pod's
 // live record, the join clears the relays' term (durableReceiver.joinTerm,
-// sessionRelays.setOwned(nil)), and the clear ends each act begun under the term at once, though
+// sessionRelays.clearOwned), and the clear ends each act begun under the term at once, though
 // the term's context lives on (sessionRelays.termContext, relayFence). The row holds the relay
 // loop in its lookup of another session (relayLoopGate) before it registers the session, so the
 // loop starts no relay of it and stops no run, and drives the restarts itself. It holds every
@@ -488,7 +488,7 @@ func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing
 	// The standby decision: the term is cleared and its context stays live. The link still holds
 	// the answer to the restart's consumer call.
 	cleared.Store(true)
-	rig.relays.setOwned(nil)
+	rig.relays.clearOwned(nil)
 	var first restarted
 	select {
 	case first = <-done:
@@ -695,7 +695,7 @@ func TestARelayLeavesAMessageArrivingAfterItsTermEndedForTheNextHolder(t *testin
 	}
 
 	// The term's end reaches the old pod's relays, and the next holder's relays take a term.
-	old.relays.setOwned(nil)
+	old.relays.clearOwned(nil)
 	next := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	// The next holder's restart at the ack floor recreates this consumer.
 	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)

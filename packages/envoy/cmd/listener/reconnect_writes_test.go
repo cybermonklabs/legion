@@ -515,7 +515,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		// The session's done for the first frame, handed to the relay as its reply subscription
 		// hands one on: with the listener's connections cut, no reply reaches it any other way.
 		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(relayReplyDone)})
-		relays.setOwned(nil)
+		relays.clearOwned(nil)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
 			return logs, len(linesIn(logs, handOverFailed, map[string]any{"session_id": sessionID})) > 0
@@ -547,7 +547,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		waitConsumerConnectionEvent(t, rig, pulledBefore, "envoy nats disconnected")
 		// The relay stops until the session's stand-in is back on the server, so no frame goes
 		// out before something reads it.
-		relays.setOwned(nil)
+		relays.clearOwned(nil)
 		server.Start(t)
 		reconnected(t, pulledBefore)
 		// The stand-in's own connection ended with the server, so the session is back on another.

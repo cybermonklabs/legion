@@ -499,9 +499,9 @@ type sessionRelays struct {
 
 	// eventsMu guards events and ownershipChanged, which the loop takes each time wake fires, and
 	// term, the receive term this task serves, nil while it serves none, with fence, what each act
-	// a relay starts on a session's consumer under it follows: setOwned changes both under
-	// eventsMu, and a restart reads them there just before it acts on a session's consumer
-	// (termContext). cleared is the term setOwned cleared last, which a stopped run's settle and
+	// a relay starts on a session's consumer under it follows: setOwned and clearOwned change both
+	// under eventsMu, and a restart reads them there just before it acts on a session's consumer
+	// (termContext). cleared is the term clearOwned cleared last, which a stopped run's settle and
 	// hand-back are held to once no term is set (handOverLeft).
 	eventsMu         sync.Mutex
 	events           map[string]relayNotice
@@ -706,8 +706,8 @@ func (t *relayTerm) handOverLeft() time.Duration {
 
 // relayFence is what each act on a session's consumer that sessionRelays.termContext's rule lists
 // follows under the term a relay set serves. setOwned makes one when the relays gain a term, a
-// child of that term's context, keeps it across each term that replaces another, and ends it when
-// it clears the term or when the context of a term that replaced the gained one ends.
+// child of that term's context, and keeps it across each term that replaces another; clearOwned
+// ends it, and so does the end of the context of a term that replaced the gained one.
 type relayFence struct {
 	ctx context.Context
 	end context.CancelFunc
@@ -1551,16 +1551,14 @@ func (m *sessionRelays) clk() clock.Clock {
 	return m.clock
 }
 
-// setOwned records which receive term of its machine this task serves: term, or none when term is
-// nil. Gaining one starts the relay of every session the cache holds for this machine, each
-// restarted at its ack floor; losing it stops every relay. A term that replaces another, as a
-// lease that joins takes the term over (durableReceiver.joinTerm, durableReceiver.adopt), starts and
-// stops nothing, and each relay goes on pulling. It keeps the fence each act a relay starts on a
-// session's consumer follows (termContext): a term gained makes it, a replace keeps it, and a
-// clear ends it. A clear keeps the term it cleared, which the settle and the hand-back of each run
-// it stops are held to (handOverLeft). The consumer sweep hears of each gain and loss (sweep),
-// before the loop does, so its next pass after a gain waits for the list the loop makes for it; a
-// replace is neither.
+// setOwned records term as the receive term of its machine this task serves; clearOwned clears it.
+// Gaining one starts the relay of every session the cache holds for this machine, each restarted at
+// its ack floor. A term that replaces another, as a lease that joins takes the term over
+// (durableReceiver.joinTerm, durableReceiver.adopt), starts and stops nothing, and each relay goes
+// on pulling. It keeps the fence each act a relay starts on a session's consumer follows
+// (termContext): a term gained makes it, a replace keeps it, and a clear ends it. The consumer
+// sweep hears of each gain and loss (sweep), before the loop does, so its next pass after a gain
+// waits for the list the loop makes for it; a replace is neither.
 //
 // A term whose context has already ended is not taken and changes nothing: one that ended after
 // the receive loop prepared the durable and before its receiving began (durableReceiver.begin), so
@@ -1576,21 +1574,57 @@ func (m *sessionRelays) setOwned(term *relayTerm) {
 		return
 	}
 	m.eventsMu.Lock()
-	if term != nil && term.ctx.Err() != nil {
+	if term.ctx.Err() != nil {
 		m.eventsMu.Unlock()
 		return
 	}
-	if term == nil && m.term != nil {
+	changed := m.followLocked(term)
+	m.eventsMu.Unlock()
+	if changed {
+		m.ownershipMoved(true)
+	}
+}
+
+// clearOwned clears the receive term this task serves, which stops every relay and ends the fence
+// (setOwned). It keeps the term it cleared, which the settle and the hand-back of each run it stops
+// are held to (handOverLeft), with handedOver as that term's hand-over bound where it names one:
+// the standby decision of a pod that received without a lease names the successor's settle wait
+// counted from the decision (lease.handOverWait, durableReceiver.joinTerm), which its term, one no
+// lease bounds, has none of; a term's end names none and keeps the term's own
+// (durableReceiver.end). A term whose context has ended keeps its own bound, as setOwned takes no
+// such term in its place. A clear of relays that serve no term keeps the term cleared last.
+func (m *sessionRelays) clearOwned(handedOver func() time.Duration) {
+	if m == nil {
+		return
+	}
+	m.eventsMu.Lock()
+	switch {
+	case m.term != nil && handedOver != nil && m.term.ctx.Err() == nil:
+		cleared := *m.term
+		cleared.handedOver = handedOver
+		m.cleared = &cleared
+	case m.term != nil:
 		m.cleared = m.term
 	}
+	changed := m.followLocked(nil)
+	m.eventsMu.Unlock()
+	if changed {
+		m.ownershipMoved(false)
+	}
+}
+
+// followLocked sets term as the term this task serves, nil for none, and its fence
+// (fenceLocked), under eventsMu, and reports whether that gained or lost the relays a term.
+func (m *sessionRelays) followLocked(term *relayTerm) bool {
 	m.term = term
 	m.fenceLocked(term)
 	owned := term != nil
-	changed := m.owned.Swap(owned) != owned
-	m.eventsMu.Unlock()
-	if !changed {
-		return
-	}
+	return m.owned.Swap(owned) != owned
+}
+
+// ownershipMoved tells the consumer sweep and the relay loop that the relays gained a term (owned)
+// or lost the one they served (setOwned, clearOwned).
+func (m *sessionRelays) ownershipMoved(owned bool) {
 	if owned {
 		m.sweep.termGained()
 	} else {
@@ -1603,10 +1637,10 @@ func (m *sessionRelays) setOwned(term *relayTerm) {
 	m.signal()
 }
 
-// fenceLocked makes the fence follow term, which setOwned sets, under eventsMu: a clear ends it, a
-// term gained makes a new one, a child of that term's context, and a term that replaces another
-// keeps it, and the end of the new term's context ends it too. A fence whose term's context ended
-// with no clear after it is not kept: the next term is a gain.
+// fenceLocked makes the fence follow term, nil for none, under eventsMu (setOwned, clearOwned): a
+// clear ends it, a term gained makes a new one, a child of that term's context, and a term that
+// replaces another keeps it, and the end of the new term's context ends it too. A fence whose
+// term's context ended with no clear after it is not kept: the next term is a gain.
 func (m *sessionRelays) fenceLocked(term *relayTerm) {
 	f := m.fence
 	if f != nil && f.unwatch != nil {
@@ -2416,10 +2450,10 @@ func cutByTerm(err error, termCtx, parent context.Context) bool {
 // the retry's delete - which the other docs cite: it ends when ctx does, when the term's fence
 // does, or at the lease's loss deadline (lease.UntilLoss), whichever comes first: the deadline as
 // it stood at the check for a call this bounds, and as each read of pullBound finds it for a pull
-// or a publish. The fence (relayFence) ends when setOwned clears the term, as a term's end clears it
-// (durableReceiver.end) and as the standby decision of a pod that received without a lease does
-// (durableReceiver.joinTerm), and when the context of the term it serves ends. A term that
-// replaces another keeps the fence, so an act begun under the term a lease takes over goes on
+// or a publish. The fence (relayFence) ends when clearOwned clears the term, as a term's end
+// clears it (durableReceiver.end) and as the standby decision of a pod that received without a
+// lease does (durableReceiver.joinTerm), and when the context of the term it serves ends. A term
+// that replaces another keeps the fence, so an act begun under the term a lease takes over goes on
 // (durableReceiver.adopt); one that passed its check under the unbounded term of a pod without a
 // lease, before the join, has no loss deadline and ends at the clear, at the end of the context of
 // the term the adopt gives (a moment after that lease's loss), or at its own call timeout. The
@@ -2532,7 +2566,7 @@ func (m *sessionRelays) pullBound() time.Duration {
 // hand-over gives back (handOver). The term's end ends every other act at once (termContext), and
 // a graceful stop's end comes before its relays settle, its term's context already ended by the
 // shutdown, so these are held instead to how long it is before another pod may act on the
-// consumer: the hand-over bound of the term the relays serve, or of the one setOwned cleared last
+// consumer: the hand-over bound of the term the relays serve, or of the one clearOwned cleared last
 // (relayTerm.handOverLeft, lease.UntilHandedOver). That is the lease's loss deadline, and after
 // this pod's own release the settle wait the pod that takes the released record keeps before it
 // restarts a session's consumer; after the standby decision of a pod that received without a
