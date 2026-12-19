@@ -42,6 +42,7 @@ NO_DATABASE = [
     "TestAKeyThatLeftIsNull",
     "TestAKeyedPostBegunPastItsBoundEndsAtOnce",
     "TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait",
+    "TestALaterRootRefersToWhatAnEarlierRootDeclared",
     "TestALegionIssueViewNamesItsIssueAndNothingElse",
     "TestAListWithARepeatedIDIsRefused",
     "TestAListWithoutTheHeaderCarriesNoTree",

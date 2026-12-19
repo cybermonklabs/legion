@@ -15,9 +15,20 @@
 # variables (and only those); LABEL_DOMAIN and BUCKET are the deployment's own, which this public
 # file names neither of, so the render refuses when one is unset, as it refuses any variable unset:
 #   export RUN=<run> HEAD=<commit> SCALE=1 AFTER=5m READ_TIMEOUT=30m ARMS="stated recorded sleep" \
+#     OWNER=<login> PROJECT=<project or empty to take LEGION_PROJECT> \
 #     OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain> BUCKET=<bucket>
-#   python3 -c 'import os, re, sys; names = ("RUN", "HEAD", "SCALE", "AFTER", "READ_TIMEOUT", "ARMS", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET"); missing = [n for n in names if not os.environ.get(n)]; missing and sys.exit("r7.yaml: set " + ", ".join(missing)); sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: os.environ[m[1]], sys.stdin.read()))' \
-#     < r7.yaml > "$TMPDIR/r7.yaml"
+#   python3 -c '
+#   import os, re, sys
+#   names = ("RUN", "HEAD", "SCALE", "AFTER", "READ_TIMEOUT", "ARMS", "OWNER", "PROJECT", "OMP_SESSION", "OMP_SESSION_TITLE", "LABEL_DOMAIN", "BUCKET")
+#   values = dict(os.environ)
+#   values["PROJECT"] = values.get("PROJECT") or values.get("LEGION_PROJECT", "")
+#   missing = [n for n in names if not values.get(n)]
+#   if missing: sys.exit("r7.yaml: set " + ", ".join(missing))
+#   for name in ("OWNER", "PROJECT"):
+#       if not re.fullmatch(r"[a-z]([a-z0-9_-]{0,61}[a-z0-9])?", values[name]):
+#           sys.exit("r7.yaml: " + name + " breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters")
+#   sys.stdout.write(re.sub(r"\$\{(" + "|".join(names) + r")\}", lambda m: values[m[1]], sys.stdin.read()))
+#   ' < r7.yaml > "$TMPDIR/r7.yaml" &&
 #   kubectl -n builds create --dry-run=server -f "$TMPDIR/r7.yaml" && kubectl -n builds create -f "$TMPDIR/r7.yaml"
 # The pod holds no service-account token, so it cannot read its node's labels, and the downward
 # API gives it only the node's name, which its MARK start line prints. So the submitter reads the
@@ -33,7 +44,9 @@ metadata:
   generateName: infra5577-r7-
   namespace: builds
   labels:
-    owner: infra-5577-bench
+    lane: &lane infra-5577-bench
+    owner: &owner "${OWNER}"
+    project: &project "${PROJECT}"
     ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
@@ -59,6 +72,9 @@ spec:
       labels:
         ${LABEL_DOMAIN}/kind: legion-r7-bench
         ${LABEL_DOMAIN}/omp-session: *omp-session
+        lane: *lane
+        owner: *owner
+        project: *project
         # A timed run: the holds and waits are milliseconds of this pod's CPU, which must not be
         # shared. Without this label build-cpu-burst would set the CPU request from the kind's row
         # in build-kind-sizes for this namespace and class where that is under the limit, or to

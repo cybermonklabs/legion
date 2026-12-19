@@ -115,6 +115,8 @@ bun run typecheck   # renders the Dispatch API types from the documents first, t
 bunx biome check extensions/ src/ preload/
 ```
 
+A row on Bun's fake clock waits for a fact through `test/settled-in-real-time.ts`.
+
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
 binary and `LEGION_TEST_NATS_URL` a NATS server, except on GitHub Actions, where they never skip:
 

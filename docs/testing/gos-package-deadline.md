@@ -98,7 +98,7 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test` and `daemon_group1_test` to `daemon_group5_test` set `race = "on"`, and the test job of their class runs each.
-`//packages/daemon:go_vet_e2e` still compiles it without the detector.
+`//packages/daemon:nogo` still compiles it without the detector, under the e2e tag, which vets it (`bazel/go/vet.bzl`).
 Those six targets split the package's tests by name:
 each `daemon_group<N>_test` runs one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those five groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.

@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
+# gazelle:build_tags basebuild
+
 go_library(
     name = "api",
     srcs = [
@@ -36,6 +38,7 @@ go_library(
         "ask_snooze.go",
         "ask_transitions.go",
         "asks.go",
+        "auth_series.go",
         "authorities_v2.go",
         "batch_settings.go",
         "block_containers.go",
@@ -70,6 +73,7 @@ go_library(
         "dashboard_builds.go",
         "decision_entries.go",
         "decisions.go",
+        "declared_routes.go",
         "decode_v2.go",
         "definitions.go",
         "delivery.go",
@@ -316,7 +320,7 @@ go_library(
         "route_api_v1_artifacts_{id}_~test_yjs-state+get.go",
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
-        "route_api_v1_artifacts_~test_schema-recheck+post.go",
+        "route_api_v1_artifacts_~test_schema-rechecks+get.go",
         "route_api_v1_asks_open+get.go",
         "route_api_v1_asks_{id}+get.go",
         "route_api_v1_asks_{id}+patch.go",
@@ -766,6 +770,7 @@ go_library(
         "search_records_sweep.go",
         "search_request.go",
         "server.go",
+        "server_auth_state.go",
         "server_comments_state.go",
         "server_delivery_state.go",
         "server_events_state.go",
@@ -808,6 +813,7 @@ go_library(
         "thread_followers.go",
         "thread_logins.go",
         "thread_pages.go",
+        "tristate.go",
         "unguarded_replacements.go",
         "unread_replies.go",
         "v1_successor.go",
@@ -832,8 +838,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -926,6 +934,7 @@ go_library(
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
@@ -940,11 +949,18 @@ go_library(
     ],
 )
 
-# The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
-# the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
-# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
-# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+# The tests that run the declared bun: TestAReadingIsAChildNodeOfTheDecisionItReads runs this
+# tree's dispatch command, packages/envoy-client/bin/dispatch.ts (runDispatchCLI), and
+# check_states_publish_test.go's two parse what they publish with packages/contracts' schema. bun
+# resolves their imports from the node_modules bun_checkout publishes into the checkout, which no
+# sandbox holds, so they run in api_dispatch_cli_test alone, whose data holds envoy-client's and
+# the contracts' sources: api_test skips them, and a group part whose group holds one leaves it out
+# of its -test.run.
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous",
+    "TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason",
+]
 
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
 # each search statement reads with and without its access tests. While another database on the
@@ -957,11 +973,13 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
+# The tests that count their statements in the counted test binary (countedWalkBinary,
+# spec_form_terms_counted_test.go), which the declared go builds in the tree of the files its part
+# declares (source_tree): they run in api_norace_counted_test, in the sandbox. api_test's
+# shards run them too, in the race build, which checks their answers and counts no work
+# (raceEnabled).
 NORACE_COUNTED = [
+    "TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements",
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
@@ -980,13 +998,14 @@ _API_ENV = {
 # api_test_shard_2 to api_test_shard_8) and the race parts below that are shared run it.
 go_test(
     name = "api_test",
+    timeout = "eternal",  # twice the longest shard pass, 459 s in run 50191670816, passes long's 900 s
     # Every _test.go file of the directory: a test file added, renamed or removed later is in
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # Every test of the package but the tests that need no database, the dispatch command's test
-    # and the access-plan check, each a part of its own below, dealt over the shards by rules_go's
-    # test main (shards): a test added later lands in a shard with no edit, and
-    # api_test_shards_test holds each test to exactly one shard.
+    # Every test of the package but the tests that need no database, the bun tests and the
+    # access-plan check, each run by a part below, dealt over the shards by rules_go's test main
+    # (shards): a test added later lands in a shard with no edit, and api_test_shards_test holds
+    # each test to exactly one shard.
     args = [
         "-test.skip",
         anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
@@ -1017,10 +1036,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
-        # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the
-        # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
-        # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
-        "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
@@ -1032,10 +1047,17 @@ go_test(
         "//packages/envoy/cmd/cipher-refgen",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        "//packages/envoy/internal/dispatch/legion:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legion/legiontest:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legion/metrics:go_files",  # keep
+        "//packages/envoy/internal/dispatch/legionfacts:go_files",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # key_cases_test.go reads the shared key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
+        "//packages/envoy/internal/dispatch/textversions:go_files",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -1051,13 +1073,12 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = _API_ENV,  # keep
-    # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
-    # would override that file's value. Only the runner identity is inherited.
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
-    # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
-    # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
-    # is reused until an input changes.
+    # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read
+    # the repository's files from their runfiles, so its result is reused until an input changes.
+    # cpu:3: its race binary held 2.11 cores on average and 2.98 at the 90th percentile over seven
+    # CI legs that sampled it (runs 50008656244, 50030843705 among them), while Bazel counted it as
+    # 1.
     services = ["postgres"],  # keep
     # Eight shards, each a target CI places in a leg of its own: in #10241's CI run 50191670816
     # they took 195 to 459 s, each under 600 s, so none is slow. Each reserves 8,000 MB, the whole
@@ -1066,19 +1087,16 @@ go_test(
     # machine lines), and which shard holds the test that needs it moves as tests are added, since
     # a test's shard is its place in the binary's list.
     shards = 8,  # keep
-    tags = ["resources:memory:8000"],  # keep
-    # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree); and the
-    # PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
-    tools = [
-        "bun",
-        "bun_checkout",
-        "postgresql",
-        "source_tree",
+    tags = [
+        "cpu:3",
+        "resources:memory:8000",
     ],  # keep
+    # The PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
@@ -1168,6 +1186,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/openapifiles",
@@ -1184,6 +1203,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
@@ -1196,6 +1216,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
@@ -1241,24 +1262,31 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
 )
 
-# The memory the parts that take a Postgres reserve: the largest resident binary of
-# api_access_plan_test, api_dispatch_cli_test, api_norace_test and api_pg_stat_test in #10241's CI
-# run 50191670816 was 1,282 MB and the largest Postgres beside one 382 MB, read every 15 s by
-# ci-leg's machine lines, so this keeps half again over their sum for what the samples missed.
-_API_PART_TAGS = ["resources:memory:2500"]
+# The memory api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test each
+# reserve, in place of api_test's 8,000 MB: its peak resident memory, summed over the test and the
+# Postgres it starts, plus about 30%. Peaks over a CI leg's 2 s samples, the larger of test-arm64
+# (run 49977685670) and test-x86_64 (run 49977702968): 1,166 MB, 1,530 MB, 2,479 MB and 1,870 MB. A
+# summed resident size counts a page that processes share once for each, so it is above what the
+# part holds (its proportional set size peaked at 618, 604, 2,019 and 1,631 MB). At 7,500 MB of the
+# 8,000 a leg's tests share, a part ran beside no test that reserves more than 500 MB, and
+# api_dispatch_cli_test waited 750 s for api_test (test-arm64 leg 1 of run 49969380027).
 
 # The access-plan check (ACCESS_PLAN) alone, on a Postgres of its own (api_test's postgres service,
 # which a part inherits): no other test's DDL runs on its server while it reads its plans. It runs
@@ -1266,6 +1294,7 @@ _API_PART_TAGS = ["resources:memory:2500"]
 # keep
 go_test_part(
     name = "api_access_plan_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 490.0 s
     of = "api_test",
     args = [
         "-test.run",
@@ -1274,16 +1303,18 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     shared = True,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:3200"],
 )
 
-# The dispatch command's test (DISPATCH_CLI) on api_test's race binary (shared) and Postgres: the
-# declared bun runs packages/envoy-client/bin/dispatch.ts from the tree of the files declared here
-# (source_tree), with the node_modules bun_checkout publishes into that tree. Its data adds that
-# command's, so an edit to envoy-client reaches this part and no other part of api_test.
+# The tests that run the declared bun (DISPATCH_CLI) on api_test's race binary (shared) and
+# Postgres: bun runs packages/envoy-client/bin/dispatch.ts and the contracts' schema from the tree
+# of the files declared here (source_tree), with the node_modules bun_checkout publishes into that
+# tree. Its data adds theirs, so an edit to envoy-client or to the contracts' sources reaches this
+# part and no other part of api_test, except src/dispatch-api*.ts, which api_test's data also holds.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -1297,7 +1328,7 @@ go_test_part(
     ],
     deadline = 900,
     shared = True,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2500"],
     tools = [
         "bun",
         "bun_checkout",
@@ -1316,6 +1347,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_no_database_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 348.3 s
     of = "api_test",
     args = [
         "-test.run",
@@ -1334,22 +1366,26 @@ go_test_part(
     tags = ["resources:memory:4000"],
 )
 
-# The package's plain binary, compiled and linked once: this part runs it with four of the six
+# The package's plain binary, compiled and linked once: this part runs it with five of the eight
 # tests the race build cannot run (shared_inner), and each plain part below runs it with its own
-# (shared). The four, at full size and on the service's Postgres, all in //go:build !race files:
+# (shared). The five, at full size and on the service's Postgres, all in //go:build !race files:
 # the read route's 1 MB bound, a ratio of the judging thread's CPU time and of the process's heap
 # allocation (spec_form_bound_plain_test.go); the two tests of the priorities read across the fill
-# of the fields priority_members stores (priority_read_fields_fill_test.go); and the test of what
-# that fill costs an append (priority_members_append_cost_test.go, which skips unless
-# DISPATCH_APPEND_COST is 1). The other two, which read raceEnabled, run in api_norace_counted_test.
+# of the fields priority_members stores (priority_read_fields_fill_test.go); the test of what that
+# fill costs an append (priority_members_append_cost_test.go, which skips unless
+# DISPATCH_APPEND_COST is 1); and the edits route's answer to an edit past the decode cap of
+# 1 << 20 items (edit_decode_cap_plain_test.go). The other three, which read raceEnabled, run in
+# api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 394.7 s
     of = "api_test",
     args = [
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
@@ -1357,20 +1393,21 @@ go_test_part(
     ],
     deadline = 480,
     shared_inner = True,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:2000"],
 )
 
 # The rows the race build cannot judge, alone (exclusive) on the plain binary (shared): the
-# issue-list bound and every xid window row, by its prefix, so a row added later lands here. They
-# judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server api_test's services start,
-# in the sandbox.
+# issue-list bound, its planted defects and its lock arm, and every xid window row, by its prefix,
+# so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the
+# Postgres server api_test's services start, in the sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 185.4 s
     of = "api_norace_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
+        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
     ],
     deadline = 600,
     env = dict(
@@ -1384,10 +1421,11 @@ go_test_part(
 # The priorities read's bounds on the plain binary (shared), on the Postgres of their own that
 # preloads pg_stat_statements (bazel/postgres:server_pg_stat, whose URL its service gives as
 # DISPATCH_PG_STAT_DATABASE_URL). The target's env names that variable as its server's
-# (storetest's DatabaseURLFromEnv).
+# (testdb's DatabaseURLFromEnv).
 # keep
 go_test_part(
     name = "api_pg_stat_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 407.5 s
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1405,15 +1443,20 @@ go_test_part(
     ),
     services = ["postgres_pg_stat"],
     shared = True,
-    tags = _API_PART_TAGS,
+    tags = ["resources:memory:1500"],
 )
 
-# The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each builds a counted test binary with the declared go and module proxy
-# (spec_form_terms_counted_test.go) in the tree of the module's files (source_tree).
+# The counted tests (NORACE_COUNTED) on the plain binary (shared) and api_test's Postgres: each
+# counts its work in the counted test binary that the declared go and module proxy build
+# (countedWalkBinary, spec_form_terms_counted_test.go) in the tree of the module's files
+# (source_tree). cpu:3: Bazel does not count the CPUs of the go builds a test starts, and this
+# part's processes held 2.93 cores at their 90th percentile over the four CI legs that sampled it;
+# beside it, workflow_test ran to its 900 s deadline (leg 7 of run 49981496383, against 200 to 470 s
+# in other runs).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 445.6 s
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1423,7 +1466,10 @@ go_test_part(
     deadline = 480,
     shared = True,
     # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
-    tags = ["resources:memory:7500"],
+    tags = [
+        "cpu:3",
+        "resources:memory:7500",
+    ],
     tools = [
         "go",
         "source_tree",
@@ -1435,6 +1481,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_claim_model_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1459,6 +1506,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_source_guards_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 391.5 s
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -1473,6 +1521,7 @@ go_test_part(
     data = [
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
+        "//packages/envoy/cmd/cipher-refgen",
     ],
     deadline = 900,
     services = [],

@@ -33,8 +33,9 @@ const brokerRoutesTable = "../cipher/api/routes_table.go"
 
 // keySetRouteWrappers are the adapters of the route table whose caller presents an identity token
 // the broker checks against an issuer's key set: a row whose handler is a call of one of them,
-// bare or inside bounded(bound, h), is a route of the class.
-var keySetRouteWrappers = []string{"accountAuth", "accountScopedAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
+// bare or inside bounded(bound, h), is a route of the class. introspectorAuth is of accountAuth's
+// class (authAccount), handing its handler the caller's account in place of its name.
+var keySetRouteWrappers = []string{"accountAuth", "accountScopedAuth", "introspectorAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
 
 // otherRouteAdapters are the route table's other adapters, whose caller presents no identity token
 // the broker checks against a key set: public takes no credential, launcherAuth and
@@ -117,6 +118,10 @@ var routeCallers = []callerRow{
 			goTest("packages/envoy/internal/cipherclient", "TestAnAirlockPlaceholderWaitsOutA503sRetryAfter"),
 		},
 		why: "client: the Go library every Go trade goes through (TokenPath)",
+	},
+	{
+		files: []string{"packages/daemon/internal/cipher/session.go"},
+		why:   "not a client: a role's forwarder asks for, reads and ends its grants on the session routes under a session proof its key signs (signSessionProof), with no token",
 	},
 	{
 		files: []string{"packages/daemon/internal/cipher/client.go"},
