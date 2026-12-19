@@ -218,6 +218,8 @@ test.each([
     // The credential waits the attempt less the request's reserve (4 s of the listener's 5), then
     // stops, and the call goes without it in that last second and stands on the listener's own
     // answer. The row holds that share (`holdDeadlines`): until it ends, the call sends nothing.
+    // Its one attempt is the call's last (`retry: false`); with a retry left, a trade still
+    // unanswered would send nothing on the first.
     const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
     const fetched: (string | null)[] = [];
     const client = createEnvoyClient({

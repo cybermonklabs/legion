@@ -396,7 +396,8 @@ export type EnvoyClientConfig = {
   /**
    * Asked, as an attempt is about to go to the listener with no credential, for the notice of
    * that attempt, and told why: the credential could not be minted in the attempt's time (a broker
-   * trade that failed, or one still waiting when its share ended), or there is none
+   * trade that failed, a registration still pending when its share ended, or, on the call's last
+   * attempt, a trade still unanswered then), or there is none
    * (`noCredential`). It is given the session the call acts for where the call names one
    * (`RequestOptions.actingSession`), and fixes the session it counts the attempt to then, before
    * the request leaves. The notice it answers is given once the request may have reached the
@@ -1376,9 +1377,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // One deadline for the whole attempt, `deadlineMs` (the listener's 5 s), and the credential
     // waits on all of it but the request's reserve (`credentialDeadline`: 4 s of 5, the request
     // 1 s). A broker credential that hands over its live token when its wait ends leaves the
-    // request that second to be sent and answered; one still waiting then (a pod's missing
-    // registration, a broker that does not answer) stops, and the request goes without it in that
-    // second, as a credential that could not mint at all does.
+    // request that second to be sent and answered; one still waiting then stops. A pod's missing
+    // registration goes without it in that second, as a credential that could not mint at all does;
+    // a trade the broker has not answered yet does so only on the call's last attempt (below).
     const deadline = AbortSignal.timeout(deadlineMs);
     const waited = credentialDeadline(deadline, deadlineMs);
     try {
