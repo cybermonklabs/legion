@@ -1,31 +1,46 @@
 {
-  "about": "GitHub's answer to the merge window reconcile's read of cybermonklabs/legion's CODEOWNERS file at the head of main the queue capture names (window_queue.json), captured on 2026-12-18 through gh's token, not Dispatch's App installation token: `gh api graphql --input -`, with request on its standard input. GitHub answers the base commit itself and the object at each of the three paths, with its type, null where the commit holds none.",
+  "about": "GitHub's answer to the merge window reconcile's read of cybermonklabs/legion's CODEOWNERS files on two base branches in one query (readCodeOwnersFiles), captured on 2026-12-19 at 18:56Z through gh's token, not Dispatch's App installation token: `gh api graphql --input -`, with request on its standard input. The first branch is read at the head of main the queue capture names (window_queue.json), as the window reads a branch whose head it holds; the second at refs/heads/main, as it reads a branch whose head it does not hold, which GitHub answers at main's head when the capture was made. GitHub answers each branch's head commit and the object at each of the three paths, with its type, null where the commit holds none.",
   "command": ["gh", "api", "graphql", "--input", "-"],
   "request": {
-    "query": "query($owner:String!,$name:String!,$root:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){root:object(expression:$root){oid} a:object(expression:$a){__typename ...on Blob{text isTruncated isBinary}} b:object(expression:$b){__typename ...on Blob{text isTruncated isBinary}} c:object(expression:$c){__typename ...on Blob{text isTruncated isBinary}}}rateLimit{cost}}",
+    "query": "query($owner:String!,$name:String!,$r0:String!,$a0:String!,$b0:String!,$c0:String!,$r1:String!,$a1:String!,$b1:String!,$c1:String!){repository(owner:$owner,name:$name){r0:object(expression:$r0){oid} a0:object(expression:$a0){__typename ...on Blob{text isTruncated isBinary}} b0:object(expression:$b0){__typename ...on Blob{text isTruncated isBinary}} c0:object(expression:$c0){__typename ...on Blob{text isTruncated isBinary}} r1:object(expression:$r1){oid} a1:object(expression:$a1){__typename ...on Blob{text isTruncated isBinary}} b1:object(expression:$b1){__typename ...on Blob{text isTruncated isBinary}} c1:object(expression:$c1){__typename ...on Blob{text isTruncated isBinary}}}rateLimit{cost}}",
     "variables": {
       "owner": "cybermonklabs",
       "name": "legion",
-      "root": "e8097696e1daa75e160a322e9dff41c36190dbf5",
-      "a": "e8097696e1daa75e160a322e9dff41c36190dbf5:.github/CODEOWNERS",
-      "b": "e8097696e1daa75e160a322e9dff41c36190dbf5:CODEOWNERS",
-      "c": "e8097696e1daa75e160a322e9dff41c36190dbf5:docs/CODEOWNERS"
+      "r0": "e8097696e1daa75e160a322e9dff41c36190dbf5",
+      "a0": "e8097696e1daa75e160a322e9dff41c36190dbf5:.github/CODEOWNERS",
+      "b0": "e8097696e1daa75e160a322e9dff41c36190dbf5:CODEOWNERS",
+      "c0": "e8097696e1daa75e160a322e9dff41c36190dbf5:docs/CODEOWNERS",
+      "r1": "refs/heads/main",
+      "a1": "refs/heads/main:.github/CODEOWNERS",
+      "b1": "refs/heads/main:CODEOWNERS",
+      "c1": "refs/heads/main:docs/CODEOWNERS"
     }
   },
   "response": {
     "data": {
       "repository": {
-        "root": {
+        "r0": {
           "oid": "e8097696e1daa75e160a322e9dff41c36190dbf5"
         },
-        "a": {
+        "a0": {
           "__typename": "Blob",
           "text": "**/AGENTS.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n",
           "isTruncated": false,
           "isBinary": false
         },
-        "b": null,
-        "c": null
+        "b0": null,
+        "c0": null,
+        "r1": {
+          "oid": "4032c7a72b41ba89f56e962d5a56856c37bb2927"
+        },
+        "a1": {
+          "__typename": "Blob",
+          "text": "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n",
+          "isTruncated": false,
+          "isBinary": false
+        },
+        "b1": null,
+        "c1": null
       },
       "rateLimit": {
         "cost": 1

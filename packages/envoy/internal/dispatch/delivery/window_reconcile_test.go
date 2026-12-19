@@ -1471,16 +1471,17 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 }
 
 // The reconcile reads GitHub's own answers as they were captured from cybermonklabs/legion
-// (testdata/window_*.json), the queue and the CODEOWNERS file by hand through `gh api graphql
+// (testdata/window_*.json), the queue and the CODEOWNERS files by hand through `gh api graphql
 // --input -` and the rest by TestWindowReconcileLive: its merge queue, the first page of its open
 // pull request list served as the last page, a direct read of a merged pull request, its branch
-// rules, and its CODEOWNERS file at the queue's base. Each listed pull request with an approval at
-// any commit is recorded at its head with each of its opinionated reviews; one with none gets no
-// facts row unless queued. Each queue entry is queued, its head commit, where GitHub builds it a
-// merge group, a merge group, and the queue is recorded whole, each entry with its place and its
-// state; the rules give ci-ok, pr-title and the CodeQL tool, and one approval with a code owner's
-// review, which the CODEOWNERS file read at the base supplies; and the merged pull request leaves
-// the retained set.
+// rules, and its CODEOWNERS file at the queue's base, each object of that read answered by its
+// expression and one at a head the capture does not hold null. Each listed pull request with an
+// approval at any commit is recorded at its head with each of its opinionated reviews; one with
+// none gets no facts row unless queued. Each queue entry is queued, its head commit, where GitHub
+// builds it a merge group, a merge group, and the queue is recorded whole, each entry with its
+// place and its state; the rules give ci-ok, pr-title and the CodeQL tool, and one approval with a
+// code owner's review, which the CODEOWNERS file read at the base supplies; and the merged pull
+// request leaves the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1488,7 +1489,21 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	_, open := windowCapture(t, "open")
 	directVariables, direct := windowCapture(t, "direct")
 	_, rules := windowCapture(t, "rules")
-	_, codeOwners := windowCapture(t, "codeowners")
+	codeOwnersVariables, codeOwners := windowCapture(t, "codeowners")
+	var codeOwnersAnswer struct {
+		Data struct {
+			Repository map[string]json.RawMessage `json:"repository"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(codeOwners, &codeOwnersAnswer); err != nil {
+		t.Fatalf("decode the captured CODEOWNERS read: %v", err)
+	}
+	capturedObjects := map[string]json.RawMessage{}
+	for alias, expression := range codeOwnersVariables {
+		if answer, ok := codeOwnersAnswer.Data.Repository[alias]; ok {
+			capturedObjects[fmt.Sprint(expression)] = answer
+		}
+	}
 	var listed struct {
 		Data windowOpenRead `json:"data"`
 	}
@@ -1575,7 +1590,17 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
 			mustEncode(t, w, map[string]any{"data": data})
 		case strings.Contains(body.Query, "object(expression:"):
-			_, _ = w.Write(codeOwners)
+			repository := map[string]any{}
+			for alias, expression := range body.Variables {
+				if alias == "owner" || alias == "name" {
+					continue
+				}
+				repository[alias] = nil
+				if answer, ok := capturedObjects[fmt.Sprint(expression)]; ok {
+					repository[alias] = answer
+				}
+			}
+			mustEncode(t, w, map[string]any{"data": map[string]any{"repository": repository, "rateLimit": map[string]any{"cost": 1}}})
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			// The captured merged pull request where the batch asks for it; a queued pull request
 			// beyond the captured list page, which no capture answers, null as a refusal.
@@ -1698,16 +1723,17 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
 		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
 	}
-	var path, content, unread string
+	var head, path, content, unread string
 	var approvals int
 	var owners bool
 	if err := pool.QueryRow(ctx, `
-		select o.path, o.content, o.unread, w.required_approving_review_count, w.require_code_owner_review
-		from merge_window_code_owners o join merge_window_repositories w using (repo) where repo = 'cybermonklabs/legion'`).
-		Scan(&path, &content, &unread, &approvals, &owners); err != nil || path != ".github/CODEOWNERS" || !strings.Contains(content, "skills/ @sjawhar") || unread != "" ||
-		approvals != 1 || !owners {
-		t.Fatalf("after revalidation the code owners recorded are %s %q (unread %q) under %d approvals, code owners %t (%v); want .github/CODEOWNERS read, one approval and a code owner's review",
-			path, content, unread, approvals, owners, err)
+		select o.base_sha, o.path, o.content, o.unread, w.required_approving_review_count, w.require_code_owner_review
+		from merge_window_base_code_owners o join merge_window_repositories w on w.repo = o.repo and w.default_branch = o.base_ref
+		where o.repo = 'cybermonklabs/legion'`).
+		Scan(&head, &path, &content, &unread, &approvals, &owners); err != nil || head != codeOwnersVariables["r0"] || path != ".github/CODEOWNERS" ||
+		!strings.Contains(content, "skills/ @sjawhar") || unread != "" || approvals != 1 || !owners {
+		t.Fatalf("after revalidation main's code owners recorded are %s at %s %q (unread %q) under %d approvals, code owners %t (%v); want .github/CODEOWNERS read at %v, one approval and a code owner's review",
+			path, head, content, unread, approvals, owners, err, codeOwnersVariables["r0"])
 	}
 }
 

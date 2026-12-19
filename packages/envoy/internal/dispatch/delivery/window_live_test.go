@@ -231,7 +231,7 @@ func TestWindowReconcileLive(t *testing.T) {
 
 // liveReviewRules logs each pull request of repo's window snapshot with the review rules of its
 // base and its sets of owners, and fails t where the rules require a code owner's review and the
-// pass recorded no read of the CODEOWNERS file.
+// pass recorded no read of the default branch's CODEOWNERS file.
 func liveReviewRules(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
 	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, repo, time.Now())
@@ -241,15 +241,17 @@ func liveReviewRules(t *testing.T, ctx context.Context, pool *store.Pool, repo s
 	owned := false
 	for _, p := range s.PullRequests {
 		owned = owned || p.ReviewRules.CodeOwners
-		t.Logf("%s#%d at %s: review rules %+v, code owners %+v, code owners unread %t", repo, p.Number, p.Head, p.ReviewRules, p.CodeOwners,
+		t.Logf("%s#%d at %s on %s: review rules %+v, code owners %+v, code owners unread %t", repo, p.Number, p.Head, p.BaseRef, p.ReviewRules, p.CodeOwners,
 			slices.Contains(p.Unread, mergewindow.UnreadCodeOwners))
 	}
 	if !owned {
 		return
 	}
 	var path, unread string
-	if err := pool.QueryRow(ctx, `select path, unread from merge_window_code_owners where repo = $1`, repo).Scan(&path, &unread); err != nil || unread != "" {
-		t.Errorf("%s requires a code owner's review, and its CODEOWNERS read is %q, unread %q (%v); want a read", repo, path, unread, err)
+	if err := pool.QueryRow(ctx, `
+		select o.path, o.unread from merge_window_base_code_owners o
+		join merge_window_repositories w on w.repo = o.repo and w.default_branch = o.base_ref where o.repo = $1`, repo).Scan(&path, &unread); err != nil || unread != "" {
+		t.Errorf("%s requires a code owner's review, and its default branch's CODEOWNERS read is %q, unread %q (%v); want a read", repo, path, unread, err)
 	}
 }
 

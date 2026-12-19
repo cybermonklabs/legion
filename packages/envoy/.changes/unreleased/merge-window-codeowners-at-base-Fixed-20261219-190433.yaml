@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+    The merge window takes each pull request's code owners from the CODEOWNERS file of the pull
+    request's own base branch, as GitHub does, not from the default branch's. A pull request stacked
+    on another's branch now needs an approval from an owner that branch's file names, and an
+    approval from an owner only the default branch's file names no longer counts for it.
+
+    A complete pass reads the file of every base branch it needs in one GraphQL query, and reads a
+    branch again only once its head moves: the default branch's head comes from the pass's queue
+    read, and a stacked pull request's base branch's head from the pull request whose branch it is.
+    A pass whose base branches have not moved reads no CODEOWNERS file at all. A base branch that is
+    no open pull request's branch is read at `refs/heads/<branch>` at each pass. The refresh that
+    confirms an approval reads its base branch's file where no read of it is recorded. Migration
+    `20261219185157_merge_window_base_code_owners` adds the table of these reads and copies each
+    repository's default branch read into it.
+time: 2026-12-19T19:04:33Z
+custom:
+    Issue: INFRA-7964

@@ -176,8 +176,8 @@ type WindowPullRequest struct {
 // queue as the last read of it found it, front first, with when that read began (QueueReadAt, nil
 // before the first read recorded one). ApprovalCheck is the deployment's approval check the read
 // took the pull requests' approval evidence by (Attributor.LoadWindowSnapshot), Name "" where it
-// took none, as ReadWindow does. CodeOwners is the reconcile's last read of the repository's code
-// owners, nil where none is recorded.
+// took none, as ReadWindow does. CodeOwners is the reconcile's last read of the code owners of each
+// base branch, by the branch's name: a branch with no read recorded has no entry.
 type WindowRead struct {
 	Repository    *WindowRepository
 	PullRequests  []WindowPullRequest
@@ -185,7 +185,7 @@ type WindowRead struct {
 	Queue         []mergewindow.QueueEntry
 	QueueReadAt   *time.Time
 	ApprovalCheck mergewindow.ApprovalCheck
-	CodeOwners    *WindowCodeOwners
+	CodeOwners    map[string]WindowCodeOwners
 }
 
 // unreadSet is the assignments of one edit of a facts row's unread array and of its

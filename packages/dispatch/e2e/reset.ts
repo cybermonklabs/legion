@@ -243,6 +243,7 @@ const tables = [
   "pull_request_window_files",
   "merge_window_merge_groups",
   "merge_window_code_owners",
+  "merge_window_base_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",

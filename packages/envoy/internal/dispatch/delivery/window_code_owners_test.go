@@ -1,10 +1,13 @@
 package delivery
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -12,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -21,19 +26,26 @@ import (
 )
 
 // codeOwnersGitHub is a fake of what a complete pass and a refresh read of acme/widgets: an empty
-// merge queue at base, the open pull requests pulls, as the list and a direct read answer them, the
-// branch's rules, each CODEOWNERS file by its path at any commit, each pull request's files, and
-// each pull request itself, at the head moved names where it names one. It counts the reads of the
-// CODEOWNERS files and of each pull request's files, and fails a read of a team's members, which
-// the window never makes.
+// merge queue at main's head (base, "base" where it is ""), the open pull requests pulls, as the
+// list and a direct read answer them, the branch's rules, each CODEOWNERS file by its path at
+// "base" (codeOwners) and at each other commit it holds (codeOwnersAt), a branch's head by its ref
+// (branches, null for a branch it does not name), each pull request's files, and each pull request
+// itself, at the head moved names where it names one. It counts the reads of the CODEOWNERS files,
+// with the heads each asks for (codeOwnersAsked, one entry a read), and of each pull request's
+// files, and fails a read of a team's members, which the window never makes, and a read of the
+// CODEOWNERS files at a commit it does not hold.
 type codeOwnersGitHub struct {
 	mu                sync.Mutex
 	rules             []any
 	rulesETag         string
+	base              string
 	pulls             []map[string]any
 	codeOwners        map[string]string
+	codeOwnersAt      map[string]map[string]string
+	branches          map[string]string
 	codeOwnersRefused bool
 	codeOwnersReads   int
+	codeOwnersAsked   []string
 	files             map[int][]any
 	filesRefused      map[int]bool
 	fileReads         map[int]int
@@ -71,7 +83,7 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
 			data["repository"] = map[string]any{"nameWithOwner": "acme/widgets",
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
+				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": cmp.Or(g.base, "base")}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			nodes := make([]any, len(g.pulls))
@@ -86,20 +98,38 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
 				return
 			}
-			repository := map[string]any{"root": map[string]any{"oid": "base"}}
-			if g.noCommit {
-				repository["root"] = nil
-			}
+			repository := map[string]any{}
+			var asked []string
 			for name, value := range body.Variables {
 				expression, _ := value.(string)
-				commit, path, ok := strings.Cut(expression, ":")
-				if !ok || name == "owner" {
+				if name == "owner" || name == "name" {
 					continue
 				}
-				if commit != "base" {
-					t.Errorf("the CODEOWNERS read asks for %q, want the base's head", expression)
+				commit, path, isPath := strings.Cut(expression, ":")
+				if !isPath {
+					asked = append(asked, commit)
 				}
-				switch text, found := g.codeOwners[path]; {
+				branch, byRef := strings.CutPrefix(commit, "refs/heads/")
+				if byRef {
+					commit = g.branches[branch]
+				}
+				files, held := g.codeOwnersAt[commit]
+				if commit == "base" {
+					files, held = g.codeOwners, true
+				}
+				if !held && !(byRef && commit == "") {
+					t.Errorf("the CODEOWNERS read asks for %q, at a commit the fake does not hold", expression)
+				}
+				if !isPath {
+					repository[name] = nil
+					if held && !g.noCommit {
+						repository[name] = map[string]any{"oid": commit}
+					}
+					continue
+				}
+				switch text, found := files[path]; {
+				case !held:
+					repository[name] = nil
 				case found && text == "<tree>":
 					repository[name] = map[string]any{"__typename": "Tree"}
 				case found && text == "<no text>":
@@ -112,6 +142,8 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 					repository[name] = nil
 				}
 			}
+			slices.Sort(asked)
+			g.codeOwnersAsked = append(g.codeOwnersAsked, strings.Join(asked, " "))
 			data["repository"] = repository
 		case strings.Contains(body.Query, "team(slug:"):
 			t.Errorf("the window read a team's members: %s", body.Query)
@@ -225,14 +257,14 @@ func requireOwners(t *testing.T, step string, p mergewindow.PullRequest, rules m
 
 // A complete pass reads what the base's pull_request rules require of reviews, and, where they
 // require a code owner's review, the base's CODEOWNERS file, the first of .github/CODEOWNERS,
-// CODEOWNERS and docs/CODEOWNERS at the base's head, and the changed files of each pull request
-// the window reads at its head and base, a renamed file under both its paths, once for each head,
-// and recorded only where GitHub's pull request is at that head and base after the listing. It
-// reads no team's members: a set that names a team is flagged, for GitHub's review decision, which
-// each read of a pull request records at the head it answered. The window's snapshot then holds
-// each pull request's sets of owners; a file or file list it could not read leaves those owners
-// unread, never none, and the pass goes on, while a failed read of the file at the base a good read
-// recorded keeps that read. A pass whose rules need no code owner reads none of them.
+// CODEOWNERS and docs/CODEOWNERS at the base's head, once for each head of the base, and the
+// changed files of each pull request the window reads at its head and base, a renamed file under
+// both its paths, once for each head, and recorded only where GitHub's pull request is at that head
+// and base after the listing. It reads no team's members: a set that names a team is flagged, for
+// GitHub's review decision, which each read of a pull request records at the head it answered. The
+// window's snapshot then holds each pull request's sets of owners; a file or file list it could not
+// read leaves those owners unread, never none, and the pass goes on, and so does a failed read of
+// the file at a head the base moved to. A pass whose rules need no code owner reads none of them.
 func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 	t.Parallel()
 	const legion = "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"
@@ -259,17 +291,25 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 		g.codeOwnersRefused = true
 		g.mu.Unlock()
 		pulls = codeOwnersPass(t, r)
-		requireOwners(t, "a pass whose read of the file at the same base failed", pulls[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
+		requireOwners(t, "a pass at the same base, which asks GitHub nothing GitHub would refuse", pulls[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
+		g.mu.Lock()
+		g.base, g.codeOwnersAt = "base-2", map[string]map[string]string{"base-2": {".github/CODEOWNERS": legion}}
+		g.mu.Unlock()
+		pulls = codeOwnersPass(t, r)
+		requireOwners(t, "a pass whose read of the file at the base's new head failed", pulls[7], owned, nil, true)
 		g.mu.Lock()
 		g.codeOwnersRefused = false
 		g.mu.Unlock()
+		pulls = codeOwnersPass(t, r)
+		requireOwners(t, "the next pass", pulls[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
 		g.mu.Lock()
-		reads, files := g.codeOwnersReads, readCounts(g.fileReads)
+		reads, asked, files := g.codeOwnersReads, g.codeOwnersAsked, readCounts(g.fileReads)
 		g.pulls[0]["headRefOid"] = "head-7b"
 		g.files[7] = []any{file("README.md", "")}
 		g.mu.Unlock()
-		if reads != 2 || files != "7:1 8:1" {
-			t.Fatalf("after two passes the CODEOWNERS file was read %d times and the files %s; want 2 and once for each head", reads, files)
+		if want := []string{"base", "base-2"}; reads != 3 || !slices.Equal(asked, want) || files != "7:1 8:1" {
+			t.Fatalf("after four passes the CODEOWNERS file was read %d times, at %q, and the files %s; want 3, a refused read and a read at base-2 after one at base, and once for each head",
+				reads, asked, files)
 		}
 		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b", HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
 			t.Fatal(err)
@@ -346,6 +386,216 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 				t.Fatalf("with no code owner rule the pass read the CODEOWNERS file %d times and the files %s; want neither", reads, files)
 			}
 		})
+	}
+}
+
+// GitHub takes a pull request's code owners from the CODEOWNERS file of the pull request's own base
+// branch. #9 is stacked on #7's branch, branch-7, whose file at its head, head-7, gives skills/ to
+// bob, where main's gives it to alice. So bob's approval of #9's change to skills/x/SKILL.md is
+// its code owner's, and alice's is not.
+func TestWindowReconcileReadsAStackedPullRequestsCodeOwnersAtItsBase(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners:   map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{"head-7": {".github/CODEOWNERS": "skills/ @bob\n"}},
+		files:        map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}, 9: {file("skills/x/SKILL.md", "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	stackOn(t, g, r, 9, "branch-7")
+	p := codeOwnersPass(t, r)[9]
+	if p.Number != 9 {
+		t.Fatal("the window's snapshot holds no #9")
+	}
+	// judged is Ready's answer for #9 approved at its head by reviewer alone, its checks read there
+	// and none required, so only its approval decides.
+	judged := func(reviewer string) mergewindow.Readiness {
+		pr := p
+		pr.Approvals = []mergewindow.Approval{{Reviewer: reviewer, Commit: pr.Head, At: windowTestStart, Proof: mergewindow.Readiness{Ready: true}}}
+		pr.ChecksHead = pr.Head
+		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(fact string) bool { return fact == mergewindow.UnreadChecks })
+		return mergewindow.Ready(pr, nil, mergewindow.ApprovalCheck{})
+	}
+	if got := judged("bob"); !got.Ready {
+		t.Errorf("bob's approval of #9: Ready = %+v; want ready, since branch-7's CODEOWNERS gives skills/ to bob", got)
+	}
+	if got, want := judged("alice"), "no approval by an owner of skills/x/SKILL.md (@bob) stands at head-9"; got.Ready || got.Reason != want {
+		t.Errorf("alice's approval of #9: Ready = %+v; want not ready for %q, since only main's CODEOWNERS gives skills/ to alice", got, want)
+	}
+	requireOwners(t, "#9 on branch-7", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, ownedBy("skills/x/SKILL.md", "bob"), false)
+}
+
+// stackOn adds to g and r #number stacked on base, approved at its head, its stack's trunk main,
+// its head row written as its events would have.
+func stackOn(t *testing.T, g *codeOwnersGitHub, r *WindowReconcile, number int, base string) {
+	t.Helper()
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, base)
+	stacked := windowTestPull(number, base)
+	stacked["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+	g.mu.Lock()
+	g.pulls = append(g.pulls, stacked)
+	g.mu.Unlock()
+}
+
+// ownedBy is the one owner set a CODEOWNERS file that gives path's directory to login gives path.
+func ownedBy(path, login string) []mergewindow.CodeOwnerSet {
+	return []mergewindow.CodeOwnerSet{{Path: path, Owners: []string{"@" + login}, Members: []string{login}}}
+}
+
+// A pass reads the CODEOWNERS file of every base branch it needs in one query, main's at its head
+// and a stacked pull request's base branch's at the head of the pull request whose branch it is,
+// and reads a branch again only once that head moves. #9 is stacked on #7's branch-7, and #10 on
+// feature, which is no open pull request's branch, so that only GitHub's answer for
+// refs/heads/feature gives its head, and each pass reads it again. A pass forgets the read of a
+// branch no pull request it reads targets any longer: here once #10 moves to main.
+func TestWindowReconcileReadsEachBaseBranchOnceForEachHead(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{"head-7": {".github/CODEOWNERS": "skills/ @bob\n"}, "head-7b": {"CODEOWNERS": "skills/ @carol\n"},
+			"feature-1": {"docs/CODEOWNERS": "skills/ @dave\n"}},
+		branches: map[string]string{"feature": "feature-1"},
+		files: map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}, 9: {file("skills/x/SKILL.md", "")},
+			10: {file("skills/y/SKILL.md", "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	stackOn(t, g, r, 9, "branch-7")
+	stackOn(t, g, r, 10, "feature")
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	asked := func() []string {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.codeOwnersAsked)
+	}
+
+	pulls := codeOwnersPass(t, r)
+	requireOwners(t, "first pass", pulls[9], owned, ownedBy("skills/x/SKILL.md", "bob"), false)
+	requireOwners(t, "first pass", pulls[10], owned, ownedBy("skills/y/SKILL.md", "dave"), false)
+	pulls = codeOwnersPass(t, r)
+	requireOwners(t, "second pass", pulls[9], owned, ownedBy("skills/x/SKILL.md", "bob"), false)
+	if got, want := asked(), []string{"base head-7 refs/heads/feature", "refs/heads/feature"}; !slices.Equal(got, want) {
+		t.Fatalf("after two passes the CODEOWNERS reads asked for the heads %q; want %q: every branch in one read, then only the branch whose head the window does not hold", got, want)
+	}
+
+	g.mu.Lock()
+	g.pulls[0]["headRefOid"] = "head-7b"
+	g.mu.Unlock()
+	if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b", HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	pulls = codeOwnersPass(t, r)
+	requireOwners(t, "after #7's push", pulls[9], owned, ownedBy("skills/x/SKILL.md", "carol"), false)
+	if got, want := asked(), []string{"base head-7 refs/heads/feature", "refs/heads/feature", "head-7b refs/heads/feature"}; !slices.Equal(got, want) {
+		t.Fatalf("after #7's push the CODEOWNERS reads asked for the heads %q; want %q", got, want)
+	}
+
+	g.mu.Lock()
+	g.pulls[3]["baseRefName"], g.pulls[3]["stack"] = "main", nil
+	g.mu.Unlock()
+	if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 10, HeadSHA: "head-10", HeadRef: "branch-10", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	pulls = codeOwnersPass(t, r)
+	requireOwners(t, "after #10 moved to main", pulls[10], owned, ownedBy("skills/y/SKILL.md", "alice"), false)
+	if got := asked(); len(got) != 3 {
+		t.Fatalf("a pass whose branches all hold a read at their heads asked for the heads %q; want no read", got[3:])
+	}
+	rows, err := r.pool.Query(t.Context(), `select base_ref || ' ' || base_sha from merge_window_base_code_owners where repo = 'acme/widgets' order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if want := []string{"branch-7 head-7b", "main base"}; err != nil || !slices.Equal(recorded, want) {
+		t.Fatalf("the reads recorded are %q (%v); want %q, feature's forgotten", recorded, err, want)
+	}
+}
+
+// The refresh that confirms a stacked pull request's new approval reads the CODEOWNERS file of its
+// base branch where no read of it is recorded, at the head of the pull request whose branch it is,
+// and wakes the evaluator, so the stacked pull request's code owners are read at that refresh with
+// no second complete pass.
+func TestWindowRefreshReadsANewStackedApprovalsBaseCodeOwners(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners:   map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		codeOwnersAt: map[string]map[string]string{"head-7": {".github/CODEOWNERS": "skills/ @bob\n"}},
+		files:        map[int][]any{7: {file("README.md", "")}, 8: {file("README.md", "")}, 9: {file("skills/x/SKILL.md", "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	codeOwnersPass(t, r)
+	stackOn(t, g, r, 9, "branch-7")
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"},
+		`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"9","head_sha":"head-9","author":"alice","state":"approved","review_id":"9","commit_id":"head-9","submitted_at":"2026-01-01T00:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("the refresh failed: %v", err)
+	}
+	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's reads", true)
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stacked mergewindow.PullRequest
+	for _, p := range s.PullRequests {
+		if p.Number == 9 {
+			stacked = p
+		}
+	}
+	requireOwners(t, "after the refresh", stacked, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, ownedBy("skills/x/SKILL.md", "bob"), false)
+	g.mu.Lock()
+	asked := slices.Clone(g.codeOwnersAsked)
+	g.mu.Unlock()
+	if want := []string{"base", "head-7"}; !slices.Equal(asked, want) {
+		t.Fatalf("the CODEOWNERS reads asked for the heads %q; want %q: main's at the pass, branch-7's at the refresh", asked, want)
+	}
+}
+
+// The read of several base branches' CODEOWNERS files sends exactly the query GitHub answered in
+// testdata/window_codeowners.json, captured from cybermonklabs/legion with one branch read at the
+// head the window holds of it and one at refs/heads/main, and reads GitHub's answer as each
+// branch's head and the first of the three paths that holds a file there.
+func TestWindowCodeOwnersReadIsTheQueryGitHubAnswered(t *testing.T) {
+	t.Parallel()
+	pool, _ := deliveryTestPool(t)
+	raw, err := os.ReadFile(filepath.Join("testdata", "window_codeowners.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capture struct {
+		Request struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		} `json:"request"`
+		Response json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &capture); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Query != capture.Request.Query || !reflect.DeepEqual(body.Variables, capture.Request.Variables) {
+			t.Errorf("the read sent %s %v; want the captured %s %v", body.Query, body.Variables, capture.Request.Query, capture.Request.Variables)
+		}
+		_, _ = w.Write(capture.Response)
+	})
+	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP}, githubapp.WithLimits(ratelimit.New(pool)))
+	r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"cybermonklabs/legion"}, nil)
+	r.clock = clocktest.New(windowTestStart)
+	const held = "e8097696e1daa75e160a322e9dff41c36190dbf5"
+	reads, err := r.readCodeOwnersFiles(t.Context(), windowRepo{full: "cybermonklabs/legion", owner: "cybermonklabs", name: "legion"},
+		[]windowBase{{ref: "main", head: held}, {ref: "main"}}, &windowPassCost{})
+	want := []windowBaseRead{
+		{head: held, owners: WindowCodeOwners{Path: ".github/CODEOWNERS", Content: "**/AGENTS.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"}},
+		{head: "4032c7a72b41ba89f56e962d5a56856c37bb2927", owners: WindowCodeOwners{Path: ".github/CODEOWNERS",
+			Content: "**/AGENTS.md @sjawhar\n**/ARCHITECTURE.md @sjawhar\n**/CLAUDE.md @sjawhar\n**/SKILL.md @sjawhar\nskills/ @sjawhar\n"}},
+	}
+	if err != nil || !reflect.DeepEqual(reads, want) {
+		t.Fatalf("the read answers %+v (%v); want %+v", reads, err, want)
 	}
 }
 
@@ -460,7 +710,7 @@ func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 	g.filesRefused[7] = false
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
-	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}); err != nil {
+	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, &windowPassCost{}); err != nil {
 		t.Fatalf("the files read failed: %v", err)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's file read", true)

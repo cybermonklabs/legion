@@ -519,7 +519,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		if err != nil && failed("approvals", err) {
 			return errs
 		}
-		if err := r.readApprovedFiles(ctx, repo, direct); err != nil && failed("approved pull requests' files", err) {
+		if err := r.readApprovedFiles(ctx, repo, direct, cost); err != nil && failed("approved pull requests' files", err) {
 			return errs
 		}
 	}
@@ -735,7 +735,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(rules.required), cost); err != nil || retainedErr != nil {
 		return errors.Join(err, retainedErr)
 	}
-	if err := r.readCodeOwners(ctx, repo, queue.base, rules, cost); err != nil {
+	if err := r.readCodeOwners(ctx, repo, queue.branch, queue.base, rules, cost); err != nil {
 		return err
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
