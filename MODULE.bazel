@@ -169,14 +169,14 @@ apt.sources_list(
     components = ["main"],
     suites = ["trixie-updates"],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261208T000000Z"],  # relock:fixture
+    uris = ["https://snapshot.debian.org/archive/debian/20261218T204649Z"],  # relock:fixture
 )
 apt.sources_list(
     architectures = ["amd64"],
     components = ["main"],
     suites = ["trixie-security"],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian-security/20261208T000000Z"],  # relock:fixture
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261218T204649Z"],  # relock:fixture
 )
 
 apt.sources_list(
