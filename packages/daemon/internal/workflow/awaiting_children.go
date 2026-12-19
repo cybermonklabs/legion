@@ -669,13 +669,11 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		accepted, err := acceptedRoleOn(issue, w)
-		if err != nil {
-			return false, err
-		}
-		report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-		if err != nil {
-			return false, err
+		report := record.PhaseRow{Issue: issue.Key}
+		if accepted, ok := acceptedRoleOn(w); ok {
+			if report, err = e.phaseRowOn(ctx, tx, issue, w, accepted); err != nil {
+				return false, err
+			}
 		}
 		hold.Task, hold.Cause = task(issue, at, report, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
 		hold.TaskPull = pull.snapshot()

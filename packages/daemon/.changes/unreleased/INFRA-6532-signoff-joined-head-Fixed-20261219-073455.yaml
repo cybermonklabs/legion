@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    The owner's sign-off of a task that implements nothing moves the task. Its passed head is what
+    the task joined: the head its join recorded, which holds its needs' merged work, or the base
+    head its branch started at where the join merged nothing in. Before, the sign-off read the head
+    from the accepted step's report, an approved review or the task's pull request, and failed with
+    "record the passed head ... no commit" where a planner named no commit and the task had no pull
+    request. A task whose only step is the owner's acceptance is now signed off on that head too,
+    and tells the next step no report; before, its sign-off failed with "has no step before its
+    acceptance". A task that implements keeps the head it passed at its implementation.
+time: 2026-12-19T07:34:55Z
+custom:
+    Issue: INFRA-6532

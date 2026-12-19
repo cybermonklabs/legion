@@ -134,11 +134,23 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
+	//
+	// The owner's sign-off of a task that implements nothing passes what the task joined: the head
+	// its join recorded (record.PlanTask.JoinedHead, taskJoined), its needs' merged work, or the
+	// base head its branch started at where the join merged nothing in. Such a task must need a
+	// task (plan's noImplementer), so it always joins, and its join records a head on a plan that
+	// attests (taskJoined joins again on none), so the sign-off never writes an empty head. Its
+	// accepted step's report names no commit where that step is a planner's, and it has no pull
+	// request where its branch holds nothing its base lacks (the outbox's openTaskPullRequest):
+	// read from the report, the head would be empty, which SetPassedHead refuses (LEGION,
+	// 2026-12-19 06:55:33Z). A task that implements keeps the report's head, and its passed head
+	// stays its implementation's.
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
+			task, _ := s.plan.TaskOf(w.Task)
 			head := handoff.HandoffCommit
 			// Final acceptance carries the reviewer's report, but accepts its approved work.
 			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
@@ -148,12 +160,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
+			if trigger == TriggerSignOff && !s.plan.Implements(w.Task) {
+				head = task.JoinedHead
+			}
 			if implemented || !s.plan.Implements(w.Task) {
 				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
 					return err
 				}
 			}
-			task, _ := s.plan.TaskOf(w.Task)
 			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
 				return err
 			}
