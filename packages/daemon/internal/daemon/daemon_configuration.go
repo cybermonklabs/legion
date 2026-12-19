@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -145,9 +146,17 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
-	// none. With the Agent Sandbox runtime, the probe is always the real one.
+	// probe stands in for the worker image probe under kubernetes. When runtime is replaced, nil is
+	// none. With the Agent Sandbox runtime, nil is the real probe, and a probe replaces it while
+	// boot still builds the real runtime and hands it to the probe.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	// sandboxOptions adjusts a test's configured Sandbox runtime before boot builds it. Nil
+	// leaves the production options unchanged, including its launch hooks.
+	sandboxOptions func(*sandbox.Options)
+	// wrapRuntime decorates a test's runtime after the worker-image probe of its concrete runtime,
+	// real or stood in for (probe), before any claim is restored. Nil keeps the configured runtime
+	// throughout supervision.
+	wrapRuntime func(runtime.Runtime) runtime.Runtime
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
@@ -637,7 +646,7 @@ type plan struct {
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
 	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
-	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
+	// notices, asks and issue message (walkPodUpdates) and the stall backstop's owner notices
 	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
 	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
 	// answers whether it wrote them: it writes none of a claim of another project's issue, whose

@@ -5,7 +5,7 @@ package daemon
 // and answered, no turn runs and no claim's activity report holds the round (roundEnd.holding),
 // or at the round's bound whatever they said (podupdate_bound_test.go holds the bound). These
 // tests drive the real supervision — real machines over a real Postgres, with the runtime faked —
-// one sweep at a time, as the orphan sweep's tick calls it, and read what the store, the runtime
+// one full update walk at a time, and read what the store, the runtime
 // and the outbox then hold. The rig's clock is held, so every test here that moves no clock
 // decides before the round's bound.
 //
@@ -513,9 +513,54 @@ func (r *podUpdateRig) worker() context.Context {
 	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
-// tick is one orphan sweep: the claims as the store holds them now, put to the sweep.
+// reconcilePodUpdates is one full update walk made synchronously, for a test: the walk
+// (walkPodUpdates), then the finish of each issue's standing replacement records it handed on and
+// each replacement it decided, one after another on the caller's goroutine, each registered active
+// around its operation (beginPodReplacement, endPodReplacement) as the scheduler registers the
+// goroutine it makes each one on (schedulePodUpdates). A finish that clears its issue has the walk
+// made again over the same claims, as the scheduler's rewalk does.
+func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
+	for again := true; again; {
+		replacements, finishing := s.walkPodUpdates(ctx, claims)
+		again = false
+		for _, f := range finishing {
+			again = s.finishStandingActive(ctx, f) || again
+		}
+		for _, replace := range replacements {
+			if ctx.Err() != nil {
+				return
+			}
+			if !s.beginPodReplacement(replace.issue) {
+				continue
+			}
+			func() {
+				defer s.endPodReplacement(replace.issue)
+				s.makePodReplacement(ctx, replace)
+			}()
+		}
+	}
+}
+
+// finishStandingNow is the walk's handling of the standing replacement records made synchronously,
+// for a test: their read (standingReplacements), then the finish of each issue's records it hands
+// on, each registered active around it as the walk and the scheduler register it. It answers the
+// issues that read held.
+func (s *supervision) finishStandingNow(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+	held, finishing, err := s.standingReplacements(ctx, claims)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range finishing {
+		if s.beginPodReplacement(f.issue) {
+			s.finishStandingActive(ctx, f)
+		}
+	}
+	return held, nil
+}
+
+// tick is one synchronous full update walk, including the replacements it dispatches in production.
 // It reads the list through the rig's own store, so a test that traces the supervisor's store
-// sees the sweep's path and not the list it is handed.
+// sees the walk's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
 	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)

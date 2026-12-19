@@ -573,8 +573,25 @@ func TestPodUpdateSuspensionInTheLaunchTurnRefusesTheReplacement(t *testing.T) {
 	if refused := rig.notDue(); len(refused) != 1 {
 		t.Fatalf("the last word refused the replacement %d times, want once: it reads the operator's hold", len(refused))
 	}
-	if lines := loggedLines(t, rig.logs.String(), "an operator's suspension holds tester"); len(lines) != 1 {
-		t.Errorf("the refusal was logged %+v, want one line naming the operator's suspension of the tester", lines)
+	refusals := loggedMessages(t, rig.logs.String(), backgroundNotDueLine)
+	naming := 0
+	for _, refusal := range refusals {
+		if strings.Contains(fmt.Sprint(refusal["reason"]), "an operator's suspension holds tester") {
+			naming++
+		}
+	}
+	if naming != 1 {
+		t.Errorf("the refusal was logged %+v, want one line whose reason names the operator's suspension of the tester", refusals)
+	}
+	completions := loggedMessages(t, rig.logs.String(), "supervise: pod update replacement operation completed")
+	refusedOperations := 0
+	for _, completion := range completions {
+		if completion["outcome"] == "refused" {
+			refusedOperations++
+		}
+	}
+	if refusedOperations != 1 {
+		t.Errorf("the replacement operation's completion was logged %+v, want one line whose outcome is refused, for the refusal", completions)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 		t.Fatalf("the implementer's round = %q, want it left open", c.UpdateRound)
@@ -1378,7 +1395,7 @@ func TestPodUpdateBoundKeepsTheTaskOfTheTurnItCutsOffForTheRelaunch(t *testing.T
 }
 
 // A replacement whose call failed holds its member until the next sweep reads what its act took
-// (finishReplacements). Where the suspension never landed, the pod and the implementer's process
+// (finishStanding). Where the suspension never landed, the pod and the implementer's process
 // are still there, and the read releases the hold: the turn that ended under it, a turn the process
 // ran to its end, retires its task as that end does, and nothing is sent again. Where the
 // suspension landed and only the wait for the pod's end failed, the read ends the round and the
@@ -1410,7 +1427,7 @@ func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
 		rig.wantHeld(worker, "outbox:42", conn)
 
 		rig.rt.FailReplacePod(nil)
-		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
+		if _, err := rig.s.finishStandingNow(rig.ctx, rig.snapshot()); err != nil {
 			t.Fatalf("read the act of the failed replacement: %v", err)
 		}
 		rig.awaitClaim(worker, "the released hold to retire the task of the turn that ended under it", func(c supervise.Claim) bool { return c.Pending == nil })
@@ -1426,7 +1443,7 @@ func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
 			rig.rt.FailReplacePodAfterItsSuspension(fmt.Errorf("wait for the pod of the suspended sandbox to go: %w", context.DeadlineExceeded))
 		})
 		rig.dyingTurnEnds(worker, "outbox:42")
-		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
+		if _, err := rig.s.finishStandingNow(rig.ctx, rig.snapshot()); err != nil {
 			t.Fatalf("read the act of the replacement whose suspension landed: %v", err)
 		}
 		rig.awaitClaim(worker, "its round to end as the replacement whose suspension landed", func(c supervise.Claim) bool { return c.UpdateRound == "" })

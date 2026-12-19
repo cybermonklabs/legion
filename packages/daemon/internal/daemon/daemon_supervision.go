@@ -104,7 +104,7 @@ type supervision struct {
 	reportedGaps []string
 	reports      map[claim.Token]capabilities.Report
 	// podUpdateMu guards podUpdateOpenedAt and podUpdateOpened, what the update-round sweep keeps
-	// between ticks to pace its openings (reconcilePodUpdates): when this daemon last opened a pod
+	// between ticks to pace its openings (walkPodUpdates): when this daemon last opened a pod
 	// round, and the rounds it has opened whose claims have not recorded one yet, by issue, each
 	// with the reasons it posted. The two pace the sweep's openings, and the controller's
 	// (requestPodUpdate), under `pod_update_rounds_per_minute` and `pod_update_max_open_rounds`;
@@ -116,13 +116,13 @@ type supervision struct {
 	podUpdateOpened   map[string]podUpdateOpening
 	// podUpdateWalk is the turn the sweep's walk over the issues (walkPodUpdates) and the
 	// controller's request for one issue's round (requestPodUpdate) each hold: the walk from before
-	// its read of the pause holds, through its finish of each standing replacement record
-	// (finishReplacements, two API server reads of up to 30 seconds for each) and its read of the
-	// project's limits, to the last opening it makes on them; the request from its read of the
-	// claims to its post. The request comes on an API goroutine, and an opening weighed against
-	// limits another opening has moved since they were read would take the project over them: two
-	// openings each reading the one slot left. The sweep's replacements and its reads of kept pods
-	// run after the walk, outside it, since each waits on a pod. It is a one-slot semaphore rather
+	// its read of the pause holds, through its read of the standing replacement records
+	// (standingReplacements) and of the project's limits, to the last opening it makes on them; the
+	// request from its read of the claims to its post. The request comes on an API goroutine, and an
+	// opening weighed against limits another opening has moved since they were read would take the
+	// project over them: two openings each reading the one slot left. The sweep's replacements, its
+	// reads of kept pods and its finish of standing records run after the walk, outside it, since
+	// each waits on a pod or on the API server. It is a one-slot semaphore rather
 	// than a mutex so the request waits for it only while its own context lives and at most
 	// roundRecordBound (postRequestedPodUpdate), as stream.Conn's negotiation is, and is refused
 	// POD_UPDATE_BUSY after that; the walk waits for it as long as it takes. podUpdateWalkOnce makes
@@ -130,6 +130,14 @@ type supervision struct {
 	// its own.
 	podUpdateWalkOnce sync.Once
 	podUpdateWalk     chan struct{}
+	// podUpdateActive covers each scheduling replacement from dispatch through its final end
+	// posts, including time before the runtime takes the pod's launch turn, and each finish of an
+	// issue's standing replacement records (finishStanding), which the walk registers under its
+	// turn. Recovery must not mistake that interval for an abandoned act, and a controller's
+	// request opens no round over such an issue. The scheduler alone starts these operations;
+	// their goroutines remove their issue only after all record and round work returns.
+	podUpdateActiveMu sync.Mutex
+	podUpdateActive   map[string]bool
 	// podRoundRecordBound is how long the controller's request for a pod's round waits for a claim
 	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits for the
 	// sweep's walk to give it the turn (postRequestedPodUpdate), both read through roundRecordBound;
@@ -155,9 +163,8 @@ type supervision struct {
 	// where no claim of the issue records the round (endedRounds). Within one daemon a post to a
 	// machine's queue is never lost (inbox), so the end reaches every member. Nothing of it is in
 	// the store: a restart forgets it with the posts not taken yet, and the next boot makes the end
-	// once more for a claim the store still holds in the round. A mutex
-	// of its own, because it has nothing to do with the pace podUpdateMu guards; the sweep is its
-	// one goroutine all the same.
+	// once more for a claim the store still holds in the round. A mutex of its own, because
+	// asynchronous replacement ends run beside the scheduler and the controller's requests.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
 	// podWaitHeldTold is, by issue, what the walk last told the controller holds back the round
@@ -196,7 +203,7 @@ type supervision struct {
 	// round (endPodUpdates), where the hook writes one of another round of the issue, and at the
 	// first sweep that finds no claim of the issue that has not retired (forgetLaunchRounds).
 	// Nothing of it is in the store: a restart forgets it, and the sweep then ends the round as the
-	// replacement from the record the launch wrote in the store (finishReplacements), whose end
+	// replacement from the record the launch wrote in the store (finishStanding), whose end
 	// names the members by the same rule (lostClaims), where each machine built over its stored
 	// claim reads its set of pods as unknown wherever the stored claim shows a session (supervise's
 	// bootRegisteredPods). A mutex of its own, never held across a runtime call, because the hook
@@ -689,7 +696,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return fmt.Errorf("observe the runtime: %w", err)
 	}
-	s.wg.Add(3)
+	s.wg.Add(4)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
@@ -706,6 +713,10 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		// The sweep runs on a goroutine of its own beside the machines for supervision's life, so
 		// it takes a hold mark of its own.
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.schedulePodUpdates(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass

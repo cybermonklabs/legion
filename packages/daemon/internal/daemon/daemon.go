@@ -714,6 +714,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
+	if o.wrapRuntime != nil {
+		s.runtime = o.wrapRuntime(s.runtime)
+		s.supervisor.deps.Runtime = s.runtime
+	}
 	// The deployment's capability report: a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
 	s.reportCapabilities()
