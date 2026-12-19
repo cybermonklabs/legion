@@ -2544,10 +2544,10 @@ describe("the dispatch CLI", () => {
 
   // The dry run's client stops at the dry run's deadline and takes the same budget as its own
   // deadline, so a credential is given that budget less the request's reserve
-  // (`credentialDeadline`): of 600 ms, it waits 300. A broker credential whose renewal the broker
+  // (`credentialDeadline`): of 2 s, it waits 1 s. A broker credential whose renewal the broker
   // holds answers with the live token in hand once its wait ends, and the round trip still has its
   // reserve to be sent and answered. A client stopped by the dry run's deadline alone, with the
-  // client's own minute as its budget, gives the credential the whole 600 ms, and the round trip
+  // client's own minute as its budget, gives the credential the whole 2 s, and the round trip
   // then goes out on a deadline already spent.
   test("an upload's dry run leaves the round trip its reserve after a credential that answers only when its wait ends", async () => {
     let trades = 0;
@@ -2583,7 +2583,12 @@ describe("the dispatch CLI", () => {
       // puts the second dry run past the token's half-life renewal while it is still live.
       expect(await run([...UPLOAD, "--dry-run"], pod, NOTES)).toEqual(passed);
       setSystemTime(new Date(Date.now() + 150_000));
-      expect(await run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 600 })).toEqual(
+      // 2 s, so the credential waits 1 s and the round trip keeps the reserve the product means
+      // it to have, `min(1 s, deadlineMs / 2)` (`credentialDeadline`), rather than the 300 ms half
+      // of a 600 ms budget: that half is under what a loaded runner takes to answer on the
+      // loopback, and the row then read the dry run's warning instead of its reserve (#9993's
+      // merge group, run 49950894477).
+      expect(await run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 2_000 })).toEqual(
         passed
       );
       expect(trades).toBe(2);
