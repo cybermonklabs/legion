@@ -19,6 +19,7 @@ const (
 	NATSAsync          Op = "nats_async"
 	NATSStreamGet      Op = "nats_stream_get"
 	NATSConsumerGet    Op = "nats_consumer_get"
+	NATSConsumerCreate Op = "nats_consumer_create"
 	NATSConsumerDelete Op = "nats_consumer_delete"
 	NATSMessageGet     Op = "nats_message_get"
 	NATSAckProgress    Op = "nats_ack_progress"
@@ -29,6 +30,13 @@ func busError(input string, class Class, target error) rule[error] {
 }
 
 var natsConsumerGone = busError("consumer_not_found", Gone, jetstream.ErrConsumerNotFound)
+
+// A stream at its consumer limit refuses every new consumer until one is deleted: no retry of the
+// same create clears it.
+var natsConsumerLimit = rule[error]{input: "maximum_consumers_limit", class: Permanent, matches: func(err error) bool {
+	var api *jetstream.APIError
+	return errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeMaximumConsumersLimit
+}}
 
 var natsPolicy = [...]ruleRow[error]{
 	{NATSConnect, Log, []rule[error]{
@@ -53,6 +61,7 @@ var natsPolicy = [...]ruleRow[error]{
 	{NATSAsync, Log, []rule[error]{busError("permission_violation", Permanent, nats.ErrPermissionViolation)}},
 	{NATSStreamGet, Controller, []rule[error]{busError("stream_not_found", Gone, jetstream.ErrStreamNotFound)}},
 	{NATSConsumerGet, Controller, []rule[error]{natsConsumerGone}},
+	{NATSConsumerCreate, Controller, []rule[error]{natsConsumerLimit}},
 	// No answer before the deadline is ambiguous: NATS does not answer a
 	// delete the user's grant denies, and a slow server may yet delete it.
 	{NATSConsumerDelete, Controller, []rule[error]{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},
