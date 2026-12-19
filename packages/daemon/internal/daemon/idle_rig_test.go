@@ -241,6 +241,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 		if child {
 			tree = rig.issue(parent).key
 		}
+		rig.pods.addIssueWorkspace(key)
 		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
 	}
 	if opts.BeforeBoot != nil {
@@ -340,7 +341,7 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 			wanted[role] = token
 		}
 	}
-	r.pods.podReady(pod, uid, wanted, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(pod, uid, key, wanted, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 // seed records one issue, its tree's lifecycle and its implementer's suspended claim, as

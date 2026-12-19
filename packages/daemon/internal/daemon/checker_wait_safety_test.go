@@ -169,8 +169,9 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				t.Fatal("the waiting checker's pod, Sandbox or disk did not survive the unowned-pod pass")
 			}
 
-			// The launcher's read uses this real jj workspace, not the role's scripted shim reply.
-			path := filepath.Join(rig.pods.workspace, "checker-safety-unpushed.txt")
+			// The launcher's read uses the issue's own real jj workspace, not the role's scripted shim
+			// reply.
+			path := filepath.Join(rig.pods.issueWorkspace(issue.key), "checker-safety-unpushed.txt")
 			const work = "unpublished work of the waiting checker's pod\n"
 			if err := os.WriteFile(path, []byte(work), 0o600); err != nil {
 				t.Fatalf("write unpushed workspace work: %v", err)
