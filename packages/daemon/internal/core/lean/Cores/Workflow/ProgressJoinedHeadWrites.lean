@@ -193,7 +193,8 @@ theorem verifying_of_ended {s : State} (hos : s.outOfWorkflow = false) (hE : Hea
 (`RunJ`). -/
 theorem kept_readAnswer {s : State} {i : Nat} {inputs : List Input} (hK : JoinedHeadKept s) (hi : i < s.tasks.length)
     (hl : (latestRunAt s.runs (taskAt s i).id (taskAt s i).«at»).2 = true) :
-    JoinedHeadKept (withTask s i { taskAt s i with joinedInputs := PullHeadRules.answered (taskAt s i) inputs,
+    JoinedHeadKept (withTask s i { taskAt s i with
+      joinedInputs := PullHeadRules.answered (taskAt s i) inputs,
       readCompared := (readInputs s (taskAt s i)).1, readComparedKnown := true }) := by
   rw [EntryZeroRuns.latestRunAt_ran, List.any_eq_true] at hl
   obtain ⟨r, hr, hm⟩ := hl
@@ -206,8 +207,8 @@ theorem kept_readAnswer {s : State} {i : Nat} {inputs : List Input} (hK : Joined
 /-- W2: the join's answer names a head where the plan attests; no task of an ended state waits for its join. -/
 theorem kept_joinAnswer {s : State} {i : Nat} {head : String} {inputs : List Input} {blocked : Bool}
     (hK : JoinedHeadKept s) (hw0 : (taskAt s i).wait = WaitJoin) (hh : s.attests = true → head ≠ "") :
-    JoinedHeadKept (withTask s i { taskAt s i with wait := "", joinedHead := head, joinedInputs := inputs,
-      joinBlocked := blocked }) :=
+    JoinedHeadKept (withTask s i
+      { taskAt s i with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked }) :=
   kept_set hK rfl rfl rfl rfl ⟨rfl, fun hr => ⟨fun _ => hh hr.1, fun hj => absurd hj (hh hr.1)⟩⟩
     fun _ h => absurd (hw0.symm.trans (Heads.ended_getD h i).2.2.2.2.2) (by decide)
 
@@ -375,8 +376,9 @@ theorem kept_treeClear {s s' : State} (hK : JoinedHeadKept s) (hrl : s'.runs.len
     (hrk : ∀ k, k < s.runs.length → s'.runs.getD k default = { s.runs.getD k default with given := false })
     (htl : s'.tasks.length = s.tasks.length)
     (htk : ∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k))
-    (hs' : s' = { s with rows := s'.rows, runs := s'.runs, pullRequest := s'.pullRequest, linked := s'.linked,
-                    tasks := s'.tasks, closeHeld := s'.closeHeld }) : JoinedHeadKept s' := by
+    (hs' : s' = { s with
+      rows := s'.rows, runs := s'.runs, pullRequest := s'.pullRequest, linked := s'.linked,
+      tasks := s'.tasks, closeHeld := s'.closeHeld }) : JoinedHeadKept s' := by
   refine kept_pointwise hK (by rw [hs']) (fun r h => ?_) (by rw [hs']) htl fun k hk => ?_
   · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem h
     have hk' : k < s.runs.length := by omega
@@ -407,10 +409,14 @@ theorem kept_readmitCarried {s s' : State} (hK : JoinedHeadKept s) (htl : s'.tas
     · rcases hU with ⟨hw', -⟩ | ⟨hw', -⟩ | hu | hd | hv
       · rw [hw] at hw'; exact absurd hw' (by decide)
       · rw [hw] at hw'; exact absurd hw' (by decide)
-      · rw [hw] at hu; exact absurd hu.2.1 (by decide)
+      · exact absurd (hw.symm.trans hu.2.1) (by decide)
       · exact Or.inr (Or.inr (Or.inr (Or.inl hd)))
       · exact Or.inr (Or.inr (Or.inr (Or.inr hv)))
-    · exact (unjoined_congr rfl (by simp [hw]) rfl rfl).2 hU
+    · refine (unjoined_congr ?_ ?_ ?_ ?_).2 hU
+      · rfl
+      · exact if_neg hw
+      · rfl
+      · rfl
   · have hw : (taskAt s k).wait = "" := (Heads.ended_getD hE k).2.2.2.2.2
     rw [e]
     simp only [Heads.endedView, hw, ite_self]
@@ -559,36 +565,43 @@ theorem kept_runStarted {s : State} {tasks : List Task} (hK : JoinedHeadKept s)
   refine ⟨fun u hu hi => ?_, fun r hr u hu hid hp hrd => ?_, fun u hu hrd => ?_, fun u hu hrd hj => ?_,
     fun u hu => ?_, fun u hu => ?_, Or.inr (Or.inr fun u hu _ _ hd => ?_)⟩
   · obtain ⟨k, hk, e, hie, -⟩ := hof u hu
-    rw [e]
+    have hn : u.needs = (taskAt s k).needs := by rw [e]
+    rw [hn]
     exact hK.1 _ (Rows.getD_mem hk) (hie ▸ hi)
   · obtain ⟨k, hk, e, hie, -⟩ := hof u hu
-    have hid' : (taskAt s k).id = r.task := by rw [← hid, e]
-    have hp' : r.place ≤ (taskAt s k).«at» := by rw [e] at hp; exact hp
-    obtain ⟨hU, hw⟩ := hrun r hr _ (Rows.getD_mem hk) hid' hp'
-    have := himp _ (Rows.getD_mem hk) hU hw
-    rw [hie, this] at hrd
-    exact absurd hrd.2.1 (by decide)
+    have hmem := Rows.getD_mem hk
+    have hid' : (taskAt s k).id = r.task := (congrArg Task.id e).symm.trans hid
+    have hp' : r.place ≤ (taskAt s k).«at» := (congrArg Task.«at» e) ▸ hp
+    obtain ⟨hU, hw⟩ := hrun r hr _ hmem hid' hp'
+    have h1 : implements (taskAt s k) = false := hie ▸ hrd.2.1
+    rw [himp _ hmem hU hw] at h1
+    exact absurd h1 (by decide)
   · obtain ⟨k, hk, e, hie, -⟩ := hof u hu
     have hmem := Rows.getD_mem hk
-    rw [e]
+    have hw : u.wait = (taskAt s k).wait := by rw [e]
+    have hst : u.state = (taskAt s k).state := by rw [e]
+    have hat' : u.«at» = (taskAt s k).«at» := by rw [e]
     by_cases hU : Unstarted (taskAt s k)
-    · exact Or.inr (Or.inr (Or.inr (Or.inl hU)))
-    · rcases hat _ hmem with h | ⟨-, hst, -⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hst.trans hU.1, hw.trans hU.2.1, hat'.trans hU.2.2⟩)))
+    · rcases hat _ hmem with h | ⟨-, hst', -⟩
       · exact absurd h hU
-      · by_cases hw : (taskAt s k).wait = WaitJoin
-        · exact Or.inr (Or.inl ⟨hw, hst⟩)
-        · have := himp _ hmem hU hw
-          rw [hie, this] at hrd
-          exact absurd hrd.2.1 (by decide)
+      · by_cases hwj : (taskAt s k).wait = WaitJoin
+        · exact Or.inr (Or.inl ⟨hw.trans hwj, hst.trans hst'⟩)
+        · have h1 : implements (taskAt s k) = false := hie ▸ hrd.2.1
+          rw [himp _ hmem hU hwj] at h1
+          exact absurd h1 (by decide)
   · obtain ⟨k, hk, e, -, -⟩ := hof u hu
-    rw [e] at hj ⊢
-    exact hin _ (Rows.getD_mem hk) hj
+    have hjh : u.joinedHead = (taskAt s k).joinedHead := by rw [e]
+    have hji : u.joinedInputs = (taskAt s k).joinedInputs := by rw [e]
+    rw [hji]
+    exact hin _ (Rows.getD_mem hk) (hjh ▸ hj)
   · obtain ⟨k, hk, -, -, hsub⟩ := hof u hu
     exact fun st hst => hK.2.2.2.2.1 _ (Rows.getD_mem hk) st (hsub st hst)
   · obtain ⟨k, hk, -, -, hsub⟩ := hof u hu
     exact fun st hst => hK.2.2.2.2.2.1 _ (Rows.getD_mem hk) st (hsub st hst)
   · obtain ⟨k, hk, e, -, -⟩ := hof u hu
-    have hs : u.state = TaskRunning := by rw [e]; exact hrunning _ (Rows.getD_mem hk)
+    have hs0 : u.state = (taskAt s k).state := by rw [e]
+    have hs : u.state = TaskRunning := hs0.trans (hrunning (taskAt s k) (Rows.getD_mem hk))
     exact absurd ((isDone_running hs).symm.trans hd) (by decide)
 
 /-! ## A version of the plan -/
@@ -758,7 +771,8 @@ theorem kept_replan {s : State} {tasks : List Task} {rows : List Row} {planRoles
       · exact Or.inl (by rw [huj]; exact h)
       · exact Or.inr (Or.inl ⟨huw.trans hw, hus.trans hst⟩)
       · obtain ⟨id, hid⟩ := List.exists_mem_of_ne_nil _ hai
-        have hid' := attested_replan hN hSt hkeep hnd hIA ht hts hae e (hB u hu) hu hrd'.2.1 hid
+        have hid' := attested_replan (rows := rows) (planRoles := planRoles) hN hSt hkeep hnd hIA ht hts hae e
+          (hB u hu) hu hrd'.2.1 hid
         exact Or.inr (Or.inr (Or.inl ⟨huw.trans hw, hus.trans hst,
           firstAttesting_le_attested (List.ne_nil_of_mem hid') (hB u hu), List.ne_nil_of_mem hid'⟩))
       · exact absurd h hts
@@ -795,7 +809,7 @@ theorem kept_replan {s : State} {tasks : List Task} {rows : List Row} {planRoles
         have hus : u.state = t.state := by rw [e]
         have hdt : isDone t = true := by unfold isDone at hd ⊢; rw [← hus]; exact hd
         have hidt : u.id = t.id := by rw [e]
-        exact fun h => hD t ht (hrt hrd) (huj.symm.trans hj) hdt r hr (h.trans hidt)
+        exact hD t ht (hrt hrd) (huj.symm.trans hj) hdt r hr (hid.trans hidt)
 
 /-! ## The version writes of a running change (`VersionRules`, LEGION 2026-12-19 05:54:34Z and 09:17:15Z) -/
 
@@ -1020,7 +1034,10 @@ theorem write_joinedHeadKept {s s' : State} {Q R : List (String × Int64)} (hw :
   | newRun s' st at_ line rs _ htasks _ _ _ _ _ himp hII heq =>
     exact Or.inr (kept_newRun htasks (by rw [heq]) (by rw [heq]) himp hII hC'.2.1)
   | readmitCarried s' rs _ _ htl htk _ _ _ hs' _ =>
-    exact Or.inr (kept_readmitCarried hK htl htk (by rw [hs']) (by rw [hs']) (by rw [hs']))
+    cases ho' : s'.outOfWorkflow
+    · exact Or.inr (kept_readmitCarried hK htl htk (by rw [hs']) (by rw [hs'])
+        (ho'.trans ‹s.outOfWorkflow = false›.symm))
+    · exact Or.inl rfl
   | treeClear s' _ _ _ hrl hrk htl htk hs' => exact Or.inr (kept_treeClear hK hrl hrk htl htk hs')
   | owner => exact Or.inr (kept_same hK rfl rfl rfl rfl)
   | tree => exact Or.inr (kept_same hK rfl rfl rfl rfl)
@@ -1107,6 +1124,8 @@ theorem factOf_joinedHeadKept {s : State} {acts : List Act} {at_ : Core.Time} {m
 end JHWalk
 end Workflow
 
-#print axioms Workflow.JHWalk.write_joinedHeadKept
+/-- info: 'Workflow.JHWalk.write_joinedHeadKept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.JHWalk.write_joinedHeadKept
 
-#print axioms Workflow.JHWalk.factOf_joinedHeadKept
+/-- info: 'Workflow.JHWalk.factOf_joinedHeadKept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.JHWalk.factOf_joinedHeadKept

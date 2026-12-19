@@ -977,4 +977,5 @@ theorem moveWrite_tasks (s : State) (i : Nat) (t : Task) (merger : Bool) :
 end JHWalk
 end Workflow
 
-#print axioms Workflow.JHWalk.step_joinedHeadKept
+/-- info: 'Workflow.JHWalk.step_joinedHeadKept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.JHWalk.step_joinedHeadKept

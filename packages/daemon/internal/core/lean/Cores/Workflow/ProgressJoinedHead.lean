@@ -784,4 +784,5 @@ end Workflow
 /-- info: 'Workflow.Progress.JoinedHead.waitAttestJoin_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.waitAttestJoin_breaks
 
-#print axioms Workflow.Progress.JoinedHead.vacuousJoin_current
+/-- info: 'Workflow.Progress.JoinedHead.vacuousJoin_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.vacuousJoin_current
