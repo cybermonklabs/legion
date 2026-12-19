@@ -42,7 +42,7 @@ var reasoningWriterSites = []string{
 	"api/reasoning_write.go#writeReasoningPointer",
 	"api/reasoning_write.go#writeNodeState",
 	"api/going.go#recordGoingRequest",
-	"api/issue_patch.go#writeIssue",
+	"api/issue_patch.go#writeIssueAttempt",
 	"api/asks.go#writeAskEdit",
 	"api/comment_actions.go#editCommentAs",
 	"api/comment_delete.go#deleteCommentAs",
@@ -328,7 +328,7 @@ func (r *planRig) writer(t *testing.T, site string) (func(), []store.GraphNode) 
 		return func() {
 			r.request(t, r.call, "", http.MethodPost, "/api/v1/going/requests", map[string]any{"project": "ACME", "words": "Which nodes did this request plan?"}, "alice", http.StatusCreated)
 		}, nil
-	case "api/issue_patch.go#writeIssue", "api/asks.go#writeAskEdit", "api/comment_actions.go#editCommentAs", "api/comment_delete.go#deleteCommentAs", "api/message_corrections.go#editMessageAs", "api/message_corrections.go#deleteMessageAs":
+	case "api/issue_patch.go#writeIssueAttempt", "api/asks.go#writeAskEdit", "api/comment_actions.go#editCommentAs", "api/comment_delete.go#deleteCommentAs", "api/message_corrections.go#editMessageAs", "api/message_corrections.go#deleteMessageAs":
 		run := r.run(t)
 		method, path, kind, id := http.MethodPatch, "/api/v1/issues/"+r.issue, graphstore.KindIssue, r.issue
 		var input any = map[string]any{"labels": []string{"declared"}}

@@ -3019,20 +3019,10 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // made before it existed (graphstore.Uncaused): the event's append and the append of what that
 // write stated under it, in one batch, the second naming the event's id as the id sequence left it
 // (graphstore.LatestEvent). A route that writes as it goes pays one statement for the two, as
-// it paid for the event alone.
-func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
-	return s.appendCausing(ctx, tx, event, stated, store.RunWrite)
-}
-
-// appendLastCausingEvent is appendCausingEvent for the transaction's last write batch, which its
-// caller commits once it returns, writing nothing between: the batch carries an opened graph
-// transaction's commit tail (store.RunLastWrite).
-func (s *server) appendLastCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
-	return s.appendCausing(ctx, tx, event, stated, store.RunLastWrite)
-}
-
-// appendCausing is appendCausingEvent, its batch run by run.
-func (s *server) appendCausing(
+// it paid for the event alone. run sends the batch: store.RunWrite, or store.RunLastWrite where it
+// is the transaction's last write batch, which its caller commits once it returns, writing nothing
+// between, so the batch carries an opened graph transaction's commit tail.
+func (s *server) appendCausingEvent(
 	ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused,
 	run func(context.Context, pgx.Tx, func(*store.WriteBatch) error) error,
 ) (model.Event, error) {

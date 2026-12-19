@@ -64,6 +64,7 @@ go_test(
         "people_aliases_test.go",
         "people_lock_steps_test.go",
         "pointer_rules_test.go",
+        "prior_lock_order_test.go",
         "project_check_plan_test.go",
         "project_test.go",
         "reasoning_order_test.go",

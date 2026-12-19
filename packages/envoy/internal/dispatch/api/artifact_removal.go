@@ -399,10 +399,10 @@ func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor mod
 		return "", model.Event{}, err
 	}
 	// The event and the gone statement it causes, in one batch, the transaction's last: it carries
-	// the graph transaction's commit tail, so the commit sends COMMIT alone (appendLastCausingEvent).
-	event, err := s.appendLastCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
+	// the graph transaction's commit tail, so the commit sends COMMIT alone (store.RunLastWrite).
+	event, err := s.appendCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
-	), goneNode)
+	), goneNode, store.RunLastWrite)
 	if err != nil {
 		return "", model.Event{}, err
 	}

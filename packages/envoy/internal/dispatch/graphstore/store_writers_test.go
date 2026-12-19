@@ -473,7 +473,7 @@ var reasoningStateAndRunPlanDrivers = map[string]string{
 	"api/reasoning_write.go#writeReasoningPointer":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/reasoning_write.go#writeNodeState":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/going.go#recordGoingRequest":               "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/issue_patch.go#writeIssue":                 "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_patch.go#writeIssueAttempt":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/asks.go#writeAskEdit":                      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_actions.go#editCommentAs":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_delete.go#deleteCommentAs":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
@@ -495,7 +495,7 @@ var priorLockPlanSites = []string{
 var reasoningStateAndRunSites = []string{
 	"api/reasoning_write.go#writeReasoningNodes", "api/reasoning_write.go#writeReasoningPointer",
 	"api/reasoning_write.go#writeNodeState", "api/going.go#recordGoingRequest",
-	"api/issue_patch.go#writeIssue", "api/asks.go#writeAskEdit",
+	"api/issue_patch.go#writeIssueAttempt", "api/asks.go#writeAskEdit",
 	"api/comment_actions.go#editCommentAs", "api/comment_delete.go#deleteCommentAs",
 	"api/message_corrections.go#editMessageAs", "api/message_corrections.go#deleteMessageAs",
 	"api/artifact_removal.go#removeArtifactAttempt", "graphcensus/backfill.go#writeEndedPreventions",

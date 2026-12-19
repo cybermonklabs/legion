@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Ask followers: the sessions an ask's answer, edits, resolution, and replies reach
@@ -236,7 +237,7 @@ func (s *server) writeAskFollower(
 	// facts appended right after the event, under its id (appendCausingEvent).
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
 		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
-	}), held)
+	}), held, store.RunWrite)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
