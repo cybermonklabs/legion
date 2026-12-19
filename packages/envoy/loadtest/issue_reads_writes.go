@@ -22,7 +22,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -79,6 +83,16 @@ type writesAsk struct {
 // holds the document's row, so the SQL seed writes that version, empty, as it writes every
 // version of a document that is no text target.
 func (d writesDocument) uploadsNewest() bool { return d.Newest.Bytes > 0 }
+
+// storesLive reports whether the writes store d's live state directly (writeLive): production
+// answered its live text as an older version or as none, which no route leaves.
+func (d writesDocument) storesLive() bool { return d.Live.Matches != "newest" && d.Live.Matches != "" }
+
+// liveScratch is the scratch document of project scratchProject whose upload holds d's live text
+// and whose stored history writeLive copies into d's document.
+func (d writesDocument) liveScratch() artifactRef {
+	return artifactRef{"project", scratchProject, "live-" + strings.ReplaceAll(strings.ToLower(d.Owner), "_", "-") + "-" + d.Artifact}
+}
 
 // writesText is one text: its version's number, its markdown's byte length and its top-level
 // blocks in document order (documentStructure).
@@ -355,7 +369,9 @@ func shapeArtifacts(shapes []seedShape) map[artifactRef]*seedArtifact {
 // rebuild's (pg_notify on dispatch_doc_head and dispatch_doc_changed), so a room of it any process
 // holds is reloaded. The text read then answers that text, whose version is the older one, or none;
 // and the asks the upload of the newest made of its ask blocks are moved to the live text's ask
-// blocks (liveAsks), whose asks the text read answers.
+// blocks (liveAsks), whose asks the text read answers. The server's block-index duty indexes a
+// document only from text its latest version holds, so each such document's block index is then
+// written from its live state at its latest version (indexLive).
 //
 // After every upload, each review of a document whose latest review production hashed takes the
 // hash of the version it names, which an upload may have written after the seed wrote the review
@@ -444,6 +460,7 @@ func runIssueReadsWrites(args []string) error {
 	}{
 		{"the steps targets' plans and step rows", w.writeSteps},
 		{"the live states no route leaves", w.writeLive},
+		{"the live states' block index", w.indexLive},
 		{"the hashes of the reviews of the uploaded versions", w.writeReviewHashes},
 		{"the items' block index", w.writeItemIndex},
 	} {
@@ -1587,7 +1604,7 @@ func (w *issueReadsWriter) writeLive(ctx context.Context) error {
 		asked[d.ref] = d
 	}
 	for _, d := range w.writes.Documents {
-		if d.Live.Matches == "newest" || d.Live.Matches == "" {
+		if !d.storesLive() {
 			continue
 		}
 		ref := artifactRef{d.OwnerKind, d.Owner, d.Artifact}
@@ -1611,7 +1628,7 @@ func (w *issueReadsWriter) writeLive(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", ref.refKey(), err)
 		}
-		scratch := artifactRef{"project", scratchProject, "live-" + strings.ReplaceAll(strings.ToLower(d.Owner), "_", "-") + "-" + d.Artifact}
+		scratch := d.liveScratch()
 		if err := w.upload(ctx, scratch, text, 0); err != nil {
 			return err
 		}
@@ -1693,8 +1710,8 @@ func (w *issueReadsWriter) ensureScratchProject(ctx context.Context) error {
 // scratch document's upload stored, the text its live state renders. Replacement updates are
 // numbered above the target's old head, as docs' RebuildTx numbers its seed, so resident rooms
 // detect a replaced history even when the two histories originally had the same update numbers.
-// The same transaction owes the target its canonical document index (oweLiveStateIndexStatement);
-// seed-finish drains that debt through docs' indexOwedDocument before the template is taken.
+// The same transaction owes the target its canonical document index (oweLiveStateIndexStatement),
+// which indexLive then writes.
 func (w *issueReadsWriter) copyLiveState(ctx context.Context, scratch, target string, older int) error {
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
@@ -1757,6 +1774,159 @@ var oweLiveStateIndexStatement = `
 		store_owed_at = coalesce(document_block_versions.store_owed_at, excluded.store_owed_at),
 		store_owed_rule = ` + refs.OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
 `
+
+// indexLive writes the block index of each live state writeLive stored (indexLiveState), which
+// drains the debt copyLiveState owed. The server's block-index duty indexes a document only from
+// text its latest version holds (docs' indexOwedDocument), and a live state that is an older
+// version or none is not that text, so the duty leaves such a document owed.
+func (w *issueReadsWriter) indexLive(ctx context.Context) error {
+	for _, d := range w.writes.Documents {
+		if !d.storesLive() {
+			continue
+		}
+		ref := artifactRef{d.OwnerKind, d.Owner, d.Artifact}
+		if err := w.indexLiveState(ctx, d.liveScratch().refKey(), w.ids[ref]); err != nil {
+			return fmt.Errorf("%s: %w", ref.refKey(), err)
+		}
+		w.counts["live states' block index written"]++
+	}
+	return nil
+}
+
+// indexLiveState indexes the live state of document target at its latest version, as docs'
+// block-index pass indexes a document's live rendering (indexStoredVersion), with the pieces refs
+// exports. Its text and blocks are the text read's with blocks=true, one tree, held to the
+// markdown the upload of scratch stored, so they are the rendering of the copied state and the
+// blocks whose ids that state holds. Under the owner's lock it reads what the pass reads beside
+// them (the version's record, its mentions, its block pointers and its typed facts), indexes
+// them through refs.IndexBlocks, whose revision fence clears the debt, reconciles the document's
+// references with their excerpts, settling the forms queues, and states what the index states
+// under the event that recorded the version. No write of target introduced a block of a history
+// copied into it and no index stated one there, so docs' blockAuthors names no author of its
+// typed blocks, and neither does this. A live state that holds a mention is refused: the
+// references.published event a pass appends for one is the server's to append.
+func (w *issueReadsWriter) indexLiveState(ctx context.Context, scratch, target string) error {
+	res := w.api.callRetry(ctx, "GET", "/api/v1/artifacts/"+url.PathEscape(target)+"/text?blocks=true", who{}, nil)
+	if !res.ok() {
+		return fmt.Errorf("read the live text: %d %s", res.status, trunc(res.body))
+	}
+	var live struct {
+		Markdown string                `json:"markdown"`
+		Blocks   []model.ArtifactBlock `json:"blocks"`
+	}
+	if err := json.Unmarshal(res.body, &live); err != nil {
+		return fmt.Errorf("read the live text: %w", err)
+	}
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var issueKey *string
+	if err := tx.QueryRow(ctx, `select issue_key from public.artifacts where id = $1`, target).Scan(&issueKey); err != nil {
+		return fmt.Errorf("read the document's owner: %w", err)
+	}
+	if err := store.LockOwner(ctx, tx, *store.OwnerOf(issueKey, &target)); err != nil {
+		return err
+	}
+	var stored string
+	if err := tx.QueryRow(ctx, `
+		select v.markdown from public.artifacts a
+		join public.artifact_versions v on v.artifact_id = a.id
+		where a.ref_key = $1 order by v.number desc limit 1`, scratch).Scan(&stored); err != nil {
+		return fmt.Errorf("read the scratch document %s: %w", scratch, err)
+	}
+	if live.Markdown != stored {
+		return fmt.Errorf("the text read answers %d bytes, not the %d bytes of the live state %s stored", len(live.Markdown), len(stored), scratch)
+	}
+	var version int
+	var versionAt time.Time
+	var owed bool
+	if err := tx.QueryRow(ctx, `
+		select v.number, v.created_at, b.version is null from public.document_block_versions b
+		join lateral (
+			select number, created_at from public.artifact_versions
+			where artifact_id = b.artifact_id and markdown is not null
+			order by number desc limit 1
+		) v on true
+		where b.artifact_id = $1`, target).Scan(&version, &versionAt, &owed); err != nil {
+		return fmt.Errorf("read the block index the live state owes: %w", err)
+	}
+	if !owed {
+		return errors.New("the live state owes no block index: another writer indexed the document after writeLive stored it")
+	}
+	origins := text.NewOrigins(w.api.base)
+	record, err := refs.ReadIndexedVersion(ctx, tx, target, version)
+	if err != nil {
+		return err
+	}
+	located := refs.NewReader(ctx, tx, record.Writer, "artifact", target, origins).Mentions(live.Markdown)
+	if len(located) > 0 {
+		return fmt.Errorf("the live state holds %d mentions, whose references.published event only the server appends", len(located))
+	}
+	var tree *pmdoc.Node
+	var pointers []refs.Pointer
+	if len(live.Blocks) > 0 && (pmdoc.HasLinkKinds() || refs.HoldsTypedBlocks(live.Blocks)) {
+		if tree, err = pmdoc.ParseRendering(live.Markdown); err != nil {
+			return fmt.Errorf("read the live text back: %w", err)
+		}
+		for _, p := range pmdoc.BlockPointers(tree) {
+			pointers = append(pointers, refs.Pointer{Block: p.Block, BlockType: p.BlockType, Kind: p.Attribute, Target: p.Target, Targets: p.Targets})
+		}
+	}
+	typed, err := refs.DecisionFacts(ctx, tx, target, record, live.Blocks, tree, pointers, refs.TypedSources{
+		Authors: func([]string) (map[string]model.Actor, error) { return nil, nil },
+		Shown: func(ids []string) (map[string]refs.ShownAsk, error) {
+			return nil, fmt.Errorf("the live state holds a reading in the ask blocks %q, which the writes never write", ids)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, target, version, versionAt, live.Markdown, live.Blocks, located, pointers, origins, typed)
+	if err != nil {
+		return fmt.Errorf("index version %d's live state: %w", version, err)
+	}
+	if !won {
+		return fmt.Errorf("the revision fence refused version %d's live state", version)
+	}
+	replacement, err := refs.PlanReplace(ctx, tx, "artifact", target, text.Refs(located), &versionAt)
+	if err != nil {
+		return err
+	}
+	excerpts := refs.MentionExcerpts(live.Markdown, live.Blocks, located, origins)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		replacement.SettlingForms().QueueWithExcerpts(b, version, excerpts)
+		refs.QueueRecordExcerpts(b, target, version, excerpts)
+		return nil
+	}); err != nil {
+		return err
+	}
+	event := graphstore.NoEvent
+	switch err := tx.QueryRow(ctx, versionEventStatement, issueKey, target, target, strconv.Itoa(version), version == 1).Scan(&event); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("read the event that recorded version %d: %w", version, err)
+	}
+	if err := graphstore.Caused(ctx, tx, stated, event); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// versionEventStatement is docs' versionEventID, which docs keeps unexported: the newest event
+// that recorded version $4 of document $2 (by its text, $3) of issue $1, its artifact.version
+// event, or for the first version ($5) its artifact.created event or, for an issue's primary
+// document, the issue.created event.
+const versionEventStatement = `
+	select id from public.events
+	where (issue_key = $1 or artifact_id = $2::uuid)
+	  and (type = 'artifact.version' and payload->>'artifact_id' = $3 and payload->'version'->>'number' = $4
+	       or $5 and type = 'artifact.created' and payload->'artifact'->>'id' = $3
+	       or $5 and type = 'issue.created' and issue_key = $1
+	          and exists (select 1 from public.artifacts a where a.id = $2::uuid and a.is_primary))
+	order by id desc
+	limit 1`
 
 // readTargets reads every seeded issue and artifact back from the stack's API: each issue the
 // shapes name, and each owner's artifacts from its v2 list, page by page, under a person's
