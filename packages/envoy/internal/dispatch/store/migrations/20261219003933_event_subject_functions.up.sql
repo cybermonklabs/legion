@@ -21,15 +21,33 @@
 --   sees the row.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.
+-- - dispatch_session_subject_of_event(type, payload) is the session an event of no owner is the
+--   session's own event of, as user_agent_state.updated is: the session its payload names (target
+--   session:<id>, else session_id), for every kind but message.*, whose subject is its message's,
+--   and the kinds whose subject is the deployment or a document. It reads no row, so it is immutable
+--   and runs as its caller, and events_session_subject (20261219003944) indexes it for a session's
+--   re-key (dispatch_rekey_session_subject_events, 20261219003942) and the key census.
 --
--- Each runs as its owner (security definer) with search_path pinned, so it reads the true rows past
--- every policy, and revokes EXECUTE from PUBLIC and grants it to dispatch_app
+-- Each other function runs as its owner (security definer) with search_path pinned, so it reads the
+-- true rows past every policy, and revokes EXECUTE from PUBLIC and grants it to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin). None casts a payload value it has not matched
 -- first, so no payload can fail an insert.
 --
 -- This makes functions. Making one takes no table lock, and nothing calls one until the key
 -- migrations after this one create their triggers. Rollback is an image rollback; the functions
 -- stay with the columns they fill.
+
+create function public.dispatch_session_subject_of_event(event_type text, event_payload jsonb) returns text
+language sql immutable parallel safe
+as $$
+  select case
+    when event_type like 'message.%'
+      or event_type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated', 'references.published')
+      then null
+    when event_payload ->> 'target' like 'session:_%' then substr(event_payload ->> 'target', 9)
+    else nullif(event_payload ->> 'session_id', '')
+  end
+$$;
 
 create function public.dispatch_subject_of_message(message_issue_key text, message_author jsonb, message_target text,
 	message_in_reply_to uuid, out project_key text, out owner text, out parties text[])

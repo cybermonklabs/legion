@@ -312,28 +312,34 @@ var eventsFill = `
 // eventSubjectMismatch is the census's rule for a row keyed by the subject of an event e, its key in
 // the column project and its owner and parties in owner and parties, over e's parents as
 // eventParents joins them: the row is counted where it holds not exactly one of key and owner, or
-// where its key is not the one e's own owner columns give: e's project_key, its issue's project,
-// its document's key as dispatch_document_owner gives it (d), which a conversation file's events
-// follow when the file's session is placed or tied (dispatch_rekey_session_events), and the
-// deployment for the events of no owner that name no project. A row keyed through a session or a
-// message is counted only where it holds neither: a session's project is recorded when it first
-// proves itself (api.recordSessionProject), which can be after the session's first events, and such
-// an event keeps the owner it was written with.
+// where its key is not the one e's own columns give: e's project_key, its issue's project, its
+// document's key as dispatch_document_owner gives it (d), its session's key as
+// dispatch_session_owner gives it (s) for an event that is a session's own
+// (dispatch_session_subject_of_event), and the deployment for the events of no owner that name no
+// project. A document's and a session's events follow the session's placement and ties
+// (dispatch_rekey_session_events). A message's event is counted only where it holds neither key nor
+// owner: it takes its message's key, which a session's placement re-keys with the message (slice
+// 6k), and until then keeps the key it was written with.
 func eventSubjectMismatch(project, owner, parties string) string {
 	return `num_nonnulls(` + project + `, ` + owner + `) <> 1
 				or (e.project_key is not null and ` + project + ` is distinct from e.project_key)
 				or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
 				or (a.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (d.project_key, d.owner, d.parties))
+				or (s.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (s.project_key, s.owner, s.parties))
 				or (num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
 					and e.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')
 					and ` + owner + ` is distinct from 'deployment')`
 }
 
-// eventParents joins the issue i, the document a and the document's key d of an event e, which
-// eventSubjectMismatch reads.
+// eventParents joins the issue i, the document a and the document's key d, and the session's key s
+// of an event that is a session's own, of an event e, which eventSubjectMismatch reads.
 const eventParents = `left join public.issues i on i.key = e.issue_key
 			left join public.artifacts a on a.id = e.artifact_id
-			left join lateral (select * from public.dispatch_document_owner(a.project_key, a.session_id) where a.id is not null) d on true`
+			left join lateral (select * from public.dispatch_document_owner(a.project_key, a.session_id) where a.id is not null) d on true
+			left join lateral (select true as found, k.project_key, k.owner, k.parties
+				from public.dispatch_session_owner(public.dispatch_session_subject_of_event(e.type, e.payload)) k
+				where num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+					and public.dispatch_session_subject_of_event(e.type, e.payload) is not null) s on true`
 
 var eventsCensus = `select count(*) from public.events e
 			` + eventParents + `

@@ -1,6 +1,6 @@
 -- 20261219003942_events_session_placement.up.sql — a session placed in a project, or tied to a
--- person, after events of its conversation files were written takes those events and the expiries
--- of their copies with it.
+-- person, after events of it or of its conversation files were written takes those events and the
+-- expiries of their copies with it.
 --
 -- An event of a conversation file takes its file's key (dispatch_document_owner, 20261218184331):
 -- the session's project, else owner session:<id> with that session and each person session_owners
@@ -10,21 +10,57 @@
 -- census counts it. So dispatch_rekey_session_events computes, for each of the session's files, the
 -- key dispatch_document_owner answers now, and writes it to the file's events and their copy
 -- expiries that hold another (dispatch_rekey_document_events, 20261219003940). It reads no key
--- column of the file, so it holds whichever of the session's triggers fires first. Its argument
--- names the column of the written row that holds the session's id. The triggers here fire after a
--- session's row is inserted with a project and after an update that changes its project, on the
--- WHENs of dispatch_rekey_session_documents' triggers; session_owners_rekey_events (20261219003943)
--- fires it after a tie's insert, in a migration of its own so no migration transaction holds one of
--- the two tables' locks while it waits for the other's.
+-- column of the file, so it holds whichever of the session's triggers fires first.
 --
--- The function runs as its owner (security definer, search_path pinned), so it re-keys rows the
+-- An event whose subject is the session itself, an event of no owner whose kind
+-- dispatch_session_subject_of_event (20261219003933) gives the session it names, as
+-- user_agent_state.updated is, takes the session's key (dispatch_session_owner, 20261217062945);
+-- left at the key it was written with, a session's history would read in two halves split by the
+-- placement's date. dispatch_rekey_session_subject_events writes the session's key now to those
+-- events and their copy expiries that hold another, reading them through events_session_subject
+-- (20261219003944), and re-keys a row that holds no key yet for the reason
+-- dispatch_rekey_document_events does. A message's events take their message's key, which a
+-- session's placement re-keys with the message (slice 6k), so this leaves them out.
+--
+-- dispatch_rekey_session_events runs both. Its argument names the column of the written row that
+-- holds the session's id. The triggers here fire after a session's row is inserted with a project
+-- and after an update that changes its project, on the WHENs of dispatch_rekey_session_documents'
+-- triggers; session_owners_rekey_events (20261219003943) fires it after a tie's insert, in a
+-- migration of its own so no migration transaction holds one of the two tables' locks while it
+-- waits for the other's.
+--
+-- The functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin).
 --
--- This makes a function and two triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for the
--- catalog write alone; it reads no row, and rewrites and refuses none. The release before places
--- sessions as this one does, and each placement now re-keys the files' events. Rollback is an image
--- rollback; the triggers stay.
+-- This makes two functions and two triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for
+-- the catalog write alone; it reads no row, and rewrites and refuses none. The release before places
+-- sessions as this one does, and each placement now re-keys the session's events. Rollback is an
+-- image rollback; the triggers stay.
+create function public.dispatch_rekey_session_subject_events(session text) returns void
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  key_project text;
+  key_owner text;
+  key_parties text[];
+begin
+  select k.project_key, k.owner, k.parties into key_project, key_owner, key_parties
+  from public.dispatch_session_owner(session) k;
+  update public.events e set subject_project = key_project, subject_owner = key_owner, subject_parties = key_parties
+    where num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+      and public.dispatch_session_subject_of_event(e.type, e.payload) = session
+      and (e.subject_project, e.subject_owner, e.subject_parties) is distinct from (key_project, key_owner, key_parties);
+  update public.outbox_role_copy_expiries x set project_key = key_project, owner = key_owner, parties = key_parties
+    where x.event_id in (
+        select e.id from public.events e
+        where num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+          and public.dispatch_session_subject_of_event(e.type, e.payload) = session)
+      and (x.project_key, x.owner, x.parties) is distinct from (key_project, key_owner, key_parties);
+end $$;
+revoke execute on function public.dispatch_rekey_session_subject_events(text) from public;
+grant execute on function public.dispatch_rekey_session_subject_events(text) to dispatch_app;
+
 create function public.dispatch_rekey_session_events() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
@@ -39,6 +75,7 @@ begin
   loop
     perform public.dispatch_rekey_document_events(document.id, document.project_key, document.owner, document.parties);
   end loop;
+  perform public.dispatch_rekey_session_subject_events(to_jsonb(new) ->> tg_argv[0]);
   return null;
 end $$;
 revoke execute on function public.dispatch_rekey_session_events() from public;
