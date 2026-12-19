@@ -17,11 +17,17 @@ BUILD = Path(__file__).with_name("BUILD.bazel")
 GENERATED = (
     "schemas/dispatch-openapi.json",
     "schemas/dispatch-openapi-v2.json",
+    "schemas/dispatch-openapi-test-hooks.json",
     "src/dispatch-api.generated.ts",
     "src/dispatch-api-v2.generated.ts",
+    "src/dispatch-api-test-hooks.generated.ts",
     "dist/index.js",
 )
-SCHEMAS = ("schemas/dispatch-openapi/metadata.json", "schemas/dispatch-openapi-v2/metadata.json")
+SCHEMAS = (
+    "schemas/dispatch-openapi/metadata.json",
+    "schemas/dispatch-openapi-v2/metadata.json",
+    "schemas/dispatch-openapi-test-hooks/metadata.json",
+)
 SOURCE = "src/dispatch-api.ts"
 TARGETS = (
     "bun_test", "typecheck", "build", "check_go", "srcs", "all_files",
