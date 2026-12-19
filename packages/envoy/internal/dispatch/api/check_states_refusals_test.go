@@ -242,6 +242,55 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	}
 }
 
+// TestASettleThatStoresReleasesARefusedIssue: ACME-1's settle is refused for good while its states
+// are unpublished (event_seq 0), so the process holds it (refusedIssues). Once Postgres takes the
+// rows again, a mark settles it and the settle stores, which releases it: so when a release that
+// withholds the event stores its rows with event_seq 0 again, as one rolling beside this release
+// or a rollback to it does, the next pass settles them with no mark. It fails where a settle that
+// stores leaves the issue held, whose unpublished rows no pass settles until a new mark or a
+// restart.
+func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	unpublished := func() int64 {
+		t.Helper()
+		var n int64
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select count(*) from check_states where issue_key = $1 and event_seq = 0`, rig.issue).Scan(&n); err != nil {
+			t.Fatalf("count the unpublished states: %v", err)
+		}
+		return n
+	}
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `
+		create function refuse_check_states() returns trigger language plpgsql as $$
+		begin
+			raise exception 'refused by the test' using errcode = '23514';
+		end $$`)
+	rig.exec(t, `create trigger refuse_check_states before insert or update on check_states
+		for each row execute function refuse_check_states()`)
+	rig.settler.pass(ctx)
+	if !rig.settler.refused.holds(rig.issue) {
+		t.Fatalf("a settle refused for good left %s unheld, want it held as refused", rig.issue)
+	}
+
+	rig.exec(t, `drop trigger refuse_check_states on check_states`)
+	rig.owe(t, rig.issue)
+	rig.settler.pass(ctx)
+	if n := unpublished(); n != 0 {
+		t.Fatalf("a marked settle once Postgres takes the rows left %d unpublished states of %s, want 0", n, rig.issue)
+	}
+
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.settler.pass(ctx)
+	if n := unpublished(); n != 0 {
+		t.Fatalf("a pass with no mark after %s's settle stored left %d unpublished states, want 0: the store did not release it", rig.issue, n)
+	}
+}
+
 // loggedAtError reports whether records hold an ERROR record of message whose attributes include
 // every key of want with its value.
 func loggedAtError(records *logtest.Recorder, message string, want map[string]string) bool {

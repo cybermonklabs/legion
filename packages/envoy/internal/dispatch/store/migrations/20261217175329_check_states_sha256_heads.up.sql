@@ -8,9 +8,12 @@
 -- A widening: every row the old check admits, the new one admits, so the release before this one,
 -- which reads and writes the same columns, rolls beside this one. Each subcommand is
 -- catalog-only: the drop without cascade, and the check added not valid, which scans no stored
--- row and still refuses every row written after it. ACCESS EXCLUSIVE on each table lasts for the
--- catalog write alone, under the runner's lock_timeout and statement_timeout. No validation is
--- needed later, since the replaced check is narrower.
+-- row and still refuses every row written after it. The runner applies the migration in one
+-- transaction, so ACCESS EXCLUSIVE on check_states is held from its alter until the commit,
+-- through the wait for check_state_sets, under the runner's lock_timeout and statement_timeout.
+-- The settler takes the two tables in the same order (its publish reads check_states before
+-- check_state_sets), so a settle and this migration cannot deadlock: at worst the migration waits
+-- for a settle in flight. No validation is needed later, since the replaced check is narrower.
 alter table check_states
     -- squawk-ignore ban-drop-constraint
     drop constraint check_states_head_sha_check,
