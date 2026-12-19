@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,14 +69,14 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 		row := holdInTransaction(t, database, `select key from issues where key = 'ACME-2' for update`)
 		process := startFixBoot(t, database, fixBootRuleOn)
 		asker := askWhileBooting(t, process)
-		waitForLockWaiter(t, process, row, "the fix to wait for the row lock of ACME-2")
+		waitForUnlinkBehind(t, process, database, row, "the fix to wait for the row lock of ACME-2")
 		asker.waitUnanswered(t, process, "requests sent while the fix waits for the row lock")
 
 		// The table of the record, in exclusive mode: a read of it passes, and the insert of the
 		// record waits.
 		record := holdInTransaction(t, database, `lock table parent_status_fix in exclusive mode`)
 		release(t, row)
-		waitForLockWaiter(t, process, record, "the record of the fix to wait for the lock of its table")
+		waitForRecordBehind(t, process, database, record, "the record of the fix to wait for the lock of its table")
 		// Each change of the fix and its comment are stored, and the record is not.
 		requireFixBootIssues(t, database, fixBootFixed())
 		requireFixBootComments(t, database, "ACME-2", "ACME-3")
@@ -293,20 +294,86 @@ func release(t *testing.T, holder pgx.Tx) {
 	}
 }
 
-// waitForLockWaiter waits until pg_locks shows a session that waits for a lock that holder's
-// transaction holds. The database is the process's alone, and the test's own sessions wait for
-// nothing, so the waiter is the process.
-func waitForLockWaiter(t *testing.T, process *dispatchProcess, holder pgx.Tx, what string) {
+// waitForUnlinkBehind waits until the fix's unlink queues behind holder's lock of the issue's row,
+// failing t when the process exits first. The unlink is writeIssue's update of the issue's row,
+// `update issues set ` and the columns the step changes, then ` where key = $1`
+// (issueRowUpdatePrefix, issueRowUpdateSuffix), sent on the boot process's own pool
+// (fixBootApplication): the boot runs the fix with no test hooks, so its transaction names nothing
+// of its own. It is found by that name and that fixed text, and then by its place behind holder
+// (storetest.QueuedBehind). Only the fix's step can match. No other statement of the process has
+// that fixed text, writeIssue runs only from the issue routes and the fix, the process serves its
+// routes only once the fix has ended, and the fix runs its steps one at a time under its lease.
+// Its give-up names the sessions it found and each session blocked by holder, with its name and
+// statement.
+func waitForUnlinkBehind(t *testing.T, process *dispatchProcess, database *store.Store, holder pgx.Tx, what string) {
+	t.Helper()
+	ctx := context.Background()
+	type reading struct {
+		Updating []uint32
+		Blocked  []string
+	}
+	testwait.Until(t, what, func() (reading, bool) {
+		requireBooting(t, process)
+		rows, err := database.Pool.Query(ctx, `
+			select pid from pg_stat_activity
+			where datname = current_database() and application_name = $1
+			  and left(query, length($2)) = $2 and right(query, length($3)) = $3
+		`, fixBootApplication, issueRowUpdatePrefix, issueRowUpdateSuffix)
+		if err != nil {
+			t.Fatalf("read the sessions updating an issue's row: %v", err)
+		}
+		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			t.Fatalf("read the sessions updating an issue's row: %v", err)
+		}
+		for _, pid := range pids {
+			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				return reading{Updating: pids}, true
+			}
+		}
+		rows, err = database.Pool.Query(ctx, `
+			select format('%s %s: %s', pid, application_name, query) from pg_stat_activity
+			where $1::integer = any(pg_blocking_pids(pid))
+		`, holder.Conn().PgConn().PID())
+		if err != nil {
+			t.Fatalf("read the sessions blocked by the holder: %v", err)
+		}
+		blocked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the sessions blocked by the holder: %v", err)
+		}
+		return reading{Updating: pids, Blocked: blocked}, false
+	})
+}
+
+// The fixed text of writeIssue's update of an issue's row (internal/dispatch/api/issue_patch.go):
+// the columns it sets, which stand between, are the ones the write changes.
+const (
+	issueRowUpdatePrefix = "update issues set "
+	issueRowUpdateSuffix = " where key = $1"
+)
+
+// fixBootApplication is the application_name a fix boot's process gives its connections
+// (namedApplication, startFixBoot).
+const fixBootApplication = "dispatch-fix-boot"
+
+// waitForRecordBehind waits until the fix's record (api.ParentStatusFixRecordStatement), which the
+// process sends on its own pool (fixBootApplication) in no transaction that names itself, queues
+// behind holder's lock of the record's table (storetest.SessionsBehind), failing t when the
+// process exits first.
+func waitForRecordBehind(t *testing.T, process *dispatchProcess, database *store.Store, holder pgx.Tx, what string) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
 		requireBooting(t, process)
-		var waiting bool
-		if err := holder.QueryRow(context.Background(), `
-			select exists (select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("read pg_locks: %v", err)
+		waiting, err := storetest.SessionsBehind(context.Background(), database, holder, fixBootApplication, api.ParentStatusFixRecordStatement)
+		if err != nil {
+			t.Fatalf("read the sessions waiting on the lock: %v", err)
 		}
-		return waiting
+		return len(waiting) > 0
 	})
 }
 
@@ -347,7 +414,7 @@ func holdFixLease(t *testing.T, database *store.Store) (end func() bool) {
 // when the test fails.
 func startFixBoot(t *testing.T, database *store.Store, env map[string]string) *dispatchProcess {
 	t.Helper()
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: namedApplication(env, fixBootApplication)})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\n%s", dispatchOutputHeading, process.Output.String())

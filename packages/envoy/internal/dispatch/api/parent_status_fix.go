@@ -161,12 +161,17 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 			moved++
 		}
 	}
-	if _, err := pool.Exec(ctx, `insert into parent_status_fix (unlinked, moved) values ($1, $2)`, unlinked, moved); err != nil {
+	if _, err := pool.Exec(ctx, ParentStatusFixRecordStatement, unlinked, moved); err != nil {
 		return fmt.Errorf("record the parent status fix: %w", err)
 	}
 	slog.Info("dispatch: the parent status fix ran", "unlinked", unlinked, "moved", moved)
 	return nil
 }
+
+// ParentStatusFixRecordStatement is the statement fixParentStatuses records the fix with, exported
+// so a test can find a session waiting on it in pg_stat_activity
+// (cmd/dispatch/parent_status_fix_boot_test.go).
+const ParentStatusFixRecordStatement = `insert into parent_status_fix (unlinked, moved) values ($1, $2)`
 
 // readParentStatusFixIssues reads every issue of the database, of every project, in key order:
 // by project, then by number.

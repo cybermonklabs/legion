@@ -327,7 +327,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	waitForRenameBehind(t, database, holder)
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
@@ -1157,6 +1157,10 @@ const quickFillRelease = 90 * time.Millisecond
 // decide it at either length.
 const quickShutdownProbe = 120 * time.Millisecond
 
+// unansweringApplication is the application_name the process of the row below gives its
+// connections (namedApplication).
+const unansweringApplication = "dispatch-unanswering"
+
 // A database that stops answering - a failover, a partition - holds every connection waiting on it,
 // and closing the pool waits for every connection in use. Here that is an issue create's: it waits
 // in Postgres on another writer's lock on its project's row when the relay stops forwarding, so
@@ -1186,16 +1190,18 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	database := storetest.Open(t)
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
 	process := startDispatchProcessWith(t, relay.url, dispatchOptions{
-		Env: map[string]string{
+		Env: namedApplication(map[string]string{
 			"DISPATCH_TEST_HTTP_DRAIN":                  quickHTTPDrain.String(),
 			"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT": quickFillRelease.String(),
 			"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":      quickShutdownProbe.String(),
-		},
+		}, unansweringApplication),
 	})
 	process.waitHealthy(t)
 	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`, http.StatusCreated)
 
-	// An issue create takes its number from the project's row, so it queues behind this lock.
+	// An issue create takes its number from the project's row, so it queues behind this lock, in
+	// its update of the project's next number (api.IssueNumberStatement), on a backend of the
+	// process (unansweringApplication).
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the lock holder: %v", err)
@@ -1213,7 +1219,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	storetest.WaitForSessionBehind(t, database, holder, unansweringApplication, api.IssueNumberStatement)
 
 	relay.freeze()
 	signalled := process.Terminate(t)
@@ -1911,6 +1917,23 @@ type dispatchOptions struct {
 	// Without names rows below the process does not get at all, as a deployment that leaves
 	// them unset.
 	Without []string
+}
+
+// namedApplication is a copy of env, the environment a test hands a Dispatch process
+// (dispatchOptions.Env), that names the process's connections application: PGAPPNAME, which pgx
+// reads as libpq does where the connection string names no application_name. Every pool the
+// process opens from its configuration keeps that name, while a pool that names itself (its rooms,
+// its health probe) and a transaction that names itself under the test hooks (a settlement's
+// docs.SettlementApplicationName, a writeIssue's api.IssuePatchApplicationName) show their own. So
+// a row tells that process's backends from another process's, and from its own, in
+// pg_stat_activity.
+func namedApplication(env map[string]string, application string) map[string]string {
+	named := maps.Clone(env)
+	if named == nil {
+		named = map[string]string{}
+	}
+	named["PGAPPNAME"] = application
+	return named
 }
 
 // startDispatchProcess builds Dispatch and starts it on a loopback port it holds against
