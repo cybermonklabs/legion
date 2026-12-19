@@ -259,8 +259,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ### [Part two](docs/approved-version-news.md#part-two)
 
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
-
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [force-start.sh](docs/force-start.md)

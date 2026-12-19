@@ -25,48 +25,51 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// buildBase takes explicit prebuilt inputs when supplied. The standalone proof keeps its
-// source-build route (buildBaseAt); prepared bounded runs never archive or compile inside the
-// driver.
+// buildBase takes explicit prebuilt inputs when supplied: DELIVERY_RANK_BASE_LEGION and the
+// stand-in admissionStandinEnv names when needDaemon, DELIVERY_RANK_BASE_DISPATCH when
+// needDispatch. A prepared bounded run never archives or compiles inside the driver. With
+// neither, the standalone proof builds DELIVERY_RANK_BASE_COMMIT, else main's first commit before
+// the delivery-rank reader (buildBaseAt).
 func (p *deliveryRankProof) buildBase(needDaemon, needDispatch bool) {
 	t := p.t
 	rev := os.Getenv("DELIVERY_RANK_BASE_COMMIT")
 	if needDaemon {
-		p.baseLegion = os.Getenv("DELIVERY_RANK_BASE_LEGION")
+		p.base.legion = os.Getenv("DELIVERY_RANK_BASE_LEGION")
 	}
 	if needDispatch {
 		p.baseDispatch = os.Getenv("DELIVERY_RANK_BASE_DISPATCH")
 	}
-	if p.baseLegion != "" || p.baseDispatch != "" {
-		p.baseRoot = p.root
-		p.baseStandin = os.Getenv(admissionStandinEnv)
-		if p.baseLegion != "" {
-			contracts := strings.Fields(rankRun(t, t.TempDir(), p.baseLegion, "version", "--contracts"))
-			if len(contracts) < 2 || contracts[0] != "contract" {
-				t.Fatalf("archived legion reports no contract: %v", contracts)
-			}
-			p.baseContract = contracts[1]
-		}
-		// --base-commit still selects an exact revision with prebuilt inputs. Require their
-		// own build identity rather than trusting a filename or silently ignoring the flag.
-		if rev != "" {
-			rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
-			for name, binary := range map[string]string{"legion": p.baseLegion, "Dispatch": p.baseDispatch} {
-				if binary == "" {
-					continue
-				}
-				info, err := buildinfo.ReadFile(binary)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := rankBaseBuildIdentity(info.Settings, rev); err != nil {
-					t.Fatalf("prebuilt %s %v; build it from that checkout with VCS stamping", name, err)
-				}
-			}
-		}
+	if p.base.legion == "" && p.baseDispatch == "" {
+		p.buildBaseAt(rev)
 		return
 	}
-	p.buildBaseAt(rev)
+	p.baseRoot = p.root
+	p.base.standin = os.Getenv(admissionStandinEnv)
+	if p.base.legion != "" {
+		contracts := strings.Fields(rankRun(t, t.TempDir(), p.base.legion, "version", "--contracts"))
+		if len(contracts) < 2 || contracts[0] != "contract" {
+			t.Fatalf("archived legion reports no contract: %v", contracts)
+		}
+		p.base.contract = contracts[1]
+	}
+	// --base-commit still selects an exact revision with prebuilt inputs. Require their own build
+	// identity rather than trusting a filename or silently ignoring the flag.
+	if rev == "" {
+		return
+	}
+	rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	for name, binary := range map[string]string{"legion": p.base.legion, "Dispatch": p.baseDispatch} {
+		if binary == "" {
+			continue
+		}
+		info, err := buildinfo.ReadFile(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rankBaseBuildIdentity(info.Settings, rev); err != nil {
+			t.Fatalf("prebuilt %s %v; build it from that checkout with VCS stamping", name, err)
+		}
+	}
 }
 
 // buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
@@ -89,6 +92,9 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
 		const reader = "packages/envoy/internal/dispatch/deliveryrank"
 		if exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader).Run() == nil {
+			// The reader stays on main after its first addition. The parent of
+			// that first path change is therefore the first pre-reader commit
+			// the backward first-parent walk would reach.
 			history := rankRun(t, p.root, "git", "rev-list", "--first-parent", "--reverse", main, "--", reader)
 			added, _, _ := strings.Cut(history, "\n")
 			if added == "" {
@@ -105,14 +111,29 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 	}
 	rankRun(t, p.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
-	p.baseLegion = filepath.Join(work, "legion")
+	p.base.legion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
+	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.base.legion, "./cmd/legion")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
-	p.baseStandin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
-	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
+	p.base.standin = rankStandin(t, p.root, work)
+	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
+}
+
+// rankStandin builds the repository's OMP stand-in from root into work, which an archived
+// daemon's panes run in place of a model.
+func rankStandin(t *testing.T, root, work string) string {
+	t.Helper()
+	standin := filepath.Join(work, "omp-standin")
+	rankRun(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	return standin
+}
+
+// rankDaemonBuild is an archived `legion` a step starts in place of the branch's daemon
+// (startLegion): the executable, the plugin contract its archive declares
+// (scripts/daemon-contract.sh) and the OMP stand-in its panes run.
+type rankDaemonBuild struct {
+	legion, contract, standin string
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {
@@ -124,23 +145,40 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
-// startBase runs the archived executable on an empty database of r's own, which its boot migrates
-// to its release's schema, as a daemon of that release does. The clone the project began with holds
-// this build's schema, which the archived statements need not read: every daemon of one database
-// moves to a release together (docs/rollbacks/20261207052831_step_runs.md), and that release drops
-// plan_tasks columns the archived build reads. A step that boots this build on r after the archived
-// one stops upgrades that database, as a deployment's roll does. An isolated tmux server runs the
-// repository's OMP stand-in, not a model.
+// startBase runs the archived pre-reader executable (buildBase) with the same daemon database the
+// new build can open after it stops.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
-	if p.baseLegion == "" || p.baseStandin == "" {
-		p.t.Fatalf("this step requires DELIVERY_RANK_BASE_LEGION and %s, both prebuilt", admissionStandinEnv)
+	if p.base.legion == "" || p.base.standin == "" {
+		p.t.Fatalf("this step requires DELIVERY_RANK_BASE_LEGION and %s, both prebuilt, or neither", admissionStandinEnv)
 	}
-	r.useDatabase(testdb.Database(p.t, "legion_rank_base"))
-	launcher := releasedDaemon{t: p.t, baseLegion: p.baseLegion, baseStandin: p.baseStandin,
-		baseContract: p.baseContract,
-		broker:       p.broker, daemonLog: p.daemonLog}
+	return p.startLegion(r, p.base)
+}
+
+// startLegion runs the archived executable of build for r's project, with r's daemon database
+// and configuration, through the released-daemon launcher (releasedDaemon.startBase), on a
+// fixture repository of its own (seedReleasedRepository).
+func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) func() {
+	archivedDatabase(r)
+	launcher := releasedDaemon{t: p.t, baseLegion: build.legion, baseStandin: build.standin, baseContract: build.contract,
+		broker: p.broker, daemonLog: p.daemonLog}
 	seedReleasedRepository(p.t, &launcher)
 	return launcher.startBase(r.personHandoverRig)
+}
+
+// archivedDatabase moves r's daemon onto an empty database of its own, once, before an archived
+// release's daemon first opens it, so that release migrates it to its own schema, as a daemon of
+// that release does. A clone of the branch's template holds the branch's later migrations, which
+// the archived statements need not read: every daemon of one database moves to a release together
+// (docs/rollbacks/20261207052831_step_runs.md), and 20261207052831_step_runs drops
+// plan_tasks.part_of, which the reader release's state read selects. The branch's daemon that
+// replaces the archived one on that database migrates it forward, as a deployment's roll does.
+func archivedDatabase(r *rankProject) {
+	if r.ownMigrations {
+		return
+	}
+	r.pool.Close()
+	r.useDatabase(testdb.Database(r.t, "legion_rank_archived"))
+	r.ownMigrations = true
 }
 
 // stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after
@@ -235,7 +273,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 }
 
 func (p *deliveryRankProof) upgrade() {
-	a := p.board().project("A", rankPriority, 1)
+	a := p.board().project("A", 1)
 	stop := p.startBase(a)
 	pulse := a.file("Cursor advance", 2, nil)
 	a.patch(pulse.Key, asPerson, map[string]any{"title": "Cursor advances again"})
@@ -269,7 +307,7 @@ func (p *deliveryRankProof) upgrade() {
 }
 
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {
-	out := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--json")
+	out := rankRun(p.t, p.root, p.stateCommand(p.legion, r, "--json")...)
 	var s struct {
 		Admission struct {
 			Rank json.RawMessage `json:"rank"`
