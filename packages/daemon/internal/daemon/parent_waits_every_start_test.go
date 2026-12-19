@@ -69,23 +69,25 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 // it landed (dispatch://INFRA-3320 R10, and its check
 // dispatch://INFRA-3320/artifact/verification-md#b-k12, whose command runs this test beside
 // internal/admit's of the same name): the outbox executor delivers the rows that move writes.
-// The implementer's role message is a role message as the outbox delivers every one
-// (outbox.roleMessage): to a released implementer it ends with no publish and no wake, as
-// TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake reads of any role message, and to a claim
-// not released it is published to the implementer's role topic with its body whole. The
-// phase-ended message to a released role takes its delivery wake as the plain one does
+// The implementer's role message is a role message as the outbox delivers every one, through the
+// notice core (outbox.roleMessage): to a released implementer it is published kept and the
+// implementer woken, and to a claim not released it is published to the implementer's role topic
+// with its body whole and ends at Envoy's receipt. The phase-ended message to a released role is
+// published kept and wakes its role as the plain one does
 // (TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession): the implementer's plain form,
 // and the tester's words for a worker other than the implementer. The ask an older daemon queued
 // for the implementer when it confirmed a conflict in testing, which the pass's move left in the
 // outbox, finishes undelivered at its attempt, since the record holds no merge forward any more
-// (workflow.MergeForwardAt), with no publish and no wake of the released implementer.
+// (workflow.MergeForwardAt), with no publish and no wake of the released implementer. Restated for
+// the notice core (CHECK's planted row R1): before it, the role message to a released implementer
+// ended with no publish and no wake, as a message not worth one.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
-	t.Run("the implementer's role message naming the dropped merge forward ends at a released implementer with no publish and no wake", func(t *testing.T) {
+	t.Run("the implementer's role message naming the dropped merge forward is kept for a released implementer, whom it wakes", func(t *testing.T) {
 		ctx := context.Background()
 		publisher := &outboxPublisher{}
-		runner, sup, pool := hookRunner(t, publisher)
-		implementer := releasedClaim(t, sup, claim.RoleImplementer)
+		runner, _, pool := hookRunner(t, publisher)
+		implementer := recordedReleasedClaim(t, runner, claim.RoleImplementer)
 		token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
 			record.RoleMessage{Role: string(token), Body: droppedForwardBody}, time.Now().Add(-time.Minute)))
@@ -94,17 +96,18 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("drain the role message: %v", err)
 		}
 
-		if published := publisher.publishes(); len(published) != 0 {
-			t.Fatalf("publishes = %#v, want none: the released implementer is not told", published)
+		topic := notify.RoleTopicPrefix + string(token)
+		if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic || !published[0].keep || published[0].message != droppedForwardBody {
+			t.Fatalf("publishes = %#v, want the one message to %s, kept, its body whole", published, topic)
 		}
-		if left := outboxRows(t, pool); left != 0 {
-			t.Fatalf("outbox rows left = %d, want the message finished", left)
+		if left := outboxRows(t, pool); left != 1 {
+			t.Fatalf("outbox rows left = %d, want the message held for Envoy's receipt", left)
 		}
-		if held := implementer.Claim(); !held.Released() {
-			t.Fatalf("the implementer is %s by %s, want it still released: the message is no wake", held.State, held.SuspendedBy)
+		if held := implementer.Claim(); held.Released() {
+			t.Fatalf("the implementer is %s by %s, want the core's start to have woken it", held.State, held.SuspendedBy)
 		}
-		if resumes := podResumes(t, pool, "LEGION-208"); resumes != 0 {
-			t.Fatalf("recorded wakes = %d, want none: the message is no wake", resumes)
+		if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
+			t.Fatalf("recorded wakes = %d, want the one the core's start took", resumes)
 		}
 	})
 
@@ -125,8 +128,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic || published[0].message != droppedForwardBody {
 			t.Fatalf("publishes = %#v, want the one message to %s, its body whole:\n\t%q", published, topic, droppedForwardBody)
 		}
+		sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
 		if left := outboxRows(t, pool); left != 0 {
-			t.Fatalf("outbox rows left = %d, want the message finished", left)
+			t.Fatalf("outbox rows left after Envoy's receipt = %d, want the message finished", left)
 		}
 	})
 

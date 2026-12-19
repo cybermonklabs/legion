@@ -257,7 +257,9 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 // `…-implementer`, which the workflow read as the worker on the tester's step. A row with no
 // `claim` member, as a release before wrote every row, reaches the tester's own claim
 // (record.ClaimOrOwn), whatever claim the phases row names on the step when it runs; read as no
-// claim at all, it would be published to no claim's topic.
+// claim at all, it would be published to no claim's topic. Restated for the notice core: the row
+// is queued and leased as the runner runs one, the claim it reaches runs a session (a token with
+// no claim and no start queued has no holder), and the delivered prompt waits for Envoy's receipt.
 func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -286,11 +288,11 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 				t.Fatalf("name key a's claim on the tester's step: %v", err)
 			}
 			publisher := &outboxPublisher{}
-			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
-			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)}
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("run the hook prompt: %v", err)
+			runner := workerClaimRunner(t, pool, records, publisher, tc.want)
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(),
+				CreatedAt: time.Now(), Payload: json.RawMessage(tc.payload)})
+			if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("run the hook prompt = %v, want it delivered and waiting for Envoy's receipt", err)
 			}
 			topic := notify.RoleTopicPrefix + string(tc.want)
 			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic {
@@ -300,6 +302,30 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 	}
 }
 
+// workerClaimRunner is an outbox over pool and records that publishes to publisher, with a
+// supervisor in which holder's claim on LEGION-208 runs a session, LEGION's Dispatch project, and
+// an alert route with no topic: what the notice core reads for a role message. holder is the claim
+// of one of the issue's roles.
+func workerClaimRunner(t *testing.T, pool *store.Pool, records record.Store, publisher outboxNotices, holder claim.Token) *outbox {
+	t.Helper()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	var role claim.Role
+	for _, r := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleArchitect, claim.RolePlanner} {
+		if mustClaimToken(t, "LEGION-208", r) == holder {
+			role = r
+		}
+	}
+	if role == "" {
+		t.Fatalf("%s is no claim of a role of LEGION-208", holder)
+	}
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: holder, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: role, State: supervise.StateWorking, Session: "ses-" + string(role)}, ""); err != nil {
+		t.Fatalf("create the claim %s: %v", holder, err)
+	}
+	return &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, supervisor: sup,
+		log: quietLogger(), now: time.Now, alerts: noTopicAlerts(t, quietLogger())}
+}
+
 // A phase-ended message reaches the claim its row names (record.PhaseEnded.Claim), the agent that
 // worked the role's step when the move into awaiting_children ended it: here the agent of key a,
 // `…-implementer`, stopped on the tester's step. The executor reads the row and not the record,
@@ -307,6 +333,8 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 // time the row runs, here key b's, `…-reviewer`. A row with no `claim` member, as the workflow
 // writes the row of the tester's own claim and as a release before wrote every row, reaches the
 // tester's own claim (record.ClaimOrOwn), whatever claim the phases row names on the step.
+// Restated for the notice core: the row is queued and leased, the claim it reaches runs a session,
+// and the delivered message waits for Envoy's receipt.
 func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -341,11 +369,11 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 				t.Fatalf("name %s on the tester's step: %v", tc.step, err)
 			}
 			publisher := &outboxPublisher{}
-			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
-			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
-				Payload: json.RawMessage(tc.payload)}
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("run the phase-ended message: %v", err)
+			runner := workerClaimRunner(t, pool, records, publisher, tc.want)
+			row := leasedOutboxRow(t, pool, records, record.OutboxRow{Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(),
+				CreatedAt: time.Now(), Payload: json.RawMessage(tc.payload)})
+			if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("run the phase-ended message = %v, want it delivered and waiting for Envoy's receipt", err)
 			}
 			topic := notify.RoleTopicPrefix + string(tc.want)
 			if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic ||

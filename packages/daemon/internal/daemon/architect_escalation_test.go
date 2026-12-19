@@ -23,7 +23,10 @@ import (
 // the controller's role topic: an escalation, with the architect's role and its words. The call
 // sent again under its request id, as the legion tool's retry across a daemon restart sends it,
 // queues nothing more, before the publish and after it, and a call under another id is an
-// escalation of its own. Another role's grant is refused, and queues nothing.
+// escalation of its own. Another role's grant is refused, and queues nothing. Restated for the
+// notice core: the published row is held until Envoy's receipt that the controller's session took
+// it, so "nothing more" is counted against the rows standing after the publish, where before the
+// published row had ended.
 //
 // The control is the daemon before this route: the catch-all answers the architect's call 404,
 // and nothing reaches the controller.
@@ -90,17 +93,18 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 		t.Fatalf("published the payload %s, want the architect's escalation with its words, as an escalation of the daemon's", *published[0].Payload)
 	}
 
+	held := queued()
 	if answered := escalate(architect, first); answered.Code != http.StatusOK {
 		t.Fatalf("the escalation sent again after its publish = %d %s, want 200", answered.Code, answered.Body)
 	}
-	if rows := queued(); rows != 0 {
-		t.Fatalf("%d controller notices queued by the escalation sent again after its publish, want none", rows)
+	if rows := queued(); rows != held {
+		t.Fatalf("%d controller notices stand after the escalation was sent again, want the %d standing after its publish: it queues nothing more", rows, held)
 	}
 	if answered := escalate(architect, second); answered.Code != http.StatusOK {
 		t.Fatalf("a second escalation = %d %s, want 200", answered.Code, answered.Body)
 	}
-	if rows := queued(); rows != 1 {
-		t.Fatalf("%d controller notices queued by a second escalation, want one", rows)
+	if rows := queued(); rows != held+1 {
+		t.Fatalf("%d controller notices stand after a second escalation, want one more than the %d after the first's publish", rows, held)
 	}
 }
 

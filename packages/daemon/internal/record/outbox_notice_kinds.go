@@ -366,6 +366,13 @@ const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
+// RoleMessageUndeliveredNotice names a message to a role that the role could not take, or that no
+// session of the role took within the notice core's bound: the core writes it on its issue as a
+// Dispatch message, with the message's words, and gives it one alert (internal/core/notice, the
+// daemon's runRoleNotice). It is never queued as an outbox row of its own, so no release decodes
+// it from the outbox and validNoticeKinds does not hold it.
+const RoleMessageUndeliveredNotice NoticeKind = "role-message-undelivered"
+
 // BranchRefusedNotice is the architect's notice of a branch row refused for good (validNoticeKinds
 // says every meaning it carries). No earlier release decodes it: block A of migration
 // 20261201223437's way back deletes its unsent rows in a rollback to a release that holds

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -517,55 +517,66 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 }
 
 // A child's owner-step goes to the child's own architect (noticeArchitect's record.OwnerClaim),
-// never to the architect above it. While the child's own architect holds no role (suspended by
-// the operator), and the root's architect is up, the publish goes to the child's own architect's
-// role topic, the listener answers that no session holds it, and the row waits for that claim
-// (its claim has not ended). Once the child's own architect runs, the row is published to that
-// claim's role topic and finishes. No publish goes to the root's architect.
+// never to the architect above it, while the root's architect is up: once the child's own
+// architect runs, the row is published to that claim's role topic, and no publish goes to the
+// root's architect.
+//
+// Restated for the notice core: before it, while the child's own architect held no role
+// (suspended by the operator), the row waited for that claim and was published once it ran.
+// Under the core an operator-suspended architect cannot take the notice, so the core writes it on
+// the child's issue at once with one alert (CHECK's planted row F1), and nothing is published to
+// either architect. A published row ends at Envoy's receipt, where before it ended at the publish.
 //
 // The control: the route of every other notice (record.OwningArchitect) publishes the row to the
-// root's architect at the first run, where it finishes.
+// root's architect.
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
-	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
-	superviseRoot := func(sup *supervisor) {
+	superviseRoot := func(t *testing.T, sup *supervisor) {
+		t.Helper()
 		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-root"}, ""); err != nil {
 			t.Fatalf("supervise the root's architect: %v", err)
 		}
 	}
-	superviseRoot(c.sup)
-	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
-	own := notify.RoleTopicPrefix + string(c.architect)
-	publisher := &outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)}
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	if topics, rows := publisher.topics(), outboxRows(t, c.pool); !slices.Equal(topics, []string{own}) || rows != 1 {
-		t.Fatalf("while the child's own architect holds no role the outbox published to %q and holds %d rows, want one publish to %s and the row waiting",
-			topics, rows, own)
-	}
-
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	superviseRoot(sup)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: c.architect, Project: "legion", Tree: "LEGION-208", Issue: c.key,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
-		t.Fatalf("supervise the child's own architect: %v", err)
-	}
-	c.sup = sup
-	c.clock.advance(time.Hour)
-	publisher.refuseWith(nil)
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	published := publisher.publishes()
-	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
-		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
-	}
-	if rows := outboxRows(t, c.pool); rows != 0 {
-		t.Fatalf("%d rows are left after the publish, want none", rows)
-	}
+	t.Run("its own architect suspended by the operator", func(t *testing.T) {
+		t.Parallel()
+		c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
+		superviseRoot(t, c.sup)
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+		publisher := &outboxPublisher{}
+		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+		for run := range 2 {
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run %d of the outbox: %v", run, err)
+			}
+		}
+		posts := runner.dispatch.(*noticeDispatch).postsOn(c.key)
+		if topics := publisher.topics(); len(topics) != 0 || len(posts) != 1 || !strings.Contains(posts[0], "owner-step: ") || outboxRows(t, c.pool) != 0 {
+			t.Fatalf("while the child's own architect is suspended the outbox published to %q, wrote %q on %s and holds %d rows; want nothing published, the owner-step written on the child's issue once and the row ended",
+				publisher.topics(), posts, c.key, outboxRows(t, c.pool))
+		}
+	})
+	t.Run("its own architect running", func(t *testing.T) {
+		t.Parallel()
+		c := newEndCase(t, endAtChild, supervise.StateIdle, 1)
+		superviseRoot(t, c.sup)
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+		own := notify.RoleTopicPrefix + string(c.architect)
+		publisher := &outboxPublisher{}
+		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+		if err := runner.RunOnce(context.Background()); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+		published := publisher.publishes()
+		if len(published) != 1 || published[0].topic != own || published[0].message != "owner-step on "+c.key {
+			t.Fatalf("with the child's own architect running the outbox published %+v, want the owner-step on %s to %s alone", published, c.key, own)
+		}
+		sessionsTakeDelivered(t, runner, publisher.delivered(), c.clock.Now())
+		if rows := outboxRows(t, c.pool); rows != 0 {
+			t.Fatalf("%d rows are left after Envoy's receipt, want none", rows)
+		}
+	})
 }
 
 // backstop_minutes is below worker_silence_minutes, and the owner reported no wait. The backstop
