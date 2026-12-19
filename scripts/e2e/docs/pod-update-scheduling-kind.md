@@ -4,6 +4,7 @@ This proof boots the whole daemon over real Postgres and runs issue pods through
 It measures enqueue and replacement-decision deadlines on the wall clock, not replacement completion time.
 The scheduler ticks every half minute and alternates its two passes: the full walk at every second tick keeps its one-minute opening cadence, and the tick between two walks runs an ask-only settle pass.
 Workspace reads, runtime replacements and each issue's finish of its standing replacement records run independently per issue, outside that scheduling loop.
+A finish that leaves no record of its issue standing has the scheduler run one more walk at once, outside the alternation.
 
 ```sh
 LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh

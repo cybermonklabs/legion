@@ -21,70 +21,96 @@ import (
 // Both passes share this flow and the controller's walk turn, preserving queued-ask deduplication.
 // Each issue's standing replacement records that the walk hands on (standingReplacements), and
 // each replacement it decides, run on a goroutine of their own, registered active until they
-// return, so no read of the API server holds a pass.
+// return, so no read of the API server holds a pass. A finish that leaves no record of its issue
+// standing asks for a walk at once (rewalk), outside the alternation, so the issue is decided
+// right after its records are, as when the walk finished them itself before its issues.
 func (s *supervision) schedulePodUpdates(ctx context.Context) {
 	tick := time.NewTicker(s.plan.orphanSweep / 2)
 	defer tick.Stop()
-	for full := false; ; full = !full {
+	rewalk := make(chan struct{}, 1)
+	for full := true; ; {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			full = !full
+			s.podUpdatePass(ctx, full, rewalk)
+		case <-rewalk:
+			s.podUpdatePass(ctx, true, rewalk)
 		}
-		started := time.Now().UTC()
-		claims, err := s.sweepClaims(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("supervise: read the claims for pod update scheduling", "error", err)
-			}
-			continue
-		}
-		claimsSeconds := time.Since(started).Seconds()
-		step := time.Now()
-		walkSeconds, asksSeconds, dispatchSeconds := 0.0, 0.0, 0.0
-		mode := "asks"
-		if full {
-			mode = "walk"
-			replacements, finishing := s.walkPodUpdates(ctx, claims)
-			walkSeconds = time.Since(step).Seconds()
-			step = time.Now()
-			// The walk registered each of these issues active under its turn; each goroutine ends
-			// that registration, so none is skipped here, even once ctx has ended.
-			for _, f := range finishing {
-				s.wg.Add(1)
-				go func(f standingRecords) {
-					defer s.wg.Done()
-					defer s.endPodReplacement(f.issue)
-					s.finishStanding(pg.Worker(ctx, pg.ClassSupervise), f)
-				}(f)
-			}
-			for _, replace := range replacements {
-				if ctx.Err() != nil {
-					return
-				}
-				if !s.beginPodReplacement(replace.issue) {
-					continue
-				}
-				// This loop remains counted until it can no longer Add. stop cancels ctx and
-				// waits for it and every operation, including its completion/end posts.
-				s.wg.Add(1)
-				go func(replace podReplacement) {
-					defer s.wg.Done()
-					defer s.endPodReplacement(replace.issue)
-					s.makePodReplacement(pg.Worker(ctx, pg.ClassSupervise), replace)
-				}(replace)
-			}
-			dispatchSeconds = time.Since(step).Seconds()
-		} else {
-			s.settlePodUpdateAsks(ctx, claims)
-			asksSeconds = time.Since(step).Seconds()
-		}
-		completed := time.Now().UTC()
-		s.log.Info("supervise: pod update scheduling pass completed",
-			"mode", mode, "startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(),
-			"claimsSeconds", claimsSeconds, "walkSeconds", walkSeconds, "asksSeconds", asksSeconds,
-			"dispatchSeconds", dispatchSeconds, "activeReplacements", s.activePodReplacementCount())
 	}
+}
+
+// podUpdatePass is one pass of the scheduler (schedulePodUpdates): the full walk and the dispatch
+// of what it hands on where full is set, else the ask-only pass. A finish it dispatches that
+// clears its issue sends on rewalk.
+func (s *supervision) podUpdatePass(ctx context.Context, full bool, rewalk chan<- struct{}) {
+	started := time.Now().UTC()
+	claims, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read the claims for pod update scheduling", "error", err)
+		}
+		return
+	}
+	claimsSeconds := time.Since(started).Seconds()
+	step := time.Now()
+	walkSeconds, asksSeconds, dispatchSeconds := 0.0, 0.0, 0.0
+	mode := "asks"
+	if full {
+		mode = "walk"
+		replacements, finishing := s.walkPodUpdates(ctx, claims)
+		walkSeconds = time.Since(step).Seconds()
+		step = time.Now()
+		// The walk registered each of these issues active under its turn; each goroutine ends
+		// that registration, so none is skipped here, even once ctx has ended. It asks for the
+		// walk only after that end, so the walk reads the issue as no longer active.
+		for _, f := range finishing {
+			s.wg.Add(1)
+			go func(f standingRecords) {
+				defer s.wg.Done()
+				if s.finishStandingActive(pg.Worker(ctx, pg.ClassSupervise), f) {
+					select {
+					case rewalk <- struct{}{}:
+					default:
+					}
+				}
+			}(f)
+		}
+		for _, replace := range replacements {
+			if ctx.Err() != nil {
+				return
+			}
+			if !s.beginPodReplacement(replace.issue) {
+				continue
+			}
+			// This loop remains counted until it can no longer Add. stop cancels ctx and
+			// waits for it and every operation, including its completion/end posts.
+			s.wg.Add(1)
+			go func(replace podReplacement) {
+				defer s.wg.Done()
+				defer s.endPodReplacement(replace.issue)
+				s.makePodReplacement(pg.Worker(ctx, pg.ClassSupervise), replace)
+			}(replace)
+		}
+		dispatchSeconds = time.Since(step).Seconds()
+	} else {
+		s.settlePodUpdateAsks(ctx, claims)
+		asksSeconds = time.Since(step).Seconds()
+	}
+	completed := time.Now().UTC()
+	s.log.Info("supervise: pod update scheduling pass completed",
+		"mode", mode, "startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(),
+		"claimsSeconds", claimsSeconds, "walkSeconds", walkSeconds, "asksSeconds", asksSeconds,
+		"dispatchSeconds", dispatchSeconds, "activeReplacements", s.activePodReplacementCount())
+}
+
+// finishStandingActive is the finish of one issue's standing records (finishStanding) under the
+// registration the walk made for it, which it ends before it answers whether the finish cleared
+// the issue.
+func (s *supervision) finishStandingActive(ctx context.Context, f standingRecords) bool {
+	defer s.endPodReplacement(f.issue)
+	return s.finishStanding(ctx, f)
 }
 
 func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervise.Claim) {

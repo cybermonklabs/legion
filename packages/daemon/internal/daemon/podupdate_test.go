@@ -517,26 +517,27 @@ func (r *podUpdateRig) worker() context.Context {
 // (walkPodUpdates), then the finish of each issue's standing replacement records it handed on and
 // each replacement it decided, one after another on the caller's goroutine, each registered active
 // around its operation (beginPodReplacement, endPodReplacement) as the scheduler registers the
-// goroutine it makes each one on (schedulePodUpdates).
+// goroutine it makes each one on (schedulePodUpdates). A finish that clears its issue has the walk
+// made again over the same claims, as the scheduler's rewalk does.
 func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
-	replacements, finishing := s.walkPodUpdates(ctx, claims)
-	for _, f := range finishing {
-		func() {
-			defer s.endPodReplacement(f.issue)
-			s.finishStanding(ctx, f)
-		}()
-	}
-	for _, replace := range replacements {
-		if ctx.Err() != nil {
-			return
+	for again := true; again; {
+		replacements, finishing := s.walkPodUpdates(ctx, claims)
+		again = false
+		for _, f := range finishing {
+			again = s.finishStandingActive(ctx, f) || again
 		}
-		if !s.beginPodReplacement(replace.issue) {
-			continue
+		for _, replace := range replacements {
+			if ctx.Err() != nil {
+				return
+			}
+			if !s.beginPodReplacement(replace.issue) {
+				continue
+			}
+			func() {
+				defer s.endPodReplacement(replace.issue)
+				s.makePodReplacement(ctx, replace)
+			}()
 		}
-		func() {
-			defer s.endPodReplacement(replace.issue)
-			s.makePodReplacement(ctx, replace)
-		}()
 	}
 }
 
@@ -550,13 +551,9 @@ func (s *supervision) finishStandingNow(ctx context.Context, claims []supervise.
 		return nil, err
 	}
 	for _, f := range finishing {
-		if !s.beginPodReplacement(f.issue) {
-			continue
+		if s.beginPodReplacement(f.issue) {
+			s.finishStandingActive(ctx, f)
 		}
-		func() {
-			defer s.endPodReplacement(f.issue)
-			s.finishStanding(ctx, f)
-		}()
 	}
 	return held, nil
 }

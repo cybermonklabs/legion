@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -374,5 +377,56 @@ func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.
 	if !found || !rig.s.activePodReplacements()[fleetIssueA] {
 		t.Fatalf("the issue whose record is being finished is active %t with records %+v, want it active with its record standing",
 			rig.s.activePodReplacements()[fleetIssueA], standing)
+	}
+}
+
+// A finish that leaves no record of its issue standing has the scheduler walk again at once,
+// outside its alternation, so a round whose failed call took nothing is tried again right after
+// the finish, as when the walk finished its issues' records itself, not at the walk a sweep later.
+// The negative control is a finish that sends nothing on rewalk: the pass after the walk that
+// handed the record on is then the ask-only pass, and the retry waits for the walk after it.
+func TestPodUpdateSchedulerWalksAgainOnceAFinishClearsItsIssue(t *testing.T) {
+	t.Parallel()
+	rig := newLimitRig(t, fleetIssueA)
+	rig.tick()
+	rig.awaitRounds("the initial walk", fleetIssueA)
+	rig.answer(fleetIssueA)
+	rig.rt.FailReplacePod(errors.New("the API server timed out on the replacement"))
+	rig.tick()
+	standing, err := rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(standing) != 1 || standing[0].Issue != fleetIssueA {
+		t.Fatalf("the failed replacement left %+v standing, want the one record of %s", standing, fleetIssueA)
+	}
+	rig.rt.FailReplacePod(nil)
+	calls := len(rig.rt.CallsOf("ReplacePod"))
+	logs := &syncBuffer{}
+	rig.s.log = slog.New(slog.NewJSONHandler(logs, nil))
+	rig.s.plan.orphanSweep = 2 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); rig.s.wg.Wait() })
+
+	testwait.Eventually(t, "the round whose call failed to be tried again", func() bool {
+		return len(rig.rt.CallsOf("ReplacePod")) > calls
+	})
+	var modes []string
+	testwait.Eventually(t, "two walks to be logged", func() bool {
+		modes = modes[:0]
+		walks := 0
+		for _, line := range loggedMessages(t, logs.String(), "supervise: pod update scheduling pass completed") {
+			mode := fmt.Sprint(line["mode"])
+			modes = append(modes, mode)
+			if mode == "walk" {
+				walks++
+			}
+		}
+		return walks >= 2
+	})
+	if first := slices.Index(modes, "walk"); modes[first+1] != "walk" {
+		t.Fatalf("the passes ran %v, want the walk that handed the record on followed at once by another walk", modes)
 	}
 }

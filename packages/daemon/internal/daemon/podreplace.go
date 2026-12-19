@@ -593,7 +593,8 @@ func (s *supervision) standingReplacements(ctx context.Context, claims []supervi
 //   - An act not made — its target still in use: the issue's Sandbox runs the pod as its own, or
 //     the Sandbox of the volume runs a live pod of its own on it — is forgotten, the holds a
 //     round's last word put on its members are released (releaseRoundMembers), and the round
-//     decides again at the next walk, from a new read.
+//     decides again, from a new read, at the walk the finish asks for once no record of the
+//     issue stands (below).
 //   - An act made was made by the recorded replacement: its suspension landed, whether or not the
 //     call answered so. The round ends as that replacement, from the read made before it
 //     (roundReplaced), with the members that had not answered named, and the architect is told
@@ -634,8 +635,12 @@ func (s *supervision) standingReplacements(ctx context.Context, claims []supervi
 // A runtime that reads no act leaves every record standing; such a runtime replaces no pod.
 //
 // Each finish logs how long it took, which is how long the issue stayed out of the walk's
-// decisions and the controller's requests.
-func (s *supervision) finishStanding(ctx context.Context, f standingRecords) {
+// decisions and the controller's requests. It answers whether the issue has no record standing
+// once it returns (issueRecordsCleared): the walk then decides the issue again at once, as it did
+// when it finished the records itself before deciding its issues, so a round whose failed call
+// took nothing is tried again, and told to the controller past its bound, at the walk after the
+// finish and not a sweep later.
+func (s *supervision) finishStanding(ctx context.Context, f standingRecords) bool {
 	started := time.Now().UTC()
 	defer func() {
 		completed := time.Now().UTC()
@@ -648,7 +653,7 @@ func (s *supervision) finishStanding(ctx context.Context, f standingRecords) {
 	went := map[string]bool{}
 	for _, r := range f.records {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		var rec replacementRecord
 		if err := json.Unmarshal(r.Record, &rec); err != nil {
@@ -707,6 +712,25 @@ func (s *supervision) finishStanding(ctx context.Context, f standingRecords) {
 			decideFinish(decided, went, keys, targetDecided{finished: ended}, finish)
 		}
 	}
+	return s.issueRecordsCleared(ctx, f.issue)
+}
+
+// issueRecordsCleared is whether no record of a replacement of the issue's pod stands in the store
+// (store.Store.PodReplacements). A store that cannot be read answers false, and the issue waits
+// for the next walk.
+func (s *supervision) issueRecordsCleared(ctx context.Context, issue string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read whether a record of a replacement of the issue's pod still stands; the issue waits for the next walk",
+				"issue", issue, "error", err)
+		}
+		return false
+	}
+	return !slices.ContainsFunc(standing, func(r store.PodReplacement) bool { return r.Issue == issue })
 }
 
 // sweepOrder is standing, which the store reads oldest first, in the order the sweep decides it
