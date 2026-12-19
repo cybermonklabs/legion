@@ -764,19 +764,20 @@ type forwardVerdict struct {
 // entry, the rules a role delivery applies before it forwards, in this order: the source session
 // holds the role (an echo, never forwarded back), seen reports the holder already took this dedupe
 // key (a repeat), and the holder cannot take the payload's delivery mode (deliveryModeVerdict). The
-// role lane (roleTopicDelivery) and the publish route (roleSend.settledBeforeForward) both judge by
-// it, so both refuse and skip the same messages; the publish route passes its own record of what
-// the holder took as seen, the role lane a seen that answers no, since the delivery ledger reports
-// its repeats (ledgerAttempt) and it applies the mode verdict only after that check. Guarding
-// after the dedupe check keeps a delivered repeat from being judged by the holder's current
-// capabilities, which can have changed since the original forward and would misreport a delivered
-// message as failed — a false signal the Legion daemon treats as cause to probe and potentially
-// resume the worker.
+// role lane (roleTopicDelivery), the kept lane's walk (judgeKeptRoleCopy) and the publish route
+// (roleSend.settledBeforeForward) all judge by it, so all three refuse and skip the same
+// messages. The publish route passes its own record of what the holder took as seen; the two
+// lanes pass nil, which answers no repeat, since the delivery ledger reports their repeats
+// (ledgerAttempt, keptRoleForwardAttempt) and they apply the mode verdict only after that check.
+// Guarding after the dedupe check keeps a delivered repeat from being judged by the holder's
+// current capabilities, which can have changed since the original forward and would misreport a
+// delivered message as failed — a false signal the Legion daemon treats as cause to probe and
+// potentially resume the worker.
 func beforeForward(item contracts.Envelope, holder string, entry session.SessionEntry, seen func(key, sessionID string) bool) forwardVerdict {
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(item.DedupeKey, holder) {
+	if seen != nil && seen(item.DedupeKey, holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)

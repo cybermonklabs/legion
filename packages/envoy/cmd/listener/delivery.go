@@ -1014,9 +1014,10 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	if !ok {
 		return roleForward{}, false
 	}
-	// The repeat is the delivery ledger's to report (ledgerAttempt below), not a cache's, so the
-	// record beforeForward reads answers no here and its verdict is the echo's or the mode's.
-	verdict := beforeForward(item, sessionID, holder, func(string, string) bool { return false })
+	// The repeat is the delivery ledger's to report (ledgerAttempt below), not a cache's, so
+	// beforeForward is given no record of what the holder took, and its verdict is the echo's or
+	// the mode's.
+	verdict := beforeForward(item, sessionID, holder, nil)
 	if verdict.kind == forwardEcho {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

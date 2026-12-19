@@ -2233,9 +2233,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptCopyVerdict{step: keptCopyWait, item: item}
 	}
 	// What the holder already took is the delivery ledger's answer, which the walk asks for the
-	// copy it is about to forward (keptRoleForwardAttempt), so the record beforeForward reads here
-	// answers no, as it does on the lane (roleTopicDelivery).
-	verdict := beforeForward(item, holder, entry, func(string, string) bool { return false })
+	// copy it is about to forward (keptRoleForwardAttempt), so beforeForward is given no record of
+	// it here, as on the lane (roleTopicDelivery).
+	verdict := beforeForward(item, holder, entry, nil)
 	switch verdict.kind {
 	case forwardAllowed:
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
