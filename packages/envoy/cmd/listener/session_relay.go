@@ -2596,7 +2596,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // notificationDroppedMetric counts the messages a reader of a lane one publisher owns
 // acknowledged without applying them, as no publish of that publisher (laneaccept.Notification),
 // by reader and reason. Dispatch's readers count the same series on Dispatch's registry.
-const notificationDroppedMetric = "envoy_notification_dropped_total"
+const notificationDroppedMetric = laneaccept.DroppedMetric
 
 // notificationReaderSessionDelivery is the reader label of the session relay's refusals
 // (refusesLaneCopy).
