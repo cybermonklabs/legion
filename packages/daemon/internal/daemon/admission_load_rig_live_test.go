@@ -308,8 +308,11 @@ type loadIssue struct {
 	rank              string
 	seq               int64
 	pr                int
-	completion        bool
-	session           string
+	// head is the commit at the head of the issue's pull request, one of the seed repository's
+	// commits on legion/<key> (seedRepository), "" for an issue with no pull request.
+	head       string
+	completion bool
+	session    string
 	// blockers is the open issues the root's blocked_by links name: each root of the seeded line
 	// waits on one, so only the roots a step mints compete for the free slots. Every event of the
 	// root carries them unchanged, and nil is an issue that names none.
@@ -549,6 +552,9 @@ type loadRig struct {
 	proxy    *delayProxy
 
 	home, stateDir, config, logPath, envoyURL string
+	// seedRepo is the repository every issue's repository starts from, and seedSHA the commit its
+	// main stands at (seedRepository).
+	seedRepo, seedSHA string
 	// standinLog is the stand-ins' stderr, which the run's output keeps (standinOMP).
 	standinLog   string
 	env          []string
@@ -790,6 +796,7 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 	r.openDatabase()
 	r.openStream()
 	r.startBoard()
+	r.seedRepo, r.seedSHA = r.seedRepository()
 	r.seedRecords()
 	r.writeConfig()
 	r.seedBootWork()
@@ -961,7 +968,9 @@ func (r *loadRig) startBoard() {
 	for _, i := range r.seed.issues {
 		r.placeOnBoard(i)
 	}
-	server := httptest.NewServer(http.HandlerFunc(r.serveBoard))
+	// A build that refuses the shared bearer is on dispatch_token_broker (writeConfig), and its boot
+	// reads whoami and publishes its controller with the token it trades at the package's broker.
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(r.serveBoard)))
 	t.Cleanup(server.Close)
 	r.board.url = server.URL
 	r.notices = newNoticeListener()
@@ -1067,14 +1076,43 @@ func (r *loadRig) seedRecords() {
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
 				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
 			}
+			// WriteIssue writes a new issue at admitted. An issue the seed stands at a working phase
+			// (planning, implementing, testing, reviewing) is seeded there with its default plan and
+			// the open run of its place, as the workflow's entry into the phase writes them: the
+			// engine reads a planner or reviewer of an issue at admitted as having no open step, and
+			// gives it no phase task.
+			switch i.phase {
+			case phase.Admitted, phase.AwaitingChildren:
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+					return err
+				}
+			default:
+				if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
+					return err
+				}
+			}
 			if i.phase == phase.AwaitingChildren {
+				// A wait on children holds the start of one task of the issue's own plan at its
+				// generation, which owns it (record.ChildrenWait.Owner): the seed writes that plan,
+				// one running implementation task, and the wait after it.
+				v := record.PlanVersion{Issue: i.key, Generation: 1, Version: 1, ArtifactID: "plan-" + i.key, Source: record.PlanSourceOwner,
+					GivenBy: mustClaimToken(t, i.key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				task := record.PlanTask{Issue: i.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Continue " + i.key + ".", State: record.TaskRunning}
+				steps := []record.PlanStep{{Issue: i.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
+				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+					return err
+				}
+				owner, err := recordtest.TaskOf(ctx, tx, records, i.key, 1, "a")
+				if err != nil {
+					return err
+				}
 				since := time.Now().Add(-time.Hour)
 				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
+				issue.ChildrenWait = &record.ChildrenWait{Owner: owner, Start: phase.Implementing, Task: "Continue " + i.key,
 					Reason: "the seeded tree waits for its open children", Since: since}
-			}
-			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
-				return err
+				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.AwaitingChildren}); err != nil {
+					return err
+				}
 			}
 			// What Dispatch says of a blocked root and of its blocker, as the blockers mirror
 			// writes it from an event: the boot listing and every later event say the same.
@@ -1102,7 +1140,7 @@ func (r *loadRig) seedRecords() {
 			slot++
 			if i.pr != 0 && !i.completion {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: idleRigHead(i.key),
+					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: i.head,
 					HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
 				}); err != nil {
 					return err
@@ -1134,7 +1172,12 @@ func (r *loadRig) seedRecords() {
 		if i.role == claim.RoleReviewer {
 			held.GivenEntry, held.ServedEntry = 1, 1
 		}
-		if i.completion {
+		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
+		// not finish, which the boot launches again: the load completes the planners and approves
+		// each reviewer's pull request with the session its stand-in registers. An operator-suspended
+		// claim is one nothing wakes (Job admission-pass-load-d9rnd: no reviewer stand-in registered
+		// within 5 minutes on either arm).
+		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
 		}
@@ -1176,7 +1219,7 @@ func (r *loadRig) writeConfig() {
 	t := r.t
 	var wrapper string
 	wrapper, r.standinLog = standinOMP(t, r.home, r.in.contract, r.in.standin)
-	seedRepo, seedSHA := r.seedRepository()
+	seedRepo, seedSHA := r.seedRepo, r.seedSHA
 	gitRoot := filepath.Join(r.home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
 	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
@@ -1186,8 +1229,9 @@ func (r *loadRig) writeConfig() {
 	git.Run(r.home, fixturegit.InitBare(local, "main")...)
 	// A full fetch, not --depth=1: git refuses a clone's refs from a shallow origin ("shallow roots
 	// are not allowed to be updated"), so the daemon's `jj git clone` would track no main, and every
-	// launch's workspace would be refused for an untracked main@origin.
-	git.Run(local, "git", "fetch", seedRepo, "refs/heads/main:refs/heads/main")
+	// launch's workspace would be refused for an untracked main@origin. Every branch, so each pull
+	// request's head is a commit the daemon can fetch.
+	git.Run(local, "git", "fetch", seedRepo, "refs/heads/*:refs/heads/*")
 	proxy, ca := loopbackGitHub(t, gitRoot, seedSHA, r.serveGitHub)
 	ln, err := testport.ListenLoopback()
 	if err != nil {
@@ -1217,6 +1261,13 @@ func (r *loadRig) writeConfig() {
 	query := dsn.Query()
 	query.Set("pool_max_conns", strconv.Itoa(loadPoolConns))
 	dsn.RawQuery = query.Encode()
+	// Each arm's build says how its daemon presents itself to Dispatch: a build carrying the boot's
+	// refusal of the shared bearer trades at the package's broker, and an older one keeps the
+	// bearer, which it may not take the broker beside under tmux.
+	broker := ""
+	if archivedRefusesTheSharedBearer(t, r.in.legion) {
+		broker = "dispatch_token_broker: true\n"
+	}
 	body := fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -1226,7 +1277,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
@@ -1236,7 +1287,7 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, r.envoyURL,
+`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, broker, r.envoyURL,
 		r.in.natsURL, r.cap, int(loadControllerWake.Seconds()), loadProject, wrapper, app("implement"), app("review"))
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -1244,6 +1295,10 @@ github_apps:
 	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
+	if broker != "" {
+		r.env = sharedScratchBroker().withDaemonIdentity(r.env)
+	}
+	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
 		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
@@ -1253,7 +1308,10 @@ github_apps:
 }
 
 // seedRepository makes the one commit every issue's repository starts from, in a repository of
-// the run's own.
+// the run's own, and one commit on it for each issue's pull request, on legion/<key>: a reviewer's
+// launch reads its pull request's base and head commits from GitHub and fetches both
+// (readReviewBase, workspace.PrepareReviewObjects), so neither may be a made-up ID (Job
+// admission-pass-load-jpq2c: "pull request #10015 has no full base commit ID" on both arms).
 func (r *loadRig) seedRepository() (string, string) {
 	work := r.t.TempDir()
 	repo := filepath.Join(work, "seed")
@@ -1266,6 +1324,13 @@ func (r *loadRig) seedRepository() (string, string) {
 	tree := git.Run(repo, "git", "write-tree")
 	sha := git.Run(repo, "git", "commit-tree", tree, "-m", "Seed the admission load fixture")
 	git.Run(repo, "git", "update-ref", "refs/heads/main", sha)
+	for _, i := range r.seed.issues {
+		if i.pr == 0 {
+			continue
+		}
+		i.head = git.Run(repo, "git", "commit-tree", tree, "-p", sha, "-m", "The work of "+i.key)
+		git.Run(repo, "git", "update-ref", "refs/heads/legion/"+i.key, i.head)
+	}
 	return repo, sha
 }
 
@@ -1291,9 +1356,9 @@ func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"number": n, "state": "open", "merged": false, "draft": false,
 		"mergeable": true, "mergeable_state": "clean",
-		"head": map[string]any{"ref": "legion/" + issue.key, "sha": idleRigHead(issue.key),
+		"head": map[string]any{"ref": "legion/" + issue.key, "sha": issue.head,
 			"repo": map[string]string{"full_name": liveRepo}},
-		"base":                map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
+		"base":                map[string]any{"ref": "main", "sha": r.seedSHA, "repo": map[string]string{"full_name": liveRepo}},
 		"requested_reviewers": []any{}, "requested_teams": []any{},
 	})
 	return true
@@ -1575,7 +1640,7 @@ func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) str
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
 	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": idleRigHead(holder.key),
+		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": holder.head,
 		"check_runs": []map[string]any{{"name": "unit", "id": 73}}, "generation": n,
 		"snapshot": fmt.Sprintf("%s-settled-%d", holder.key, n), "settled_at": time.Now().UnixMilli(),
 		"failed": group(), "passed": group("unit"), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
@@ -1590,7 +1655,7 @@ func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) str
 }
 
 func (r *loadRig) publishPush(holder *loadIssue, n int) string {
-	return r.publishBranchPush("legion/"+holder.key, idleRigHead(holder.key), n)
+	return r.publishBranchPush("legion/"+holder.key, holder.head, n)
 }
 
 func (r *loadRig) publishBasePush(n int) string {

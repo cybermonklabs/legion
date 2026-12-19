@@ -383,12 +383,14 @@ role_handoff_record() {
 }
 # assert_handoff_record ISSUE ROLE PHASE ROUND: ROLE's completion of that phase round named a
 # Dispatch handoff record, and Dispatch holds that record (GET /api/v1/handoffs/<id>) as ISSUE's
-# handoff of the phase's word at the version the completion reported, written by the session ROLE's
-# claim registered — the daemon wrote no role's record under another role's session, and none was
-# committed. The implementer's completion also reports its pushed tip, which is authored and
-# committed by its own App, read from the issue's workspace (the implementer pushed it from there).
+# handoff of the phase's word at the version the completion reported, written by the daemon of the
+# run's project as itself (author session legion-daemon:$project, on its broker token) with the
+# session ROLE's claim registered as its step_session — the daemon wrote no role's record for
+# another role's session, and none was committed. The implementer's completion also reports its
+# pushed tip, which is authored and committed by its own App, read from the issue's workspace (the
+# implementer pushed it from there).
 assert_handoff_record() {
-  local issue=$1 role=$2 phase=$3 round=$4 word handoff id version session record commit identity want
+  local issue=$1 role=$2 phase=$3 round=$4 word handoff id version session record commit identity want daemon
   [ "$(review_round "$issue")" = "$round" ] || fail "$issue is at review round $(review_round "$issue"), not $round, at its $role $phase handoff"
   word=$(handoff_word "$role") || fail "the $role's $phase ends with no handoff record"
   handoff=$(role_handoff_record "$issue" "$role")
@@ -397,9 +399,10 @@ assert_handoff_record() {
   session=$(issue_worker_session "$issue" "$role") && [ -n "$session" ] ||
     fail "the daemon's state names no session for $issue's $role"
   record=$(dispatch_get "handoffs/$id") || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
-  jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" \
-    '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $session' <<<"$record" >/dev/null ||
-    fail "Dispatch holds $issue's $role $phase round $round handoff record $id as $(jq -c '{issue_key, phase, version, author}' <<<"$record"), want $issue's $word handoff version $version written by session $session, the $role's claim session"
+  daemon="legion-daemon:$project"
+  jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" --arg daemon "$daemon" \
+    '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $daemon and .step_session == $session' <<<"$record" >/dev/null ||
+    fail "Dispatch holds $issue's $role $phase round $round handoff record $id as $(jq -c '{issue_key, phase, version, author, step_session}' <<<"$record"), want $issue's $word handoff version $version written by session $daemon, the daemon, with step_session $session, the $role's claim session"
   if [ "$role" = implementer ]; then
     commit=$(role_handoff "$issue" implementer)
     [ -n "$commit" ] || fail "$issue's implementer $phase round $round completion reported no commit"
@@ -410,7 +413,7 @@ assert_handoff_record() {
     want="$(role_app implementer)|$(role_app implementer)"
     [ "$identity" = "$want" ] || fail "$issue's implementer $phase round $round commit $commit is authored|committed by $identity, want $want"
   fi
-  note "$role $phase round $round handoff: Dispatch record $id, $word version $version, written by the $role's session $session${commit:+; pushed tip $commit authored and committed by $identity}"
+  note "$role $phase round $round handoff: Dispatch record $id, $word version $version, written by $daemon for the $role's session $session${commit:+; pushed tip $commit authored and committed by $identity}"
 }
 # assert_round_handoff ISSUE ROUND: the issue reached testing on the implementer's own completion
 # of that implementing round (its pushed tip reported beside its record), never on a push alone.
