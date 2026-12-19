@@ -61,6 +61,10 @@ type workloadVariant struct {
 	ExpectedStatus   int            `json:"expected_status"`
 	TargetKind       string         `json:"target_kind"`
 	Weights          []targetWeight `json:"weights"`
+	// CallerForms is, for the v1 issue read, the form of referenced_by_count each caller of its
+	// lines sends, at the head and at the base (v1IssueReadCallerForms), which each target's reads
+	// take by its callers' shares (targetWeight.Callers).
+	CallerForms map[string]callerForm `json:"caller_forms,omitempty"`
 	// Count is the window the rate was counted over: the baseline day, the newest window for a
 	// route the day holds no line of, or the census's targets for a route neither window holds a
 	// line of, and whether the rate was raised to the floor.
@@ -88,10 +92,91 @@ const (
 	windowNone         = "no line in either window"
 )
 
-// targetWeight is one target of a variant and its weighted count.
+// targetWeight is one target of a variant and its weighted count, and, for the v1 issue read,
+// each caller's share of the target's reads (callerShares).
 type targetWeight struct {
-	Target readTarget `json:"target"`
-	Weight float64    `json:"weight"`
+	Target  readTarget         `json:"target"`
+	Weight  float64            `json:"weight"`
+	Callers map[string]float64 `json:"callers,omitempty"`
+}
+
+// callerForm is the form of the referenced_by_count option a caller of the v1 issue read sends at
+// the head and at the base, "" for none.
+type callerForm struct {
+	Head string `json:"head"`
+	Base string `json:"base"`
+}
+
+// The callers of the v1 issue read.
+const (
+	callerTodaysPage = "todays-page"
+	callerNewPage    = "new-page"
+	callerDispatch   = "dispatch"
+	callerOther      = "other"
+)
+
+// v1IssueReadCallerForms is the form each caller of the v1 issue read sends: at the head each
+// issue page its own and the dispatch command none; at the base the pages none, as main's pages
+// send none, and the dispatch command none; every other caller none at either.
+var v1IssueReadCallerForms = map[string]callerForm{
+	callerTodaysPage: {Head: "referenced_by_count=stored_or_live"},
+	callerNewPage:    {Head: "referenced_by_count=stored"},
+	callerDispatch:   {Head: "referenced_by_count=none", Base: "referenced_by_count=none"},
+	callerOther:      {},
+}
+
+// callerShares is the callers a v1 issue read line of user-agent class (userAgentClass) stands
+// for, each with its share of the line: a person's browser half today's issue page and half the
+// new page, since no access line tells the two pages apart (the new page is the same browser with
+// issue_page=new in the page's own address, which the read's line does not keep), so each page
+// sends its own form at half the browsers' rate; the dispatch command's class the dispatch
+// command; every other class the caller that sends no form.
+func callerShares(class string) map[string]float64 {
+	switch class {
+	case "browser":
+		return map[string]float64{callerTodaysPage: 0.5, callerNewPage: 0.5}
+	case "dispatch":
+		return map[string]float64{callerDispatch: 1}
+	}
+	return map[string]float64{callerOther: 1}
+}
+
+// withCallers gives the v1 issue read v its callers' forms, and each of its targets its callers'
+// shares of its reads from entries, the rate entries of v's window, each line's class split by
+// callerShares; a target no entry names (a cohort issue the floor added) takes the shares of
+// every entry of v.
+func withCallers(v *workloadVariant, entries []rateEntry) {
+	byTarget := map[readTarget]map[string]float64{}
+	every := map[string]float64{}
+	for _, e := range entries {
+		if e.Variant != v.Name || e.Window != v.Count.Window {
+			continue
+		}
+		if byTarget[e.Target] == nil {
+			byTarget[e.Target] = map[string]float64{}
+		}
+		for caller, share := range callerShares(e.UAClass) {
+			byTarget[e.Target][caller] += e.Weight * share
+			every[caller] += e.Weight * share
+		}
+	}
+	v.CallerForms = v1IssueReadCallerForms
+	for index := range v.Weights {
+		weights, held := byTarget[v.Weights[index].Target]
+		if !held {
+			weights = every
+		}
+		total := 0.0
+		for _, weight := range weights {
+			total += weight
+		}
+		v.Weights[index].Callers = map[string]float64{}
+		for caller, weight := range weights {
+			if share := math.Round(weight/total*10000) / 10000; share > 0 {
+				v.Weights[index].Callers[caller] = share
+			}
+		}
+	}
 }
 
 // readTarget is what a request reads, by its variant's target kind: an issue; an owner's list
@@ -151,12 +236,14 @@ type variantSpec struct {
 // The forms of P10, by the members each route declares: a cut of a route that answers one; the
 // v1 text and version reads' blocks=true and a version's download; the v2 rows' include= members
 // in each combination; a page at its default, at its largest, and the page after its largest (a
-// deep offset is read and passed over before the page); a versions list in its one sort.
+// deep offset is read and passed over before the page); a versions list in its one sort; an issue's
+// or a project's document list with its deleted documents (include_deleted=true).
 var (
 	formsAtACut       = []string{"", "as_of=" + cutPlaceholder}
+	formsListAtACut   = []string{"", "as_of=" + cutPlaceholder, "include_deleted=true"}
 	formsTextV1       = []string{"", "blocks=true"}
 	formsVersionV1    = []string{"", "blocks=true", "download=true"}
-	formsV2Page       = []string{"", "limit=200", "limit=200&offset=200", "include=text&limit=20", "include=blocks&limit=20", "include=text,blocks&limit=20"}
+	formsV2ListPage   = []string{"", "limit=200", "limit=200&offset=200", "include=text&limit=20", "include=blocks&limit=20", "include=text,blocks&limit=20", "include_deleted=true"}
 	formsV2PlainPage  = []string{"", "limit=200", "limit=200&offset=200"}
 	formsV2Versions   = []string{"", "limit=200", "limit=200&offset=200", "sort=number"}
 	formsTextV1AtACut = []string{"", "blocks=true", "as_of=" + cutPlaceholder, "blocks=true&as_of=" + cutPlaceholder}
@@ -180,11 +267,11 @@ var issueReadVariants = []variantSpec{
 	{name: "v2-boot-read", route: "/api/v2/issues/{key}", path: "/api/v2/issues/{key}", query: "exclude=artifacts", kind: targetIssue, daemon: true},
 	{name: "v2-children-read", route: "/api/v2/issues/{key}", path: "/api/v2/issues/{key}", query: "exclude=artifacts&include=children", kind: targetIssue, daemon: true},
 
-	{name: "v1-issue-artifacts", route: "/api/v1/issues/{key}/artifacts", path: "/api/v1/issues/{key}/artifacts", forms: formsAtACut, kind: targetOwnerList},
-	{name: "v1-project-artifacts", route: "/api/v1/projects/{key}/artifacts", path: "/api/v1/projects/{project}/artifacts", forms: formsAtACut, narrowing: []string{"unlinked"}, kind: targetOwnerList},
+	{name: "v1-issue-artifacts", route: "/api/v1/issues/{key}/artifacts", path: "/api/v1/issues/{key}/artifacts", forms: formsListAtACut, kind: targetOwnerList},
+	{name: "v1-project-artifacts", route: "/api/v1/projects/{key}/artifacts", path: "/api/v1/projects/{project}/artifacts", forms: formsListAtACut, narrowing: []string{"unlinked"}, kind: targetOwnerList},
 	{name: "v1-session-artifacts", route: "/api/v1/agents/{session_id}/artifacts", path: "/api/v1/agents/{session}/artifacts", credential: credentialPerson, kind: targetOwnerList},
-	{name: "v2-issue-artifacts", route: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/{key}/artifacts", forms: formsV2Page, narrowing: []string{"slug"}, kind: targetOwnerList},
-	{name: "v2-project-artifacts", route: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/{project}/artifacts", forms: formsV2Page, narrowing: []string{"issue", "slug"}, kind: targetOwnerList},
+	{name: "v2-issue-artifacts", route: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/{key}/artifacts", forms: formsV2ListPage, narrowing: []string{"slug"}, kind: targetOwnerList},
+	{name: "v2-project-artifacts", route: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/{project}/artifacts", forms: formsV2ListPage, narrowing: []string{"issue", "slug"}, kind: targetOwnerList},
 	{name: "v2-session-artifacts", route: "/api/v2/agents/{session_id}/artifacts", path: "/api/v2/agents/{session}/artifacts", forms: formsV2PlainPage, narrowing: []string{"slug"}, credential: credentialPerson, kind: targetOwnerList},
 
 	{name: "v1-issue-artifact", route: "/api/v1/issues/{key}/artifacts/{slug}", path: "/api/v1/issues/{key}/artifacts/{doc}", forms: formsAtACut, kind: targetOwnerRef},
@@ -759,6 +846,7 @@ func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInp
 			if v.Weights, err = floorCohort(v.Weights, w.Cohort, v.RatePerSecond); err != nil {
 				return w, rates, err
 			}
+			withCallers(&v, rates.Entries)
 		}
 		w.Variants = append(w.Variants, v)
 		for _, name := range slices.Sorted(maps.Keys(misses)) {

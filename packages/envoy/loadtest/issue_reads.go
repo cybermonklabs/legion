@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -94,12 +95,25 @@ type driverVariant struct {
 	cohortOf   []int
 }
 
+// The builds a run drives, whose callers send the forms of referenced_by_count each names
+// (callerForm).
+const (
+	buildHead = "head"
+	buildBase = "base"
+)
+
 // prepareIssueReads resolves each variant's targets into requests: the path filled from the
 // target and targets.json, the query its variant's or, for a hidden-query variant, the form the
-// dry pass chose for that target. It refuses, before any request, a variant of no known kind or
-// credential, a target it cannot fill, a hidden-query target forms.json chose no form for, a
-// form whose cut is unfilled, and a variant with a rate and no weight.
-func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms issueReadsForms) ([]driverVariant, error) {
+// dry pass chose for that target, and, for a variant whose callers name their forms (the v1 issue
+// read), a request for each caller of the target at its share of the target's weight, with the
+// form that caller sends at build. It refuses, before any request, a variant of no known kind or
+// credential, a target it cannot fill, a hidden-query target forms.json chose no form for, a form
+// whose cut is unfilled, a target of such a variant that names no caller or a caller whose form
+// the variant does not name, and a variant with a rate and no weight.
+func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms issueReadsForms, build string) ([]driverVariant, error) {
+	if build != buildHead && build != buildBase {
+		return nil, fmt.Errorf("the build is %q, and a run drives the head or the base", build)
+	}
 	chosen := map[string]string{}
 	for _, c := range forms.Choices {
 		chosen[c.Variant+" "+targetText(c.Target)] = c.Query
@@ -107,6 +121,12 @@ func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms is
 	cohort := map[string]int{}
 	for i, key := range w.Cohort {
 		cohort[key] = i
+	}
+	cohortAt := func(owner string) int {
+		if at, ok := cohort[owner]; ok {
+			return at
+		}
+		return -1
 	}
 	var out []driverVariant
 	seen := map[string]bool{}
@@ -144,17 +164,35 @@ func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms is
 			if strings.Contains(query, cutPlaceholder) {
 				return nil, fmt.Errorf("variant %s: target %s: its query %q holds an unfilled cut", v.Name, targetText(tw.Target), query)
 			}
-			if query != "" {
-				path += "?" + query
+			callers := map[string]float64{"": 1}
+			if len(v.CallerForms) > 0 {
+				callers = tw.Callers
+				if len(callers) == 0 {
+					return nil, fmt.Errorf("variant %s: target %s: it names no caller, and the variant's callers each send their own form", v.Name, targetText(tw.Target))
+				}
 			}
-			total += tw.Weight
-			dv.requests = append(dv.requests, path)
-			dv.cumulative = append(dv.cumulative, total)
-			at, ok := cohort[owner]
-			if !ok {
-				at = -1
+			shares := 0.0
+			for _, share := range callers {
+				shares += share
 			}
-			dv.cohortOf = append(dv.cohortOf, at)
+			for _, caller := range slices.Sorted(maps.Keys(callers)) {
+				sent := query
+				if len(v.CallerForms) > 0 {
+					form, named := v.CallerForms[caller]
+					if !named {
+						return nil, fmt.Errorf("variant %s: target %s: its caller %s sends no form the variant names", v.Name, targetText(tw.Target), caller)
+					}
+					sent = joinQuery(query, form.at(build))
+				}
+				request := path
+				if sent != "" {
+					request += "?" + sent
+				}
+				total += tw.Weight * callers[caller] / shares
+				dv.requests = append(dv.requests, request)
+				dv.cumulative = append(dv.cumulative, total)
+				dv.cohortOf = append(dv.cohortOf, cohortAt(owner))
+			}
 		}
 		if v.RatePerSecond > 0 && total <= 0 {
 			return nil, fmt.Errorf("variant %s: a rate of %g/s and no target weight", v.Name, v.RatePerSecond)
@@ -162,6 +200,25 @@ func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms is
 		out = append(out, dv)
 	}
 	return out, nil
+}
+
+// at is the form the caller sends at build.
+func (f callerForm) at(build string) string {
+	if build == buildBase {
+		return f.Base
+	}
+	return f.Head
+}
+
+// joinQuery is two queries as one, either of which may be empty.
+func joinQuery(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "&" + b
 }
 
 // fillPath is a variant's path with each placeholder filled from target: {key} its issue (or its
@@ -455,14 +512,15 @@ func runIssueReads(args []string) error {
 	out := fs.String("out", "", "the step directory: issue-reads-driver.json and meta.json")
 	rngSeed := fs.Uint64("rng-seed", 1, "the seed of every variant's schedule and draws")
 	maxInFlight := fs.Int("max-in-flight", 512, "requests in flight at most; an arrival past it is dropped and counted")
+	build := fs.String("build", "", "the build the stack runs, head or base: each caller of the v1 issue read sends the form of referenced_by_count it sends at that build (required)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *workloadFile == "" || *targetsFile == "" || *formsFile == "" || *out == "" {
-		return errors.New("-workload, -targets, -forms and -out are required")
+	if *workloadFile == "" || *targetsFile == "" || *formsFile == "" || *out == "" || *build == "" {
+		return errors.New("-workload, -targets, -forms, -out and -build are required")
 	}
 	if *duration <= 0 || *maxInFlight <= 0 {
 		return errors.New("-duration and -max-in-flight must be positive")
@@ -478,7 +536,7 @@ func runIssueReads(args []string) error {
 			return err
 		}
 	}
-	variants, err := prepareIssueReads(w, targets, forms)
+	variants, err := prepareIssueReads(w, targets, forms, *build)
 	if err != nil {
 		return err
 	}

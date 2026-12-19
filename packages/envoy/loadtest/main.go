@@ -130,6 +130,11 @@ commands:
   issue-reads-readback
                    every count of the shapes and every timed coverage issue's live/indexed requirement
                    IDs (-workload required), then the skeleton comparison; exit 1 on a difference
+  issue-reads-copy-gate
+                   the copy of R7 read against the read it was seeded to, before any clock: issues
+                   with links, rows, the three's sizes, arms, links and ranks in the fill's order,
+                   the links ahead of the last of them, and drawn filler issues' arms; exit 1 on a
+                   count short of the read's
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -245,6 +250,8 @@ func main() {
 		err = runIssueReadsWrites(os.Args[2:])
 	case "issue-reads-readback":
 		err = runIssueReadsReadback(os.Args[2:])
+	case "issue-reads-copy-gate":
+		err = runIssueReadsCopyGate(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":
