@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -24,10 +25,13 @@ var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 // topology.CIEventsStream) is stored by the stream twice and is one row of events.github_rate,
 // keyed by its message id. The message is the github-rate case's first, sent as the lane's publish
 // sends it, with its message id as Nats-Msg-Id; the publish past the window is built anew, with a
-// new event_id, so the two copies differ in every byte but their id and payload. Controls: a
-// publish of the same id at once is a duplicate the stream drops, so the third publish is stored
-// only because it is past the window; and with the table's merges stopped, it holds a row of each
-// copy, so a key that kept copies apart would read two rows where FINAL reads one.
+// new event_id, so the two copies differ in every byte but their id and payload. The window is
+// the stream's own table of message ids, which no state of the test reads, so the test publishes
+// the new copy until the stream stores it, and that store must come no sooner than the window
+// after the first publish. Controls: a publish of the same id at once is a duplicate the stream
+// drops, so the copy is stored only because it is past the window; and with the table's merges
+// stopped, it holds a row of each copy, so a key that kept copies apart would read two rows where
+// FINAL reads one.
 func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T) {
 	store := migratedStore(t)
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
@@ -67,19 +71,21 @@ func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T)
 		}
 	}
 	t.Logf("%s: published, and again at once, which the stream's %s duplicate window dropped", id, window)
-	time.Sleep(time.Until(sent.Add(window + 5*time.Second)))
 	againSubject, again, againID := build()
 	if againSubject != subject || againID != id || string(again) == string(first) {
 		t.Fatalf("the message built again is on %s under %s, the same bytes %t; want the same subject and id, and a new envelope", againSubject, againID, string(again) == string(first))
 	}
-	ack, err := store.JS.Publish(subject, again, nats.MsgId(id))
-	if err != nil {
-		t.Fatal(err)
+	stored := testwait.Until(t, fmt.Sprintf("the stream to store %s again past its %s duplicate window", id, window), func() (time.Duration, bool) {
+		ack, err := store.JS.Publish(subject, again, nats.MsgId(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(sent), !ack.Duplicate
+	})
+	if stored < window {
+		t.Fatalf("the stream stored %s again %s after the first publish, inside its %s duplicate window", id, stored.Round(time.Millisecond), window)
 	}
-	if ack.Duplicate {
-		t.Fatalf("a publish of %s %s after the first answered duplicate, want it stored past the stream's %s window", id, time.Since(sent).Round(time.Second), window)
-	}
-	t.Logf("%s: published again %s after the first, past the window, and stored", id, time.Since(sent).Round(time.Second))
+	t.Logf("%s: published again until the stream stored it, %s after the first, past the window", id, stored.Round(time.Second))
 	store.Settle(t)
 	stream, err := store.JS.StreamInfo(testnatsstream.CIStream, &nats.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
