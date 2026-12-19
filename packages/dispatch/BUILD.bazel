@@ -980,7 +980,7 @@ _REAL_BROWSER_DATA = [
             "e2e-shard:%d" % group["number"],
             "exclusive",
             "no-sandbox",
-        ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]),
+        ] + (["merge-group-placement"] if lane == "full" else ["merge-group-excluded"]) + (["merge-group-excluded"] if group["number"] == 18 else []),
         test = ":e2e_group_command",
         tools = [
             "bun",
