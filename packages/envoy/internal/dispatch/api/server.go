@@ -28,33 +28,23 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -105,19 +95,6 @@ type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
-	CIStamps    CIStamps
-	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
-	// from the words a person typed when those words match nothing it found
-	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
-	// DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is an issue that
-	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
-	NewIssueLabel   string
-	NewIssueSession string
-	// SpecForm is the form of The Spec the API judges with (spec_form.go): the roots that
-	// DISPATCH_SPEC_ROOTS names, under which the form gate judges the spec and the Verification
-	// document of each issue, and each root's terms.md. The zero SpecForm names no root and covers
-	// no document.
-	SpecForm SpecForm
 	// Origins is the server's web origins, canonical first (text.ServerOrigins of DepsInput's
 	// ServerURL, ServedOrigins and FormerOrigins): a dashboard URL of any of them that a text or a
 	// request writes is read as the reference its page names.
@@ -135,16 +112,6 @@ type Deps struct {
 	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
 	// mounts the API with no router leaves it, wraps nothing.
 	ReferenceReadGate func(http.Handler) http.Handler
-	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
-	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
-	// embedder, and search answers keyword-only on every request, always setting
-	// SearchResponse.Degraded.
-	Embedder embed.Embedder
-	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
-	// routes; nil means the deployment configured no model, where a run is still recorded and
-	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
-	// capability route says no model is configured.
-	Answerer Answerer
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -157,81 +124,6 @@ type Deps struct {
 	Envoy                    *envoy.Client
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
-	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
-	GitHub *githubapp.Client
-	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
-	GitHubConnections *store.GitHubConnections
-	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
-	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
-	// refreshes and revokes nothing.
-	GitHubOAuth *githuboauth.Client
-	// Architecture imports a project's architecture model from its configured
-	// sources; the ticker, the Refresh route, and the sync tool share it, so this process never
-	// fetches one project twice at once. The source row, not this sharing, orders every process's
-	// writes (architecture.Importer).
-	Architecture *architecture.Importer
-	// Attributor attributes the pull requests a results read or a recorded result reads through
-	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
-	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
-	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
-	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
-	// Attributor does.
-	Attributor *delivery.Attributor
-	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
-	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
-	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
-	// the removal of a queue's tail for these repositories alone, with the effective cap: 0 unless
-	// the recorded base-branch required checks include merge-window.
-	MergeWindowRepos     []string
-	MergeWindowQueueCaps mergewindow.QueueCaps
-	// MergeBot is the read-only record surface for all four merge-bot reports.
-	// It is nil without a Store; those reports then answer 404 FEATURE_OFF.
-	MergeBot MergeBotRecords
-	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
-	ConflictWorker *ForwardMergeWorker
-	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
-	// service-account token; nil is the unconfigured deployment, where a
-	// JWT-shaped bearer is only ever an unknown personal token. A configured
-	// verifier stays non-nil while its issuer is undiscovered, so such a bearer
-	// is answered 503 then, never taken for a personal token.
-	OIDC ServiceTokenVerifier
-	// BrokerTokens decides a caller presenting an access token the secrets broker issued, under
-	// the DPoP scheme (brokerTokenActor); nil is a deployment with no broker, which has no such
-	// credential kind and answers a DPoP presentation exactly as it always has.
-	BrokerTokens *ciphertoken.Verifier
-	// AgentStream relays a live session's own conversation to a human watching it; nil is a
-	// deployment with no NATS, where an agent view is refused STREAM_UNAVAILABLE.
-	AgentStream agentstream.Source
-	// AgentPublisher queues a person's targeted message on its session's own subject when neither
-	// the listener's registry nor its known-session store holds that session. Nil is a deployment
-	// with no NATS and no test hooks, where such a message settles failed instead.
-	AgentPublisher AgentPublisher
-	// AgentSecrets relays the credential-request UI to the secrets broker; nil (the broker URL
-	// is unconfigured) means the feature is off: the pending list answers null, and every other
-	// handler that needs it answers 404 FEATURE_OFF.
-	AgentSecrets *cipher.Client
-	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
-	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
-	IssueCreateScope bool
-	// ProjectRepositoryReaders are the verified service-account tokens that may read
-	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
-	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
-	// every caller.
-	ProjectRepositoryReaders []ServiceSubject
-	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
-	// before it starts its keyword statement beside it, on a second connection, under what is left
-	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
-	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
-	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
-	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
-	SearchHedgeAfter time.Duration
-	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
-	// its commit. Where it is false, as for every server a test builds, a search of the present
-	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
-	// write committed before it.
-	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -241,11 +133,6 @@ type Deps struct {
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
 	StreamHeartbeat time.Duration
-	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
-	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
-	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
-	// that reads two processes inside one answer's life needs no timing window.
-	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
 	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
@@ -311,40 +198,9 @@ type Deps struct {
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
 	PollClock clock.Clock
-	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
-	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
-	// the listener rather than reading the stored answer every process shares (the route_roster
-	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
-	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
-	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
-	// earlier event of its comment's owner still owes a send its recipient may take
-	// (model.MentionCopyHolderSQL, deliverResolvedCommentMention), the order the outbox keeps for its
-	// own sends; the recipient is the session the send goes to, or, for a send to a role no live
-	// session holds, the role it is published for (mentionCopyRecipientOf). With no outbox no event
-	// is ever sent, so there is no order to keep with them and the wait would never end: the send
-	// goes at once, as it does in every test of this package that runs no outbox.
-	OutboxPublishes bool
-	// CIRecords is the read interface of the listener's CI record bucket the check states settler
-	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
-	// nil where the process runs with no NATS, where each check CI proves reads unknown for
-	// read_failed. It writes nothing, and no other route reads it.
-	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry is on in a process that runs no CI reconcile pass (NATS on and
-	// no GitHub App key), so no pass reads a current head again once its record expires: the
-	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
-	// a former head (recordCIExpiry).
-	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
-	// AnswersLatency times each answers read this process serves, GET
-	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
-	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
-	// chain, as the access-log line times it (routeHandler), for the keyword fill's pause, which
-	// shares it (textversions); nil times none.
-	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is the entry chunk (`/assets/index-*.js`) of the dashboard build this process
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
@@ -356,11 +212,6 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
-	// QuestionMapETagKeys are the 32-byte AES-256 keys derived from DISPATCH_SIGNING_KEY under
-	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags
-	// (question_map_etag.go): the first seals, and any opens during key rotation. Nil disables
-	// question-map ETags.
-	QuestionMapETagKeys [][]byte
 	// DashboardAssets is the store of the files every dashboard build published, its source maps
 	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
 	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
@@ -412,10 +263,6 @@ type Deps struct {
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
-	// a parent's status out of line with its children's (R24) is refused 409
-	// PARENT_STATUS_CONFLICT. The zero value is off.
-	ParentStatusRule ParentStatusRule
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
 	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
@@ -425,6 +272,19 @@ type Deps struct {
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
 	Logger *slog.Logger
+	checksDeps
+	issuesDeps
+	documentsDeps
+	searchDeps
+	goingDeps
+	githubDeps
+	architectureDeps
+	deliveryDeps
+	identityDeps
+	agentsDeps
+	postsDeps
+	projectsDeps
+	graphDeps
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -435,15 +295,7 @@ type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
-	CIStamps    CIStamps
-	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
-	// than one an issue may carry, or a session id that is no session id, refuses startup.
-	NewIssueLabel   string
-	NewIssueSession string
-	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
-	// Nil builds one that names no root, through NewSpecForm, on Docs.
-	SpecForm  *SpecForm
-	ServerURL string
+	ServerURL   string
 	// ServedOrigins are the other addresses the server serves beside ServerURL
 	// (DISPATCH_SERVED_ORIGINS), and FormerOrigins the addresses it served before
 	// (DISPATCH_FORMER_ORIGINS): Deps.Origins reads dashboard URLs of both, so a link written at a
@@ -482,66 +334,12 @@ type DepsInput struct {
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
-	Embedder embed.Embedder
-	// Answerer answers a going request's question (INFRA-1279); nil means no model is
-	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
-	Answerer Answerer
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
-	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
-	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
-	// issue write changes (delivery.Attributor.WithMergeWindow), and the tail route serves these
-	// alone (Deps.MergeWindowRepos). None is the window off.
-	MergeWindowRepos []string
-	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
-	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
-	// none. See Deps.MergeWindowQueueCaps.
-	MergeWindowQueueCaps mergewindow.QueueCaps
-	// ConflictWorker is the production client also used by the merge-window evaluator.
-	ConflictWorker *ForwardMergeWorker
-
-	// App is the loaded GitHub App credentials (nil when unconfigured);
-	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
-	App           *auth.AppConfig
-	GitHubAPIBase string
-	// GitHubTokenKeys seal connection tokens. Empty keys disable linked-reader access.
-	GitHubTokenKeys auth.SigningKeys
-	// GitHubOAuth is the GitHub App's OAuth client of the account link, which the router builds of
-	// its GitHub-link settings (routes.GitHubLink) where they are complete; see Deps.GitHubOAuth.
-	GitHubOAuth *githuboauth.Client
-	OIDC        ServiceTokenVerifier
-	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
-	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
-	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
-	GitHubRate *githubrate.Counter
-	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
-	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
-	BrokerTokens *ciphertoken.Verifier
-	// AgentStream is the live agent conversation relay; nil where the deployment has no NATS.
-	AgentStream agentstream.Source
-	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
-	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
-	AgentPublisher AgentPublisher
-	// AgentSecretsURL is the secrets broker's API base URL (DISPATCH_AGENT_SECRETS_URL); empty
-	// means the feature is off. AgentSecretsTokenFile is the file holding Dispatch's own
-	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
-	AgentSecretsURL       string
-	AgentSecretsTokenFile string
-	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
-	IssueCreateScope bool
-	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
-	// Deps.ProjectRepositoryReaders.
-	ProjectRepositoryReaders []ServiceSubject
-	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter time.Duration
-	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
-	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -549,9 +347,6 @@ type DepsInput struct {
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
 	StreamHeartbeat time.Duration
-	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
-	// agents lists; see Deps.RouteRosterTTL.
-	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
@@ -561,48 +356,40 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// ListenerRosterUncached is for end-to-end test processes only; see
-	// Deps.ListenerRosterUncached.
-	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events; see
-	// Deps.OutboxPublishes.
-	OutboxPublishes bool
-	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
-	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
-	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
-	// AnswersLatency times the answers reads for the keyword fill's pause; see
-	// Deps.AnswersLatency.
-	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
-	// QuestionMapETagKeys are the derived AES-256 keys for question-map ETags; see Deps.QuestionMapETagKeys.
-	QuestionMapETagKeys [][]byte
 	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
 	DashboardAssets DashboardAssets
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
-	ParentStatusRule ParentStatusRule
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
+	ChecksDepsInput
+	IssuesDepsInput
+	DocumentsDepsInput
+	SearchDepsInput
+	GoingDepsInput
+	GitHubDepsInput
+	DeliveryDepsInput
+	IdentityDepsInput
+	AgentsDepsInput
+	PostsDepsInput
+	ProjectsDepsInput
+	GraphDepsInput
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
 // no document service (DepsInput.Docs).
 func NewDeps(input DepsInput) (Deps, error) {
-	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
-	switch problem {
-	case "label":
-		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_LABEL %q (at most %d characters)", newIssue.Label, contracts.IssueLabelMax)
-	case "session":
-		return Deps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
+	issues, err := newIssuesDeps(input.IssuesDepsInput)
+	if err != nil {
+		return Deps{}, err
 	}
 	if input.Docs == nil {
 		return Deps{}, errors.New("api.NewDeps: Docs is required: the caller builds the document service and shuts it down once its server is done with it")
@@ -612,13 +399,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 	// reads the list it was built with. The main of cmd/dispatch passes one, which it builds from
 	// the document service's own list.
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
-	specForm := input.SpecForm
-	if specForm == nil {
-		built, err := NewSpecForm("", origins, input.Docs)
-		if err != nil {
-			return Deps{}, err
-		}
-		specForm = &built
+	documents, err := newDocumentsDeps(input.DocumentsDepsInput, origins, input.Docs)
+	if err != nil {
+		return Deps{}, err
 	}
 	if input.Events == nil {
 		input.Events = events.NewBroker()
@@ -640,91 +423,54 @@ func NewDeps(input DepsInput) (Deps, error) {
 		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
-	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
-	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
-	// the App and each installation, not this process.
-	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
-	if input.Store != nil {
-		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
-	}
-	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
+	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
 		return Deps{}, err
-	}
-	var connections *store.GitHubConnections
-	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
-		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
-	}
-	var agentSecretsClient *cipher.Client
-	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
-		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
 	}
 	heartbeat := input.StreamHeartbeat
 	if heartbeat == 0 {
 		heartbeat = defaultStreamHeartbeat
 	}
-	deps := Deps{
+	return Deps{
 		Store:                    input.Store,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
-		CIStamps:                 input.CIStamps,
-		NewIssueLabel:            newIssue.Label,
-		NewIssueSession:          newIssue.Session,
-		SpecForm:                 *specForm,
 		Origins:                  origins,
 		WhoamiOrigins:            input.WhoamiOrigins,
 		Docs:                     input.Docs,
-		Embedder:                 input.Embedder,
-		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
-		GitHub:                   github,
-		GitHubConnections:        connections,
-		GitHubOAuth:              input.GitHubOAuth,
-		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
-		MergeWindowRepos:         input.MergeWindowRepos,
-		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
-		ConflictWorker:           input.ConflictWorker,
-		OIDC:                     input.OIDC,
-		BrokerTokens:             input.BrokerTokens,
-		AgentStream:              input.AgentStream,
-		AgentPublisher:           input.AgentPublisher,
-		AgentSecrets:             agentSecretsClient,
-		IssueCreateScope:         input.IssueCreateScope,
-		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
-		SearchHedgeAfter:         input.SearchHedgeAfter,
-		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		StreamHeartbeat:          heartbeat,
-		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
-		OutboxPublishes:          input.OutboxPublishes,
-		CIRecords:                input.CIRecords,
 		Metrics:                  input.Metrics,
-		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
-		QuestionMapETagKeys:      input.QuestionMapETagKeys,
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
-		ParentStatusRule:         input.ParentStatusRule,
 		Logger:                   input.Logger,
 
-		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
-	}
-	if input.Store != nil {
-		deps.MergeBot = mergebotstore.New(input.Store.Pool)
-	}
-	return deps, nil
+		checksDeps:       newChecksDeps(input.ChecksDepsInput),
+		issuesDeps:       issues,
+		documentsDeps:    documents,
+		searchDeps:       newSearchDeps(input.SearchDepsInput),
+		goingDeps:        newGoingDeps(input.GoingDepsInput),
+		githubDeps:       gitHub,
+		architectureDeps: newArchitectureDeps(input.Store, gitHub.GitHub, input.Events),
+		deliveryDeps:     newDeliveryDeps(input.DeliveryDepsInput, input.Store),
+		identityDeps:     newIdentityDeps(input.IdentityDepsInput),
+		agentsDeps:       newAgentsDeps(input.AgentsDepsInput),
+		postsDeps:        newPostsDeps(input.PostsDepsInput),
+		projectsDeps:     newProjectsDeps(input.ProjectsDepsInput),
+		graphDeps:        newGraphDeps(input.GraphDepsInput),
+	}, nil
 }
 
 // server holds the construction fields used by named composite literals and one embedded state
