@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -116,11 +117,15 @@ type growth struct {
 // then still refused when the live state it leaves could not be decoded (refuseUndecodable, the
 // first step of the operation's record, recordLiveOperation).
 func refuseGrowth(g growth) error {
-	if err := g.margin.refusal(); err != nil {
-		return err
+	if g.margin != nil {
+		if err := g.margin.refusal(); err != nil {
+			return err
+		}
 	}
-	if err := g.anchors.refusal(); err != nil {
-		return err
+	if g.anchors.after != nil {
+		if err := g.anchors.refusal(); err != nil {
+			return err
+		}
 	}
 	if !g.unchanged && !g.serverState() {
 		if err := weighRendering(g.before, g.after); err != nil {
@@ -389,9 +394,15 @@ func elements(size pmdoc.DocumentSize) string {
 // errPastDecodeCap too, so a writer of the server's own state into a block can leave the block as
 // it was rather than fail its caller (KeepAskBlockInStep).
 func (s *Service) refuseUndecodable(write *liveWrite, fork *crdt.Doc, updates [][]byte) error {
-	if !s.leavesRoomPastDecodeCap(write, fork, updates) {
+	if !s.leavesRoomPastDecodeCap(write, fork, updates, 0) {
 		return nil
 	}
+	return undecodableRefusal()
+}
+
+// undecodableRefusal is the refusal of a write the decode cap refuses (refuseUndecodable,
+// refuseRetryPastDecodeCap).
+func undecodableRefusal() error {
 	return pastDecodeCapRefusal{fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
 		ErrDocumentTooLarge, maxUpdateItems)}
 }
@@ -405,14 +416,16 @@ func (r pastDecodeCapRefusal) Unwrap() error { return r.error }
 func (pastDecodeCapRefusal) Is(target error) bool { return target == errPastDecodeCap }
 
 // leavesRoomPastDecodeCap is refuseUndecodable's question: whether updates, with write's earlier
-// updates, leave the room write's fork was read from past the decode cap.
-func (s *Service) leavesRoomPastDecodeCap(write *liveWrite, fork *crdt.Doc, updates [][]byte) bool {
+// updates, leave the room write's fork was read from past the decode cap. pending bounds what
+// updates add that fork does not hold: none for an operation's own updates, which ran on fork, and
+// what a placement retry's trial added to its copy of fork (refuseRetryPastDecodeCap).
+func (s *Service) leavesRoomPastDecodeCap(write *liveWrite, fork *crdt.Doc, updates [][]byte, pending uint64) bool {
 	live := write.forkedFrom.Value()
 	if live == nil {
-		return structCeiling(fork) > maxUpdateItems
+		return plusCapped(structCeiling(fork), pending) > maxUpdateItems
 	}
 	unapplied := false
-	counted := serverWrite{adds: write.updatesAdd(fork), bounded: true, apply: func(copied *crdt.Doc) {
+	counted := serverWrite{adds: plusCapped(write.updatesAdd(fork), pending), bounded: true, apply: func(copied *crdt.Doc) {
 		transaction := append(append(make([][]byte, 0, len(write.updates)+len(updates)), write.updates...), updates...)
 		if err := applyTransactionWrites(copied, transaction); err != nil {
 			// Each update applied to the fork, a decode of the same room; one that does not
@@ -587,4 +600,36 @@ func (s *Service) logPastDecodeCap(room, write string) {
 	if !logged {
 		s.log().Warn("dispatch: leave a document the write would carry past the decode cap as it is", "room", room, "write", write, "reason", errPastDecodeCap)
 	}
+}
+
+// refuseRetryPastDecodeCap is refuseUndecodable's refusal of a placement retry, the identical batch
+// at an anchor a refusal names, which writes valid over fork, write's copy of the live document,
+// judged against held, the tree the retry's batch starts from, as the write judges its own
+// (pmdoc.UpdateDocument): the record step judges that state once a write has applied, which no
+// trial reaches. It writes valid over a private copy of fork, so fork and any room publishing it
+// never see the trial, and weighs the trial as the record step weighs a write: against the room
+// write's fork was read from (leavesRoomPastDecodeCap), with the transaction's earlier updates and
+// the trial's own update, and what the trial added to the copy as its bound (leavesPastDecodeCap
+// gives why that bounds what it adds to the room). It runs only on the refusal path.
+func (s *Service) refuseRetryPastDecodeCap(write *liveWrite, fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdoc.Node) error {
+	if write == nil || fork == nil {
+		return errors.New("a placement retry has no live document to weigh against the decode cap")
+	}
+	copied := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(fork, nil), nil); err != nil {
+		return err
+	}
+	before, vector := structCeiling(copied), copied.StateVector()
+	// GetXmlFragment takes the document lock, which the transaction holds.
+	fragment := copied.GetXmlFragment(fragmentName)
+	if err := copied.TransactE(func(transaction *crdt.Transaction) error {
+		return pmdoc.UpdateDocument(transaction, fragment, valid, held)
+	}); err != nil {
+		return err
+	}
+	trial := crdt.EncodeStateAsUpdateV1(copied, vector)
+	if s.leavesRoomPastDecodeCap(write, fork, [][]byte{trial}, max(structCeiling(copied), before)-before) {
+		return undecodableRefusal()
+	}
+	return nil
 }
