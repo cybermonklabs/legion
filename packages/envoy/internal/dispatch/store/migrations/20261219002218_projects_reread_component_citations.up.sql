@@ -42,5 +42,4 @@ end $$;
 revoke execute on function public.dispatch_reread_project_citations() from public;
 grant execute on function public.dispatch_reread_project_citations() to dispatch_app;
 
-create trigger projects_reread_component_citations after insert on public.projects
-	for each row execute function public.dispatch_reread_project_citations();
+-- CONTROL: projects_reread_component_citations not created.

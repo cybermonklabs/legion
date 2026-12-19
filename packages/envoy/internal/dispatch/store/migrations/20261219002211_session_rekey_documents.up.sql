@@ -85,13 +85,7 @@ begin
     perform public.dispatch_reread_document_citations(document.ref_key, document.id);
     rekeyed := rekeyed || document.id;
   end loop;
-  if cardinality(rekeyed) > 0 then
-    update public.write_suggestions w
-    set project_key = public.dispatch_project_of_suggestion_source(w.source_issue_key, w.source_artifact_id, w.source_ask_id)
-    where w.source_artifact_id = any(rekeyed)
-      and w.project_key is distinct from public.dispatch_project_of_suggestion_source(
-        w.source_issue_key, w.source_artifact_id, w.source_ask_id);
-  end if;
+  -- CONTROL: the placement's write_suggestions update removed.
   return null;
 end $$;
 revoke execute on function public.dispatch_rekey_session_documents() from public;

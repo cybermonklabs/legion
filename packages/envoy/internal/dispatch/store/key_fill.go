@@ -251,16 +251,8 @@ const agentSessionsFill = `
 // made. Each batch is dispatch_reread_write_suggestions (20261219002220), which takes the batch's
 // targets' and sources' locks as a live write takes them and then writes by compare-and-set. Its
 // batch, keyPassBatch, bounds the advisory locks one batch holds.
-var keyPasses = []keyFill{
-	{
-		Table: "write_suggestions_reread",
-		Batch: keyPassBatch,
-		Fill: `select r.written,
-			case when r.last_id is null then null else jsonb_build_array(r.last_id)::text end,
-			'{}'::text[]
-		from public.dispatch_reread_write_suggestions(($1::jsonb ->> 0)::uuid, $2) r`,
-	},
-}
+// CONTROL: the write_suggestions_reread pass removed from keyPasses.
+var keyPasses = []keyFill{}
 
 // keyPassBatch is the rows one batch of write_suggestions_reread reads. Each row's target and
 // source take a shared name lock each and a session lock each for a conversation file, all held
