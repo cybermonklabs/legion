@@ -1,4 +1,4 @@
-load(":defs.bzl", "bun_test")
+load(":defs.bzl", "bun_script_test", "bun_test")
 
 exports_files(
     [
@@ -75,6 +75,34 @@ bun_test(
     install = False,
     script = None,
     tools = ["tar"],
+)
+
+# A git_index target with the install and a deadline: its tracked list (defs.bzl's <name>_tracked)
+# is of every source file the target holds, the files the macro adds itself among them: the pins
+# (.bazelversion through //:bazel_pins), the manifest of the directory it runs in (package.json,
+# defs.bzl's _MANIFESTS; the install's own files are @bun_deps', and its key //:bun_install_key is
+# generated, so neither is a file of the checkout) and the scripts the test runs (the runner;
+# with-tools.sh, which runs it with the declared tar a git_index copy is made with; and under a
+# deadline deadline.sh), which no caller here names. git_index indexes that list in the copy, so
+# `git ls-files` names each.
+bun_script_test(
+    name = "source_list_test",
+    command = [
+        "git",
+        "ls-files",
+        "--error-unmatch",
+        ".bazelversion",
+        ".bun-version",
+        "package.json",
+        "bazel/bun/BUILD.bazel",
+        "bazel/bun/runner.sh",
+        "bazel/sh/deadline.sh",
+        "bazel/tools/with-tools.sh",
+    ],
+    data = ["BUILD.bazel"],
+    deadline = 120,
+    directory = ".",
+    git_index = True,
 )
 
 # The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a
