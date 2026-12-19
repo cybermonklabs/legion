@@ -394,7 +394,7 @@ var _ = capabilityMatrixStates{
 	"api.retiredDocumentRefusal": {cases: []string{"dispatch_doc_edit/retired"}},
 	"api.editedDocumentRefusal":  {cases: []string{"dispatch_doc_edit/not-a-document"}},
 	"api.refuseClosed":           {cases: []string{"dispatch_doc_edit/of-a-closed-issue", "dispatch_request_approval/of-a-closed-issue", "dispatch_plan_approve/of-a-closed-issue", "dispatch_artifact_delete/of-a-closed-issue"}},
-	"api.resolveDocumentReference": {noInput: "dispatch_doc_edit, dispatch_request_approval and dispatch_plan_approve bind routes that name their document by {id} alone, " +
+	"api.resolveDocumentReferenceMatch": {noInput: "dispatch_doc_edit, dispatch_request_approval and dispatch_plan_approve bind routes that name their document by {id} alone, " +
 		"so the read of the document a step's path names (loadDocumentOfPath) never takes its {key} and {slug} branch"},
 	"api.sessionActorOf": {cases: []string{"dispatch_doc_edit/actor-of-another-session", "dispatch_request_approval/actor-of-another-session",
 		"dispatch_plan_approve/actor-of-another-session", "dispatch_artifact_restore/actor-of-another-session"}},

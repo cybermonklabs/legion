@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // issueRefResolved is the body GET /api/v1/issues/resolve answers.
@@ -59,7 +60,7 @@ func resolveIssueRef(ctx context.Context, q queryer, ref string) (string, error)
 // and GET /api/v2/issues?ref= lists each of them.
 func issueRefKeys(ctx context.Context, q queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
-	if issueKeyPattern.MatchString(ref) {
+	if text.IsIssueKey(ref) {
 		var key string
 		err := q.QueryRow(ctx, `select key from issues where key = $1`, ref).Scan(&key)
 		if errors.Is(err, pgx.ErrNoRows) {

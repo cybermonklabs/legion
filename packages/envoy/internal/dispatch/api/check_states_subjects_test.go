@@ -26,8 +26,8 @@ func storeHead(t *testing.T, database *store.Store, repo string, number int, sha
 
 // TestAHeadThatTwoPullRequestsShareIsOneSubject: #70 and #71 open at one head H1 are one subject,
 // whose events name both: one event for each check, naming [70, 71]. #70 and #71 of acme/tools,
-// #71 stored under Acme/Tools, at one head are one subject too, named acme/tools. It fails at main,
-// which has no settler.
+// #71 stored under Acme/Tools, at one head are one subject too, named acme/tools. It fails at a
+// settler that appends no check.state_changed.
 func TestAHeadThatTwoPullRequestsShareIsOneSubject(t *testing.T) {
 	t.Parallel()
 	t.Run("two pull requests of one repository", func(t *testing.T) {
@@ -61,9 +61,9 @@ func TestAHeadThatTwoPullRequestsShareIsOneSubject(t *testing.T) {
 // TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead: ACME-1 holds #70 of acme/widgets
 // and #70 of acme/gadgets, open at one head with equal read and event times. The settler
 // publishes the states of each repository at that head: one event for each check at each. The
-// heads read's own half is delivery's test of the same name. It fails at main, which has no
-// settler; without the repository in the heads read's `distinct on`, one repository publishes
-// nothing.
+// heads read's own half is delivery's test of the same name. It fails at a settler that appends no
+// check.state_changed; without the repository in the heads read's `distinct on`, one repository
+// publishes nothing.
 func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
