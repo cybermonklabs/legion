@@ -291,12 +291,14 @@ var (
 	// A write that leaves a check block carrying an invalid `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
 	// The rule is `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
 	// Valid repository applicability needs no `ci_check`.
-	// A block is held to the three attribute rules of `ci_check` where it carries one, then to the repository rule, and last to the recorded-result rule where it carries `ci_check`.
+	// A block is held to the three attribute rules of `ci_check` where it carries one, then to the ci-ok rule, then to the repository rule, and last to the recorded-result rule where it carries `ci_check`.
+	// The ci-ok rule is `ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing`: a write may not give a block a `ci_check` naming ci-ok (`ci-ok`, or `ci-ok (<why>)`, `contracts.NamesCIOK`) that the document before the write did not hold on it.
 	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
 	// an edit elsewhere in a document never meets another writer's block.
 	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
 	// This build keeps `ci_repo` creation staged until block schema version 19 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
 	// A browser's edit is never refused: settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`, and posts one `block.invalid` per repaired block naming the rule as `reason` and `block_type: "check"`.
+	// Settlement also removes each `ci_check` naming ci-ok that the document's newest version written before `contracts.CIOKEvidenceEnd` did not hold on its block, whoever wrote it, an API write a release before this one took included.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince   = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)

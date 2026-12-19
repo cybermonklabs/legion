@@ -29,9 +29,11 @@ const (
 
 // ciCheckRuleCIOK refuses a check whose `ci_check` names ci-ok (contracts.NamesCIOK) that the
 // document did not already hold on that block: a document write's refusal, over the tree before the
-// write (refuseCICheckText), and settlement's repair of what a browser leaves, over the newest
-// version from before contracts.CIOKEvidenceEnd (reconcileCICheckBlocks). It is no rule of the four:
-// a check that already carries ci-ok keeps it, and the results read decides what its runs prove.
+// write (refuseCICheckText), and settlement's repair, over the newest version written before
+// contracts.CIOKEvidenceEnd (reconcileCICheckBlocks), which removes every such ci_check that
+// version did not hold, whoever wrote it, a browser or an API write a release before this one took.
+// It is no rule of the four: a check that carried ci-ok before that instant keeps it, and the
+// results read decides what its runs prove.
 const ciCheckRuleCIOK = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
 
 // introducesCIOK reports whether check names ci-ok in `ci_check` where held, the `ci_check` the

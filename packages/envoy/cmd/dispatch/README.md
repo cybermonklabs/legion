@@ -8677,8 +8677,9 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
   See `internal/dispatch/api/apicode/codes.go` (`InvalidCICheck`) and `internal/dispatch/docs/ci_check.go` for the check-block rules, write refusals, and browser settlement behavior.
   A write that introduces a check whose `ci_check` names ci-ok (`ci-ok`, or `ci-ok (<why>)`) where the version before it did not hold that `ci_check` on the block is refused too: ci-ok judges every job of its run and passes on a run that tested nothing, so `ci_check` names the job that runs the check (`contracts.NamesCIOK`).
-  A browser's write of one is never refused, and settlement deletes it, naming it in a `block.invalid`, unless the document's newest version written before 2026-12-19T02:00:00Z held it on that block: a later version can hold a browser's check that a document edit's snapshot of the live room stored before settlement read it.
-  A check that already carries ci-ok keeps it, through an edit of its other attributes and an edit elsewhere in its document; the results read decides what its runs prove (`GET /api/v1/issues/{key}/results`, its `absent` case).
+  Settlement deletes, naming it in a `block.invalid`, every `ci_check` naming ci-ok that the document's newest version written before 2026-12-19T02:00:00Z did not hold on that block, whoever wrote it: a browser's write, which is never refused, and an API write a release before this one took.
+  It compares with that version, not the latest, because a later version can hold a browser's check that a document edit's snapshot of the live room stored before settlement read it.
+  A check that carried ci-ok before that instant keeps it, through an edit of its other attributes and an edit elsewhere in its document; the results read decides what its runs prove (`GET /api/v1/issues/{key}/results`, its `absent` case).
 
 - `400 INVALID_CHECK_BRANCHES`
 

@@ -96,10 +96,11 @@ type prExpiry struct {
 //     and at a former head alike, with no error. So does a nil records, a process that runs with
 //     no CI bucket (NATS off).
 //   - Otherwise each check is read from its run as the results route reads one (ciAnswerOf): no
-//     run of its name is absent, and so is a run of ci-ok's the record observed at or after
-//     contracts.CIOKEvidenceEnd, or at no time that reads, unless the record keeps a run of its
-//     name from before that instant beside it (cistore's Check.BeforeCIOKEnd), which then
-//     decides; a run that has not concluded is not_completed,
+//     run of its name is absent, and so is a run of ci-ok's that started at or after
+//     contracts.CIOKEvidenceEnd, by the start the record holds or, where it holds none, the time
+//     it observed the run (recordedStart), or at no time that reads, unless the record keeps a
+//     run of its name from before that instant beside it (cistore's Check.BeforeCIOKEnd), which
+//     then decides; a run that has not concluded is not_completed,
 //     success passes, neutral, skipped and cancelled prove nothing, and every other conclusion
 //     fails, with GitHub's word as the case where the event's cases list it, and failure where
 //     they do not.

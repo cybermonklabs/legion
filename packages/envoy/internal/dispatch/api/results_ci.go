@@ -119,8 +119,9 @@ var ciOKEvidenceEndText = contracts.CIOKEvidenceEnd.Format(time.RFC3339)
 
 // ciRun is one GitHub check run, with the fields a derived result is made of. startedAt is when
 // the run started, GitHub's started_at (a check run carries no created_at), zero where the read
-// holds none; the check states settler's record holds no start, and gives the time of the run's
-// last observation in its place (checkStatesCIAt).
+// holds none; the check states settler takes it from the listener's record (cistore's
+// Check.StartedAt), and where a record holds none, the time of the run's last observation
+// (recordedStart).
 type ciRun struct {
 	id          int64
 	name        string
@@ -545,9 +546,11 @@ func ciRepoScopeOf(repo string) string {
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,
-// under one ciReadDeadline, and answers the run of the highest id of each name in names: GitHub
-// keeps every attempt of a run, and the newest decides (classify.mergeAttemptSets in the daemon
-// keeps one name's run the same way). A row whose repository is no name GitHub allows
+// under one ciReadDeadline, and answers one run of each name in names (ciRunReplaces): the run of
+// the highest id, since GitHub keeps every attempt of a run and the newest decides
+// (classify.mergeAttemptSets in the daemon keeps one name's run the same way), except that a run
+// of ci-ok's from contracts.CIOKEvidenceEnd on never takes the place of one from before it. A row
+// whose repository is no name GitHub allows
 // (refs.SplitGitHubRepo) is the error before any GitHub call: an earlier release could key a row
 // by `acme/..`, the name a repository rename stored before the routes held names to that rule
 // gave it, and its halves would go into the paths as they are. A deployment holding no App key, a

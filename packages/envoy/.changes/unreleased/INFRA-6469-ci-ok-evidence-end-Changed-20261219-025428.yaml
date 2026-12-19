@@ -21,9 +21,10 @@ body: |-
 
   A document write that introduces a check whose `ci_check` names ci-ok, where the version before
   it did not hold that `ci_check` on the block, is refused 400 INVALID_CI_CHECK, naming the block and
-  the rule. Settlement deletes one a browser introduces, naming it in a `block.invalid`, unless the
-  document's newest version from before the instant held it on that block. A check that already
-  carries it keeps it.
+  the rule. Settlement deletes, naming it in a `block.invalid`, every `ci_check` naming ci-ok that
+  the document's newest version from before the instant did not hold on that block, whoever wrote
+  it: a browser, or an API write a release before this one took. A check that carried ci-ok before
+  the instant keeps it.
 time: 2026-12-19T02:54:28Z
 custom:
     Issue: INFRA-6469-ci-ok-evidence-end
