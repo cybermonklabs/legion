@@ -94,3 +94,34 @@ func TestTheUpgradeReleasesEverySuspendedRootArchitect(t *testing.T) {
 		t.Fatalf("after the upgrade the root architects are %q, want %q", got, want)
 	}
 }
+
+// A start that the release before this one (#10367) queued to wake a tree root's architect that
+// its own exit suspended carries the mark `exitWake`, a field this release's code has no more, so
+// its strict decoding of the row (record.DecodeOutboxPayload) would refuse the row at every
+// attempt, and every read of the issue's coming starts with it. The upgrade takes the mark off and
+// keeps the start: it is the start of the root architect that this release's own wake of an ended
+// session queues, and the task it carries, that the architect's own exit ended its session and this
+// message starts it again, stays true. Each row is seeded before the first migration of this
+// release in the shape that release writes it; a start with no mark is the control, left as it was.
+func TestTheUpgradeTakesTheExitWakeMarkOffAQueuedStartAndKeepsTheStart(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, idleReleaseRemovedVersion-1)
+	const wake = `{"op":"start","tree":"LEGION-208","role":"architect","generation":1,` +
+		`"task":"Your own exit stopped your session, and this message starts it again.",` +
+		`"wakeKind":"role_message","wakeDetail":"legion.legion.LEGION-208.architect"`
+	const plain = `{"op":"start","tree":"LEGION-209","role":"architect","generation":1}`
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('supervise', 'LEGION-208', '`+wake+`,"exitWake":true}', 3, now(), 'refused'),
+		('supervise', 'LEGION-209', '`+plain+`', 0, now(), '')`)
+
+	migrateThrough(t, st, endKeptTaskVersion)
+
+	if marked := rowsAsText(t, st, `select issue from outbox where payload ? 'exitWake'`); len(marked) != 0 {
+		t.Fatalf("after the upgrade the starts of %q still carry exitWake", marked)
+	}
+	kept := `select issue from outbox where kind = 'supervise' and (payload = '` + wake + `}'::jsonb or payload = '` + plain + `'::jsonb) order by issue`
+	if got, want := rowsAsText(t, st, kept), []string{"LEGION-208", "LEGION-209"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the upgrade the starts kept as they were, the mark aside, are of %q, want %q", got, want)
+	}
+}
