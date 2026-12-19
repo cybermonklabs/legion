@@ -81,7 +81,8 @@ func TestAKeywordSearchWhoseExactReadRunsOutAnswersItsCappedReadInATransactionOf
 // A query that writes a phrase reads the capped read alone, by keywords and by meaning: the exact
 // read tests the phrase on every match of each of its words, which answers no search of a large
 // corpus within its bound, so no search waits on it first. The record names a capped read and no
-// exact one, and the count, which is the read's own hits, is marked as at least that many.
+// exact one, and the count, which is the read's own hits, is marked as at least that many. A search
+// by meaning embeds its query beside the read and waits for the embedding after it (embed_wait).
 func TestAQueryThatWritesAPhraseTakesTheCappedReadAlone(t *testing.T) {
 	t.Parallel()
 	const title, spec, phrase = "Quillmotor gearbox maintenance", "Routine upkeep notes.", `"quillmotor gearbox"`
@@ -97,7 +98,8 @@ func TestAQueryThatWritesAPhraseTakesTheCappedReadAlone(t *testing.T) {
 		{"by keywords", url.Values{"q": {phrase}, "keywords_only": {"true"}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepBM25Capped, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"by meaning", url.Values{"q": {phrase}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepBM25Capped, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepBM25Capped, searchStepEmbedWait, searchStepStatement, searchStepPostMarks,
+				searchStepDisplay}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := serveSearch(handler, searchAs("/api/v1/search/results?"+row.query.Encode(), "alice", ""))

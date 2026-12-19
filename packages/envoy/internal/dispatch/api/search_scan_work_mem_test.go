@@ -55,11 +55,13 @@ func workMemAt(seen []backendStatement, at int, pooled string) string {
 	return pooled
 }
 
-// The names countWorkMemFaults gives the statements of a search's transaction it reads.
+// The names countWorkMemFaults gives the statements of a search's transaction it reads, and
+// boundLeftBetween the check of the read's candidates a search by meaning makes before its page.
 const (
 	searchCountName = "the capped count"
 	searchPageName  = "the page statement"
 	searchReadName  = "the bm25 read"
+	searchKeptName  = "the check of the read's candidates"
 )
 
 // searchStatementNames names each text a search of the present of kinds runs after its settings:
@@ -67,8 +69,10 @@ const (
 func searchStatementNames(kinds searchKinds) map[string]string {
 	statements := kinds.statements()
 	names := map[string]string{}
-	for _, read := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil} {
-		names[read] = searchReadName
+	for path := range searchBM25Paths {
+		for _, read := range []string{statements.bm25Read[path], statements.bm25ReadSeveral[path], statements.bm25ReadUntil[path], statements.bm25ReadSeveralUntil[path]} {
+			names[read] = searchReadName
+		}
 	}
 	for _, count := range []string{statements.bm25Count, statements.bm25CountSeveral, statements.bm25CountUntil, statements.bm25CountSeveralUntil} {
 		if count != "" {
@@ -89,9 +93,10 @@ func searchStatementNames(kinds searchKinds) map[string]string {
 // backend ran the statement at position check; names names its statements (searchStatementNames),
 // and countAt "" is a search with no count statement of its own, which runs none. Each statement's
 // work_mem is read from the trace (workMemAt); a statement of `set local` commands alone runs no
-// plan and is not read. A transaction whose page statement did not run is a fault, so a trace that
-// missed the search fails rather than passing on nothing.
-func countWorkMemFaults(seen []backendStatement, check int, names map[string]string, countAt, pooled string) []string {
+// plan and is not read. page says the transaction runs the page statement: a transaction that should
+// and did not is a fault, so a trace that missed the search fails rather than passing on nothing,
+// and so is one that should not and did.
+func countWorkMemFaults(seen []backendStatement, check int, names map[string]string, countAt, pooled string, page bool) []string {
 	pid := seen[check].pid
 	begin := check
 	for begin >= 0 && (seen[begin].pid != pid || !searchTransactionBegins(seen[begin].sql)) {
@@ -133,8 +138,8 @@ func countWorkMemFaults(seen []backendStatement, check int, names map[string]str
 	if counts != want {
 		faults = append(faults, fmt.Sprintf("%s ran %d times, want %d", searchCountName, counts, want))
 	}
-	if pages == 0 {
-		faults = append(faults, searchPageName+" did not run")
+	if page != (pages > 0) {
+		faults = append(faults, fmt.Sprintf("%s ran %d times, want it to run %t", searchPageName, pages, page))
 	}
 	if got := workMemAt(seen, end, pooled); got != pooled {
 		faults = append(faults, fmt.Sprintf("the transaction ended at work_mem %s, want %s", got, pooled))
@@ -286,7 +291,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			mark := len(trace.statements())
 			var err error
 			if row.meaning {
-				_, err = served.runMeaningSearch(row.ctx, row.parameters, queryVector())
+				_, err = served.runMeaningSearch(row.ctx, row.parameters, readyEmbedding(queryVector()))
 			} else {
 				_, err = served.runKeywordSearch(row.ctx, row.parameters, searchStatementBound)
 			}
@@ -302,8 +307,19 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			if !row.meaning {
 				countAt = ""
 			}
-			if faults := countWorkMemFaults(seen, check, names, countAt, pooled); len(faults) > 0 {
-				t.Errorf("the search's transaction: %s", strings.Join(faults, "; "))
+			// A search by meaning of the present ranks its page in a transaction of its own after its
+			// read's (runMeaningSearch), which runs no count.
+			split := row.meaning && row.parameters.versions == nil
+			faults := countWorkMemFaults(seen, check, names, countAt, pooled, !split)
+			if split {
+				page := searchTransactionAt(seen, check+1)
+				if page < 0 {
+					t.Fatalf("the trace holds no transaction of the search's page after its read's at position %d", check)
+				}
+				faults = append(faults, countWorkMemFaults(seen, page, names, "", pooled, true)...)
+			}
+			if len(faults) > 0 {
+				t.Errorf("the search's transactions: %s", strings.Join(faults, "; "))
 			}
 		})
 	}
@@ -347,7 +363,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		seen := trace.statements()
 		controlNames := maps.Clone(names)
 		controlNames[page] = searchPageName
-		faults := countWorkMemFaults(seen, searchTransactionAt(seen, mark), controlNames, searchCountWorkMemSize, pooled)
+		faults := countWorkMemFaults(seen, searchTransactionAt(seen, mark), controlNames, searchCountWorkMemSize, pooled, true)
 		for _, want := range []string{
 			searchReadName + " ran at work_mem " + searchCountWorkMemSize + ", want " + pooled,
 			searchPageName + " ran at work_mem " + searchCountWorkMemSize + ", want " + pooled,

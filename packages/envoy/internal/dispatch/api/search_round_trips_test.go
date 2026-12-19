@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-// searchPlainRoundTrips is what a plain search of the present sends to Postgres once the server
-// has read search_items ready (prepareSearchOfThePresent reads that once a process): the
+// searchPlainRoundTrips is what a plain search of the present by keywords sends to Postgres once
+// the server has read search_items ready (prepareSearchOfThePresent reads that once a process): the
 // viewer's projects, the query's reading with its numnode (searchEngine.nodes), the transaction's
 // begin, its settings with the bm25 read's plan settings (searchParameters.readScan), the bm25
 // read, the reset of the plan settings with the bound the read left (readBM25), the capped count's
@@ -22,11 +22,17 @@ import (
 // the page's posts, their authors and the search's record.
 const searchPlainRoundTrips = 13
 
+// searchMeaningRoundTrips is searchPlainRoundTrips for a plain search of the present by meaning,
+// which ranks its page in a transaction of its own after its read's, so that no transaction waits
+// on the embedder (runMeaningSearch): that transaction adds its begin, its settings, the check of
+// the read's candidates (keepBM25Read), the bound the check left (endBM25Read) and its rollback.
+const searchMeaningRoundTrips = searchPlainRoundTrips + 5
+
 // A plain search of the present, by keywords on a server with no embedder as the load test's
-// Dispatch runs it and by meaning on one with an embedder, costs searchPlainRoundTrips round trips,
-// counted on the search's own request (roundTrips) after a first search has read the server's
-// one-time readiness. Each count waits for the detached record insert. It sends no savepoint and
-// no numnode statement of its own, since the query's reading answers it.
+// Dispatch runs it, costs searchPlainRoundTrips round trips, and by meaning on one with an embedder
+// searchMeaningRoundTrips, counted on the search's own request (roundTrips) after a first search has
+// read the server's one-time readiness. Each count waits for the detached record insert. It sends no
+// savepoint and no numnode statement of its own, since the query's reading answers it.
 //
 // Control: with runSearch's numnode statement sent again for a search the route read (the
 // statement the reading replaced), each search made one round trip more and this test failed.
@@ -37,9 +43,10 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 		name     string
 		embedder *fakeEmbedder
 		degraded string
+		trips    int
 	}{
-		{"keywords, no embedder", nil, contracts.SearchDegradedEmbedderUnavailable},
-		{"meaning", &fakeEmbedder{vectors: map[string][]float32{"outbox latency": queryVector()}}, ""},
+		{"keywords, no embedder", nil, contracts.SearchDegradedEmbedderUnavailable, searchPlainRoundTrips},
+		{"meaning", &fakeEmbedder{vectors: map[string][]float32{"outbox latency": queryVector()}}, "", searchMeaningRoundTrips},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -84,8 +91,8 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 					t.Errorf("round trip %d is %q, which a search of the present does not send", at+1, heads[at])
 				}
 			}
-			if len(trips) != searchPlainRoundTrips {
-				t.Errorf("the search made %d round trips, want %d:\n%s", len(trips), searchPlainRoundTrips, strings.Join(heads, "\n"))
+			if len(trips) != c.trips {
+				t.Errorf("the search made %d round trips, want %d:\n%s", len(trips), c.trips, strings.Join(heads, "\n"))
 			}
 		})
 	}
