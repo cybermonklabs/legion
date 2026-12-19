@@ -45,6 +45,7 @@ import {
   PHONE_SIZE,
 } from "./page-column";
 import { navigateInApp } from "./sends";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -956,6 +957,69 @@ test("the chord indicator stands above Jump to latest while both show, at every 
       );
       await page.keyboard.press("F2");
       await expect(chord).toHaveCount(0);
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** What the chord indicator must leave as it was: the document's scroll, `<main>`'s bottom padding
+ *  (the document's end room) and the top of each turn on the screen. */
+function footState(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const main = document.querySelector("#main-content");
+    const turns = [...document.querySelectorAll("[data-turn]")]
+      .map((element) => element.getBoundingClientRect())
+      .filter((box) => box.bottom > 0 && box.top < innerHeight)
+      .map((box) => Math.round(box.top));
+    return `scroll ${Math.round(document.documentElement.scrollTop)}, room ${
+      main === null ? "none" : getComputedStyle(main).paddingBottom
+    }, turns at ${turns.join(",")}`;
+  });
+}
+
+// The chord indicator shows for a second, between two keys, so it moves nothing and leaves nothing:
+// at the Conversation's end, with Jump to latest up, a half-typed chord leaves the document's
+// scroll, its end room and every turn on the screen where they were while it shows and once it
+// goes, at five widths and a phone's. Room that came and went with it would move the turns under
+// the reader wherever the browser's scroll anchoring holds the reader at the end, as at 1024.
+// SLOW(>=2s): forty messages seeded one at a time, and the Conversation read at five widths and a
+// phone's, each before, during and after a chord.
+test("a half-typed chord moves nothing at the Conversation's end and leaves no end room, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const chord = page.getByTestId("chord-indicator");
+    const problems: string[] = [];
+    for (const size of [
+      { height: 768, width: 1024 },
+      ...COLUMN_WIDTHS.map((width) => ({ height: 900, width })),
+      PHONE_SIZE,
+    ]) {
+      await resizeTo(page, size);
+      await toConversationEnd(page);
+      const at = `${size.width}x${size.height}`;
+      const before = await settledValue(`${at}: before the chord`, () => footState(page));
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("g");
+      await expect(chord).toBeVisible();
+      const during = await settledValue(`${at}: with the chord up`, () => footState(page), {
+        intervals: [50],
+        timeout: 800,
+      });
+      await page.keyboard.press("F2");
+      await expect(chord).toHaveCount(0);
+      const after = await settledValue(`${at}: after the chord`, () => footState(page));
+      if (during !== before) problems.push(`${at}: with the chord up, ${before} became ${during}`);
+      if (after !== before) problems.push(`${at}: after the chord, ${before} became ${after}`);
     }
     expect(problems).toEqual([]);
   } finally {

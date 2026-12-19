@@ -75,7 +75,12 @@ import { type RefObject, useLayoutEffect } from "react";
  *   floor of 8rem, and 4rem from `xl` up. It reads the top layer's property, so it stands above
  *   `Jump to latest` while both show: both keep to the right edge of the page, where in one layer
  *   they would stand in one band, one over the other. No float sits above it, so this layer
- *   publishes no property.
+ *   publishes no property. It gives no end room (`room: false`): it shows for a second, between
+ *   two keys, and room that came and went with it would move content under the reader - where
+ *   the browser's scroll anchoring holds the reader at the end of the document, the room scrolls
+ *   the page by its height as it comes, and the reader then stands in it, so it stays after the
+ *   indicator has gone (below, "Why room the reader stands in stays"). For that second it lies
+ *   over what is under it, as a tooltip does.
  *
  * Not in the stack: the search palette and the phone Contents sheet, each a whole-screen surface
  * over the page while it is open, with nothing at the foot beside it; the margin's expanded sheet
@@ -272,16 +277,16 @@ import { type RefObject, useLayoutEffect } from "react";
  *   but room taken away while the reader stands in it shortens the scroll under them: its
  *   `scrollTop` clamps to the new end, and the content they read jumps down by what was taken.
  *   A reader at the end of the issues table's box who discards Pending changes stands in room it
- *   gave: at 1280x720 the table's last row jumped 58px down as it went. A float that shows after
- *   the reader reached the end - the chord indicator - adds room below them, which they do not
- *   stand in. So room a scroller would lose - all it holds, where no float lies over it any
- *   more, or the part above what the floats left still need - stays whole while the reader
- *   stands in that part: while the scroll that room lengthens (the document's for the element
- *   that carries `data-document-scroll`) is off its start and has less than that part left to
- *   its end (`standsInRoom`). The first frame after a scroll that leaves it - the scroll's update
- *   or a pass - takes it away, and then nothing clamps. A scroller whose reader is out of its room
- *   loses it at once, at the pass that no longer needs it, and a window resize, which moves the
- *   content anyway, reads every mark afresh and keeps none.
+ *   gave: at 1280x720 the table's last row jumped 58px down as it went. Room a float adds as it
+ *   shows after the reader reached the end lies below them, and they do not stand in it, unless
+ *   something carries them into it. So room a scroller would lose - all it holds, where no float
+ *   lies over it any more, or the part above what the floats left still need - stays whole while
+ *   the reader stands in that part: while the scroll that room lengthens (the document's for the
+ *   element that carries `data-document-scroll`) is off its start and has less than that part
+ *   left to its end (`standsInRoom`). The first frame after a scroll that leaves it - the
+ *   scroll's update or a pass - takes it away, and then nothing clamps. A scroller whose reader
+ *   is out of its room loses it at once, at the pass that no longer needs it, and a window
+ *   resize, which moves the content anyway, reads every mark afresh and keeps none.
  * - Why the document's room is kept for a box it holds too. The document's room is padding, and
  *   a page that gives way to it rather than lengthening passes the clamp on: the issues table
  *   sizes its box to the window less that padding, so taking the padding grows the box by it and
@@ -343,11 +348,10 @@ import { type RefObject, useLayoutEffect } from "react";
  *   box that holds it, moves the box whole, and from then on the reader is wheeling the page, not
  *   the box: room the box gains as the page carries it toward the foot moves nothing in it, and
  *   goes again as the page carries it back, since the reader never stood in it. Room a
- *   float gives when it shows, with no scroll asking, moves no one: a float that shows after the
- *   reader reached the end - the chord indicator - adds room below them and moves no content. The
- *   document's scroller is left out: its room is padding the page can give way to (the issues
- *   table's box does), so a scroll of the document for it would move the page itself, not only
- *   the content at its end.
+ *   float gives when it shows, with no scroll asking, moves no one: it lies below a reader who
+ *   reached the end before it showed, and moves no content. The document's scroller is left out:
+ *   its room is padding the page can give way to (the issues table's box does), so a scroll of
+ *   the document for it would move the page itself, not only the content at its end.
  * - Why a box the last pass read that changes width asks for a pass once the change settles. A
  *   column beside the page that the reader resizes - the Review margin, by its handle - moves
  *   boxes sideways under the floats with no scroll, no window resize and no element that joins or
@@ -382,11 +386,11 @@ import { type RefObject, useLayoutEffect } from "react";
  * spacer takes its own scroller's value by `inherit`, which reaches that scroller alone.
  */
 export const FOOT_LAYERS = [
-  { name: "page", property: "--foot-page-inset" },
-  { name: "banner", property: "--foot-banner-inset" },
-  { name: "status", property: "--foot-status-inset" },
-  { name: "top", property: "--foot-top-inset" },
-  { name: "chord", property: null },
+  { name: "page", property: "--foot-page-inset", room: true },
+  { name: "banner", property: "--foot-banner-inset", room: true },
+  { name: "status", property: "--foot-status-inset", room: true },
+  { name: "top", property: "--foot-top-inset", room: true },
+  { name: "chord", property: null, room: false },
 ] as const;
 
 /** The name of one layer of `FOOT_LAYERS`. */
@@ -414,7 +418,7 @@ interface Float {
 }
 
 /** A float with a box, placed at the property `publish` last chose for it: its element, its band
- *  and its left and right edges. */
+ *  and its left and right edges, and whether it gives end room (its layer's `room`). */
 interface PlacedFloat {
   readonly band: Band;
   readonly element: Element;
@@ -423,6 +427,7 @@ interface PlacedFloat {
 }
 
 /** How a marked scroller takes its end room (`FOOT_LAYERS` says which way and why), and `room`,
+  readonly room: boolean;
  *  the end room the hook gave it last, in pixels. `own` is its own bottom padding, for the
  *  `padding` way, and `room` there is the padding added above it. */
 type Mark =
@@ -968,11 +973,11 @@ function floatPoint(stack: readonly Element[], float: Element): FloatPoint {
 }
 
 /**
- * Finds the scroller under each point of each float (`floatPoint`, then `scrollerUnder`) and the
- * floats found over each scroller (`FOOT_LAYERS` says which points and why). A point where
- * another layer covers the float counts nothing, and neither does any point of a float covered at
- * every point where it is hit. It holds what it found, and every element it found under a point,
- * for the scrolls until the next pass (`lastFound`, `lastHits`).
+ * Finds the scroller under each point of each float that gives end room (`floatPoint`, then
+ * `scrollerUnder`) and the floats found over each scroller (`FOOT_LAYERS` says which points and
+ * why). A point where another layer covers the float counts nothing, and neither does any point
+ * of a float covered at every point where it is hit. It holds what it found, and every element it
+ * found under a point, for the scrolls until the next pass (`lastFound`, `lastHits`).
  */
 function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   const found = new Map<HTMLElement, FoundUnder>();
@@ -984,6 +989,7 @@ function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
     const { band, element, left, right } = float;
     const points: FloatPoint[] = [];
     for (const offset of [band.hi - 2, (band.hi + band.lo) / 2, band.lo + 2]) {
+    if (!float.room) continue;
       for (const x of [left + 8, (left + right) / 2, right - 8]) {
         points.push(floatPoint(document.elementsFromPoint(x, screen - offset), element));
       }
@@ -1408,13 +1414,14 @@ function publishFloats(): PlacedFloat[] {
   const placed: PlacedFloat[] = [];
   for (const [index, { property }] of FOOT_LAYERS.entries()) {
     if (property === null) break;
-    const floats = floatsOf(FOOT_LAYERS[index + 1].name);
+    const above = FOOT_LAYERS[index + 1];
+    const floats = floatsOf(above.name);
     const inset = freeInset([...floats.values()], obstacles, gap, screen);
     writePixels(style, property, inset);
     for (const [element, float] of floats) {
       const band = floatBand(float, inset, gap);
       obstacles.push(band);
-      placed.push({ band, element, left: float.left, right: float.right });
+      placed.push({ band, element, left: float.left, right: float.right, room: above.room });
     }
   }
   return placed;

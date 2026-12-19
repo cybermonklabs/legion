@@ -6,6 +6,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { nextFrame } from "../__tests__/frames";
 import {
   DOCUMENT_SCROLL_ATTRIBUTE,
+  type FootLayer,
   footPassNow,
   MARK_ATTRIBUTE,
   SCROLL_SETTLE_MS,
@@ -120,10 +121,19 @@ function sized(client: number, scroll: number) {
   };
 }
 
-/** A float of the status layer while `active`, `float` or, by `testid`, `tall-float`. */
-function Float({ active = true, testid = "float" }: { active?: boolean; testid?: string }) {
+/** A float of the status layer, or of `layer`, while `active`, `float` or, by `testid`,
+ *  `tall-float`. */
+function Float({
+  active = true,
+  layer = "status",
+  testid = "float",
+}: {
+  active?: boolean;
+  layer?: FootLayer;
+  testid?: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
-  useFootInset(ref, active, "status");
+  useFootInset(ref, active, layer);
   return <div data-testid={testid} ref={ref} style={{ position: "fixed" }} />;
 }
 
@@ -200,6 +210,29 @@ test("a float over a column stuck at the height of the screen, whose short conte
       expect(document.body).not.toHaveAttribute(MARK_ATTRIBUTE);
     }
   );
+});
+
+// The chord indicator shows for a second, between two keys, and its layer gives no end room: room
+// that came and went with it would move content under a reader whom the browser's scroll
+// anchoring holds at the end. The same float in the status layer gives main its room.
+test("a float of the chord layer over main gives no end room, and the same float of the status layer does", async () => {
+  boxes = { main: { bottom: window.innerHeight, top: 0 } };
+  under = "main";
+  for (const layer of ["chord", "status"] as const) {
+    const view = render(
+      <>
+        <main data-testid="main" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }} />
+        <Float layer={layer} />
+      </>
+    );
+    try {
+      await nextFrame();
+      if (layer === "chord") expect(screen.getByTestId("main")).not.toHaveAttribute(MARK_ATTRIBUTE);
+      else expect(screen.getByTestId("main")).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    } finally {
+      view.unmount();
+    }
+  }
 });
 
 test("a float over a code block as tall as its content, whose last line ends 3px above its foot, gives the end room to main, which the document scrolls, and not to the code block", async () => {
