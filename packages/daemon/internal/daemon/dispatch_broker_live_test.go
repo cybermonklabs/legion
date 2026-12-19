@@ -2194,8 +2194,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	if len(foreignEvents) != 1 || foreignEvents[0].ID < 1 {
 		t.Fatal("the privileged foreign issue create left no event to read back")
 	}
-	// The deliveries the daemon's script answers, which the person makes on the daemon's issue: a
-	// message to rigDaemonRole and a comment mentioning it, each recorded for P's daemon's session.
 	message, messageAttempt := r.roleMessage(r.pDaemon)
 	comment, mention, mentionAttempt := r.roleMention(r.pDaemon)
 	since := time.Now()
@@ -2307,7 +2305,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			t.Errorf("with the token of %s, the role's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.write, write.outcome, write.records)
 		}
 	}
-	// The control's eleven refused rows, each with the code it is refused with and the rule that
+	// The control's refused rows, each with the code it is refused with and the rule that
 	// refuses it: only a Legion daemon's session writes the six records, only P's daemon or a person
 	// clears P's controller, and other-project-worker is none of them; and each of the four replies
 	// names P's daemon's session, which other-project-worker's token does not prove.
