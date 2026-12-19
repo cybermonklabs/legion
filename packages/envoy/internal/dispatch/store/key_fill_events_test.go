@@ -249,22 +249,29 @@ func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 
 // TestAConversationFilesEventsFollowItsSession: the seeded conversation file's event
 // (eventKeySeeds' "conversation file", of ses_free, which no project places and session_owners ties
-// to bob) and an expiry of its copy, written under the session's key, take the session's new key
-// when the session is placed in PRIV, and, on a database of its own, when it is tied to carol too,
-// as the file itself does (dispatch_rekey_session_documents); and the census of events and of
-// outbox_role_copy_expiries counts no row.
+// to bob) and an expiry of its copy, written under the session's key, take the session's new key,
+// each case on a database of its own: when the session is placed in PRIV by its row's insert; when
+// a row of no project, as an earlier token held to no project leaves one, is updated to PRIV, as
+// api.recordSessionProject's upsert and the key fill's placement update one; and when the session
+// is tied to carol too. Each follows the file itself (dispatch_rekey_session_documents), and the
+// census of events and of outbox_role_copy_expiries counts no row.
 //
-// Control: agent_sessions_rekey_events_placed and session_owners_rekey_events not made fail it at
-// the event's keys after each write.
+// Control: agent_sessions_rekey_events_placed, agent_sessions_rekey_events_moved and
+// session_owners_rekey_events not made fail it at the event's keys in each case.
 func TestAConversationFilesEventsFollowItsSession(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
-		name, statement string
-		want            []string
+		name       string
+		statements []string
+		want       []string
 	}{
-		{"placed", `insert into agent_sessions (id, project_key) values ('ses_free', 'PRIV')`,
+		{"placed", []string{`insert into agent_sessions (id, project_key) values ('ses_free', 'PRIV')`},
 			[]string{"PRIV", keyNull, keyNull}},
-		{"tied", `insert into session_owners (session_id, login) values ('ses_free', 'carol')`,
+		{"placed later", []string{
+			`insert into agent_sessions (id, project_key) values ('ses_free', null)`,
+			`update agent_sessions set project_key = 'PRIV' where id = 'ses_free'`,
+		}, []string{"PRIV", keyNull, keyNull}},
+		{"tied", []string{`insert into session_owners (session_id, login) values ('ses_free', 'carol')`},
 			[]string{keyNull, "session:ses_free", "{session:ses_free,person:bob,person:carol}"}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -272,10 +279,10 @@ func TestAConversationFilesEventsFollowItsSession(t *testing.T) {
 			ctx := context.Background()
 			database := openMigratedTestStore(t, latestVersion)
 			seedKeyWorld(t, ctx, database)
-			keyExec(t, ctx, database.Pool, "expire a copy of the file's event, then "+write.name+" the session",
-				`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
-					select id, 'reviewer', 1, 11, 'file', now(), now(), null, null from events where payload->>'seed' = 'conversation file'`,
-				write.statement)
+			keyExec(t, ctx, database.Pool, "expire a copy of the file's event, then write the session as "+write.name,
+				append([]string{`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+					select id, 'reviewer', 1, 11, 'file', now(), now(), null, null from events where payload->>'seed' = 'conversation file'`},
+					write.statements...)...)
 			if got := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'conversation file'`, eventSubject); !slices.Equal(got, write.want) {
 				t.Errorf("after ses_free was %s, the conversation file's event keys %v are %v, want %v", write.name, eventSubject, got, write.want)
 			}
