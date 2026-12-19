@@ -1518,6 +1518,8 @@ A worker whose process comes back is given its phase's task at its ready, unless
 The daemon then logs `workflow: a ready phase worker is given no phase task`, with `reason` naming that rule.
 One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing, and the worker's plugin reminds it of the owed phase 2 minutes after the resume (`LEGION_STALL_RESUME_MS`).
 Another is `the claim holds work of the phase`: the claim still holds a task, and its send delivers that task.
+Another is `a queued start or stop covers the role`: a start row the outbox still holds carries the phase's task, and delivers it when it runs, or a stop is about to end the claim.
+The boot writes no start row for a claim whose unfinished launch its own relaunch takes up, so a worker the boot relaunched is given its task at its ready.
 
 The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.

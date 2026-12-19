@@ -181,6 +181,15 @@ type Config struct {
 	// (supervise.MessageMarked). nil tells nobody, and the mark still stands in the store for the
 	// next launch and the next boot to read.
 	MessageMarked func(token claim.Token, mark time.Time)
+	// BootRelaunches is whether the boot's own relaunch takes the launch of token's claim up: the
+	// daemon reads the claim's machine without waiting on a decision in flight
+	// (supervise.Machine.BootRelaunchOwed), which holds from the boot's restore of a launch the
+	// previous daemon left unfinished until the boot's relaunch of it is decided. The boot releases
+	// such a launch to queued before it relaunches it, so the start of the queued owners
+	// (startQueuedOwners) passes such a claim over rather than write a second start of that one
+	// launch. Nil reads nothing and passes no claim over: every engine built without the daemon's
+	// supervisor, and every test that boots none.
+	BootRelaunches func(token claim.Token) bool
 	// PublishRoleHolders queues the role-holder publication of issue, due at nextAt, and wakes the
 	// issue's board lane once the fact's transaction commits: the one queue-and-wake path, which the
 	// daemon wires to workflowRuntime.enqueueRoleHolders (store.EnqueueRoleHolders, then the board

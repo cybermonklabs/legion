@@ -2346,9 +2346,9 @@ type Machine struct {
 	// decided with the claim left queued (an admission the store failed without refusing it, or a
 	// refusal of the tree's lifecycle) leaves nothing to launch the claim but the desired state's
 	// next start: the supervisor drops a failed decision's event (internal/daemon's
-	// decisionFailed). It is published with the claim (publishedView), and SignOffLaunchOwed and
-	// startLeftWhileParked read it. It is memory only: a restart restores the claim launching with
-	// no process.
+	// decisionFailed). It is published with the claim (publishedView), and SignOffLaunchOwed,
+	// BootRelaunchOwed and startLeftWhileParked read it. It is memory only: a restart restores the
+	// claim launching with no process.
 	bootRelaunchOwed bool
 	// bootReleaseRefused is whether the boot's release of this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) met a claim write the store refused, so the boot holds the claim
@@ -3753,6 +3753,24 @@ func (m *Machine) SignOffLaunchOwed() bool {
 	return c.State != StateQueued || p.bootRelaunchOwed
 }
 
+// BootRelaunchOwed is whether the boot's own relaunch takes this claim's launch up, as the machine
+// last published the claim; it never waits on the decision in flight, as Published does not. It
+// holds while the claim stands as the boot restored a launch the previous daemon began and never
+// finished (Claim.UnfinishedLaunch), which is how the published claim still stands while the
+// boot's release of that launch commits (ReleaseUnfinishedLaunch publishes at its unlock, after the
+// store has taken the claim queued), and once the release is published, while the boot's relaunch
+// of it is still to be decided (bootRelaunchOwed). Any other claim that stands launching with no
+// process has a launch in flight, so a launch is owed to it too. The workflow's start of the queued
+// owners at the boot reads it (internal/daemon's bootRelaunches, workflow.Config.BootRelaunches)
+// and writes no start row for such a claim: a start row run beside the relaunch would be a second
+// start of the one launch, which waits on that launch's decision under the claim's lock (StartedBy)
+// while holding its lane of the outbox, and which, until it runs, keeps the claim's ready from
+// giving the worker its phase's task.
+func (m *Machine) BootRelaunchOwed() bool {
+	p := m.view.Load()
+	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()
+}
+
 // WaitingWake is the wake the pacing holds over this claim, or the launch held out of it for the
 // claim's failed launches (WakeLaunchHeld), nil while neither waits: what the published view names
 // (ClaimView.WakeWaiting) with the claim's token, issue and role beside it, for the reader of every
@@ -3921,7 +3939,8 @@ type publishedView struct {
 	until        time.Time
 	registration RegistrationWatch
 	watching     bool
-	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed reads.
+	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed and
+	// BootRelaunchOwed read.
 	bootRelaunchOwed bool
 }
 

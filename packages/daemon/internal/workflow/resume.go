@@ -37,10 +37,12 @@ import (
 // an open step of its issue in a running tree is started. Nothing else would start it: the phase's
 // start ran before the restart, or an end let its session go since (a pause, a step's other agent,
 // a carried child), a re-admission's starts are queued only when a tree is re-admitted, and the
-// next start is the next phase's. No record of who ended the claim, or why, decides it. Admission's
-// pass at the boot also sends the work of an entry to a queued claim that stands behind the entry
-// its run names (admit's owedEntryRoles), as each of its passes does. A project's resume starts
-// the same owners the same way (projectResumed).
+// next start is the next phase's. No record of who ended the claim, or why, decides it. The one
+// queued claim something else starts is a launch the previous daemon left unfinished, which the
+// boot releases to queued and relaunches itself, and the start passes it over
+// (Config.BootRelaunches). Admission's pass at the boot also sends the work of an entry to a queued
+// claim that stands behind the entry its run names (admit's owedEntryRoles), as each of its passes
+// does. A project's resume starts the same owners the same way (projectResumed).
 //
 // The claims it weighs are the queued owners of the project's unfinished phases in running trees
 // (queuedPhaseOwners), and it starts each of them that a start of its phase would wake (StartFor).
@@ -113,10 +115,22 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 
 // startQueuedOwners queues the start of each of owners' queued claims that a start of its phase
 // would wake (StartFor), on the work of the entry it stands behind or else the phase's resume task
-// (startQueuedOwner). by names the fact that starts them, the boot or the resume, in the lines.
+// (startQueuedOwner). by names the fact that starts them, the boot or the resume, in the lines. A
+// claim the boot's own relaunch takes up (Config.BootRelaunches) is passed over: the boot released
+// a launch the previous daemon left unfinished to queued, and relaunches it itself
+// (internal/daemon's launchUnfinished), so a start row beside that relaunch would be a second start
+// of the one launch. That row waits on the relaunch's decision under the claim's lock while it
+// holds a lane of the outbox, and until it runs it covers the role, so the claim's ready gives the
+// worker no phase task (queuedRowCovers). The ready of the relaunched claim gives it that task
+// (readyWorkerTask), and a claim whose relaunch was decided and left it queued is started here.
 func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.queued {
 		issue, at := owner.scope.issue, owner.scope.at()
+		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(owner.token) {
+			e.logOnCommit(ctx, "workflow: the "+by+" leaves a queued claim that owns its issue's phase to the boot's relaunch of its unfinished launch",
+				"issue", issue.Key, "role", owner.role, "phase", at)
+			continue
+		}
 		if !StartFor(owner.run, owner.root, issue.Generation, at) {
 			continue
 		}

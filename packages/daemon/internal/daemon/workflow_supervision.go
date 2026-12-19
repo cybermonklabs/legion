@@ -119,6 +119,21 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	}
 }
 
+// bootRelaunches is workflow.Config.BootRelaunches: whether the boot's own relaunch takes the launch
+// of token's claim up (supervise.Machine.BootRelaunchOwed), read from the claim's machine without
+// the supervisor's lock (supervisedMachine), since the engine asks it inside the boot fact's
+// transaction, which holds the fact lock that a Create holding that lock waits on. It reaches the
+// supervisor through the outbox attach stored; the boot's fact applies after attach (serve), and a
+// claim this daemon does not supervise is taken up by no relaunch of its.
+func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
+	r := w.outboxWake.Load()
+	if r == nil || r.supervisor == nil {
+		return false
+	}
+	machine, ok := r.supervisor.supervisedMachine(token)
+	return ok && machine.BootRelaunchOwed()
+}
+
 // terminal applies a claim's ready or failure as it happens, on a context the daemon's stop does
 // not end: the fact is the supervisor's observation of a claim that has already reached that
 // state, so it is worth landing even while the daemon is going down, and nothing of the stop can
