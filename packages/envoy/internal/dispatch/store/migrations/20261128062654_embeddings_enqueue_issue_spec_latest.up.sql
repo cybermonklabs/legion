@@ -24,7 +24,8 @@
 -- index.
 --
 -- This replaces a function body alone and leaves the trigger as 0140 made it, so it takes no lock
--- on artifact_versions, and the census exempts it.
+-- on artifact_versions.
+-- replaces: 20261128062654_embeddings_enqueue_issue_spec_latest.up.sql sha256:107e83b5c8d89517fd490613647185825136957fabe4f525e951088237237018
 create or replace function embeddings_enqueue_issue_spec() returns trigger language plpgsql as $$
 declare
   v_key text;
