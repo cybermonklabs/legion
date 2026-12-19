@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,39 +11,60 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A reader in a transaction judges whether an architect holds its role by the claim the store
-// records (ArchitectRuns), since it has no machine to ask: a claim that failed or retired, and an
-// issue with no claim at all, hold no role; a claim that is coming up, at work, or queued because
-// the daemon ended its session, holds it — ending a session gives up no work, and the desired
-// state's next start brings that role back. The read covers the issues of the tree it is given and
-// no other, so the architect of
-// an issue outside it holds no role for this walk, whatever its claim says.
+// A reader in a transaction judges whether an architect holds its role for the owner walk by the
+// claim the store records (ArchitectRuns), since it has no machine to ask, by the walk's one rule
+// (WalkHolds): a claim that failed, and an issue with no claim at all, hold no role; nor does a
+// claim whose session ended, which leaves it queued over the session it kept, while no start that
+// brings it work is queued, since nothing starts it before its next start; a claim that is coming
+// up or at work holds it, and so does a queued claim whose session ended with a start of it
+// queued, or that never launched and so records no session. A start queued for news alone brings
+// no work, so it holds nothing. The read covers the issues of the tree it is given and no other,
+// so the architect of an issue outside it holds no role for this walk, whatever its claim says.
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	root := "LEGION-1"
 	cases := []struct {
-		name  string
-		issue string
-		state supervise.ClaimState
-		holds bool
+		name    string
+		issue   string
+		state   supervise.ClaimState
+		session string
+		// start queues a start of the architect: one that brings it work, or one for news alone.
+		start, news bool
+		holds       bool
 	}{
-		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed},
+		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed, session: "ses-2"},
 		{name: "no claim", issue: "LEGION-4"},
-		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued, holds: true},
-		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, holds: true},
-		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, holds: true},
+		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued, session: "ses-7"},
+		{name: "a claim whose session ended, a start of it queued", issue: "LEGION-11", state: supervise.StateQueued, session: "ses-11", start: true, holds: true},
+		{name: "a claim whose session ended, a start for news alone queued", issue: "LEGION-12", state: supervise.StateQueued, session: "ses-12", news: true},
+		{name: "a queued claim that never launched", issue: "LEGION-13", state: supervise.StateQueued, holds: true},
+		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, session: "ses-8", holds: true},
+		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, session: "ses-9", holds: true},
 		{name: "a launching claim", issue: "LEGION-10", state: supervise.StateLaunching, holds: true},
 	}
-	tree := map[string]Issue{root: {Key: root, Tree: root}}
+	tree := map[string]Issue{root: {Key: root, Tree: root, Generation: 1}}
 	for _, tc := range cases {
-		tree[tc.issue] = Issue{Key: tc.issue, Tree: root, Parent: &root}
+		tree[tc.issue] = Issue{Key: tc.issue, Tree: root, Parent: &root, Generation: 1}
+		if tc.start || tc.news {
+			start := SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1, Task: "plan it"}
+			if tc.news {
+				start.Task, start.News = "", true
+			}
+			row, err := NewOutboxRow(tc.issue, start, time.Now().UTC())
+			must(t, err)
+			inTx(t, st, func(tx pgx.Tx) { must(t, records.Enqueue(ctx, tx, row)) })
+		}
 		if tc.state == "" {
 			continue
 		}
-		must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, tc.issue), Project: "legion", Tree: root,
-			Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1, State: tc.state}))
+		c := supervise.Claim{Token: architectToken(t, tc.issue), Project: "legion", Tree: root, Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1,
+			State: tc.state, Session: tc.session}
+		if tc.session != "" {
+			c.SessionFile = "/sessions/" + tc.session + ".jsonl"
+		}
+		must(t, st.PutClaim(ctx, c))
 	}
 	outside := "LEGION-50"
 	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, outside), Project: "legion", Tree: outside,
@@ -55,7 +77,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 		}
 		for _, tc := range cases {
 			if got := runs(architectToken(t, tc.issue)); got != tc.holds {
-				t.Errorf("%s (%s) holds its role = %t, want %t", tc.name, tc.state, got, tc.holds)
+				t.Errorf("%s (%s, session %q) holds its role = %t, want %t", tc.name, tc.state, tc.session, got, tc.holds)
 			}
 		}
 		if runs(architectToken(t, outside)) {

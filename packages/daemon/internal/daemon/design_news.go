@@ -456,11 +456,11 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //     (record.PhaseHolder, record.Run.Claim). A queued start, an untaken task, an owed entry,
 //     or a claim that cannot take news leaves the news for the start that brings it back;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
-//     owner walk over the architect claims the record holds, recordedOwnerRuns: its own architect
-//     while that claim holds its role, and its session has not ended or a start that brings it work
-//     is queued, else the nearest one above it whose claim does, else the tree root's), and the
-//     news of its accepting step's agent goes to that architect's claim, in the holder form, by
-//     that claim's one news-only start;
+//     owner walk over the architect claims the record holds, record.ArchitectRuns: its own
+//     architect while that claim holds its role, and its session has not ended or a start that
+//     brings it work is queued, else the nearest one above it whose claim does, else the tree
+//     root's), and the news of its accepting step's agent goes to that architect's claim, in the
+//     holder form, by that claim's one news-only start;
 //   - an agent no claim can be named for (record.NewsClaims.HolderOf) is logged and told at its
 //     next start;
 //   - the tree root's architect row is settled the same way, and its news goes by the root
@@ -527,7 +527,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				sendTo = append(sendTo, record.ToldKey{Issue: root.Key, Audience: record.AudienceArchitect})
 			}
 		}
-		holders, err := record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(*root, &facts).WithOwnerRuns(recordedOwnerRuns(r.records)), sendTo)
+		holders, err := record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(*root, &facts), sendTo)
 		if err != nil {
 			return err
 		}

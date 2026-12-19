@@ -215,7 +215,7 @@ func mustClaimToken(t *testing.T, issue string, role claim.Role) claim.Token {
 // (noticeArchitect). The walk stays inside the issue's tree: admission records a Dispatch
 // re-parent as it comes and leaves the issue's tree as it was, so a parent that is not an issue of
 // that tree — not recorded, or recorded in another tree — ends the walk at the tree's root. The
-// runs are the outbox's own (ownerRuns: holdsRole by walkHolds), over the claim's state, its
+// runs are the outbox's own (ownerRuns: holdsRole by record.WalkHolds), over the claim's state, its
 // session and whether a start of it is coming. A case that names no kind is a planner's
 // phase-finished.
 func TestTheArchitectThatOwnsANotice(t *testing.T) {
@@ -277,7 +277,7 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 			}
 			got, err := record.OwningArchitect("legion", tree, tree[tc.issue], record.NoticeStartsAtParent(kind, role), func(token claim.Token) bool {
 				view := supervise.ClaimView{Claim: held[token]}
-				return walkHolds(holdsRole(view), view.State, view.Session, tc.coming && token == sub)
+				return record.WalkHolds(holdsRole(view), view.State, view.Session, tc.coming && token == sub)
 			})
 			if want := mustClaimToken(t, tc.owner, claim.RoleArchitect); err != nil || got != want {
 				t.Fatalf("owner = %s, %v; want %s", got, err, want)

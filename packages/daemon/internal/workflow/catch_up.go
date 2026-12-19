@@ -269,8 +269,8 @@ func CatchUpReason(relaunch, tree string) string {
 // will still act, which is about to end the claim this ready came from. Both are StartFor's rule
 // about queued rows (actingStop, queuedStartActs), read without its question about the claim's own
 // liveness: this claim is live, which is precisely why it is being given its task. A start queued
-// for news alone carries no task of the phase (startsWork), so it covers nothing, and the worker is
-// given its task beside it.
+// for news alone carries no task of the phase (record.SuperviseRequest.StartsWork), so it covers
+// nothing, and the worker is given its task beside it.
 func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase) bool {
 	stop := actingStop(run, root)
 	return stop != 0 || queuedStartActs(run, stop, current)
@@ -712,11 +712,10 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 // architect the phase-finished notice that moved each there goes to, which is the owner walk from
 // the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk). So a
 // root's architect is not asked to accept an issue whose own architect, or an architect between
-// the two, holds its role, and is asked to accept one whose architects up to the root have all
-// failed, never started, or been suspended by anyone but the idle release — the workflow,
-// the operator or the controller alike — whose suspended claim still holds its role
-// (supervise.HoldsRole). An issue whose key makes no claim token has no architect, so the walk
-// makes it the tree root's to accept. No claim is read when nothing waits.
+// the two, holds its role for the walk, and is asked to accept one whose architects up to the root
+// have all failed, never made a claim, or had their sessions end while no start that brings them
+// work is queued (record.WalkHolds). An issue whose key makes no claim token has no architect, so
+// the walk makes it the tree root's to accept. No claim is read when nothing waits.
 func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, accepting []record.Issue) ([]string, error) {
 	if len(accepting) == 0 {
 		return nil, nil
