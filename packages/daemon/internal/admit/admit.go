@@ -2481,6 +2481,20 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
 			}
 		}
+		// The carry ends each wait of a step for its agent with the generation that opened it, so the
+		// start each such wait kept goes on to the new generation here, whole, for the workflow core to
+		// decide again. The issue is read after the hold above, whose new wait on open children may
+		// hold one of those starts.
+		resumed, err := a.store.Issue(ctx, tx, stored.Key)
+		if err != nil {
+			return err
+		}
+		if resumed == nil {
+			return fmt.Errorf("start the carried waits for agents of %s: its new generation is not recorded", stored.Key)
+		}
+		if err := a.engine.StartCarriedAgentWaits(ctx, tx, *resumed, oldGeneration); err != nil {
+			return fmt.Errorf("start the carried waits for agents of re-admitted orphan %s at generation %d: %w", stored.Key, stored.Generation, err)
+		}
 		return nil
 	}
 	// Only the old tree's own root coming back cancels its pending hand-overs and frees its slots
