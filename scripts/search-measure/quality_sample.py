@@ -13,19 +13,31 @@ repository.
 """
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
+from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
+from quality_dispatch import ItemReads, SetArtifacts, write_artifact
 from quality_gate import case_wordings, fold_query
-from quality_set import classify, held_out
+from quality_judge import (
+    DEFAULT_KEY_ENV, DEFAULT_WORKERS, check_judging, grade_runs, parse_models_under_test, prepare_judgments,
+)
+from quality_score import ScoreRefused
+from quality_set import (
+    REFERENCE_SET_ISSUE, ClassRule, Query, QuerySet, SetRefused, classify, held_out, read_set, read_set_header,
+)
 
 # The reads an agent makes this long after a search, and before its next search, are what it opened
 # from that search.
@@ -398,6 +410,93 @@ def people_rows(sources, rule):
         })
     return rows
 
+# The pool of a frozen version: the top this many hits of each search, as version 2's pool holds.
+POOL_TOP = 10
+REFERENCE_JUDGE = "claude-opus-5-5"
+
+
+def resolve_docslugs(items, listings):
+    """Map each docslug:KEY/slug of items to doc:<id> of KEY's document with that slug or name.
+
+    listings maps an owner key to its artifact list ({"id", "kind", "slug", "name"}). A slug that
+    names no document of its owner stays out of the map, and the freeze lists it as unreadable.
+    """
+    resolved = {}
+    for item in items:
+        if not item.startswith("docslug:"):
+            continue
+        key, _, slug = item[len("docslug:"):].partition("/")
+        names = _norm_slug(slug)
+        match = next((artifact for artifact in listings.get(key, [])
+                      if artifact.get("kind") == "doc"
+                      and ((artifact.get("slug") or "").lower() in names or (artifact.get("name") or "").lower() in names)),
+                     None)
+        if match:
+            resolved[item] = f"doc:{match['id']}"
+    return resolved
+
+
+def _wanted(row, resolved):
+    """A row's opened or named items, each document slug resolved where it can be."""
+    return [resolved.get(item, item) for item in row.get("opened") or row.get("named") or []]
+
+
+def pool_candidates(row, full, keywords, resolved):
+    """A query's pool candidates: the top POOL_TOP of each search, then its opened or named items.
+
+    full and keywords are a run's hits ({"kind", "id", "block_id", ...}) in rank order. Each
+    candidate maps to its hit, or to None for an opened or named item, each key once.
+    """
+    candidates = {}
+    for hits in (full, keywords):
+        for hit in hits[:POOL_TOP]:
+            candidates.setdefault(_result_key(hit), hit)
+    for item in _wanted(row, resolved):
+        candidates.setdefault(item, None)
+    return candidates
+
+
+def frozen_rows(drafts, candidates, grades, resolved):
+    """The frozen rows: each draft with its pool of graded candidates and its unreadable items.
+
+    candidates and grades map a query id to its candidates (pool_candidates) and to the judge's
+    grade of each, None where the judge could not read the item. An opened or named item with no
+    grade is listed as unreadable, as version 2's are; a search hit with no grade is left out. A
+    part (c) row, which quality_candidates.py writes with no context, gains its text as context.
+    """
+    rows = []
+    for draft in drafts:
+        row = dict(draft)
+        qid = row["id"]
+        query_grades = grades.get(qid, {})
+        field_name = "named" if row["part"] == "b" else "opened"
+        row[field_name] = _wanted(row, resolved)
+        row["pool"] = {key: query_grades[key] for key in candidates.get(qid, {})
+                       if query_grades.get(key) is not None}
+        row["unreadable"] = [key for key in row[field_name] if key not in row["pool"]]
+        row.setdefault("context", {"text": row["text"], "found": True, "source": row["source"]})
+        rows.append(row)
+    return rows
+
+
+def freeze_header(class_rule, frozen_at, *, prompt_hash, based_on_sha256):
+    """The header of a frozen version 3."""
+    return {
+        "version": 3, "set": "INFRA-4896 labelled set", "frozen_at": frozen_at,
+        "judge_model": REFERENCE_JUDGE, "judge_prompt": "judge-prompt.md", "judge_prompt_hash": prompt_hash,
+        "grades": "0 unrelated, 1 related, 2 partly satisfies, 3 exactly what was wanted",
+        "held_out_rule": "sha256('infra-4896-set-v1:'+id) even",
+        "pool": (f"each query's pool is the top {POOL_TOP} of production's full search and keyword-only search at "
+                 "the freeze, and its opened or named items; an opened or named item the judge could not read is "
+                 "listed under unreadable and left out of the pool"),
+        "class_rule": class_rule,
+        "based_on": {"version": 2, "sha256": based_on_sha256},
+        "note": ("Version 3 holds no row of version 2: its agent queries were asked after version 2 was frozen, "
+                 "its people's queries are the failed searches named on INFRA-4896 and the people's command-bar "
+                 "searches with an opened hit, and each id is derived from its source's id (quality_sample.py)."),
+    }
+
+
 
 class TranscriptStore:
     """Reads the transcript store through `tq sql`, one JSON object a row."""
@@ -473,6 +572,101 @@ def _write(path, rows):
     Path(path).write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
 
 
+def _search_hits(client, row, keywords_only, wait_s=10):
+    """A query's top POOL_TOP hits from production's search, and the last error if every try failed."""
+    parameters = {"q": row["text"], "limit": POOL_TOP}
+    if (row.get("filters") or {}).get("project"):
+        parameters["project"] = row["filters"]["project"]
+    if keywords_only:
+        parameters["keywords_only"] = "true"
+    error = None
+    for attempt in range(3):
+        try:
+            body = client.get("/api/v1/search/results?" + urlencode(parameters))
+            return [{"kind": hit["kind"], "id": str(hit["id"]), "block_id": hit.get("block_id"),
+                     "snippet": hit.get("snippet")} for hit in body.get("results") or []], None
+        except DispatchRefused as refused:
+            error = str(refused)
+            if attempt < 2:
+                time.sleep(wait_s)
+    return [], error
+
+
+def _query(row, pool=None):
+    return Query(id=row["id"], part=row["part"], text=row["text"], cut=row["cut"], query_class=row["class"],
+                 filters=row["filters"], caller=row["caller"], held_out=row["held_out"],
+                 unreadable=row.get("unreadable") or [], pool=pool or {}, host=row.get("host"),
+                 opened=row.get("opened") or [], named=row.get("named") or [], context=row.get("context"),
+                 asked_at=row.get("asked_at"), source=row.get("source"))
+
+
+def freeze(args):
+    """Pool, grade and write a frozen version from the draft rows, and upload it when asked."""
+    drafts = [json.loads(line) for path in args.draft for line in Path(path).read_text(encoding="utf-8").splitlines()
+              if line.strip()]
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    artifacts = SetArtifacts(REFERENCE_SET_ISSUE, client)
+    prior = artifacts.read_file(artifacts.files[f"set-v{args.based_on}.jsonl.gz"])
+    header = freeze_header(read_set_header(prior)["class_rule"],
+                           datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                           prompt_hash=args.prompt_hash, based_on_sha256=hashlib.sha256(prior).hexdigest())
+    slugs = {item for row in drafts for item in row.get("opened") or row.get("named") or [] if item.startswith("docslug:")}
+    listings = {}
+    for key in sorted({item[len("docslug:"):].partition("/")[0] for item in slugs}):
+        if _ISSUE_KEY.fullmatch(key):
+            listings[key] = client.get(f"/api/v1/issues/{key}/artifacts")
+    resolved = resolve_docslugs(slugs, listings)
+    candidates, failed = {}, 0
+    for number, row in enumerate(drafts, 1):
+        full, full_error = _search_hits(client, row, False)
+        keywords, keywords_error = _search_hits(client, row, True)
+        failed += bool(full_error) + bool(keywords_error)
+        candidates[row["id"]] = pool_candidates(row, full, keywords, resolved)
+        time.sleep(args.pace)
+        if number % 50 == 0:
+            print(f"searched {number} of {len(drafts)} queries", file=sys.stderr, flush=True)
+    resolved_rows = frozen_rows(drafts, {}, {}, resolved)
+    query_set = QuerySet(header, [_query(row) for row in resolved_rows])
+    setup = check_judging(query_set, artifacts, models_under_test=args.model_under_test, sample_data=b"",
+                          gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.workers)
+    if not setup.set_judge:
+        raise ValueError(f"the judge prompt on {REFERENCE_SET_ISSUE} is not hash {args.prompt_hash}; nothing graded")
+    setup = prepare_judgments(setup, b"")
+    with tempfile.TemporaryDirectory() as cache:
+        items = ItemReads(client, cache)
+        pairs = {(qid, key): hit for qid, by_key in candidates.items() for key, hit in by_key.items()}
+        judged = grade_runs(query_set, items, pairs, setup)
+        grades = defaultdict(dict)
+        for (qid, key), grade in judged.grades.items():
+            grades[qid][key] = grade
+        rows = frozen_rows(drafts, candidates, grades, resolved)
+        # The second judge of c1-set grades 200 pairs drawn from the frozen pools.
+        graded_set = QuerySet(header, [_query(row, row["pool"]) for row in rows])
+        second = check_judging(graded_set, artifacts, models_under_test=args.model_under_test, sample_data=b"",
+                               gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env,
+                               workers=args.workers)
+        agreement = grade_runs(graded_set, items, {}, prepare_judgments(second, b""))
+    data = gzip.compress("".join(json.dumps(line, ensure_ascii=False) + "\n"
+                                 for line in [{"meta": header}, *rows]).encode())
+    frozen = read_set(data, REFERENCE_SET_ISSUE)
+    Path(args.out).write_bytes(data)
+    parts = defaultdict(lambda: [0, 0])
+    for query in frozen.queries:
+        parts[query.part][0] += 1
+        parts[query.part][1] += query.held_out
+    print(f"Froze version 3 to {args.out}: " + ", ".join(f"part {part} {n} ({held} held out)"
+                                                       for part, (n, held) in sorted(parts.items())))
+    print(f"{sum(len(query.pool) for query in frozen.queries)} pooled grades, "
+          f"{sum(len(query.unreadable) for query in frozen.queries)} unreadable opened or named items, "
+          f"{failed} failed searches, {judged.calls + agreement.calls} judge calls")
+    print(f"second judge {agreement.second_model}: {agreement.agreement}")
+    if args.upload:
+        name = "set-v3.jsonl.gz"
+        write_artifact(REFERENCE_SET_ISSUE, name, Path(args.out), token=artifacts.file_token(name))
+        print(f"Uploaded {name} to {REFERENCE_SET_ISSUE}")
+
+
+
 def main(argv=None, store=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -490,9 +684,29 @@ def main(argv=None, store=None):
     people.add_argument("--class-rule", required=True)
     people.add_argument("--sources", required=True, help="JSON lines, one reviewed source each")
     people.add_argument("--out", required=True)
+    frozen = commands.add_parser("freeze", help="pool, grade and write a frozen version from draft rows")
+    frozen.add_argument("--draft", action="append", required=True, metavar="ROWS.jsonl",
+                        help="draft rows of one part, from agent, people or quality_candidates.py")
+    frozen.add_argument("--based-on", type=int, default=2, help="the frozen version whose class rule this one keeps")
+    frozen.add_argument("--prompt-hash", default="6288ad93f06f", help="the judge prompt's hash the set's judge uses")
+    frozen.add_argument("--model-under-test", action="append", default=[], required=True,
+                        help="the models of the search the pool comes from, so the judges are of other families")
+    frozen.add_argument("--gateway-url")
+    frozen.add_argument("--gateway-key-env", default=DEFAULT_KEY_ENV)
+    frozen.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    frozen.add_argument("--pace", type=float, default=0.5, help="seconds between two queries' searches")
+    frozen.add_argument("--out", required=True)
+    frozen.add_argument("--upload", action="store_true", help="upload the frozen version to the set's issue")
     args = parser.parse_args(argv)
+    if args.command == "freeze":
+        try:
+            args.model_under_test = parse_models_under_test(args.model_under_test)
+            freeze(args)
+        except (ValueError, OSError, RuntimeError, ScoreRefused, SetRefused, DispatchRefused) as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
 
-    from quality_set import ClassRule, read_set
     try:
         rule = ClassRule.parse(json.loads(Path(args.class_rule).read_text(encoding="utf-8")))
         if args.command == "people":

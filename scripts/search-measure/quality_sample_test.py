@@ -1,15 +1,16 @@
 """Tests of quality_sample: the agent and people's queries of a new set version."""
 
+import gzip
 import hashlib
 import json
 import unittest
 
 from quality_gate import fold_query
 from quality_sample import (
-    AgentCall, Chosen, Later, TranscriptStore, agent_rows, choose_calls, click_items, opened_next, people_rows,
-    query_id, read_clicks, ref_item, search_invocations,
+    AgentCall, Chosen, Later, TranscriptStore, agent_rows, choose_calls, click_items, freeze_header, frozen_rows,
+    opened_next, people_rows, pool_candidates, query_id, read_clicks, ref_item, resolve_docslugs, search_invocations,
 )
-from quality_set import ClassRule, classify, held_out
+from quality_set import ClassRule, classify, held_out, read_set
 from quality_set_test import CLASS_RULE
 
 UUID = "171a104a-2b3c-4d5e-8f90-0123456789ab"
@@ -280,6 +281,62 @@ class TranscriptStoreTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "tq sql exited 2"):
             self.store({}).searches("2026-11-29T19:44:51Z")
 
+
+class FreezeTest(unittest.TestCase):
+    """The freeze resolves document slugs, pools each query's top 10 of both searches with its opened
+    or named items, and writes the graded rows a set reader accepts."""
+
+    def setUp(self):
+        self.rule = ClassRule.parse(CLASS_RULE)
+
+    def test_document_slugs_resolve_against_their_owners_documents(self):
+        listings = {"ACME-7": [{"id": "d1", "kind": "doc", "slug": "spec", "name": "spec.md"},
+                               {"id": "d2", "kind": "doc", "slug": "notes-md", "name": "notes.md"},
+                               {"id": "f1", "kind": "file", "slug": "data-json", "name": "data.json"}]}
+        self.assertEqual(resolve_docslugs(["docslug:ACME-7/spec.md", "docslug:ACME-7/notes.md", "docslug:ACME-7/data.json",
+                                           "docslug:ACME-9/spec", "issue:ACME-7"], listings),
+                         {"docslug:ACME-7/spec.md": "doc:d1", "docslug:ACME-7/notes.md": "doc:d2"})
+
+    def test_pool_and_rows(self):
+        agent_row = agent_rows(choose_calls(
+            [call("s1", "c1", "2026-12-01T10:00:00.000Z", "dispatch search --query 'parcel label'")], self.rule,
+            size=1, class_floor=0, after="2026-11-29T19:44:51Z", leave_out=[]),
+            {"s1": [Later("c2", "2026-12-01T10:00:10.000Z", "dispatch doc-read --issue ACME-7 --artifact spec.md"),
+                    Later("c3", "2026-12-01T10:00:20.000Z", "dispatch doc-read --issue ACME-8 --artifact gone.md")]},
+            {}, self.rule)[0]
+
+        def hit(kind, item_id, rank):
+            return {"kind": kind, "id": item_id, "rank": rank, "block_id": None}
+
+        doc = "00000000-0000-4000-8000-0000000000d1"
+        full = [hit("issue", f"ACME-{n}", n) for n in range(1, 13)]
+        keywords = [hit("comment", UUID, 1), hit("issue", "ACME-1", 2)]
+        resolved = {"docslug:ACME-7/spec.md": f"doc:{doc}"}
+        candidates = pool_candidates(agent_row, full, keywords, resolved)
+        # The top 10 of each search, then the opened items, each once.
+        self.assertEqual(list(candidates), [f"issue:ACME-{n}" for n in range(1, 11)] + [f"comment:{UUID}", f"doc:{doc}",
+                                                                                         "docslug:ACME-8/gone.md"])
+        grades = {"issue:ACME-1": 3, "issue:ACME-2": 0, f"comment:{UUID}": 1, f"doc:{doc}": 2}
+        [row] = frozen_rows([agent_row], {agent_row["id"]: candidates}, {agent_row["id"]: grades}, resolved)
+        self.assertEqual(row["pool"], {"issue:ACME-1": 3, "issue:ACME-2": 0, f"comment:{UUID}": 1, f"doc:{doc}": 2})
+        self.assertEqual(row["opened"], [f"doc:{doc}", "docslug:ACME-8/gone.md"])
+        # An opened item the judge could not read is listed as unreadable; an ungraded search hit is left out.
+        self.assertEqual(row["unreadable"], ["docslug:ACME-8/gone.md"])
+        header = freeze_header(CLASS_RULE, "2026-12-20T00:00:00Z", prompt_hash="6288ad93f06f",
+                               based_on_sha256="ab" * 32)
+        data = gzip.compress("".join(json.dumps(line) + "\n" for line in [{"meta": header}, row]).encode())
+        query_set = read_set(data, "ACME-1")
+        self.assertEqual(query_set.version, 3)
+        self.assertEqual(query_set.queries[0].asked_at, "2026-12-01T10:00:00.000Z")
+        self.assertEqual(header["judge_prompt_hash"], "6288ad93f06f")
+
+    def test_a_part_c_row_gains_its_context(self):
+        row = {"id": "r1", "part": "c", "text": "parcel label", "cut": False, "class": "short", "filters": {},
+               "caller": "person", "held_out": False, "unreadable": [], "opened": ["issue:ACME-1"],
+               "asked_at": "2026-12-01T10:00:00Z", "source": "search record r1"}
+        [frozen] = frozen_rows([row], {"r1": {"issue:ACME-1": None}}, {"r1": {"issue:ACME-1": 3}}, {})
+        self.assertEqual(frozen["context"], {"text": "parcel label", "found": True, "source": "search record r1"})
+        self.assertEqual(frozen["pool"], {"issue:ACME-1": 3})
 
 
 if __name__ == "__main__":
