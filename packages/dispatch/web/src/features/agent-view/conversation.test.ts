@@ -29,7 +29,7 @@ import {
   toThreadMessages,
 } from "./conversation";
 import { dispatchTurns, matchTurnBody, turnSaysBody } from "./dispatch-turns";
-import { isRenderableFrame } from "./renderable-frame";
+import { isRenderableFrame, readRenderableFrame } from "./renderable-frame";
 
 function message(
   seq: number,
@@ -1437,6 +1437,27 @@ describe("what a newer publisher sends", () => {
     ]);
     expect(replayed.plan?.seq).toBe(6);
     expect(replayed.subagents?.subagents[0]?.state).toBe("completed");
+  });
+
+  test("a subagents frame keeps the count of running children it left out only where it is a count no larger than all it left out", () => {
+    const read = (runningOmitted: unknown) => {
+      const frame = readRenderableFrame({
+        kind: "subagents",
+        omitted: 4,
+        runningOmitted,
+        seq: 1,
+        subagents: [],
+        v: 1,
+      });
+      return frame?.kind === "subagents" ? frame : undefined;
+    };
+    expect(read(3)).toMatchObject({ omitted: 4, runningOmitted: 3 });
+    expect(read(0)).toMatchObject({ omitted: 4, runningOmitted: 0 });
+    for (const dropped of [-1, 5, 2.5, "3", undefined]) {
+      const frame = read(dropped);
+      expect(frame?.omitted).toBe(4);
+      expect(frame).not.toHaveProperty("runningOmitted");
+    }
   });
 });
 

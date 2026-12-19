@@ -771,6 +771,7 @@ export function AgentRuntimeThread({
         storedPending={storedPending}
         subagents={subagents?.subagents}
         subagentsOmitted={subagents?.omitted}
+        subagentsRunningOmitted={subagents?.runningOmitted}
         submittedAt={submittedAt}
         turn={turn}
       />

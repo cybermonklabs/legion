@@ -2,19 +2,21 @@ import { expect, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
 
 import {
-  acceptHistoryPage,
   acceptHistoryReplay,
   anchorPendingGap,
-  beginHistoryPage,
-  dueTopRead,
   EMPTY_HISTORY,
   finishHistoryProbe,
   type HistoryPress,
-  historyTopControl,
   pauseHistory,
-  rejectHistoryPage,
 } from "./agent-history";
 import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
+import {
+  acceptHistoryPage,
+  beginHistoryPage,
+  dueTopRead,
+  historyTopControl,
+  rejectHistoryPage,
+} from "./history-pages";
 
 function turn(at: number, id = `t${at}`): Extract<AgentStreamFrame, { kind: "message" }> {
   return {

@@ -20,20 +20,13 @@ import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket"
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
-  acceptHistoryPage,
   acceptHistoryReplay,
   anchorPendingGap,
-  beginHistoryPage,
-  dueTopRead,
   EMPTY_HISTORY,
   finishHistoryProbe,
-  type HistoryPageRead,
   type HistoryPress,
-  historyTopControl,
   type PageableGap,
-  pageNeedsReplay,
   pauseHistory,
-  rejectHistoryPage,
 } from "./agent-history";
 import {
   type AgentConversation,
@@ -42,6 +35,15 @@ import {
   liveFrame,
   resetStreamedTurns,
 } from "./conversation";
+import {
+  acceptHistoryPage,
+  beginHistoryPage,
+  dueTopRead,
+  type HistoryPageRead,
+  historyTopControl,
+  pageNeedsReplay,
+  rejectHistoryPage,
+} from "./history-pages";
 import { readRenderableFrame } from "./renderable-frame";
 import { readAgentHistoryPage } from "./stream-reads";
 

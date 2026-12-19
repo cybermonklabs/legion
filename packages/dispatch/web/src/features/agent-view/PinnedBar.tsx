@@ -152,6 +152,8 @@ function PinnedSubagents({
       </div>
     );
   }
+  // Those the list left out run too, though it names none of them.
+  const count = running.length + leftOut;
   return (
     <div data-testid="agent-pinned-subagents">
       <button
@@ -162,7 +164,7 @@ function PinnedSubagents({
         type="button"
       >
         <TruncatedText className="min-w-0 flex-1">
-          {running.length} {running.length === 1 ? "subagent" : "subagents"} running
+          {count} {count === 1 ? "subagent" : "subagents"} running
         </TruncatedText>
         <span className={`shrink-0 ${disclosureButtonText}`}>
           <ChevronIcon expanded={open} />
@@ -189,12 +191,13 @@ function PinnedSubagents({
 /**
  * The bar above the composer: the session's current plan while it has an entry open, and the
  * subagents still running, as Paseo's rail holds a task and a subagent together, with how many
- * running ones the session's list may have left out (`runningLeftOut`). Its form follows
- * the live view's own width (`PINNED_BAR_WIDE_PX`), not the screen's, since a split view's pane
- * can be as narrow as a phone. Selecting a subagent hands it to `onSelect`, which scrolls to its
- * task card or loads the earlier turns that hold its call (`loading` names the subagent that
- * waits on that), and `transcriptOf` names one whose call no turn of the history holds, whose own
- * rows the bar then draws. A finished subagent leaves the bar and stays as its card.
+ * running ones the session's list left out (`runningLeftOut`), which keep the subagents in the bar
+ * after every child the list holds has ended. Its form follows the live view's own width
+ * (`PINNED_BAR_WIDE_PX`), not the screen's, since a split view's pane can be as narrow as a phone.
+ * Selecting a subagent hands it to `onSelect`, which scrolls to its task card or loads the earlier
+ * turns that hold its call (`loading` names the subagent that waits on that), and `transcriptOf`
+ * names one whose call no turn of the history holds, whose own rows the bar then draws. A finished
+ * subagent leaves the bar and stays as its card.
  */
 export function PinnedBar({
   loading,
@@ -204,6 +207,7 @@ export function PinnedBar({
   sessionId,
   subagents,
   subagentsOmitted,
+  subagentsRunningOmitted,
   transcriptOf,
 }: {
   loading: string | undefined;
@@ -214,17 +218,19 @@ export function PinnedBar({
   subagents: readonly AgentStreamSubagent[] | undefined;
   /** The children the session's `subagents` frame left out. */
   subagentsOmitted?: number | undefined;
+  /** Of those, the ones with no recorded end, where the frame counts them. */
+  subagentsRunningOmitted?: number | undefined;
   transcriptOf: string | undefined;
 }): ReactNode {
   const bar = useRef<HTMLDivElement>(null);
   const wide = useDrawnWidth(bar) >= PINNED_BAR_WIDE_PX;
   const running = runningSubagents(subagents);
-  const leftOut = runningLeftOut(subagents ?? [], subagentsOmitted);
+  const leftOut = runningLeftOut(subagents ?? [], subagentsOmitted, subagentsRunningOmitted);
   const opened =
     transcriptOf === undefined
       ? undefined
       : subagents?.find((subagent) => subagent.id === transcriptOf);
-  const shown = planStaysPinned(plan) || running.length > 0 || opened !== undefined;
+  const shown = planStaysPinned(plan) || running.length + leftOut > 0 || opened !== undefined;
   return (
     <div
       className={
@@ -236,7 +242,7 @@ export function PinnedBar({
       ref={bar}
     >
       {planStaysPinned(plan) ? <PinnedPlan plan={plan} wide={wide} /> : null}
-      {running.length === 0 ? null : (
+      {running.length + leftOut === 0 ? null : (
         <PinnedSubagents
           leftOut={leftOut}
           loading={loading}

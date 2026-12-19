@@ -22,6 +22,7 @@ import {
   readAgentStreamImages,
   readAgentStreamOmitted,
   readAgentStreamPlan,
+  readAgentStreamRunningOmitted,
   readAgentStreamSubagents,
   readAgentStreamToolCallView,
   readAgentStreamToolKind,
@@ -287,6 +288,7 @@ export function readRenderableFrame(value: unknown): RenderableFrame | undefined
     case "subagents": {
       const subagents = readAgentStreamSubagents(frame.subagents);
       const omitted = readAgentStreamOmitted(frame.omitted);
+      const runningOmitted = readAgentStreamRunningOmitted(frame.runningOmitted, omitted);
       return subagents === undefined || !Number.isSafeInteger(frame.seq)
         ? undefined
         : {
@@ -295,6 +297,7 @@ export function readRenderableFrame(value: unknown): RenderableFrame | undefined
             subagents,
             v: frame.v,
             ...(omitted === undefined ? {} : { omitted }),
+            ...(runningOmitted === undefined ? {} : { runningOmitted }),
           };
     }
     case "message": {
