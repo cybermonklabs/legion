@@ -79,7 +79,7 @@ var keyedWriteGuardStops = map[string]string{
 // request's key needs no mark from it.
 var keyedWriteGuardAllowed = map[string]string{
 	// The display tree of a text a committed write stored, written after that write's transaction
-	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
+	// marked the key (api's storeDisplayTrees), and the trees a read
 	// made for itself, written after its answer (api's displayTreeReader). Both end in the one
 	// statement below. It is the reading of a text, keyed by the text itself and inserted
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
