@@ -9,7 +9,9 @@ body: |-
   listener reads the copy it names with `$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`. A copy with no
   direct-get header, the expected `Nats-Msg-Id`, the envelope's subject and the listener's own
   envelope in every field but its event id, trace id and time is the listener's own: a duplicate as
-  before, or stored where it answers a resend. Any other copy is logged at `WARN`, and the envelope
+  before, or stored where it answers a resend. A copy whose header block has bytes after its first
+  blank line, which nats.go decodes only up to that line, is read with no headers and no id, so it
+  is never the listener's own. A copy that is not the listener's own is logged at `WARN`, and the envelope
   is stored again under `<GUID>.republish.<that copy's sequence>`, counted `republished`. After
   three such copies the delivery is answered `503` and counted `maybe_stored`, so GitHub sends it
   again, and a read of the copy that fails is answered `503` and counted `failed`. A reader of the

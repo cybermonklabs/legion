@@ -197,13 +197,14 @@ func TestAResentCIDuplicateIsCheckedAsEveryOther(t *testing.T) {
 }
 
 // A settle that meets a planted copy under the envelope's id and under each republish id it sends,
-// maxPlantedChecks copies in all, fails with ErrPlantedDuplicate, and the stream holds nothing of
-// the envelope. Mutant: one check more (the fourth republish id is free, so the settle stores it).
+// three copies in all, fails with ErrPlantedDuplicate, and the stream holds nothing of the envelope.
+// The test plants three, not maxPlantedChecks, so a bound of four fails it. Mutant: one check more
+// (the fourth republish id is free, so the settle stores it).
 func TestASettleThatMeetsAPlantedCopyAtEveryCheckFails(t *testing.T) {
 	t.Parallel()
 	client := ciStreamClient(t)
 	planted := []uint64{plantCI(t, client, ciTestEnvelope.SourceEventID, "plant 1")}
-	for n := 2; n <= maxPlantedChecks; n++ {
+	for n := 2; n <= 3; n++ {
 		planted = append(planted, plantCI(t, client, contracts.CIRepublishMsgID(ciTestEnvelope.SourceEventID, planted[len(planted)-1]), fmt.Sprintf("plant %d", n)))
 	}
 	ack, err := client.PublishCI(rowWait(t), ciTestEnvelope)
@@ -219,6 +220,26 @@ func TestASettleThatMeetsAPlantedCopyAtEveryCheckFails(t *testing.T) {
 	}
 	if info.State.Msgs != uint64(len(planted)) {
 		t.Fatalf("%s holds %d messages, want the %d planted copies alone", topology.CIEventsStream, info.State.Msgs, len(planted))
+	}
+}
+
+// The stream keeps a message id in its duplicate window after the message itself is gone, as when a
+// planted copy is discarded at the stream's byte limit (nats-server v2.15.4 drops a dedupe entry only
+// when its window passes), so a publish can be answered a duplicate of a sequence the stream no
+// longer holds. That is no copy of the publisher's own: the settle publishes the envelope again
+// under the republish id of that sequence and stores it. Mutant: a missing copy taken as the
+// publisher's own (the settle republishes nothing).
+func TestADuplicateOfACopyTheStreamNoLongerHoldsIsRepublished(t *testing.T) {
+	t.Parallel()
+	client := ciStreamClient(t)
+	const gone = 99
+	settled, republished, err := client.SettleCIDuplicate(rowWait(t), ciTestEnvelope, StoredAck{Sequence: gone, Duplicate: true})
+	if err != nil || !republished || settled.Duplicate {
+		t.Fatalf("the settle = %+v, %t, %v, want a republish stored anew", settled, republished, err)
+	}
+	stored, err := client.StoredCI(rowWait(t), settled.Sequence)
+	if want := contracts.CIRepublishMsgID(ciTestEnvelope.SourceEventID, gone); err != nil || stored.MsgID != want {
+		t.Fatalf("the republished copy is under %q (%v), want %q", stored.MsgID, err, want)
 	}
 }
 
