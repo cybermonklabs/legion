@@ -493,10 +493,12 @@ test("the priorities picker holds a text box that narrows the priorities", async
 // reads after it are out, and a press of it opens nothing. It says so in the page's words,
 // "Saving priorities…", in place of what it draws otherwise - "+" beside a priority, "Add a
 // priority" on an issue that advances none - as the labels' control says "Saving labels…", and
-// its name begins with those words (WCAG 2.5.3): "Saving priorities of CORE-9". Once what held it
-// is answered it draws its own words again, under its own name. A line beside a priority reads
-// the priorities again after the write, and that read is held; a line that advances none reads
-// them only while its picker is open, so its write itself is held.
+// its name begins with those words (WCAG 2.5.3): "Saving priorities of CORE-9". Held, it takes
+// the refused look: its hover fill and ink are written `not-refused:`, so the pointer lights
+// nothing, and the pointer says it cannot be pressed. Once what held it is answered it draws its
+// own words again, under its own name. A line beside a priority reads the priorities again after
+// the write, and that read is held; a line that advances none reads them only while its picker
+// is open, so its write itself is held.
 test.each([
   ["advancing one", [{ id: "evals-now", inherited: false }], "+", "Edit priorities", "reread"],
   ["advancing none", [], CONTROL_LABELS.add_priority, "Add a priority to CORE-9", "write"],
@@ -534,17 +536,25 @@ test.each([
     );
     const q = within(view.container);
     const savingName = savingPriorityTriggerName("CORE-9", { ANSWER_LINES, CONTROL_LABELS });
-    /** The trigger by `named`, with what it draws and whether it is held. */
+    /** The trigger by `named`, with what it draws, whether it is held, and its hover and refused
+     *  looks. */
     const read = (named: string) => {
       const trigger = q.getByRole<HTMLButtonElement>("button", { name: named });
+      const classes = [...trigger.classList];
       return {
         ariaDisabled: trigger.getAttribute("aria-disabled"),
         disabled: trigger.disabled,
+        hover: classes.filter((name) => name.includes("hover:")),
+        refused: classes.filter((name) => name.startsWith("refused:")),
         text: trigger.textContent,
       };
     };
+    const looks = {
+      hover: ["not-refused:hover:bg-page-mark", "not-refused:hover:text-page-ink"],
+      refused: ["refused:cursor-not-allowed"],
+    };
     try {
-      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, text: drawn });
+      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, ...looks, text: drawn });
       await user.click(q.getByRole("button", { name }));
       const listbox = await screen.findByRole("listbox", { name: "Priorities options" });
       await user.click(
@@ -561,6 +571,7 @@ test.each([
       expect(read(savingName)).toEqual({
         ariaDisabled: "true",
         disabled: false,
+        ...looks,
         text: ANSWER_LINES.saving_priorities,
       });
       await user.click(q.getByRole("button", { name: savingName }));
@@ -568,7 +579,7 @@ test.each([
 
       await act(async () => answered.resolve());
       await waitFor(() => expect(q.queryByRole("button", { name })).not.toBeNull());
-      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, text: drawn });
+      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, ...looks, text: drawn });
     } finally {
       view.unmount();
       queryClient.clear();

@@ -293,7 +293,7 @@ function WorkRow({
             </TruncatedText>
           </Link>
         </div>
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <Timestamp at={issue.updated_at} className={`text-xs ${textMutedOnSurface}`} />
         {(issue.external_links ?? []).map((link) => (
           <span className="flex items-center" key={link.url}>
@@ -360,7 +360,7 @@ function IssueChildren({
                 {child.key} · {child.title}
               </TruncatedText>
             </Link>
-            <StatusPill>{statusText(child.status)}</StatusPill>
+            <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
             {placement.kind === "elsewhere" ? (
               <Link
                 className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}

@@ -74,7 +74,7 @@ const CORE_1_NAME = "CORE-1, In progress, Fix the thing";
 function expectMarkAndKey(element: Element | null): void {
   const mark = element?.querySelector("svg[data-status-glyph]");
   expect(mark).toHaveAttribute("aria-label", "In progress");
-  expect(mark).toHaveAttribute("data-status-glyph", "◐");
+  expect(mark).toHaveAttribute("data-status-glyph", "in_progress");
   expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
   expect(element?.textContent?.trim()).toBe("CORE-1");
 }

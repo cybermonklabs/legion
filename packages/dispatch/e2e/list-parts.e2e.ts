@@ -410,7 +410,7 @@ async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promis
   );
   await expect(card).toHaveRole("article");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  await expect(card).toHaveClass(/(^| )border-l-dot-warning( |$)/);
+  await expect(card).toHaveClass(/(^| )border-l-ink-disabled( |$)/);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
 }
@@ -546,7 +546,7 @@ test("Issues tab draws the status, priority, holder, labels and both ages of an 
 });
 
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the whole board.
-test("Board column heads draw each full column's status pill, its dot hidden, and the rails draw Icebox and Done @phone", async ({
+test("Board column heads draw each full column's status pill, its rings icon hidden, and the rails draw Icebox and Done @phone", async ({
   browser,
 }) => {
   await seedMatrix();

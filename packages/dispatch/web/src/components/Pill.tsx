@@ -27,6 +27,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
+import { dsMinHeight } from "./design-controls";
 import { usePageWords } from "./tooltips";
 
 export type PillTone = "label" | "selected-label" | "status";
@@ -202,12 +203,22 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * line inside its rule, and 24 px tall at every width, the height of every other control on
  * that line: the chip is a button, and a 24 px target holds at every width (WCAG 2.5.8).
  * `default` is every other host's. `onPage` is a host's inside `NoTooltips`, which draws the
- * outline in that page's colours (`pageApprovalPill`). */
+ * outline in that page's colours (`pageApprovalPill`).
+ *
+ * `control` is the size of a host whose pill is a button in the design language: the one control
+ * height, 28 px with a mouse and 36 px with a finger, with the 44 px press square every control of
+ * that language carries (`ds-control`, Part 3, 15.1). The height is a floor, not a cap: a label
+ * the column is too narrow for wraps inside the pill's border, with `main`'s 4 px padding. */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" = "default",
+  size: "compact" | "control" | "default" = "default",
   onPage = false
 ): string {
-  const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
+  const height =
+    size === "control"
+      ? `ds-control ${dsMinHeight} py-1`
+      : size === "compact"
+        ? "min-h-6 py-0 leading-[18px]"
+        : "py-1";
   return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }
