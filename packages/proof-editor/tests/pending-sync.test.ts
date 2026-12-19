@@ -1235,6 +1235,29 @@ test("an edit recorded in the task that tears the sync down is stored", async ()
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
+// The same with a write already out: the store runs its writes one after another (`inOrder`), so
+// the last edit's transaction is made only once the one before it is done, and the store's close
+// that `destroy` queues must wait for it too, or the closed connection refuses the person's last
+// input.
+test("two edits recorded in the task that tears the sync down are both stored", async () => {
+  const logged = quietConsoleError();
+  try {
+    const { artifact, states, sync, type } = await scripted();
+    await eventually("the first report", () => expect(states).toHaveLength(1));
+
+    type("the keystroke before");
+    type(" the last input the unmount read");
+    sync.destroy();
+
+    await eventually("both edits are stored rows", async () =>
+      expect(await rowsOf(artifact)).toHaveLength(2)
+    );
+    expect(logged).not.toHaveBeenCalled();
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 // A page about to tear its editor down waits until what the editor last took is a saved row
 // (Dispatch's `ProofDocument`, `saveInputBeforeTeardown`): `saved` settles once the store has
 // answered the write of each edit recorded before it, and of each recorded while it waits.

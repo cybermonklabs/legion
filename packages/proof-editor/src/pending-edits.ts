@@ -721,7 +721,10 @@ export async function openPendingEdits(
     },
     close() {
       stopListening();
-      database.close();
+      // After every write asked before it (`inOrder`): a write still queued behind one that is
+      // out makes its transaction only once that one is done, and a closed connection refuses it.
+      // A host that tears its editor down records the editor's last input in the same task.
+      void queuedWrite.then(() => database.close());
     },
   };
 }
