@@ -116,10 +116,12 @@ type windowApprovalCheckRead struct {
 
 // WindowRepository is a repository's row of merge_window_repositories: its default branch and
 // that branch's head, the names its rulesets require (status-check contexts and code-scanning
-// tools), and when the reconcile's last complete read of it began.
+// tools) and what else the reconcile's last complete read found of those rules (Rules, unread
+// where a read of an earlier release recorded the row), and when that read began.
 type WindowRepository struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
+	Rules                        mergewindow.BranchRules
 	ReadAt                       time.Time
 }
 
@@ -698,10 +700,15 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck) (WindowRead, error) {
 	read := WindowRead{ApprovalCheck: check}
 	var repository WindowRepository
+	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
-		select repo, default_branch, base_sha, required_checks, read_at
+		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue
 		from merge_window_repositories where repo = $1`, repo).
-		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt)
+		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
+			&repository.Rules.CheckApps, &mergeQueue)
+	// The reconcile writes both columns in one statement, so a null merge_queue is a row no read
+	// of this release recorded.
+	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
 	switch {
 	case err == nil:
 		read.Repository = &repository
