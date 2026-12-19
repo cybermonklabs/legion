@@ -2394,9 +2394,12 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENC
 Two more measurements of `internal/dispatch/api` read the term picker's kept word counts on a seed restored from a `pg_dump` taken before the counts' migration, and need `DISPATCH_BENCH_TIMING` set as well.
 Both send writes of the five searchable kinds through the server's own routes, at ten times the busiest hour of production's write mix of one day (`keptCountsRoutes` says which routes and why).
 `TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase` migrates the database to the checkout's schema, which lists every project for the counts' walk, runs the walk to its end with the search items worker running, and prints the walk's total time, each batch's hold of the search items lock, the lag from each write's commit to the worker's commit of its row, and the projects a statement relisted.
-It reads both ends of a write's lag from commit timestamps, so the server runs with `track_commit_timestamp=on`.
-`TestRelatedTermsPickBacklogOnTheSeededDatabase` stops the worker, lets the queue grow under the same writes, and prints, at backlogs that double, the time of each step of a create, until the gate's pick reaches its 2 s bound at its median.
-Run the walk first, then `TestRelatedTermsPickTimingOnTheSeededDatabase`, then the backlog: each of the two later ones fails while the measured project is still listed.
+It reads both ends of a write's lag from commit timestamps, so the server runs with `track_commit_timestamp=on`; the backlog test below needs it too.
+`TestRelatedTermsPickBacklogOnTheSeededDatabase` stops the worker, lets the queue grow under the same writes, and prints, at backlogs that double, the time of each step of a create, until the gate's whole read reaches its 2 s bound at its median.
+It fails where the read reaches that bound below 45,000 queue rows, or does not reach it within three hours.
+At each backlog, and once more at 1.5 times the one where the read reached its bound, it sends ten near copies of an issue the worker has not taken, and fails unless those at no more than half that backlog are refused 409 and those past it go in with a gate step its bound ended and a commit within 250 ms of that step.
+Last, with the worker running, it puts the largest and the smallest project back on the counts' list and sends ten near copies to each: the largest's go in past the gate's bound, and the smallest's are refused.
+Run the walk first, then `TestRelatedTermsPickTimingOnTheSeededDatabase`, then the backlog: each of the two later ones fails while the measured project is still listed, and the backlog test leaves two projects listed.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<restored database> DISPATCH_BENCH_TIMING=1 \
