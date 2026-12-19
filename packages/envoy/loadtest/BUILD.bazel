@@ -6,6 +6,17 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
+# The rows that read the replay reader's PostgreSQL (DISPATCH_TEST_DATABASE_URL), which
+# loadtest_postgres_test runs with the server its services start.
+# keep
+POSTGRES = [
+    "TestPGStatementsExitStatuses",
+    "TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue",
+    "TestTheLoadSignalCountsTransactionsNotConnections",
+    "TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts",
+    "TestTheWindowEndReadingIsTakenAtTheWindowsEnd",
+]
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -240,13 +251,14 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + POSTGRES),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
+    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server,
+    # and the rows of POSTGRES run in loadtest_postgres_test.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -314,6 +326,20 @@ go_test_part(
     ],
     deadline = 600,
     tags = ["exclusive"],
+)
+
+# The rows of POSTGRES, with the PostgreSQL its services start. Its env is its own: it runs no
+# listener, and the server's LEGION_TEST_PG_DSN would meet loadtest_test's empty one.
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    env = {},
+    services = ["postgres"],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
