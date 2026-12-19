@@ -135,9 +135,8 @@ A server restart, or a lost network, ends the owner session of a binary that sti
 It writes to stderr a line for each database it drops (`storetest: swept <name>, of run <run>, …`), for each it keeps because a session still uses it, and for each drop that fails, and one more as it ends (`storetest: the sweep of the databases that ended runs left ended (…): <n> dropped, <n> kept, <n> failed`).
 None of it changes the binary's exit code, since the databases are other binaries', and nothing waits for the sweep: where it has not ended once `Run`'s wait for the drops is over, `Run` writes a line that says so, and what it did not reach is the next sweep's.
 Drop a database that no sweep can drop, such as one of a login no binary runs as any longer, by hand when no run is going: `drop database <name>`.
-Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases created directly by `internal/dispatch/store`'s own tests are outside that sweep;
-drop any that a killed run of `internal/dispatch/store` left by hand when no run is going.
-A row of `storetest`'s own that reads which databases a sweep drops makes them as a role of its own, so no sweep of another binary on the server, whose login is another, drops them first.
+Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases that a test creates directly, as `internal/dispatch/store`'s own tests do, are outside that sweep;
+drop any that a killed run left by hand when no run is going.
 
 `OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
 `storetest.Run` drops them when the run ends.

@@ -68,29 +68,6 @@ func randomName(t testing.TB, prefix string) string {
 	return prefix + suffix
 }
 
-// runOf is the run of name, a database runName matches.
-func runOf(t *testing.T, name string) string {
-	t.Helper()
-	match := runName.FindStringSubmatch(name)
-	if match == nil {
-		t.Fatalf("%s is not the name of a database of a run (%s)", name, runName)
-	}
-	return match[1]
-}
-
-// openPostgresConn opens a connection of the row's own to the server's postgres database, closed
-// when t ends.
-func openPostgresConn(t *testing.T) *pgx.Conn {
-	t.Helper()
-	ready(t)
-	conn, err := pgx.Connect(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, "postgres")))
-	if err != nil {
-		t.Fatalf("connect to the server's postgres database: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	return conn
-}
-
 // rowMigrate is the rows' fake migrate: it creates the one table storetest_row_set in the build
 // (migrateRowSet), with no gate.
 func rowMigrate(databaseURL string) error {

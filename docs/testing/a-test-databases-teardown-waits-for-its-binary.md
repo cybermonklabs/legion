@@ -12,4 +12,3 @@ clear those backends rather than retrying the test.
 
 Dispatch's `packages/envoy/internal/dispatch/store/storetest.Run` waits for its drops up to the same kind of bound (`testdb.TeardownDeadline` of Envoy's `internal/testpg/testdb`) and then returns the tests' exit code, naming each database whose drop was still waiting.
 A database it leaves there, or that a killed binary leaves, is the next binary's to drop once the server has ended the binary's owner connection, which holds its run's lock while it runs, never a running binary's (`docs/testing/a-database-a-go-test-creates.md`).
-A test's own cleanup that drops such a database passes over one already gone (`dropDatabases` in `storetest`'s tests), since a sweep may drop it first.
