@@ -44,6 +44,20 @@ func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workf
 	return w
 }
 
+// tellCoreNothing is the owedDelivered of an outbox a test builds by hand with no runtime of its
+// own: it tells the workflow core nothing of an owed start the outbox delivered or is done with,
+// so the core keeps owing it. A test that needs the core told builds the outbox over a runtime
+// (workflowRuntime.newOutbox, coreRuntime) or gives it the runtime's owedTaskDelivered.
+func tellCoreNothing(context.Context, string, core.EffectID, time.Time) error { return nil }
+
+// errNoCorePoint is refuseCorePoint's answer: the core_point row is retried on its backoff.
+var errNoCorePoint = errors.New("no workflow core takes the point this outbox was given")
+
+// refuseCorePoint is the corePoint of an outbox a test builds by hand with no runtime of its own:
+// it refuses every core_point row (errNoCorePoint), so the row runs again on its backoff. A test
+// that delivers points gives the outbox the runtime's deliverCorePoint.
+func refuseCorePoint(context.Context, string, record.CorePoint) error { return errNoCorePoint }
+
 // The start of a task the workflow core owed tells the core that the task reached its claim: the
 // outbox the daemon builds (workflowRuntime.newOutbox) applies the core's delivery of the effect
 // the start names (record.SuperviseRequest.OwedEffect) under its key (workflowcore.DeliveredKey).
