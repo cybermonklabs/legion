@@ -733,7 +733,9 @@ func TestCoverageCountsNoCheckOfAHiddenChild(t *testing.T) {
 
 // TestAKeyCheckTellsNoHiddenIssueFromAMissingOne: on SEEN's issue and project, a rank neighbour and
 // an exclude_issue naming HIDDEN's issue answer sightOutsider exactly as the same key of an issue
-// nobody holds, while sightControl, who sees HIDDEN, is told that issue is of another project.
+// nobody holds. sightControl, who sees HIDDEN, reaches that issue: the board order spans every
+// project, so its move lands next to HIDDEN's issue (200), and the related read tells it the issue
+// is of another project.
 func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -754,11 +756,14 @@ func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 			t.Errorf("a %s naming HIDDEN's issue as %s: %d %s, and an issue nobody holds %d %s; want one 400",
 				name, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 		}
-		// Control: a viewer that sees HIDDEN is told the issue is of another project.
-		if seen := ask(f.hidden.issue, sightControl); !strings.Contains(seen.Body.String(), "project") || strings.Contains(seen.Body.String(), "not found") ||
-			strings.Contains(seen.Body.String(), "does not exist") {
-			t.Errorf("a %s naming HIDDEN's issue as %s, who sees HIDDEN: %d %s, want the other project's refusal", name, sightControl, seen.Code, seen.Body.String())
-		}
+	}
+	// Controls: a viewer that sees HIDDEN reaches its issue.
+	if moved := rank(f.hidden.issue, sightControl); moved.Code != http.StatusOK {
+		t.Errorf("a rank neighbour naming HIDDEN's issue as %s, who sees HIDDEN: %d %s, want the move taken (200)", sightControl, moved.Code, moved.Body.String())
+	}
+	if seen := exclude(f.hidden.issue, sightControl); !strings.Contains(seen.Body.String(), "project") || strings.Contains(seen.Body.String(), "not found") ||
+		strings.Contains(seen.Body.String(), "does not exist") {
+		t.Errorf("an exclude_issue naming HIDDEN's issue as %s, who sees HIDDEN: %d %s, want the other project's refusal", sightControl, seen.Code, seen.Body.String())
 	}
 }
 
@@ -939,8 +944,10 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 			t.Errorf("a rank neighbour naming HIDDEN's issue by %s: %d %s, and an issue nobody holds %d %s; want one 400",
 				outsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 		}
-		if seen := rank(control, f.hidden.issue); !strings.Contains(seen.Body.String(), "same project") {
-			t.Errorf("a rank neighbour naming HIDDEN's issue by %s, whose person sees HIDDEN: %d %s, want the other project's refusal", control, seen.Code, seen.Body.String())
+		// Control: the board order spans every project, so a token whose person sees HIDDEN
+		// moves SEEN's issue next to HIDDEN's (200).
+		if moved := rank(control, f.hidden.issue); moved.Code != http.StatusOK {
+			t.Errorf("a rank neighbour naming HIDDEN's issue by %s, whose person sees HIDDEN: %d %s, want the move taken (200)", control, moved.Code, moved.Body.String())
 		}
 	})
 
