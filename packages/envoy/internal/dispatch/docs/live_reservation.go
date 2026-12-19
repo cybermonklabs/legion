@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -154,7 +155,9 @@ func (r *LiveWriteReservation) flushAndReserve(ctx context.Context, q store.Quer
 	if err := s.flushOtherRooms(ctx, q, r.artifactID); err != nil {
 		return err
 	}
-	write, err := s.reserveLiveWrite(ctx, r.artifactID, false)
+	slot, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	write, err := s.reserveLiveWrite(slot, r.artifactID, false)
 	if errors.Is(err, errRoomReloading) {
 		return r.unavailable(err)
 	}
