@@ -1,8 +1,6 @@
 package seedissueshape
 
 import (
-	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -30,10 +28,10 @@ import (
 // binds it), which it logs: the plan fixes no count of the seeded issues, and what that read
 // answers in the settled template is the baseline of the corpus.
 //
-// Its control seeds a copy whose first comment holds itemCites, the text the seed wrote in every
-// citing item before this build, which names the issue in no form the parser reads: that copy
-// holds the shape when its seed commits, and the same drain must leave it holding another, so a
-// text the index reads into the shape's links is told from one it reads into none.
+// Its control seeds a copy whose first comment holds itemCites, text that names the issue in no
+// form the parser reads: that copy holds the shape when its seed commits, and the same drain must
+// leave it holding another, so a text the index reads into the shape's links is told from one it
+// reads into none.
 func TestTheSeededShapeSurvivesReindex(t *testing.T) {
 	t.Parallel()
 	projects, err := seededProjects(os.Getenv(projectsEnv), checkedProjects)
@@ -41,33 +39,33 @@ func TestTheSeededShapeSurvivesReindex(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
-	shape := checkedShape()
-	for _, project := range projects {
-		if _, err := seed(t.Context(), database, project, shape); err != nil {
-			t.Fatal(err)
-		}
+	shapes := asProjectCopies(checkedShape(), projects)
+	if _, err := seed(t.Context(), database, nil, shapes); err != nil {
+		t.Fatal(err)
 	}
 	drainTheReindexQueues(t, database)
-	for _, project := range projects {
-		counts, q := countsInASnapshot(t, database, project)
-		for _, failure := range armFailures(counts, shape) {
-			t.Errorf("after the drain %s: %s", shapeIssue(project), failure)
+	owned := newOwnedCounts(shapes)
+	for _, shape := range shapes {
+		counts, q := countsInASnapshot(t, database, shape.Key)
+		for _, failure := range armFailures(counts, shape, owned) {
+			t.Errorf("after the drain %s: %s", shape.Key, failure)
 		}
-		t.Logf("after the drain %s holds %v, and the base statement counts Q(NULL) = %d",
-			shapeIssue(project), counts, q)
+		t.Logf("after the drain %s holds %v, and the base statement counts Q(NULL) = %d", shape.Key, counts, q)
 	}
 
 	control := storetest.Open(t)
-	if _, err := seedCiting(t.Context(), control, defaultProject, shape, oneCommentCitesNothing); err != nil {
+	controlShapes := []Shape{asOneObjectFile(checkedShape())}
+	if _, err := seedCiting(t.Context(), control, nil, controlShapes, oneCommentCitesNothing); err != nil {
 		t.Fatal(err)
 	}
-	seeded, _ := countsInASnapshot(t, control, defaultProject)
-	if failures := armFailures(seeded, shape); len(failures) != 0 {
+	controlShape, controlOwned := controlShapes[0], newOwnedCounts(controlShapes)
+	seeded, _ := countsInASnapshot(t, control, controlShape.Key)
+	if failures := armFailures(seeded, controlShape, controlOwned); len(failures) != 0 {
 		t.Fatalf("the control's seed does not hold the shape before the drain, so what it holds after one says nothing: %v", failures)
 	}
 	drainTheReindexQueues(t, control)
-	drained, _ := countsInASnapshot(t, control, defaultProject)
-	if failures := armFailures(drained, shape); len(failures) == 0 {
+	drained, _ := countsInASnapshot(t, control, controlShape.Key)
+	if failures := armFailures(drained, controlShape, controlOwned); len(failures) == 0 {
 		t.Errorf("a copy whose comment holds %q still holds the shape after the drain (%v), so this test cannot tell text the index reads into the shape's links from text it reads into none",
 			itemCites, drained)
 	}
@@ -141,41 +139,28 @@ func drainTheReindexQueues(t *testing.T, database *store.Store) {
 	}
 }
 
-// countsInASnapshot is each count of readBacks of project's copy and the base statement's Q(NULL)
-// of its issue, read in one REPEATABLE READ transaction: every arm and the count then read one
+// countsInASnapshot is each count of issueReadBacks of the issue key and the base statement's
+// Q(NULL) of it, read in one REPEATABLE READ transaction: every arm and the count then read one
 // state of the database, as the settle step of the corpus's Job reads each copy in one snapshot
 // of the settled template.
-func countsInASnapshot(t *testing.T, database *store.Store, project string) (map[string]int64, int) {
+func countsInASnapshot(t *testing.T, database *store.Store, key string) (map[string]int64, int) {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		t.Fatalf("begin the snapshot of %s: %v", project, err)
+		t.Fatalf("begin the snapshot of %s: %v", key, err)
 	}
-	defer tx.Rollback(ctx)
-	issue := shapeIssue(project)
-	counts := map[string]int64{}
-	for name, statement := range readBacks {
-		var count int64
-		if err := tx.QueryRow(ctx, statement, issue).Scan(&count); err != nil {
-			t.Fatalf("read %s of %s back: %v", name, issue, err)
-		}
-		counts[name] = count
+	defer func() { _ = tx.Rollback(ctx) }()
+	counts, err := readIssueCounts(ctx, tx, key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return counts, refstest.BacklinkCount(t, tx, issue, nil)
+	return counts, refstest.BacklinkCount(t, tx, key, nil)
 }
 
 // armFailures is a line for each count of one copy that differs from what the shape implies
-// (wantCounts), and none where every one holds: what a copy of the corpus must hold before
-// anything is timed on it. The counts no number of a shape states (uncheckedCounts) are left out
-// of it, as they are left out of the check of the seed.
-func armFailures(counts map[string]int64, shape Shape) []string {
-	want := wantCounts(shape)
-	failures := []string{}
-	for _, name := range slices.Sorted(maps.Keys(want)) {
-		if counts[name] != want[name] {
-			failures = append(failures, fmt.Sprintf("%s is %d, and the shape implies %d", name, counts[name], want[name]))
-		}
-	}
-	return failures
+// (wantCounts, countMismatches), and none where every one holds: what a copy of the corpus must
+// hold before anything is timed on it.
+func armFailures(counts map[string]int64, shape Shape, owned ownedCounts) []string {
+	return countMismatches(shape.Key, counts, wantCounts(shape, owned))
 }
