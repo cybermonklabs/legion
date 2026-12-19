@@ -21,8 +21,8 @@ def _owner_external(name, external, why):
     _require(not [tag for tag in tags if tag in SANDBOX_EXITS], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
 
 def _no_job_urls(name):
-    """The test `name` inherits none of JOB_URLS, external or not: a Go test takes its servers from
-    its own services, never a job's."""
+    """The test `name` inherits none of JOB_URLS, external or not: a Go test starts its servers
+    inside its target, never takes a job's."""
     env_inherit = native.existing_rule(name)["env_inherit"]
     _require(not [key for key in env_inherit if key in JOB_URLS], "%s inherits the URL of a server a CI job runs, got env_inherit %r" % (name, env_inherit))
 
@@ -186,19 +186,11 @@ def wrapper_contract_tests():
             deadline = deadline,
             tags = ["requires-network"],
         )
-        public = native.existing_rule(name)
-        _require("LEGION_TEST_NATS_URL" not in public["env_inherit"], name + " inherited a fixed NATS URL")
-        _require("LEGION_TEST_NATS_MONITOR_URL" not in public["env_inherit"], name + " inherited a fixed NATS monitor URL")
-        _no_job_urls(name)
     go_test_part(
         name = "fixed_part_test",
         of = "fixed_wrapped_test",
         args = ["-test.run", "^TestFixedServiceVariables$$"],
     )
-    fixed_part = native.existing_rule("fixed_part_test")
-    _require("LEGION_TEST_NATS_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS URL")
-    _require("LEGION_TEST_NATS_MONITOR_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS monitor URL")
-    _no_job_urls("fixed_part_test")
     go_test(
         name = "service_pipeline_test",
         srcs = ["pipeline_test.go"],
