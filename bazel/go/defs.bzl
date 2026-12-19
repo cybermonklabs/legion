@@ -285,7 +285,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     """Declare one public test; its inner Go test is never independently selected."""
     if outside_sandbox and not services:
         fail("go_test %s: outside_sandbox keeps a service owner's sandbox exits, and it starts no services" % _label(name))
-    docker_images_check("go_test " + _label(name), tags, images, services)
+    docker_images_check("go_test " + _label(name), tags, images, services, outside_sandbox = outside_sandbox)
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:

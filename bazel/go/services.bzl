@@ -200,6 +200,10 @@ def service_test_tags(tags):
     not stop such a read: the external test_tags gave the target for it stays."""
     return without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"]
 
+# Why a service owner takes outside_sandbox or requires-docker, not both (service_owner, and
+# bazel/sh/defs.bzl's docker_refusal, which the Go macros and service_runner_test run first).
+OUTSIDE_SANDBOX_DOCKER = "outside_sandbox keeps a service owner outside the sandbox and external, and a requires-docker test runs in the sandbox on CI's closed test Docker, cached by its images, so a service owner takes outside_sandbox or requires-docker, not both"
+
 def service_owner(target, tags, env_inherit, outside_sandbox):
     """The public tags and env_inherit of the service owner `target` (its macro and label), from
     test_tags' tags of the target and its own env_inherit.
@@ -209,12 +213,14 @@ def service_owner(target, tags, env_inherit, outside_sandbox):
     exits and external among them, and takes no block-network. As an external test does, it
     inherits the job's PATH; it inherits none of the job's server URLs, since it starts its own. An
     owner outside_sandbox that carries no sandbox exit is refused: it would run in the sandbox all
-    the same. So is one whose external cacheable lifted: its result could be reused, though it
-    inherits the job's PATH."""
+    the same. So is one tagged requires-docker (OUTSIDE_SANDBOX_DOCKER), and one whose external
+    cacheable lifted: its result could be reused, though it inherits the job's PATH."""
     if not outside_sandbox:
         return struct(tags = service_test_tags(tags), env_inherit = env_inherit)
     if not [tag for tag in tags if tag in SANDBOX_EXITS]:
         fail("%s: outside_sandbox keeps a service owner's sandbox exits, and it carries none of %s" % (target, ", ".join(SANDBOX_EXITS)))
+    if "requires-docker" in tags:
+        fail("%s: %s" % (target, OUTSIDE_SANDBOX_DOCKER))
     if "external" not in tags:
         fail("%s: outside_sandbox keeps a service owner's external, which cacheable lifted: such an owner inherits the job's PATH, so no result of it may be reused" % target)
-    return struct(tags = tags, env_inherit = list(env_inherit) + [key for key in ["PATH"] if key not in env_inherit])
+    return struct(tags = tags, env_inherit = with_job_urls(env_inherit, ["PATH"]))

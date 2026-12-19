@@ -57,7 +57,7 @@ also be.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_url_refusal", "service_data", "service_env", "service_owner", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "OUTSIDE_SANDBOX_DOCKER", "SERVICES", "job_url_refusal", "service_data", "service_env", "service_owner", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # How long and how a test runs, which the service_test takes from the inner test.
@@ -83,13 +83,14 @@ def _docker_tags_refusal(tags):
         return "%s runs in the sandbox, in the runner's network namespace, so it takes none of %s" % (REQUIRES_DOCKER, ", ".join(refused))
     return ""
 
-def docker_refusal(tags, images = [], services = [], env = {}):
+def docker_refusal(tags, images = [], services = [], env = {}, outside_sandbox = False):
     """Why a test with these tags, images, services and env may not be declared, or "" where it may.
 
     A test that starts containers is tagged requires-docker and names each image it starts in
     images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; it is no service owner, which runs under block-network, in a network namespace of
-    its own, where Docker and the ports it publishes do not answer; each of its images is a loader
+    no-sandbox; it is no service owner, which in the sandbox runs under block-network, in a network
+    namespace of its own, where Docker and the ports it publishes do not answer, and with
+    outside_sandbox keeps external (OUTSIDE_SANDBOX_DOCKER); each of its images is a loader
     of bazel/images/tags.bzl, which ties the loader to an oci.pull and the tag of its
     .github/ci-images.yaml row; and no value of its env is the tag of a loader its images do not
     name, since the requires-docker tests of a job share one image store. images are absolute
@@ -98,6 +99,8 @@ def docker_refusal(tags, images = [], services = [], env = {}):
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
     if docker and services:
+        if outside_sandbox:
+            return OUTSIDE_SANDBOX_DOCKER
         return "a service owner runs under block-network, in a network namespace of its own, where Docker and the ports it publishes do not answer, so it takes no %s" % REQUIRES_DOCKER
     if docker != bool(images):
         return "requires-docker and images go together: a test that starts containers is tagged %s and names each image it starts in images (bazel/images)" % REQUIRES_DOCKER
@@ -117,10 +120,10 @@ def docker_refusal(tags, images = [], services = [], env = {}):
                 return "env %s is the tag %s loads, and images do not name %s: every requires-docker test of a job shares one image store, so the test would start an image in none of its inputs" % (variable, loader, loader)
     return ""
 
-def docker_images_check(target, tags, images, services = [], env = {}):
+def docker_images_check(target, tags, images, services = [], env = {}, outside_sandbox = False):
     """Fails target with docker_refusal's reason, where it gives one. images may be relative to
     the calling package."""
-    reason = docker_refusal(tags, [str(native.package_relative_label(image)) for image in images], services, env)
+    reason = docker_refusal(tags, [str(native.package_relative_label(image)) for image in images], services, env, outside_sandbox)
     if reason:
         fail("%s: %s" % (target, reason))
 
@@ -466,7 +469,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     (service_owner). svcinit starts its servers on the host's loopback and holds each port it
     assigned until the server binds it (bazel/go/services.bzl's SANDBOX_EXITS).
     """
-    docker_images_check(caller, tags, [], services)
+    docker_images_check(caller, tags, [], services, outside_sandbox = outside_sandbox)
     given = service_env(caller, services, env)
     data = {native.package_relative_label(label): label for label in service_data(services, data + [runner])}.values()
     env_inherit = list(kwargs.pop("env_inherit", []))
