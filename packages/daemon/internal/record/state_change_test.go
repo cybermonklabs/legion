@@ -117,6 +117,19 @@ func (r *changeRig) put(t *testing.T, issue record.Issue) func(context.Context, 
 	}
 }
 
+// seed is a write of issue through the publishing store where the workflow's moves stand it at
+// issue's own phase (recordtest.SeedAt): the plan rows and runs a working phase stands on, then
+// the copy of where it stands (PutStanding), which a step expects to succeed. The plan and run
+// writes queue no state event, so every change a step reads is the copy's.
+func (r *changeRig) seed(t *testing.T, issue record.Issue) func(context.Context, pgx.Tx) {
+	return func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		if _, err := recordtest.SeedAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
+			t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
+		}
+	}
+}
+
 // view is what the state route serves of key, field by field: the route's projection over the
 // store (projection.Project, as the daemon's state source runs it, in a repeatable-read
 // transaction), the issue's view encoded as the route encodes it, and each field read off that
@@ -297,7 +310,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		// An issue that names no tree is served none, so its first write names its phase alone.
 		treeless := changeIssue("LEGION-2", phase.Planning)
 		treeless.Tree = ""
-		assertMoved(t, treeless.Key, r.commit(t, treeless.Key, r.put(t, treeless)), record.StateFieldPhase)
+		assertMoved(t, treeless.Key, r.commit(t, treeless.Key, r.seed(t, treeless)), record.StateFieldPhase)
 		// A root recorded in awaiting_person names what it waits on from null as well.
 		waiting := changeIssue("LEGION-3", phase.AwaitingPerson)
 		waiting.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 4, At: since}}
@@ -311,7 +324,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		issue := changeIssue("LEGION-10", phase.Admitted)
 		r.commit(t, issue.Key, r.put(t, issue))
 		issue.Phase = phase.Planning
-		_, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)), record.StateFieldPhase)
+		_, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.seed(t, issue)), record.StateFieldPhase)
 		if to[record.StateFieldPhase] != `"planning"` {
 			t.Fatalf("the phase change of %s goes to %s, want \"planning\"", issue.Key, to[record.StateFieldPhase])
 		}
@@ -320,14 +333,14 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 	t.Run("tree set and cleared", func(t *testing.T) {
 		issue := changeIssue("LEGION-20", phase.Implementing)
 		issue.Tree = ""
-		r.commit(t, issue.Key, r.put(t, issue))
+		r.commit(t, issue.Key, r.seed(t, issue))
 		issue.Tree = "LEGION-19"
-		_, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)), record.StateFieldTree)
+		_, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.seed(t, issue)), record.StateFieldTree)
 		if to[record.StateFieldTree] != `"LEGION-19"` {
 			t.Fatalf("the tree set on %s goes to %s, want \"LEGION-19\"", issue.Key, to[record.StateFieldTree])
 		}
 		issue.Tree = ""
-		_, to = assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)), record.StateFieldTree)
+		_, to = assertMoved(t, issue.Key, r.commit(t, issue.Key, r.seed(t, issue)), record.StateFieldTree)
 		if to[record.StateFieldTree] != "null" {
 			t.Fatalf("the tree cleared on %s goes to %s, want null", issue.Key, to[record.StateFieldTree])
 		}
@@ -335,14 +348,14 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 
 	t.Run("entering and leaving awaiting_person", func(t *testing.T) {
 		root := changeIssue("LEGION-30", phase.Planning)
-		r.commit(t, root.Key, r.put(t, root))
+		r.commit(t, root.Key, r.seed(t, root))
 		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{GateVersion: 2, Artifact: "artifact-30", Since: record.EventMark{Seq: 9, At: since}}
-		_, to := assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldPhase, record.StateFieldWaitingOn)
+		_, to := assertMoved(t, root.Key, r.commit(t, root.Key, r.seed(t, root)), record.StateFieldPhase, record.StateFieldWaitingOn)
 		if want := fmt.Sprintf(`{"artifactId":"artifact-30","gateVersion":2,"kind":"gate","since":"%s"}`, since.Format(time.RFC3339Nano)); to[record.StateFieldWaitingOn] != want {
 			t.Fatalf("the wait %s entered is %s, want %s", root.Key, to[record.StateFieldWaitingOn], want)
 		}
 		root.Phase, root.Awaiting = phase.Planning, nil
-		_, to = assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldPhase, record.StateFieldWaitingOn)
+		_, to = assertMoved(t, root.Key, r.commit(t, root.Key, r.seed(t, root)), record.StateFieldPhase, record.StateFieldWaitingOn)
 		if to[record.StateFieldWaitingOn] != "null" {
 			t.Fatalf("the wait %s left goes to %s, want null", root.Key, to[record.StateFieldWaitingOn])
 		}
@@ -408,7 +421,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		issue := changeIssue("LEGION-70", phase.Admitted)
 		r.commit(t, issue.Key, r.put(t, issue))
 		issue.Phase = phase.Planning
-		assertMoved(t, issue.Key, r.rollBack(t, issue.Key, r.put(t, issue)))
+		assertMoved(t, issue.Key, r.rollBack(t, issue.Key, r.seed(t, issue)))
 		// A first insert rolled back leaves nothing either.
 		fresh := changeIssue("LEGION-71", phase.Admitted)
 		assertMoved(t, fresh.Key, r.rollBack(t, fresh.Key, r.put(t, fresh)))
@@ -420,8 +433,8 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		put := func(issue record.Issue) func(context.Context, pgx.Tx) {
 			return func(ctx context.Context, tx pgx.Tx) {
 				t.Helper()
-				if err := off.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
-					t.Fatalf("put %s: %v", issue.Key, err)
+				if _, err := recordtest.SeedAt(ctx, tx, off, issue, issue.Phase); err != nil {
+					t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
 				}
 			}
 		}
@@ -459,7 +472,9 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	var open record.Run
 	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		r.put(t, issue)(ctx, tx)
+		admitted := issue
+		admitted.Phase = phase.Admitted
+		r.put(t, admitted)(ctx, tx)
 		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-50",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-50-architect", GivenAt: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
 		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
@@ -469,12 +484,11 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
 		}
 		steps[0].Type = "implementation"
-		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			t.Fatalf("put the plan of %s: %v", issue.Key, err)
-		}
+		seedPlan(t, tx, version, tasks, steps)
 		open = startStep(t, ctx, tx, issue, at(2), "checker")
-		// The plan was written after the issue, so the issue is written again: the workflow writes
-		// the issue last in every transaction that moves its task.
+		// The issue was written at admitted, as its admission writes it, so it is written again once
+		// its task stands at the step: the workflow writes the issue last in every transaction that
+		// moves its task.
 		r.put(t, issue)(ctx, tx)
 	})
 	moveTo := func(p phase.Phase, place record.TaskPlace, role string) func(context.Context, pgx.Tx) {
@@ -521,7 +535,9 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 	var open record.Run
 	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		r.put(t, issue)(ctx, tx)
+		admitted := issue
+		admitted.Phase = phase.Admitted
+		r.put(t, admitted)(ctx, tx)
 		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-51",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-51-architect", GivenAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
@@ -531,9 +547,7 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
 		}
 		steps[0].Type = "implementation"
-		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			t.Fatalf("put the plan of %s: %v", issue.Key, err)
-		}
+		seedPlan(t, tx, version, tasks, steps)
 		open = startStep(t, ctx, tx, issue, checkerStep, "checker")
 		r.put(t, issue)(ctx, tx)
 	})

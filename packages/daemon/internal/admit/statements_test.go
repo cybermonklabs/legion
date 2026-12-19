@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // statementCounter counts every statement a pool's connections send, and the rows every query
@@ -69,7 +70,7 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
 		}
-		if err := record.NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
 	})

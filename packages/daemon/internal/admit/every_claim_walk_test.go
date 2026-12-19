@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -150,7 +151,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 			{Issue: member, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type, Agent: "reviewer"},
 			{Issue: member, Generation: 1, Task: "a", Position: 3, Role: string(claim.RoleTester), Type: roles[string(claim.RoleTester)].Type, Agent: "tester"},
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
 		}
 	})
@@ -211,7 +212,7 @@ func entryRepairStartsSecondClaim(t *testing.T) {
 		if err := record.NewStore().DeletePlan(t.Context(), tx, key, 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := record.NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), v, tasks, steps); err != nil {
 			t.Fatalf("seed the two-task plan of %s: %v", key, err)
 		}
 	})

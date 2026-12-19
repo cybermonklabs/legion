@@ -520,7 +520,8 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 // own state stands where it stood, none; the move to verifying of the task done at its merge,
 // where it already stands, is taken, and the issue's own state is verifying. That move writes no
 // task, but it reads every task of the plan from the store for the own state it writes
-// (ownStateAfter), so the test seeds the plan, its task a done at its merge.
+// (ownStateAfter), so the test seeds the plan and takes its task a where the daemon takes it: its
+// start (startsAt), its move to its merge, running, and its move to done there at the merge.
 //
 // The faults it catches are a move to verifying checked as a phase no place derives (its control:
 // no mapping of verifying to done, which refuses the move at the merge) and a move to verifying
@@ -533,6 +534,7 @@ func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
 	line := record.Line([]record.PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}}, true)
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	startsAt(t, pool, root.Key, root.Generation, "a", merge)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), merge, record.TaskDone)

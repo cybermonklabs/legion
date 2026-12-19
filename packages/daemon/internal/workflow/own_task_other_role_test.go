@@ -40,33 +40,22 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 
 // otherRoleIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose
 // plan holds task b, `implementer tester`, running at the step of at, and task a, `reviewer`, which
-// needs b and waits, so a is the task that merges and b is not, and no role of b's steps is a's. a
-// took the issue's own branch, whose pull request is #42 at ownTaskHeadA, and b
+// needs b and waits, so a is the task that merges and b is not, and no role of b's steps is a's
+// (aWaitsOnB). a took the issue's own branch, whose pull request is #42 at ownTaskHeadA, and b
 // legion/LEGION-208.b, whose pull request is #45 at ownTaskHeadB: each is open and its head
 // confirmed conflicting with main. Where ask is given, the record of each holds it, made of its own
 // head; where it is nil, the record of each holds the notice of its conflict (otherRoleNotice). The
-// phases row of each step of b up to at names its role's claim, as b's entries wrote them, and
-// each such step ran under that claim, the step at at open and the earlier one ended; the copy of
-// where the issue stands is where those rows put it (standAsRows).
+// phases row of each step of b up to at names its role's claim, as b's entries wrote them, and each
+// such step ran under that claim, the step at at open and the earlier one ended; the copy of where
+// the issue stands is where those rows put it (standAsRows).
 func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskWaiting})
 	step := 1
 	if at == phase.Testing {
 		step = 2
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
-				return err
-			}
-		}
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
-	})
+	aWaitsOnB(t, pool, root, []string{"reviewer"}, []claim.Agent{"reviewer"}, []string{"implementer", "tester"}, []claim.Agent{"implementer", "tester"}, step)
 	// Each pull request is recorded before the runs of b's steps start, so each run names b's own
 	// pull request from its start (insertRun), the ended one of b's implementer too.
 	for _, row := range []struct {
@@ -324,16 +313,8 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for _, task := range []string{"b", "a"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, task)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
-		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
+		Branch: taskBranch(t, pool, root.Key, "b"), HeadSHA: "head-b", Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b", StepPlace: 1})
 	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, agentClaim(t, root.Key, "reviewer"),
 		record.RunEntry{Entry: 1}, stepClock, true)

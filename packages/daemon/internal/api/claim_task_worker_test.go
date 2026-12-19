@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -29,9 +30,10 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 	parent := root
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
-		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskRunning, Place: first},
 		{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", State: record.TaskWaiting, Needs: []string{"a", "b"}},
 	}
 	steps := []record.PlanStep{
@@ -42,21 +44,19 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 	running := []string{"b"}
 	if aRuns {
 		running = []string{"a", "b"}
+		tasks[0].State, tasks[0].Place = record.TaskRunning, first
 	}
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
 		for _, task := range running {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-				return err
-			}
 			token, err := claim.AgentToken(testProject, key, claim.Agent("impl-"+task))
 			if err != nil {
 				return err
 			}
-			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), first,
 				record.RunStart{Claim: token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: 1},
 					Record: func(record.StepRef) record.StepRecord {
 						return record.StepRecord{Task: task, Step: 1, Kind: record.PlaceStep, Role: string(claim.RoleImplementer),
@@ -166,6 +166,9 @@ func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 					v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 						GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 					tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}}
+					if running {
+						tasks[0].State, tasks[0].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+					}
 					steps := []record.PlanStep{{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}}
 					if several {
 						tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting})
@@ -189,13 +192,8 @@ func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 					}
 					records := record.NewStore()
 					if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-						if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+						if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 							return err
-						}
-						if running {
-							if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-								return err
-							}
 						}
 						staleTask, stalePlace := "a", 2
 						if several {

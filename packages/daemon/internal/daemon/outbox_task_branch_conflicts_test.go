@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,8 +66,8 @@ func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx conte
 
 // laterVersionDropsC is the store writes of the owner's stop of task d (taskStopped's StopTask)
 // and of a later version that changes d's needs to a alone (planGiven: givenRows through PutPlan,
-// then the move of the changed stopped task to its first step, whose step waits for the join of its
-// needs again, one attempt after the last).
+// then the start again of the changed stopped task at its first step, whose step waits for the
+// join of its needs again, one attempt after the last: startAgain).
 func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
 	issue := taskBranchIssue
 	v2 := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
@@ -80,31 +82,35 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 	if err := rig.records.PutPlan(ctx, tx, v2, rows, steps); err != nil {
 		return err
 	}
-	if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-		return err
-	}
-	_, err = rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "d", time.Now())
-	return err
+	return rig.startAgain(ctx, tx, "d", "the owner gave version 2 of the plan while task d was stopped")
 }
 
 // readmitted is the store writes of admission's re-admission of the issue as an orphan root of
-// its own (admit's readmit): the record at the next generation, then the plan carried there, with
-// its run (carried) or from its start.
+// its own (admit's readmit): the plan carried to the next generation, with its run (carried) or
+// from its start, the record of a carried run's start with it (CarryRunRetro), and the record at
+// that generation where the carried rows put it.
 func readmitted(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, carried bool) error {
 	next := taskBranchIssue
 	next.Generation++
-	if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+	if err := rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried); err != nil {
 		return err
 	}
-	return rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried)
+	if carried {
+		if err := rig.records.CarryRunRetro(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, next.Tree); err != nil {
+			return err
+		}
+	}
+	return daemontest.WriteIssue(ctx, tx, rig.records, next)
 }
 
-// conflictingNeeds gives tasks a and c work that conflicts, so the join of c into d's branch, which
-// starts at a's head, is refused as a conflict, and answers a's head.
+// conflictingNeeds gives tasks a and c work that conflicts and starts d once they finished
+// (begin), so the join of c into d's branch, which starts at a's head, is refused as a conflict,
+// and answers a's head.
 func conflictingNeeds(t *testing.T, rig *taskBranchRig) string {
 	t.Helper()
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c")
+	rig.begin(t, "d")
 	return a
 }
 

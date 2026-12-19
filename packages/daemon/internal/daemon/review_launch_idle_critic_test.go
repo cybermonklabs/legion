@@ -56,31 +56,15 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
+			var pool *store.Pool
 			if tc.unplanned {
-				// This case models a record from before plans were stored. seedIssueAt would
-				// create today's default plan for an implementing issue, so write the issue's
-				// standing directly and check that no plan exists.
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
-						Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
-					if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
-						return err
-					}
-					planned, err := records.HasPlan(ctx, tx, key, 1)
-					if err != nil {
-						return err
-					}
-					if planned {
-						return fmt.Errorf("the no-plan-rows fixture holds a plan")
-					}
-					return nil
-				}); err != nil {
-					t.Fatalf("prepare the recorded issue with no plan rows: %v", err)
-				}
-			} else if !tc.unrecorded {
+				pool = issueWithNoPlanRows(t, key)
+			} else {
+				pool = isolatedOutboxPool(t)
+			}
+			if !tc.unplanned && !tc.unrecorded {
 				standAtTheImplementer(t, pool, records, cfg, key, tc.words, tc.moved)
 			}
 			if tc.planned != "" {
@@ -94,9 +78,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			}
 			if tc.prepared {
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "default")); err != nil {
-						return err
-					}
 					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
 				}); err != nil {
 					t.Fatal(err)
@@ -139,6 +120,31 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// issueWithNoPlanRows is the pool of a store holding issue key at admitted, where an issue waits on
+// no plan rows until its first step writes its plan. No later phase stands on none: the store's
+// writer refuses one, and the upgrade from a release before plans were stored gives an issue the
+// release left there its default plan (20261207052831_step_runs).
+func issueWithNoPlanRows(t *testing.T, key string) *store.Pool {
+	t.Helper()
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+		Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		planned, err := records.HasPlan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		if planned {
+			return fmt.Errorf("the no-plan-rows fixture holds a plan")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("prepare the recorded issue with no plan rows: %v", err)
+	}
+	return pool
 }
 
 // standAtTheImplementer starts issue key on the default steps words and stands its task at the

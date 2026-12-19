@@ -88,17 +88,10 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped, place: stepPlace(1)},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
-	var bBranch string
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		bBranch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "b"))
-		return err
-	})
-	if bBranch != "legion/LEGION-208.b" {
-		t.Fatalf("b's branch = %q, want legion/LEGION-208.b", bBranch)
-	}
+	assertTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
+	assertTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 2,
-		Branch: bBranch, Base: "main", HeadSHA: "head-b", Failing: []string{}})
+		Branch: "legion/LEGION-208.b", Base: "main", HeadSHA: "head-b", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"tester:a"})
 
@@ -178,8 +171,8 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
-			seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
+			assertTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
+			assertTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
 			apply := applyFacts(t, pool, engine)
 
 			mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
@@ -223,14 +216,8 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
-	var branch string
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "x"))
-		return err
-	})
-	if branch != claim.IssueBranch(root.Key) {
-		t.Fatalf("x's branch = %q, want the issue's own, %s", branch, claim.IssueBranch(root.Key))
-	}
+	branch := claim.IssueBranch(root.Key)
+	assertTaskBranch(t, pool, root.Key, "x", branch)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: branch, Base: "main", HeadSHA: "head-x", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)

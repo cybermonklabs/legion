@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -563,9 +565,9 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 	putOutboxIssue(t, pool, records, issue)
 	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
-	// The plan rows are written directly, as TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep
-	// writes them, so the record reads both tasks already at their implementer's steps, each step's
-	// open run started under its agent's claim.
+	// The plan rows are written as TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep writes
+	// them, so the record reads both tasks already at their implementer's steps, each step's open run
+	// started under its agent's claim.
 	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	var tasks []record.PlanTask
@@ -595,7 +597,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		if err := records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
 		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)

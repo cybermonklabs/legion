@@ -122,7 +122,7 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 					Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
 				step := record.PlanStep{Issue: key, Generation: 1, Task: task.Task, Position: 1,
 					Role: "implementer", Type: plan.TypeImplementation, AgentKey: "k", Agent: "impl-a"}
-				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+				if err := recordtest.PutPlan(ctx, tx, records, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
 					return err
 				}
 				run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task),
@@ -255,7 +255,7 @@ func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
 					{Issue: key, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 				}
-				if err := records.PutPlan(ctx, tx, version, tasks, next); err != nil {
+				if err := recordtest.PutPlan(ctx, tx, records, version, tasks, next); err != nil {
 					return err
 				}
 				claims, err := records.IssueClaims(ctx, tx, "legion", key)

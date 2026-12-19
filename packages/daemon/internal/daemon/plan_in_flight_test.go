@@ -1,13 +1,12 @@
 // An issue that ran before the release of the owner's plan goes on with the steps it had.
-// The store is the one the release before leaves: every embedded migration below the first one of
-// the owner's plan (inFlightPlanMigration), applied by hand, and the record of seven issues written
-// in that schema's columns with plain SQL, one in each phase of today's line. The branch's own
-// migrations then run on it, as a deploy runs them, and the whole daemon of the branch boots on it
-// (stepRecordsRig's boot) over the real Dispatch of this package's tests.
+// The store is the one the release before leaves (storeOfRelease at inFlightRelease), and the
+// record of seven issues is written in that schema's columns with plain SQL, one in each phase of
+// today's line. The branch's own migrations then run on it, as a deploy runs them, and the whole
+// daemon of the branch boots on it (stepRecordsRig's boot) over the real Dispatch of this package's
+// tests.
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,19 +30,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // inFlightPlanMigration ends the name of the migration that adds the plan rows, the first one of
-// the release of the owner's plan. It is found by its name rather than its number, so the store of
-// the release before is the same whatever number a later merge gives it.
+// the release of the owner's plan.
 const inFlightPlanMigration = "_issue_plans.up.sql"
 
-const stepRunsMigrationSuffix = "_step_runs.up.sql"
-const planStepAgentMigrationSuffix = "_plan_step_agent.up.sql"
+// inFlightRelease is the last release before the owner's plan (inFlightPlanMigration).
+const inFlightRelease = "legion-v23.12.0"
 
 // inFlightIssue is one issue the release before left mid-walk: where it stands, and the session the
 // earlier release recorded for each of its claims.
@@ -267,7 +263,7 @@ func (r *stepRecordsRig) launchesOf(issue string) []fake.Call {
 func newInFlightRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBeforeThePlans(t)
+	st, dsn := storeOfRelease(t, inFlightRelease)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "IF" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
@@ -324,73 +320,6 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 		}
 	}
 	return r
-}
-
-// storeBeforeThePlans is the store the release before the owner's plan leaves: every embedded
-// migration but the first one of the owner's plan, inFlightPlanMigration, and each above it
-// (storeBefore, migrationsFrom), since every release after that one ships only migrations above it.
-func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
-	t.Helper()
-	return storeBefore(t, migrationsFrom(t, inFlightPlanMigration)...)
-}
-
-// storeBefore is a database of the calling test's own carrying every embedded migration the
-// release before holds, applied by hand in version order (applyMigrationsByHand): the schema that
-// release leaves. lacks ends the name of each migration that release does not hold, which the
-// caller names, since a version number does not say which release added a migration: a later
-// release can ship one whose version stands below migrations that release holds. A suffix that
-// ends no embedded migration's name fails the test.
-func storeBefore(t *testing.T, lacks ...string) (*store.Store, string) {
-	t.Helper()
-	dsn := testdb.Database(t, "legion_in_flight")
-	st, err := store.Open(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("open the store the release before leaves: %v", err)
-	}
-	t.Cleanup(st.Close)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	lacked := func(migration migrations.Migration) bool {
-		return slices.ContainsFunc(lacks, func(suffix string) bool { return strings.HasSuffix(migration.Name, suffix) })
-	}
-	for _, suffix := range lacks {
-		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) }) {
-			t.Fatalf("no embedded migration ends %s", suffix)
-		}
-	}
-	var before []migrations.Migration
-	for _, migration := range all {
-		if !lacked(migration) {
-			before = append(before, migration)
-		}
-	}
-	slices.SortFunc(before, func(x, y migrations.Migration) int { return cmp.Compare(x.Version, y.Version) })
-	applyMigrationsByHand(t, st, before)
-	return st, dsn
-}
-
-// migrationsFrom is the name of the embedded migration whose name ends suffix and of each embedded
-// migration above it, for storeBefore: what a release before that migration lacks where every
-// later release ships only migrations above it.
-func migrationsFrom(t *testing.T, suffix string) []string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
-	if at < 0 {
-		t.Fatalf("no embedded migration ends %s", suffix)
-	}
-	var names []string
-	for _, migration := range all {
-		if migration.Version >= all[at].Version {
-			names = append(names, migration.Name)
-		}
-	}
-	return names
 }
 
 // seedInFlight writes issue as the release before leaves it in seeded, with plain SQL in that

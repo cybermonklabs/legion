@@ -793,11 +793,12 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 // issues.phase and the task's place are two records of where the issue stands, and every later
 // write of the issue (workflow.Engine.WriteIssue) refuses a record in which they disagree. The task
 // runs at the step that runs as the phase, at its retro or at its merge, and waits at no act at
-// admitted. A run with no plan rows has only its phase. It, seedTransact,
-// versionNewsPluginContract, seedLineRole and seedIssueAt are the five seams of the
-// approved-version-news driver that its control supplies on an older base
-// (scripts/e2e/approved-version-news.sh, control_compat). The first four live here. seedIssueAt
-// lives in seed_at_test.go. The control copies neither file.
+// admitted. It moves there by the daemon's own writes (recordtest.PutTasks): a task that waits or
+// was stopped starts at its first step, and its join, where it has one, ends before its step runs.
+// A run with no plan rows has only its phase. It, seedTransact, versionNewsPluginContract,
+// seedLineRole and seedIssueAt are the five seams of the approved-version-news driver that its
+// control supplies on an older base (scripts/e2e/approved-version-news.sh, control_compat). The
+// first four live here. seedIssueAt lives in seed_at_test.go. The control copies neither file.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -824,7 +825,8 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 		}
 		place = record.TaskPlace{Kind: record.PlaceStep, Position: steps[at].Position}
 	}
-	return records.MoveTask(ctx, tx, task.ID, place, state)
+	return recordtest.PutTasks(ctx, tx, records, time.Now().UTC(), []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation,
+		Task: task.Task, State: state, Place: place}})
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes

@@ -520,12 +520,12 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 // plan in force at version 1 (upgradePlan: task a running at its one step, the implementer's, whose
 // agent is the role's own name, and task b waiting on a, the plan nameSecondImplementer gives the
 // next version of), and its implementer started on a's step as a promoted member's phase worker
-// is. Task a takes its branch as a task's first start gives it (record.Store.AssignTaskBranch):
-// the issue's own, which the pull request is on and every push of the run goes to. The issue
-// stands in implementing on the rows the daemon computes it from (seedIssueAt), and the
-// implementer starts on the issue the store reads back: a release rereads that standing to find
-// the step that takes work, and arms the claim's backstop only for such a step
-// (outbox.armBackstops).
+// is. Task a takes its branch as a task's first start gives it (record.Store.StartTask, which
+// recordtest.PutPlan makes): the issue's own, which the pull request is on and every push of the
+// run goes to. The issue stands in implementing on the rows the daemon computes it from
+// (seedIssueAt), and the implementer starts on the issue the store reads back: a release rereads
+// that standing to find the step that takes work, and arms the claim's backstop only for such a
+// step (outbox.armBackstops).
 func (r *upgradeRun) seed(s *upgradeStep) {
 	t := r.t
 	ctx := context.Background()
@@ -581,18 +581,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 					Type: record.BuiltinDeployment.Roles[step.Role].Type, Agent: claim.RoleAgentName(claim.Role(step.Role))})
 			}
 		}
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, r.issue, issue.Generation)
-		if err != nil {
-			return err
-		}
-		running, ok := stored.TaskOf("a")
-		if !ok {
-			return fmt.Errorf("the plan of %s at generation %d holds no task a", r.issue, issue.Generation)
-		}
-		if _, err := records.AssignTaskBranch(ctx, tx, running.ID); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 			return err
 		}
 		seeded, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)

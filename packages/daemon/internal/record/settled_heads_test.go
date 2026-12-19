@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -9,18 +9,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
-
-// settledHeadsAt is the clock the settled heads below were read at.
-var settledHeadsAt = time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
-
-// settledEntry is head's fence as one settlement of ci, run id, left it: the run and a status of
-// deploy stamped with head.
-func settledEntry(head string, id int64) Settlement {
-	return Settlement{Head: head, CheckRuns: []AttemptRun{{Name: "ci", ID: id, Head: head, Conclusion: RunSucceeded, GitHubConclusion: "success"}},
-		Failing: []string{}, Generation: id, Snapshot: head + "-snapshot",
-		Statuses: []CommitStatus{{Context: "deploy", State: CommitStatusSuccess, CreatedAt: settledHeadsAt, Head: head}}}
-}
 
 // fencedPullRequest is key's pull request open on main at h3, remembering the fences of h1, h2
 // and h3, with a head run open from h2 whose anchor remembered those of h1 and h2.
@@ -91,15 +83,13 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	pr := mixedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
-		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
-		putPlan(t, tx, v, tasks, steps)
-		_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
-		must(t, err)
-		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
 		place := TaskPlace{Kind: PlaceStep, Position: 1}
-		must(t, records.MoveTask(ctx, tx, task, place, TaskRunning))
+		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+		tasks[0].State, tasks[0].Place = TaskRunning, place
+		seedPlan(t, tx, v, tasks, steps)
+		task := tasks[0].ID
 		run, err := records.StartRun(ctx, tx, task, place, runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", settledHeadsAt))
 		must(t, err)
 		end(t, tx, run.Ref)
@@ -170,7 +160,7 @@ func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
 	pr.Run.Settled[0].CheckRuns = append(pr.Run.Settled[0].CheckRuns, skipped(otherHead))
 	pr.Run.Anchor.CheckedHead, pr.Run.Anchor.CheckRuns = "h2", []AttemptRun{skipped("h2")}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -199,7 +189,7 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, mixedPullRequest(issue.Key)))
 	})
 	rows, err := st.Pool().Query(ctx, `select h.kind, h.fence::text from pull_request_settled_heads h
@@ -253,15 +243,13 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	pr := fencedPullRequest(issue.Key)
 	pr.Repo = issue.Repo
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
-		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
-		putPlan(t, tx, v, tasks, steps)
-		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
-		_, err := records.AssignTaskBranch(ctx, tx, task)
-		must(t, err)
 		place := TaskPlace{Kind: PlaceStep, Position: 1}
-		must(t, records.MoveTask(ctx, tx, task, place, TaskRunning))
+		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+		tasks[0].State, tasks[0].Place = TaskRunning, place
+		seedPlan(t, tx, v, tasks, steps)
+		task := tasks[0].ID
 		run, err := records.StartRun(ctx, tx, task, place, runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", settledHeadsAt))
 		must(t, err)
 		end(t, tx, run.Ref)
@@ -354,7 +342,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	pr := fencedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	kept := pr
@@ -405,7 +393,7 @@ func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
 	task.SettledHeads = []Settlement{settledEntry("h4", 4), settledEntry("h5", 5)}
 	task.Run = nil
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, own))
 		must(t, records.PutPullRequest(ctx, tx, task))
 	})

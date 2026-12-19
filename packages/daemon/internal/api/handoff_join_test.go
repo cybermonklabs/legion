@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -26,7 +27,8 @@ func seedJoin(t *testing.T, h *harness, key string) {
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)}
-	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
@@ -46,10 +48,7 @@ func seedJoin(t *testing.T, h *harness, key string) {
 		if err := records.DeletePlan(ctx, tx, key, 1); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42,

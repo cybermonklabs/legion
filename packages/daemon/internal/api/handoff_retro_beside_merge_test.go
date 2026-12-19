@@ -51,13 +51,7 @@ func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	const key = "LEGION-208"
-	seedTaskPlan(t, h, key, taskStanding{task: "a"})
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
-	}); err != nil {
-		t.Fatalf("stand the task of %s at its merge: %v", key, err)
-	}
+	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, merge: true})
 	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)

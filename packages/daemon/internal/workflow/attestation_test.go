@@ -16,40 +16,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {
 	t.Parallel()
 	pool, engine := attestationPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
+	records := record.NewStore()
+	// The run takes task attestations from its start, before any of its tasks starts: c starts on
+	// its passed needs.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return records.MarkRunStarted(t.Context(), tx, root.Key, 1, root.Key, stepClock, true)
+	})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskPassed, place: stepPlace(2)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
-	records := record.NewStore()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx := t.Context()
-		if err := records.MarkRunStarted(ctx, tx, root.Key, 1, root.Key, stepClock, true); err != nil {
-			return err
-		}
-		for _, id := range []string{"a", "b", "c"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, root.Key, 1, id)); err != nil {
-				return err
-			}
-		}
-		stored, err := records.Plan(ctx, tx, root.Key, 1)
-		if err != nil {
-			return err
-		}
-		inputs, _ := stored.JoinInputs("c")
-		if err := records.SetJoinedHeads(ctx, tx, root.Key, 1, "c", "joined-1", inputs); err != nil {
-			return err
-		}
-		if _, err := records.WaitForJoin(ctx, tx, root.Key, 1, "c", stepClock); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, root.Key, 1, "c", record.StepWaitNone, nil)
-	})
+		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1),
+			joined: "joined-1"})
 	assertAttestationRun(t, pool, root.Key, root.Generation)
 	// The issue branch must hold only the task's pull request, not the generic root #42.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -197,26 +181,19 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 func TestAttestationCompletionFencesOldHeadsEntriesAttemptsAndSources(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		if err := records.SetPassedHead(ctx, tx, f.issue.Key, 1, "a", "fixed-a"); err != nil {
-			return err
-		}
-		if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "a", "fixed-a", nil); err != nil {
-			return err
-		}
-		if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "c", "joined-2", map[string]string{"a": "fixed-a", "work:a": "fixed-a"}); err != nil {
-			return err
-		}
-		for range 2 {
-			if _, err := records.WaitForJoin(ctx, tx, f.issue.Key, 1, "c", stepClock); err != nil {
-				return err
-			}
-		}
-		return records.SetStepWait(ctx, tx, f.issue.Key, 1, "c", record.StepWaitNone, nil)
-	})
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1), passed: "fixed-a"},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1), joins: true})
+	// c's first join, attempt 1, read a before its fix, so c joins again (requeueJoin); the corrected
+	// join is attempt 2.
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	stale := intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "c", Branch: c.BranchOf(f.issue.Key), Needs: c.Needs,
+		Attempt: c.JoinAttempt, Head: "joined-1", SourceHeads: map[string]string{"a": "old-a"}, Inputs: map[string]string{"a": "old-a"}}
+	mustTake(t, "c's join of a before its fix", apply("stale-join", stale))
+	corrected := stale
+	corrected.Attempt, corrected.Head = tasksOf(t, f.pool, f.engine, f.issue.Key)["c"].JoinAttempt, "joined-2"
+	corrected.SourceHeads, corrected.Inputs = map[string]string{"a": "fixed-a"}, map[string]string{"a": "fixed-a"}
+	mustTake(t, "c's corrected join", apply("corrected-join", corrected))
 	run := seedRunAt(t, f.pool, f.issue.Key, 1, record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: 1},
 		agentClaim(t, f.issue.Key, "test-c"), record.RunEntry{Entry: 4, Task: "Read the corrected join."}, stepClock, true)
 	var s TaskScope
@@ -484,42 +461,46 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	t.Helper()
 	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}}
 	f.issue = stepRoot(t, f.pool, phase.Testing)
+	// The run takes task attestations from its start, before any of its tasks starts: a task
+	// starts on its passed needs.
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, f.issue.Key, 1, f.issue.Key, stepClock, true)
+	})
 	seedTasks(t, f.pool, f.issue.Key, 1, tasks...)
 	// The issue branch must hold only the task's pull request, not the generic root #42.
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		return record.NewStore().DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
 	})
-	ids := make([]string, len(tasks))
+	// Each task that started holds its own open pull request, numbered 44 and up by its place in
+	// tasks (seedTaskPR); a task that waits takes its branch at its start, so a test that needs its
+	// pull request records it once that start ran.
 	for i, task := range tasks {
-		ids[i] = task.id
+		if task.place.Started() {
+			seedTaskPR(t, f.pool, f.issue.Key, task.id, 44+i)
+		}
 	}
-	seedTaskPRs(t, f.pool, f.issue.Key, ids...)
 	pulls := pullRequestsOf(t, f.pool, f.issue.Key)
-	for i, id := range ids {
-		f.pulls[id] = pulls[44+i]
+	for i, task := range tasks {
+		if pr, ok := pulls[44+i]; ok {
+			f.pulls[task.id] = pr
+		}
 	}
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if err := records.MarkRunStarted(ctx, tx, f.issue.Key, 1, f.issue.Key, stepClock, true); err != nil {
-			return err
-		}
 		stored, err := records.Plan(ctx, tx, f.issue.Key, 1)
 		if err != nil {
 			return err
 		}
 		for _, task := range tasks {
-			inputs, _ := stored.JoinInputs(task.id)
-			if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, task.id, "head-"+task.id, inputs); err != nil {
-				return err
+			if task.state != record.TaskPassed {
+				continue
 			}
-			if task.state == record.TaskPassed {
-				for _, step := range stored.Steps[task.id] {
-					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.Role(step.Role),
-						StepTask: task.id, StepPlace: step.Position,
-						HandoffCommit: "head-" + task.id, HandoffRecord: "original-" + task.id + "-" + step.Role,
-						LastHandoff: "original-" + task.id + "-" + step.Role, HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
-						return err
-					}
+			for _, step := range stored.Steps[task.id] {
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.Role(step.Role),
+					StepTask: task.id, StepPlace: step.Position,
+					HandoffCommit: "head-" + task.id, HandoffRecord: "original-" + task.id + "-" + step.Role,
+					LastHandoff: "original-" + task.id + "-" + step.Role, HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
+					return err
 				}
 			}
 		}
@@ -837,24 +818,37 @@ func TestAnUnboundOpenChildHoldsNoAttestationReturnOrReread(t *testing.T) {
 	}
 }
 
+// E needs C, which tests A's implementation: C started on passed A and passed, E started on passed C,
+// and then A returned to its implementer's step, as a defect found in A sends it back, so the
+// implementation E resolves through C is being fixed again. Its settlement must leave E waiting
+// for its attestation and queue no join (its join attempt stays the one its start wrote).
 func TestANonImplementingChainWaitsForItsResolvedImplementationInputs(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		records := f.engine.store
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, f.issue.Key, 1, "a"), stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, f.pool, f.issue.Key)
+	onTask(t, f.pool, f.engine, f.issue.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.start(ctx, tx, s, s.walk.endingRole(s.workPhase()), record.WaitedStart{}, taskPull{})
+	})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "e", record.StepWaitAttestation, &since)
 	})
+	started := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"].JoinAttempt
 	f.engine = returnEngine()
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
 	})
 	e := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"]
-	if e.StepWait != record.StepWaitAttestation || e.JoinAttempt != 0 ||
+	if e.StepWait != record.StepWaitAttestation || e.JoinAttempt != started ||
 		len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "e")) != 1 {
-		t.Fatalf("E joined through passed C while the resolved A was still being fixed: %+v", e)
+		t.Fatalf("E joined through passed C while the resolved A was still being fixed: %+v (join attempt %d at its start)", e, started)
 	}
 }
 
@@ -985,11 +979,9 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(2)})
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(2),
+			passed: "head-d"})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
-			return err
-		}
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
 	})
@@ -1150,9 +1142,6 @@ func TestATaskThatMergesWhoseReadLacksAnInputLeavesTheGateForItsImplementation(t
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
-			return err
-		}
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
 	})
@@ -1176,20 +1165,19 @@ func TestATaskThatMergesWhoseReadLacksAnInputLeavesTheGateForItsImplementation(t
 }
 
 // M merges and reaches the merge's gate at head-m while X, a task M needs through Y, runs again
-// after Y was done. M's own needs are done, so the read of head-m is asked at once: a read that
-// lacks an input sends M back while X still runs, rather than after X is done.
+// after Y was done: X passed, Y started on its head and was done, and X went back to its
+// implementation step (returned). M's own needs are done, so the read of head-m is asked at once: a
+// read that lacks an input sends M back while X still runs, rather than after X is done.
 //
 // The fault it catches is a gate that asks the read of M's head only once every other task is done.
 func TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "y", steps: []string{"implementer"}, agents: []claim.Agent{"impl-y"}, needs: []string{"x"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "m", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "owner"}, needs: []string{"y"}, state: record.TaskRunning, place: stepPlace(2)})
+	f.returned("x")
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "m", "head-m"); err != nil {
-			return err
-		}
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "m", record.StepWaitAttestation, &since)
 	})
@@ -1269,9 +1257,6 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
-			return err
-		}
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
 	})
@@ -1294,20 +1279,18 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 }
 
 // D merges and waits at the merge's gate, and D's own pull request merged, so D stands as merged at
-// its gate. X, a task D needs, runs again after it passed: D's gate stays shut until X is done, so
-// the merge does not move the issue on while work of its plan runs.
+// its gate. X, a task D needs, runs again after it passed (returned): D's gate stays shut until X is
+// done, so the merge does not move the issue on while work of its plan runs.
 //
 // The fault it catches is a gate that opens for a merged D before it checks the other tasks.
 func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a", "x"}, state: record.TaskRunning, place: stepPlace(2)})
+	f.returned("x")
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
-			return err
-		}
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
 	})
@@ -1338,9 +1321,6 @@ func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	pr := f.pulls["c"]
 	pr.State = record.PullRequestMerged
 	seedPR(t, f.pool, pr)
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", "head-c")
-	})
 	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
 	result := f.complete("c", claim.RoleTester, "test-c", "fail", "c-failed")
 	if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
@@ -1564,9 +1544,6 @@ func TestATaskThatMergesWithNoStoredRunLeavesTheGateForItsImplementation(t *test
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
-			return err
-		}
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
 	})
@@ -1641,6 +1618,24 @@ func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
 	}
 }
 
+// returned takes task id, which passed at its one implementer step, back to that step as the
+// daemon's return does (Engine.returnToImplementation): the move counts from the failing
+// attester's step, Y's implementer step here, or from id's own step where its read lacks an input,
+// both implementing, so it is implementing to implementing, which no hook can name, and counts the
+// pass alone (Engine.recordPass) on the move back to running (recordtest.PutTasks); its start
+// writes the run of its implementer's step, as the fixture's start of a running task does.
+func (f *attestationFixture) returned(id string) {
+	f.t.Helper()
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		return recordtest.PutTasks(f.t.Context(), tx, record.NewStore(), stepClock, []record.PlanTask{{Issue: f.issue.Key, Generation: 1, Task: id,
+			State: record.TaskRunning, Place: stepPlace(1), Counts: record.ReturnCounts{Pass: 1}}})
+	})
+	standAsRows(f.t, f.pool, f.issue.Key)
+	onTask(f.t, f.pool, f.engine, f.issue.Key, id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.start(ctx, tx, s, s.walk.endingRole(s.workPhase()), record.WaitedStart{}, taskPull{})
+	})
+}
+
 // queuedRead is the ancestry read the engine queued for task id, and whether it queued one.
 func (f *attestationFixture) queuedRead(id string) (record.TaskBranch, bool) {
 	f.t.Helper()
@@ -1693,10 +1688,10 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 		Project: "LEGION", Title: "root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
-	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"coder": string(plan.TypeImplementation)}, "coder", "implementer")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
 	})
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"coder": string(plan.TypeImplementation)}, "coder", "implementer")
 	assertAttestationRun(t, pool, root.Key, root.Generation)
 
 	coded := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "coder", Claim: wakeTokenOf(t, root.Key, "coder"),
@@ -1783,10 +1778,6 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 				pr.State = record.PullRequestMerged
 				seedPR(t, f.pool, pr)
 			}
-			// C's implementer passed at the pull request's head, so its reviewer's report has a recorded input.
-			seedRecord(t, f.pool, func(tx pgx.Tx) error {
-				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
-			})
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
 			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
 				CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C fails."}
@@ -1871,11 +1862,6 @@ func TestALinkedPullRequestsRejectionIsJudgedByWhatTheTaskFails(t *testing.T) {
 			apply := applyFactsRaw(t, f.pool, f.engine)
 			linkDeploy(t, f.pool, apply, f.issue.Key, "", 2, "fix/deploy")
 			own := f.pulls["c"]
-			if implements {
-				seedRecord(t, f.pool, func(tx pgx.Tx) error {
-					return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", own.HeadSHA)
-				})
-			}
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
 			if tc.approved {

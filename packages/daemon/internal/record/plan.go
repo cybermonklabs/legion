@@ -362,6 +362,51 @@ type WaitedStart struct {
 	Readmission    *Readmission
 }
 
+// standingField names the first field of t that says where the task stands or what its walk
+// keeps, set otherwise than on a task waiting at no act with nothing kept, and "" where none is:
+// what PutPlan refuses, since a plan's version gives only its task's text and steps.
+func (t PlanTask) standingField() string {
+	switch {
+	case t.State != TaskWaiting:
+		return "State"
+	case t.StoppedReason != "":
+		return "StoppedReason"
+	case t.Place != (TaskPlace{}):
+		return "Place"
+	case t.Counts.Pass != 0 || t.Counts.Rounds != 0 || t.Counts.ConflictRounds != 0 || len(t.Counts.BackwardMoves) != 0 || t.Counts.CapTold != 0:
+		return "Counts"
+	case t.Branch != "":
+		return "Branch"
+	case len(t.JoinConflicts) != 0:
+		return "JoinConflicts"
+	case t.JoinUnmerged:
+		return "JoinUnmerged"
+	case t.JoinAttempt != 0:
+		return "JoinAttempt"
+	case t.HoldReason != "":
+		return "HoldReason"
+	case t.HoldOriginUnknown:
+		return "HoldOriginUnknown"
+	case t.StepWait != "":
+		return "StepWait"
+	case t.StepWaitSince != nil:
+		return "StepWaitSince"
+	case t.WaitedStart != (WaitedStart{}):
+		return "WaitedStart"
+	case t.PassedHead != "":
+		return "PassedHead"
+	case t.JoinedHead != "":
+		return "JoinedHead"
+	case len(t.JoinedInputs) != 0:
+		return "JoinedInputs"
+	case len(t.JoinReported) != 0:
+		return "JoinReported"
+	case t.JoinReturnTo != 0:
+		return "JoinReturnTo"
+	}
+	return ""
+}
+
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
 // its row holds, or the issue's own branch (claim.IssueBranch) where it holds none, which is the
 // branch of every task of a release before tasks had branches of their own. Each reader of a task's
@@ -378,6 +423,12 @@ func (t PlanTask) BranchOf(issueKey string) string {
 // needs several tasks.
 func (t PlanTask) JoinBranchOf(issueKey string) string {
 	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
+}
+
+// JoinsNeeds says whether the start of task, of the issue keyed issueKey, waits for the join of its
+// needs (Postgres.StartTask): a task on a branch of its own, and every task that needs others.
+func (t PlanTask) JoinsNeeds(issueKey string) bool {
+	return t.BranchOf(issueKey) != claim.IssueBranch(issueKey) || len(t.Needs) > 0
 }
 
 // ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry.
@@ -529,6 +580,19 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 		return PlanTask{}, false
 	}
 	return p.Tasks[at], true
+}
+
+// UnfinishedNeed is the first need of task, in its order, that has not finished its own steps, and
+// "" where each has: a need finished is done, or passed in a run that takes task attestations
+// (TaskAttestations); a run admitted before attestations keeps the earlier rule, which requires
+// done. A task starts only once each need has finished (Postgres.StartTask).
+func (p *StoredPlan) UnfinishedNeed(task PlanTask) string {
+	for _, need := range task.Needs {
+		if row, ok := p.TaskOf(need); !ok || row.State != TaskDone && !(p.TaskAttestations && row.State == TaskPassed) {
+			return need
+		}
+	}
+	return ""
 }
 
 // MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
@@ -864,15 +928,24 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 
 // PutPlan stores version v of the plan of v.Issue at v.Generation, with the tasks it gives and the
 // steps of those tasks, and records which tasks v added. Invalid identities, a step of role
-// architect and duplicate versions are refused before writing. Existing tasks keep their runtime
-// state, including unknown-origin holds. Each step stores the name NameAgents assigned, and
-// KeyNames retains its key's identity.
+// architect and duplicate versions are refused before writing, and so are a version that gives no
+// task and a task given anywhere but waiting at no act (standingField): both of the daemon's plan
+// writers (workflow's defaultRows and givenRows) give each task so, and a task's moves write where
+// it stands. Existing tasks keep their runtime state, including unknown-origin holds. Each step
+// stores the name NameAgents assigned, and KeyNames retains its key's identity.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
+	if len(tasks) == 0 {
+		return fmt.Errorf("%s: the version gives no task, and every version gives at least one (tasks)", describe)
+	}
 	given := make([]string, 0, len(tasks))
 	for _, task := range tasks {
 		if task.Issue != v.Issue || task.Generation != v.Generation {
 			return fmt.Errorf("%s: task %s is of %s at generation %d", describe, task.Task, task.Issue, task.Generation)
+		}
+		if field := task.standingField(); field != "" {
+			return fmt.Errorf("%s: task %s sets where it stands, which a version never gives: a given task waits at no act, and its moves write the rest (%s)",
+				describe, task.Task, field)
 		}
 		given = append(given, task.Task)
 	}
@@ -905,22 +978,17 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		return fmt.Errorf("%s: that version is stored already", describe)
 	}
 	for _, task := range tasks {
-		moves, err := encodeBackwardMoves(task.Counts.BackwardMoves)
-		if err != nil {
-			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
-		}
 		needs := task.Needs
 		if needs == nil {
 			needs = []string{}
 		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', '', 0, 0, 0, 0, '{}', 0)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
-			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
+			task.StepsByDefault, TaskWaiting); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1653,9 +1721,28 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // stopped task and names the place the task stands at, and the wait of the step it stood at
 // (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
 // wait (WaitedStart): the start that follows the move writes its own where its step waits. A place
-// no task can stand at, a step the task does not have, a task the plan does not hold and a task that
-// left the workflow, which nothing moves again, are refused.
+// no task can stand at, a running task at no act (a start moves a task to its first step), a start
+// of a waiting or stopped task, which is StartTask's (it gives the branch and writes the wait for
+// the join first), a step the task does not have, a task the plan does not hold and a task that left
+// the workflow, which nothing moves again, are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
+	if state == TaskRunning && place.Started() && !task.zero() {
+		var now TaskState
+		err := tx.QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = $2 and task = $3`,
+			task.issue, int64(task.generation), task.id).Scan(&now)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("move task %s of %s at generation %d: read its state: %w", task.id, task.issue, task.generation, err)
+		}
+		if now == TaskWaiting || now == TaskStopped {
+			return fmt.Errorf("move task %s of %s at generation %d to running: a start of a %s task is StartTask's (State)",
+				task.id, task.issue, task.generation, now)
+		}
+	}
+	return s.move(ctx, tx, task, place, state)
+}
+
+// move is MoveTask's write, which StartTask makes for a start.
+func (s *Postgres) move(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
 		return fmt.Errorf("%s: %w", describe, errNoTask)
@@ -1671,6 +1758,9 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	if !place.valid() {
 		return fmt.Errorf("%s: no task stands at that place", describe)
+	}
+	if state == TaskRunning && place == (TaskPlace{}) {
+		return fmt.Errorf("%s: a running task runs at a place of its line, and a start moves it to its first step (Place)", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,

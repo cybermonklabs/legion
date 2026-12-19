@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -550,26 +549,15 @@ var readyTaskPulls = map[string]struct {
 	"b": {number: 45, branch: "legion/LEGION-208.b", head: ownTaskHeadB, other: "a"},
 }
 
-// seedReadyTasks gives the issue's tasks a and b, which seedTasks wrote waiting, their branches
-// by their stored identities (record.TaskID), a the issue's own and b one of its own, and then
-// moves each to running at place, as twoAgentTasks does. The runs seeded after it run on each
-// task's branch, and the pull request seedReadyAsks records on that branch is that task's
-// (record.PullRequest.Task).
+// seedReadyTasks starts the issue's tasks a and b, which seedTasks wrote waiting, and takes each
+// to running at place (startsAt), a first, so a takes the issue's own branch and b one of its own,
+// as twoAgentTasks does. The runs seeded after it run on each task's branch, and the pull request
+// seedReadyAsks records on that branch is that task's (record.PullRequest.Task).
 func seedReadyTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, place record.TaskPlace) {
 	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
-			if _, err := records.AssignTaskBranch(t.Context(), tx, id); err != nil {
-				return err
-			}
-			if err := records.MoveTask(t.Context(), tx, id, place, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	for _, task := range []string{"a", "b"} {
+		startsAt(t, pool, root.Key, root.Generation, task, place)
+	}
 }
 
 // seedReadyAsks records the pull request of each task of readyTaskPulls on that task's branch:

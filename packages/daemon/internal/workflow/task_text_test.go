@@ -177,13 +177,14 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 }
 
 // seedSecondTask writes the rows of key's plan at generation as a plan of two tasks leaves them
-// once its tasks a and then b took their branches at their starts (record.Store.AssignTaskBranch)
-// and a later version removed a (record.Store.DeleteTasks): b alone, on legion/<KEY>.b, whose steps
-// are the implementer and the reviewer, waiting at no act. Each task's steps carry the names of
-// their agents as a version that holds that task alone names them (record.NameAgents): the roles
-// of its steps, which is what b's are once a is gone, so the claim each step's start names, its
-// role's own (stepClaim), is its agent's. This release takes no plan of two tasks (plan.Supported),
-// so the rows are written through the record.
+// once its task a started, on the issue's own branch, its owner stopped it, and a later version
+// removed it (record.Store.DeleteTasks): b alone, whose steps are the implementer and the reviewer,
+// waiting at no act, so its start takes legion/<KEY>.b, a branch of its own beside the one the
+// generation gave a (record.Store.StartTask). Each task's steps carry the names of their agents as
+// a version that holds that task alone names them (record.NameAgents): the roles of its steps,
+// which is what b's are once a is gone, so the claim each step's start names, its role's own
+// (stepClaim), is its agent's. This release takes no plan of two tasks (plan.Supported), so the
+// rows are written through the record.
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -205,10 +206,10 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
 			return err
 		}
-		for _, id := range []string{"a", "b"} {
-			if _, err := store.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, store, key, generation, id)); err != nil {
-				return err
-			}
+		a := record.PlanTask{Issue: key, Generation: generation, Task: "a", State: record.TaskStopped, Place: stepPlace(1),
+			StoppedReason: "the owner stopped it"}
+		if err := recordtest.PutTasks(t.Context(), tx, store, stepClock, []record.PlanTask{a}); err != nil {
+			return err
 		}
 		return store.DeleteTasks(t.Context(), tx, key, generation, []string{"a"})
 	})
@@ -274,7 +275,8 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		// step writes the one task default on the project's default steps (defaultRows), and its
 		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
 		steps []string
-		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
+		// assigned is whether the case checks that the task's first start gave it the issue's own
+		// branch (record.Store.StartTask).
 		assigned bool
 		// role is the worker the first start starts, and opening its task after the working copy
 		// line: empty where the case reads the working copy line alone, not the words Legion's
@@ -286,7 +288,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner, ""},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, true, claim.RolePlanner, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -294,23 +296,11 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			root := stepRootOf(t, pool, tc.key, phase.Admitted)
 			if tc.steps != nil {
 				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
-			}
-			if tc.assigned {
-				var branch string
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					var err error
-					branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "a"))
-					return err
-				})
-				if branch != claim.IssueBranch(root.Key) {
-					t.Fatalf("the branch the one task of a plan of one takes = %q, want %s: the case's own premise", branch, claim.IssueBranch(root.Key))
-				}
-			}
-
-			if tc.steps != nil {
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			} else {
 				firstStep(t, pool, engine, root.Key)
+			}
+			if tc.assigned {
 				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
 					t.Fatalf("the branch task %s took at its start = %q, want %s: the case's own premise, a start on the issue's own branch", task.Task, task.Branch, claim.IssueBranch(root.Key))
 				}

@@ -1091,7 +1091,7 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 				steps = append(steps, record.PlanStep{Issue: rootIssue, Generation: 1, Task: r.task, Position: position + 1, Role: string(role), Type: stepType})
 			}
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
 		stored, err := records.Plan(ctx, tx, rootIssue, 1)
@@ -1864,13 +1864,13 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 					{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 					{Issue: rootIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Review b.", State: record.TaskRunning,
-						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Needs: []string{"a"}, Merges: true},
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Merges: true},
 				}
 				steps := []record.PlanStep{
 					{Issue: rootIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 					{Issue: rootIssue, Generation: 1, Task: "b", Position: 1, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer-2"},
 				}
-				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+				if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 					return err
 				}
 				for _, seed := range []struct {

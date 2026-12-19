@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -32,7 +33,9 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: role, AgentKey: agent,
 			Type: roles[role].Type})
 	}
-	r.inTx(func(tx pgx.Tx) error { return r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, steps) })
+	r.inTx(func(tx pgx.Tx) error {
+		return recordtest.PutPlan(r.ctx, tx, r.records, version, []record.PlanTask{task}, steps)
+	})
 }
 
 // The answer to the news of an issue in accepting names the phases a move back of it reaches,

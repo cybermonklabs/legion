@@ -351,7 +351,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			rows[i] = record.PlanStep{Issue: issue, Generation: 1, Task: planmodel.DefaultTask, Position: i + 1,
 				Role: step.Role, Type: deployment.Roles[step.Role].Type, AgentKey: step.Key}
 		}
-		if err := records.PutPlan(ctx, tx,
+		if err := recordtest.PutPlan(ctx, tx, records,
 			record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()},
 			[]record.PlanTask{{Issue: issue, Generation: 1, Task: planmodel.DefaultTask, BlockText: "The project's default steps.",
 				StepsByDefault: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},

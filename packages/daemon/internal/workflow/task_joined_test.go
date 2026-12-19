@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// joinWaits writes that the step of task of the plan of key at generation, running at its place,
-// waits for the end of its join since the engine's clock, as the start of a task writes it
-// (record.Store.WaitForJoin), and answers the attempt of that join.
-func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string) int {
-	t.Helper()
-	var attempt int
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		attempt, err = record.NewStore().WaitForJoin(t.Context(), tx, key, generation, task, stepClock)
-		return err
-	})
-	return attempt
-}
-
 // joinedFact is the end of the join of task d of key at generation onto d's branch from its need
 // c, in which GitHub refused c as a conflict and refused the merge of d's join branch into d's
 // branch.
@@ -79,9 +66,9 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
-	joinWaits(t, pool, root.Key, root.Generation, "d")
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1),
+			joins: true})
+	assertTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	apply := applyFactsRaw(t, pool, engine)
 	unchanged := func(what string) {
 		t.Helper()
@@ -144,10 +131,9 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
-		keyedTask{id: "d", steps: []string{"tester:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "d", steps: []string{"tester:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1), joins: true},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
-	joinWaits(t, pool, root.Key, root.Generation, "d")
+	assertTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 
 	joinFactSpent(t, "the end of d's join", applyFactsRaw(t, pool, engine)("task-joined:1", joinedFact(root.Key, root.Generation)))
 

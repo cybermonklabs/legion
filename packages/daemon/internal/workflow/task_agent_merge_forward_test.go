@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // twoAgentTasks seeds an issue at generation 1 with a and b running `implementer tester
@@ -38,21 +39,9 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 	steps := []string{"implementer", "tester", "reviewer"}
 	aAgents := []claim.Agent{"impl-a", "test-a", "rev-a"}
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: steps, agents: aAgents, state: record.TaskWaiting},
-		planTask{id: "b", steps: steps, agents: bAgents, state: record.TaskWaiting},
+		planTask{id: "a", steps: steps, agents: aAgents, state: record.TaskRunning, place: stepPlace(place)},
+		planTask{id: "b", steps: steps, agents: bAgents, state: record.TaskRunning, place: stepPlace(place)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
-				return err
-			}
-			if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(place), record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	for i := range place {
 		seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1},
@@ -222,7 +211,8 @@ func TestTheFenceOfATasksCompletionReadsTheAgentsOfItsOwnSteps(t *testing.T) {
 // A merge forward asked of the merger in merging while task c's pull request still holds an
 // unlanded implementer ask withdraws that ask and tells task c's own implementer agent impl-c
 // (mergeForward's withdrawn-implementer recipient), while the implementer's phases row now names
-// task a's impl-a.
+// task a's impl-a. a and b are done where they stood, and c, which needs both, started and stands
+// at its merge.
 //
 // The fault it catches is mergeForward's withdrawn-implementer recipient carrying no claim (its
 // control: merge_forward.go's withdrawnBy recipient passing claim: "", which addressRoles then
@@ -233,13 +223,18 @@ func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 	var branchC string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		var err error
-		if branchC, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "c")); err != nil {
+		tasks := []record.PlanTask{
+			{Issue: "LEGION-208", Generation: 1, Task: "a", State: record.TaskDone, Place: stepPlace(1)},
+			{Issue: "LEGION-208", Generation: 1, Task: "b", State: record.TaskDone, Place: stepPlace(1)},
+			{Issue: "LEGION-208", Generation: 1, Task: "c", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+		}
+		if err := recordtest.PutTasks(t.Context(), tx, record.NewStore(), stepClock, tasks); err != nil {
 			return err
 		}
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "c"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		branchC = tasks[2].Branch
+		return nil
 	})
+	standAsRows(t, pool, "LEGION-208")
 	ask := ownTaskAsk(phase.Implementing)
 	ask.Head = ownTaskHeadB
 	seedPR(t, pool, record.PullRequest{

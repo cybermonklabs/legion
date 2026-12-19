@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
@@ -33,7 +34,7 @@ func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
 						Role: string(claim.RoleReviewer), Type: plan.TypeReview})
 				}
 			}
-			if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: at.issue, Generation: at.generation, Version: 1,
+			if err := recordtest.PutPlan(ctx, tx, records, record.PlanVersion{Issue: at.issue, Generation: at.generation, Version: 1,
 				ArtifactID: "review-plan", Source: record.PlanSourceOwner}, tasks, steps); err != nil {
 				return err
 			}

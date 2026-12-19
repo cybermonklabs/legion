@@ -30,32 +30,25 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
+// Each case stands where the daemon's writes put the tasks. In the first, m, the task that merges,
+// was stopped by its owner before its needs were done, so no start gave it a branch, a pull request
+// or a run. In the second, m started once its needs were done, so its pull request is on the branch
+// its start gave it and the issue serves it as its merge.
 func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	t.Parallel()
 	const key, repo = "LEGION-208", "acme/widgets"
-	ctx := t.Context()
-	st := testpg.CloneStore(t, "legion_projection_test")
-	records := record.NewStore()
 	now := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
-	branches := map[string]string{}
-	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		issue := record.Issue{
-			Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Generation: 1,
-			Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-		}
-		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+	records := record.NewStore()
+	issue := record.Issue{
+		Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Generation: 1,
+		Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
+	}
+	// putPlan gives each task an implementer's step and a reviewer's; x's and y's implementer is the
+	// one keyed agent k, so x's step can wait for y's.
+	putPlan := func(t *testing.T, ctx context.Context, tx pgx.Tx, tasks []record.PlanTask) {
+		t.Helper()
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-208", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: now}
-		tasks := []record.PlanTask{
-			{Task: "a", State: record.TaskDone, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 1}},
-			{Task: "b", State: record.TaskRunning, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
-			{Task: "c", State: record.TaskWaiting, Needs: []string{"a", "b"}},
-			{Task: "d", State: record.TaskRunning, Place: stepAt(1)},
-			{Task: "h", State: record.TaskRunning, Place: stepAt(1)},
-			{Task: "m", State: record.TaskRunning, Place: stepAt(1), Needs: []string{"c", "d", "h", "x", "y"}, Merges: true},
-			{Task: "x", State: record.TaskRunning, Place: stepAt(1)},
-			{Task: "y", State: record.TaskRunning, Place: stepAt(1)},
-		}
 		var steps []record.PlanStep
 		for i := range tasks {
 			r := &tasks[i]
@@ -69,86 +62,187 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 				record.PlanStep{Issue: key, Generation: 1, Task: r.Task, Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: agentKey, Agent: agent},
 				record.PlanStep{Issue: key, Generation: 1, Task: r.Task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: claim.Agent("reviewer-" + r.Task)})
 		}
-		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
-		for _, id := range []string{"b", "d", "h", "m", "x", "y"} {
-			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, id))
-			mustTaskWrite(t, err)
-			if want := "legion/" + key + "." + id; branch != want {
-				t.Fatalf("task %s assigned %q, want %q", id, branch, want)
-			}
-			branches[id] = branch
-		}
-		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
-		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
-		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
+		mustTaskWrite(t, recordtest.PutPlan(ctx, tx, records, version, tasks, steps))
+	}
+	// reviewed writes the reviewer's decision on task's pull request and the run of task's review
+	// step at entry: the state finds the decision of a task's latest review round through that run
+	// (reviewerOfTask).
+	reviewed := func(t *testing.T, ctx context.Context, tx pgx.Tx, task, decision, body, head string, entry int64, ended bool) {
+		t.Helper()
+		reviewer := claim.Token("legion-legion-legion-208-reviewer-" + task)
+		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer,
+			Decision: &record.ReviewDecision{State: decision, Body: body, Head: head}, StepTask: task, StepPlace: 2, Entry: entry}))
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), stepAt(2), record.RunStart{
+			Claim: reviewer, StartedAt: now, Entry: record.RunEntry{Entry: entry},
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task, Step: 2, Kind: record.PlaceStep, Role: "reviewer", Agent: string(reviewer), Generation: 1, StartedAt: &now}
+			},
+		})
 		mustTaskWrite(t, err)
-		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
-		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
-		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["m"], "main", 40, "hm", record.MergeStateClean)))
-		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-b",
-			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "hb"}, StepTask: "b", StepPlace: 2, Entry: 1}))
-		// The newer reviewing step's decision belongs to m, not to b's pull request.
-		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-m",
-			Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it", Head: "hm"}, StepTask: "m", StepPlace: 2, Entry: 2}))
-		for i, task := range []string{"b", "m"} {
-			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), stepAt(2), record.RunStart{
-				Claim: claim.Token("legion-legion-legion-208-reviewer-" + task), StartedAt: now,
-				Entry: record.RunEntry{Entry: int64(i + 1)},
-				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: task, Step: 2, Kind: record.PlaceStep, Role: "reviewer",
-						Agent: "legion-legion-legion-208-reviewer-" + task, Generation: 1, StartedAt: &now}
-				},
-			})
+		if ended {
+			_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 			mustTaskWrite(t, err)
-			if task == "m" {
-				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
-				mustTaskWrite(t, err)
-			}
 		}
-		_, err = recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	}
+	served := func(t *testing.T, seed func(ctx context.Context, tx pgx.Tx)) api.Issue {
+		t.Helper()
+		st := testpg.CloneStore(t, "legion_projection_test")
+		if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+			seed(ctx, tx)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var state api.State
+		if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return state.Issues[key]
 	}
 
-	var state api.State
-	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		var err error
-		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	merge := &api.PullRequestView{Repo: repo, Number: 40, Head: "hm", State: "open", MergeState: "clean", ReviewDecision: "changes_requested"}
-	none := []string{}
-	want := []api.TaskView{
-		{ID: "a", State: "done", Needs: none, Kind: "step", Phase: "done", Branch: "legion/LEGION-208", Position: 2,
-			Counts: api.TaskCountsView{Pass: 1}},
-		{ID: "b", State: "running", Needs: none, Kind: "step", Phase: "reviewing", Branch: branches["b"], Position: 2, Role: "reviewer", Agent: "reviewer-b",
-			Claim: "legion-legion-legion-208-reviewer-b", PhaseEntry: 1, PhaseEntryRole: claim.RoleReviewer,
-			PullRequest: &api.PullRequestView{Repo: repo, Number: 42, Head: "hb", State: "open", MergeState: "blocked", ReviewDecision: "approved"},
-			MergeWait:   &api.MergeWaitView{WaitsOn: "hb", MergeState: "blocked"}, Counts: api.TaskCountsView{Pass: 3, Rounds: 2}},
-		{ID: "c", State: "waiting", Needs: []string{"a", "b"}},
-		{ID: "d", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["d"], Position: 1,
-			Role: "implementer", Agent: "implementer-d", Claim: "legion-legion-legion-208-implementer-d", Wait: "join"},
-		{ID: "h", State: "held", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
-			Role: "implementer", Agent: "implementer-h", Claim: "legion-legion-legion-208-implementer-h", HoldReason: "escalated"},
-		{ID: "m", State: "stopped", Needs: []string{"c", "d", "h", "x", "y"}, Kind: "step", Phase: "implementing", Branch: branches["m"], Position: 1,
-			Role: "implementer", Agent: "implementer-m", Claim: "legion-legion-legion-208-implementer-m", StoppedReason: "its owner stopped it", PullRequest: merge},
-		{ID: "x", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
-			Role: "implementer", Agent: "k", Claim: "legion-legion-legion-208-k", Wait: "agent", WaitsFor: &api.AgentStepView{Agent: "k", Task: "y", Position: 1}},
-		{ID: "y", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k",
-			Claim: "legion-legion-legion-208-k", PhaseEntryRole: claim.RoleImplementer},
-	}
-	view := state.Issues[key]
-	if !reflect.DeepEqual(view.Tasks, want) {
-		gotJSON, _ := json.Marshal(view.Tasks)
-		wantJSON, _ := json.Marshal(want)
-		t.Fatalf("%s serves tasks\n%s\nwant\n%s", key, gotJSON, wantJSON)
-	}
-	if !reflect.DeepEqual(view.PullRequest, merge) || view.MergeWait != nil {
-		t.Fatalf("%s serves pull request %+v and merge wait %+v, want %+v and no wait", key, view.PullRequest, view.MergeWait, merge)
-	}
+	t.Run("each task where it stands", func(t *testing.T) {
+		t.Parallel()
+		branches := map[string]string{}
+		// kept is what the engine's first start of a task waiting at no act keeps for after the wait
+		// of its step, for its join or its agent (workflow's startReady): the phase the task left,
+		// admitted, and the mark of a first start.
+		kept := record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
+		view := served(t, func(ctx context.Context, tx pgx.Tx) {
+			tasks := []record.PlanTask{
+				{Task: "a", State: record.TaskDone, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 1}},
+				{Task: "b", State: record.TaskRunning, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
+				{Task: "c", State: record.TaskWaiting, Needs: []string{"a", "b"}},
+				{Task: "d", State: record.TaskRunning, Place: stepAt(1), StepWait: record.StepWaitJoin, WaitedStart: kept},
+				{Task: "h", State: record.TaskRunning, Place: stepAt(1)},
+				{Task: "m", State: record.TaskWaiting, Needs: []string{"c", "d", "h", "x", "y"}, Merges: true},
+				{Task: "x", State: record.TaskRunning, Place: stepAt(1)},
+				{Task: "y", State: record.TaskRunning, Place: stepAt(1)},
+			}
+			putPlan(t, ctx, tx, tasks)
+			mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
+			for _, task := range tasks {
+				if task.State != record.TaskRunning {
+					continue
+				}
+				if want := "legion/" + key + "." + task.Task; task.Branch != want {
+					t.Fatalf("task %s started on %q, want %q", task.Task, task.Branch, want)
+				}
+				branches[task.Task] = task.Branch
+			}
+			mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
+			// x's step waits for its agent k, which works y's: the engine writes that wait and keeps
+			// the start it waited to deliver beside it (Engine.startWith).
+			mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
+			mustTaskWrite(t, records.KeepWaitedStart(ctx, tx, key, 1, "x", kept))
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
+			reviewed(t, ctx, tx, "b", "approved", "ship it", "hb", 1, false)
+			_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+			mustTaskWrite(t, err)
+		})
+		none := []string{}
+		want := []api.TaskView{
+			{ID: "a", State: "done", Needs: none, Kind: "step", Phase: "done", Branch: "legion/LEGION-208", Position: 2,
+				Counts: api.TaskCountsView{Pass: 1}},
+			{ID: "b", State: "running", Needs: none, Kind: "step", Phase: "reviewing", Branch: branches["b"], Position: 2, Role: "reviewer", Agent: "reviewer-b",
+				Claim: "legion-legion-legion-208-reviewer-b", PhaseEntry: 1, PhaseEntryRole: claim.RoleReviewer,
+				PullRequest: &api.PullRequestView{Repo: repo, Number: 42, Head: "hb", State: "open", MergeState: "blocked", ReviewDecision: "approved"},
+				MergeWait:   &api.MergeWaitView{WaitsOn: "hb", MergeState: "blocked"}, Counts: api.TaskCountsView{Pass: 3, Rounds: 2}},
+			{ID: "c", State: "waiting", Needs: []string{"a", "b"}},
+			{ID: "d", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["d"], Position: 1,
+				Role: "implementer", Agent: "implementer-d", Claim: "legion-legion-legion-208-implementer-d", Wait: "join"},
+			{ID: "h", State: "held", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
+				Role: "implementer", Agent: "implementer-h", Claim: "legion-legion-legion-208-implementer-h", HoldReason: "escalated"},
+			{ID: "m", State: "stopped", Needs: []string{"c", "d", "h", "x", "y"}, StoppedReason: "its owner stopped it"},
+			{ID: "x", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
+				Role: "implementer", Agent: "k", Claim: "legion-legion-legion-208-k", Wait: "agent", WaitsFor: &api.AgentStepView{Agent: "k", Task: "y", Position: 1}},
+			{ID: "y", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k",
+				Claim: "legion-legion-legion-208-k", PhaseEntryRole: claim.RoleImplementer},
+		}
+		if !reflect.DeepEqual(view.Tasks, want) {
+			gotJSON, _ := json.Marshal(view.Tasks)
+			wantJSON, _ := json.Marshal(want)
+			t.Fatalf("%s serves tasks\n%s\nwant\n%s", key, gotJSON, wantJSON)
+		}
+	})
+
+	// b's review round and then m's ran, so the newer decision, m's request for changes, belongs to
+	// m's pull request alone: b's keeps b's approval. The issue serves m's as its merge, with no
+	// wait, since a request for changes waits on no merge state.
+	t.Run("the merge pull request", func(t *testing.T) {
+		t.Parallel()
+		view := served(t, func(ctx context.Context, tx pgx.Tx) {
+			tasks := []record.PlanTask{
+				{Task: "a", State: record.TaskDone, Place: stepAt(2)},
+				{Task: "b", State: record.TaskDone, Place: stepAt(2)},
+				{Task: "c", State: record.TaskDone, Place: stepAt(2), Needs: []string{"a", "b"}},
+				{Task: "d", State: record.TaskDone, Place: stepAt(2)},
+				{Task: "h", State: record.TaskDone, Place: stepAt(2)},
+				{Task: "x", State: record.TaskDone, Place: stepAt(2)},
+				{Task: "y", State: record.TaskDone, Place: stepAt(2)},
+				{Task: "m", State: record.TaskRunning, Place: stepAt(2), Needs: []string{"c", "d", "h", "x", "y"}, Merges: true},
+			}
+			putPlan(t, ctx, tx, tasks)
+			branches := map[string]string{}
+			for _, task := range tasks {
+				branches[task.Task] = task.Branch
+			}
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["m"], "main", 40, "hm", record.MergeStateClean)))
+			reviewed(t, ctx, tx, "b", "approved", "ship it", "hb", 1, true)
+			reviewed(t, ctx, tx, "m", "changes_requested", "fix it", "hm", 2, false)
+			_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Reviewing)
+			mustTaskWrite(t, err)
+		})
+		merge := &api.PullRequestView{Repo: repo, Number: 40, Head: "hm", State: "open", MergeState: "clean", ReviewDecision: "changes_requested"}
+		pulls := map[string]*api.PullRequestView{}
+		for _, task := range view.Tasks {
+			pulls[task.ID] = task.PullRequest
+		}
+		approved := &api.PullRequestView{Repo: repo, Number: 42, Head: "hb", State: "open", MergeState: "blocked", ReviewDecision: "approved"}
+		if !reflect.DeepEqual(pulls["b"], approved) || !reflect.DeepEqual(pulls["m"], merge) {
+			t.Fatalf("b serves pull request %+v and m %+v, want %+v and %+v", pulls["b"], pulls["m"], approved, merge)
+		}
+		if !reflect.DeepEqual(view.PullRequest, merge) || view.MergeWait != nil {
+			t.Fatalf("%s serves pull request %+v and merge wait %+v, want %+v and no wait", key, view.PullRequest, view.MergeWait, merge)
+		}
+	})
+
+	// m, the plan's one task, reached its review step on the issue's own branch, which its first
+	// start gave it; its reviewer asked for changes on its pull request, which took it back to its
+	// implementer's step; and its owner stopped it there. The state serves m stopped at that step,
+	// with its branch, the claim of that step, the owner's reason and its pull request, which the
+	// issue serves as its merge.
+	t.Run("a task stopped at a step", func(t *testing.T) {
+		t.Parallel()
+		view := served(t, func(ctx context.Context, tx pgx.Tx) {
+			tasks := []record.PlanTask{{Task: "m", State: record.TaskRunning, Place: stepAt(2), Merges: true}}
+			putPlan(t, ctx, tx, tasks)
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, tasks[0].Branch, "main", 40, "hm", record.MergeStateClean)))
+			reviewed(t, ctx, tx, "m", "changes_requested", "fix it", "hm", 1, true)
+			mustTaskWrite(t, recordtest.PutTasks(ctx, tx, records, now, []record.PlanTask{{Issue: key, Generation: 1, Task: "m", State: record.TaskRunning, Place: stepAt(1)}}))
+			held := issue
+			held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
+			_, err := recordtest.SeedAt(ctx, tx, records, held, phase.Held)
+			mustTaskWrite(t, err)
+		})
+		merge := &api.PullRequestView{Repo: repo, Number: 40, Head: "hm", State: "open", MergeState: "clean", ReviewDecision: "changes_requested"}
+		want := []api.TaskView{{ID: "m", State: "stopped", Needs: []string{}, Kind: "step", Phase: "implementing", Branch: "legion/" + key, Position: 1,
+			Role: "implementer", Agent: "implementer-m", Claim: "legion-legion-legion-208-implementer-m",
+			StoppedReason: "task m of " + key + " was stopped by its owner", PullRequest: merge}}
+		if !reflect.DeepEqual(view.Tasks, want) {
+			gotJSON, _ := json.Marshal(view.Tasks)
+			wantJSON, _ := json.Marshal(want)
+			t.Fatalf("%s serves tasks\n%s\nwant\n%s", key, gotJSON, wantJSON)
+		}
+		if !reflect.DeepEqual(view.PullRequest, merge) {
+			t.Fatalf("%s serves pull request %+v, want %+v", key, view.PullRequest, merge)
+		}
+	})
 }
 
 // Each task names the claim that works its current step (api.TaskView.Claim). Key q's agent,
@@ -190,7 +284,7 @@ func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 			}
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: role, Type: typ, AgentKey: "q", Agent: "builder"})
 		}
-		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
+		mustTaskWrite(t, recordtest.PutPlan(ctx, tx, records, version, tasks, steps))
 		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "f"), record.HoldEscalated))
 		for task, agent := range map[string]claim.Agent{"d": "builder", "e": "tester", "g": "builder"} {
 			startStepRun(t, tx, records, key, 1, task, 1, token(agent), 1, now)
@@ -245,7 +339,8 @@ func taskIssue(key, tree string, generation uint64) record.Issue {
 }
 
 // putTaskPlan writes version 1 of the plan of issue at its generation, given by its architect at
-// at: tasks, each with the steps of line, the role of each step in order.
+// at: tasks, each with the steps of line, the role of each step in order, and standing where it
+// names (recordtest.PutPlan).
 func putTaskPlan(t *testing.T, tx pgx.Tx, records record.Store, issue record.Issue, at time.Time, line []claim.Role, tasks ...record.PlanTask) {
 	t.Helper()
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-" + issue.Key,
@@ -259,7 +354,7 @@ func putTaskPlan(t *testing.T, tx pgx.Tx, records record.Store, issue record.Iss
 				Role: string(role), Type: stepType(role)})
 		}
 	}
-	mustTaskWrite(t, records.PutPlan(t.Context(), tx, version, tasks, steps))
+	mustTaskWrite(t, recordtest.PutPlan(t.Context(), tx, records, version, tasks, steps))
 }
 
 // startStepRun starts the run of step position of task of the plan of key at generation under
@@ -304,8 +399,13 @@ func openTaskPullRequest(key, branch, base string, number int, head string, stat
 func seedRunOwnedAndRanked(t *testing.T, tx pgx.Tx, records record.Store, key, task, head string, runOwned, ranked record.MergeState, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
-	branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+	stored, err := records.Plan(ctx, tx, key, 1)
 	mustTaskWrite(t, err)
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		t.Fatalf("the plan of %s holds no task %s", key, task)
+	}
+	branch := row.BranchOf(key)
 	reviewer := realToken(key, claim.RoleReviewer)
 	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "feature/widget", 41, head, runOwned)))
 	run := startStepRun(t, tx, records, key, 1, task, 2, reviewer, 1, at)
@@ -540,8 +640,7 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 		putTaskPlan(t, tx, records, member, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
 			record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepAt(1),
 				Counts: record.ReturnCounts{Pass: 4, Rounds: 3, BackwardMoves: map[string]int{"testing-implementing": 2}}},
-			record.PlanTask{Task: "b", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting,
-				Counts: record.ReturnCounts{Pass: 9, Rounds: 8}})
+			record.PlanTask{Task: "b", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting})
 		startStepRun(t, tx, records, child, 1, "a", 1, implementer, 2, now)
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: implementer,
 			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
@@ -625,9 +724,10 @@ func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 // A run of an earlier generation is a run of that generation's task, whatever id it shares with a
 // task of the plan in force. The issue's implementer ran task a at generation 1, raising entry 2;
 // the issue's next generation folded the implementer's rows into one of no step
-// (record.Store.ClearGeneration) and was given a plan whose one task is named a again, which has
-// not started. The run of generation 1 still chooses the folded row (record.RoleRowNowRun), and the
-// view keeps the row's own counts.
+// (record.Store.ClearGeneration) and was given a plan whose one task is named a again, which
+// started, was stopped before any run of it, and waits at no act again with the counts it holds,
+// as a start again that waits leaves it. The run of generation 1 still chooses the folded row
+// (record.RoleRowNowRun), and the view keeps the row's own counts.
 //
 // The fault it catches is a run matched to the plan in force by its task's id alone, or the plan's
 // one task read into a row of no step: either would serve generation 2's task a's counts.
@@ -654,8 +754,9 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 		}
 		second := taskIssue(key, key, 2)
 		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, second))
-		putTaskPlan(t, tx, records, second, now.Add(time.Minute), line, record.PlanTask{Task: "a", Merges: true, State: record.TaskWaiting,
-			Counts: record.ReturnCounts{Pass: 7, Rounds: 6, BackwardMoves: map[string]int{"testing-implementing": 4}}})
+		putTaskPlan(t, tx, records, second, now.Add(time.Minute), line, record.PlanTask{Task: "a", Merges: true, State: record.TaskStopped,
+			Place: stepAt(1), StoppedReason: "its owner stopped it", Counts: record.ReturnCounts{Pass: 7, Rounds: 6, BackwardMoves: map[string]int{"testing-implementing": 4}}})
+		mustTaskWrite(t, records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 2, "a"), record.TaskPlace{}, record.TaskWaiting))
 		_, err = recordtest.SeedAt(ctx, tx, records, second, phase.Admitted)
 		return err
 	}); err != nil {
@@ -724,7 +825,7 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 				record.PlanStep{Issue: key, Generation: 1, Task: task.Task, Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: claim.Agent("tester-" + task.Task)},
 				record.PlanStep{Issue: key, Generation: 1, Task: task.Task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: claim.Agent("reviewer-" + task.Task), Together: task.Task == "a"})
 		}
-		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-701", Source: record.PlanSourceOwner, GivenAt: now}, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-701", Source: record.PlanSourceOwner, GivenAt: now}, tasks, steps); err != nil {
 			return err
 		}
 		for _, task := range tasks {

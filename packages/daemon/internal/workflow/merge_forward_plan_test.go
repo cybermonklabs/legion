@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,10 +21,10 @@ import (
 )
 
 // plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
-// are steps, with task a running at the place of at (the step whose role runs as at, its retro or
-// its merge), the Dispatch status of at, and pr as the record holds the pull request. The plan is
-// written once the issue is recorded and before the copy of where its rows put it
-// (seedConflictIssueOn), so its one task is a, never today's default beside it.
+// are steps, with task a started and running at the place of at (the step whose role runs as at,
+// its retro or its merge; startsAt), the Dispatch status of at, and pr as the record holds the pull
+// request. The plan is written once the issue is recorded and before the copy of where its rows put
+// it (seedConflictIssueOn), so its one task is a, never today's default beside it.
 func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, steps ...string) *pgxpool.Pool {
 	t.Helper()
 	place := record.TaskPlace{Kind: record.PlaceRetro}
@@ -45,10 +44,7 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 	}
 	return seedConflictIssueOn(t, at, PhaseStatus(at), pr, func(pool *pgxpool.Pool) {
 		seedStepsPlan(t, pool, "LEGION-208", 1, steps...)
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), place, record.TaskRunning)
-		})
+		startsAt(t, pool, "LEGION-208", 1, "a", place)
 	})
 }
 

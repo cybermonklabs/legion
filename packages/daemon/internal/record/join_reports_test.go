@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -12,23 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// joinedPlan is an explicitly stored joined default plan of issue at generation, with no planner:
-// one task default whose steps are `implementer tester+reviewer acceptance:owner`, running at its
-// tester's step 2, the first step of the join. This release's new default plans are serial.
-func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
-	v := PlanVersion{Issue: issue, Generation: generation, Version: 0, Source: PlanSourceDefault, GivenAt: planGivenAt}
-	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
-		StepsByDefault: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 2}}}
-	steps := []PlanStep{
-		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
-		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 2, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
-		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 3, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
-		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 4, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
-	}
-	return v, tasks, steps
-}
 
 // A task that stands at a join runs each step of it: an issue in testing at `tester+reviewer`
 // reads two running steps, the tester's and the reviewer's, each at the join's place and phase
@@ -52,7 +37,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 	issue.Phase, issue.Generation = phase.Testing, 1
 	v, tasks, steps := joinedPlan(planIssue, 1)
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		seedAt(t, tx, issue, phase.Testing)
 	})
 	at, reviewerAt := TaskPlace{Kind: PlaceStep, Position: 2}, TaskPlace{Kind: PlaceStep, Position: 3}
@@ -164,7 +149,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 	issue.Phase, issue.Generation = phase.Testing, 1
 	v, tasks, steps := joinedPlan(key, 1)
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		seedAt(t, tx, issue, phase.Testing)
 		runs, err := records.OpenRuns(ctx, tx, []string{key})
 		must(t, err)
@@ -238,7 +223,7 @@ func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
 	issue.Phase, issue.Generation = phase.Testing, 1
 	v, tasks, steps := joinedPlan(key, 1)
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		seedAt(t, tx, issue, phase.Testing)
 		runs, err := records.OpenRuns(ctx, tx, []string{key})
 		must(t, err)

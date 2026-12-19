@@ -6,30 +6,66 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // mergesAfterTwo is the root standing in merging on a plan of three tasks: a needs b and c, so a
 // is the task that merges, and stands at its merge, its pull request #42 on the issue's branch; b
-// and c are done, b's pull request #45 open on b's own branch and c's #46 open on c's.
+// and c are done, b's pull request #45 open on b's own branch and c's #46 open on c's. The store's
+// writes reach that as the daemon does: version 1 holds a alone, which starts on the issue's own
+// branch and its owner stops; version 2 adds b and c and a's needs on them, so a's start again
+// waits at no act with its pass raised; b and c start on branches of their own and are done; and a
+// starts again and reaches its merge.
 func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b", "c"},
-			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskDone},
-		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone})
-	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	step := func(task string, agent claim.Agent) record.PlanStep {
+		return record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: agent}
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
+		a := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 1, BlockText: "Do a.",
+			State: record.TaskStopped, Place: stepPlace(1), StoppedReason: "the owner stopped it"}
+		if err := recordtest.PutPlan(ctx, tx, records, version, []record.PlanTask{a}, []record.PlanStep{step("a", "implementer")}); err != nil {
+			return err
+		}
+		version.Version = 2
+		given := []record.PlanTask{
+			{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Do a.", Needs: []string{"b", "c"}, State: record.TaskWaiting},
+			{Issue: root.Key, Generation: root.Generation, Task: "b", PlanVersion: 2, BlockText: "Do b.", State: record.TaskWaiting},
+			{Issue: root.Key, Generation: root.Generation, Task: "c", PlanVersion: 2, BlockText: "Do c.", State: record.TaskWaiting},
+		}
+		if err := records.PutPlan(ctx, tx, version, given, []record.PlanStep{step("a", "implementer"), step("b", "implementer-2"), step("c", "implementer-3")}); err != nil {
+			return err
+		}
+		aID := storedTaskID(t, tx, records, root.Key, root.Generation, "a")
+		if err := records.MoveTask(ctx, tx, aID, record.TaskPlace{}, record.TaskWaiting); err != nil {
+			return err
+		}
+		if err := records.PutReturnCounts(ctx, tx, root.Key, root.Generation, "a", record.ReturnCounts{Pass: 1}); err != nil {
+			return err
+		}
+		return recordtest.PutTasks(ctx, tx, records, stepClock, []record.PlanTask{
+			{Issue: root.Key, Generation: root.Generation, Task: "b", State: record.TaskDone, Place: stepPlace(1)},
+			{Issue: root.Key, Generation: root.Generation, Task: "c", State: record.TaskDone, Place: stepPlace(1)},
+			{Issue: root.Key, Generation: root.Generation, Task: "a", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+		})
+	})
+	standAsRows(t, pool, root.Key)
+	assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 	for task, number := range map[string]int{"b": 45, "c": 46} {
 		branch := claim.IssueBranch(root.Key) + "." + task
-		seedTaskBranch(t, pool, root.Key, task, branch)
+		assertTaskBranch(t, pool, root.Key, task, branch)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: number,
 			Branch: branch, HeadSHA: "head-" + task, Failing: []string{}})
 	}

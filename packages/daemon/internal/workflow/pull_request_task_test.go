@@ -31,34 +31,25 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	// Each child stands at admitted, where its rows put it: no task of it has left its wait.
+	// Each child is recorded at admitted, where no started task of it puts it.
 	for _, key := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
 		seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
 			Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 	}
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
-	// LEGION-209's plan holds tasks a and b, each started on a branch of its own; LEGION-210's holds
-	// one task, x, which waits with no branch and so takes the issue's branch at its first start;
-	// LEGION-211 has no plan rows.
+	// LEGION-209's plan holds tasks a and b, each running at its step on the branch its start gave
+	// it, a, the first to start, the issue's and b one of its own (seedTasks, which stands LEGION-209
+	// where they put it); LEGION-210's holds one task, x, which waits with no branch and so takes the
+	// issue's branch at its first start; LEGION-211 has no plan rows.
+	seedTasks(t, pool, "LEGION-209", 1,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"x"}} {
-			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-" + key, Source: record.PlanSourceOwner,
-				GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: given}
-			var tasks []record.PlanTask
-			for _, id := range ids {
-				tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".", State: record.TaskWaiting})
-			}
-			if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
-				return err
-			}
-		}
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, task)); err != nil {
-				return err
-			}
-		}
-		return nil
+		version := record.PlanVersion{Issue: "LEGION-210", Generation: 1, Version: 1, ArtifactID: "artifact-LEGION-210", Source: record.PlanSourceOwner,
+			GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: given}
+		x := record.PlanTask{Issue: "LEGION-210", Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskWaiting}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{x}, nil)
 	})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	open := func(id string, number int, branch string, at time.Time, reopened bool) {

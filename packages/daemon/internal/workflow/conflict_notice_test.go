@@ -394,10 +394,7 @@ func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest,
 	const key = "LEGION-208"
 	pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("ci"), func(pool *pgxpool.Pool) {
 		seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.TaskRunning)
-		})
+		startsAt(t, pool, key, 1, "a", stepPlace(2))
 	})
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: conflictChecker, Claim: wakeTokenOf(t, key, conflictChecker), StepTask: "a", StepPlace: 2})
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})

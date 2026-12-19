@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // stepOfWalk gives the identity of the agent at each place of a walk (plan.Agent.ID, stepAgentOf),
@@ -289,7 +290,7 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 	steps := planSteps(plan.BuiltinRoles(), key, generation, "a", parsed)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		return recordtest.PutPlan(t.Context(), tx, record.NewStore(), v, []record.PlanTask{task}, steps)
 	})
 	for at := place; at <= len(steps) && (at == place || steps[at-1].Together); at++ {
 		role := claim.Role(steps[at-1].Role)

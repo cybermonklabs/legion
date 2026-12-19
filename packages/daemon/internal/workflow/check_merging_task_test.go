@@ -40,26 +40,27 @@ func twoTestingTasksUnder(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// seedTwoTestingTasks records issue, its merger's row and its open pull request number at head on
-// its own branch, and a plan of two tasks that each ran the tester, as every plan of two tasks on
-// the default steps does: a, `implementer tester` on the issue's own branch and needing b, is the
-// task that merges, and stands at its merge; b, `implementer tester` on its own branch, is done.
-// a's tester step ran on the numbered claim tester-2, b's on the tester's own claim, which started
-// after a's, so the role's latest run is b's. The claims table holds tester-2, so a request for
-// every claim of the issue reaches it. It answers tester-2.
+// seedTwoTestingTasks records issue, its merger's row and its open pull request number at head, and
+// a plan of two tasks that each ran the tester, as every plan of two tasks on the default steps
+// does: b, `implementer tester`, is done, on the issue's own branch, which it took as the first task
+// to start; a, `implementer tester`, needs b, is the task that merges, and stands at its merge, on
+// the branch of its own its start after b gave it, the branch of the pull request. a's tester step
+// ran on the numbered claim tester-2, b's on the tester's own claim, which started after a's, so the
+// role's latest run is b's. The claims table holds tester-2, so a request for every claim of the
+// issue reaches it. It answers tester-2.
 func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number int, head string) claim.Token {
 	t.Helper()
 	seedIssue(t, rig.pool, issue)
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleMerger, Claim: "merger-of-" + claim.Token(issue.Key), HandoffCommit: head})
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: waitRepo, Number: number,
-		Branch: claim.IssueBranch(issue.Key), Base: "main", HeadSHA: head, Failing: []string{}})
+		Branch: claim.TaskBranch(issue.Key, "a"), Base: "main", HeadSHA: head, Failing: []string{}})
 	seedTasks(t, rig.pool, issue.Key, issue.Generation,
 		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester-2"}, needs: []string{"b"},
 			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}},
 		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskDone,
 			place: stepPlace(2)})
-	seedTaskBranch(t, rig.pool, issue.Key, "a", claim.IssueBranch(issue.Key))
-	seedTaskBranch(t, rig.pool, issue.Key, "b", claim.IssueBranch(issue.Key)+".b")
+	assertTaskBranch(t, rig.pool, issue.Key, "a", claim.TaskBranch(issue.Key, "a"))
+	assertTaskBranch(t, rig.pool, issue.Key, "b", claim.IssueBranch(issue.Key))
 	if seeded := rig.issue(issue.Key); seeded.Phase != phase.Merging {
 		t.Fatalf("UNKNOWN: the seeded %s stands in %s, want merging: the case's premise", issue.Key, seeded.Phase)
 	}

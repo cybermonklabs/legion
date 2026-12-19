@@ -345,7 +345,8 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // wait on open children, whose start the wait holds (record.Issue.WaitHolds), counts as no task:
 // running alone it stands the issue in awaiting_children, and beside b at its checker's step the
 // issue stands where b stands. A task at its retro or its merge ranks after b's step, as the
-// function ranks it. A hold of no phase the record knows, which the table holds to a task at no act
+// function ranks it: there a needs b, so b was done before a started, and b has returned to its
+// checker's step since. A hold of no phase the record knows, which the table holds to a task at no act
 // (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. The
 // fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
 // tie of rank in another order than the plan's read, that reads a held or stopped task while another
@@ -386,6 +387,10 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		needs []string
 		// b is b's place, where b runs; b waits at no act where it is none.
 		b record.TaskPlace
+		// bReturns is whether b, done at its place before a started, returns to it once a stands where
+		// it is seeded, as a defect found in b's work sends it back: a starts only once its needs are
+		// done.
+		bReturns bool
 		// then writes a once both stand where they are seeded, nil for none.
 		then taskOf
 		at   phase.Phase
@@ -411,9 +416,9 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "a, the owner of the children wait, implementing beside b at its checker's step", a: implementer, b: checker, waits: phase.Implementing,
 			at: phase.Step, want: "checker"},
 		{name: "a at its retro beside b at its checker's step", a: record.TaskPlace{Kind: record.PlaceRetro}, needs: []string{"b"}, b: checker,
-			at: phase.Step, want: "checker"},
+			bReturns: true, at: phase.Step, want: "checker"},
 		{name: "a at its merge beside b at its checker's step", a: record.TaskPlace{Kind: record.PlaceMerge}, needs: []string{"b"}, b: checker,
-			at: phase.Step, want: "checker"},
+			bReturns: true, at: phase.Step, want: "checker"},
 		{name: "a held at no act from no phase the record knows", then: originUnknown, at: phase.Held, hold: &record.Hold{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -439,11 +444,26 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			}
 			a := planTask{id: ids[0], steps: aSteps, agents: []claim.Agent{claim.Agent(aSteps[0] + "-a"), "checker-a"}, needs: tc.needs,
 				state: record.TaskRunning, place: tc.a}
+			if tc.a == (record.TaskPlace{}) {
+				// No write of this release runs a task at no act; a case with no place for a seeds
+				// the row an older release left there (then).
+				a.state = record.TaskWaiting
+			}
 			b := planTask{id: ids[1], steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer-b", "checker-b"}, state: record.TaskWaiting}
 			if tc.b.Kind != "" {
 				b.state, b.place = record.TaskRunning, tc.b
 			}
+			if tc.bReturns {
+				b.state = record.TaskDone
+			}
 			seedTasks(t, pool, root.Key, root.Generation, a, b)
+			if tc.bReturns {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, b.id), tc.b, record.TaskRunning)
+				})
+				b.state = record.TaskRunning
+			}
 			for _, task := range []planTask{a, b} {
 				// The open run of a running task's step. A retro's or a merge's run names no role the
 				// read serves (record's stepRoleSQL), and the boot pass before the read opens it

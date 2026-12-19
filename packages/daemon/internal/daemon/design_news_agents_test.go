@@ -285,7 +285,8 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 // On a multi-task plan where task a runs in implementing (so the issue's own phase is implementing)
 // and task b runs on its own branch in reviewing, settleNews queues a news-only start for b's
 // reviewer naming b's phase, plan task, and task branch rather than failing nameStartBranch with
-// the issue's phase.
+// the issue's phase. The rig's seed of the root at reviewing started its default task on the root's
+// own branch, so a and b each start on a branch of its own, which a's start names too.
 func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -293,11 +294,8 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 
 	implToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleImplementer))
 	revToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleReviewer))
-	const taskBBranch = "legion/" + reconcileRoot + ".b"
+	const taskABranch, taskBBranch = "legion/" + reconcileRoot + ".a", "legion/" + reconcileRoot + ".b"
 	r.inTx(func(tx pgx.Tx) error {
-		if _, err := tx.Exec(r.ctx, `delete from plan_branches where issue = $1`, reconcileRoot); err != nil {
-			return err
-		}
 		if err := r.records.DeleteTasks(r.ctx, tx, reconcileRoot, 1, []string{planwords.DefaultTask}); err != nil {
 			return err
 		}
@@ -315,14 +313,6 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 		}
 		if err := r.records.PutPlan(r.ctx, tx, v, tasks, steps); err != nil {
 			return err
-		}
-		if _, err := r.records.AssignTaskBranch(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "a")); err != nil {
-			return err
-		}
-		if branch, err := r.records.AssignTaskBranch(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "b")); err != nil {
-			return err
-		} else if branch != taskBBranch {
-			return fmt.Errorf("task b branch = %q, want %q", branch, taskBBranch)
 		}
 		for _, holder := range []struct {
 			role  claim.Role
@@ -342,6 +332,16 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	})
 	r.runStep("a", 1, claim.RoleImplementer, implToken, 1)
 	r.runStep("b", 1, claim.RoleReviewer, revToken, 1)
+	r.inTx(func(tx pgx.Tx) error {
+		stored, err := r.records.Plan(r.ctx, tx, reconcileRoot, 1)
+		if err != nil {
+			return err
+		}
+		if b, _ := stored.TaskOf("b"); b.Branch != taskBBranch {
+			return fmt.Errorf("task b branch = %q, want %q", b.Branch, taskBBranch)
+		}
+		return nil
+	})
 	if issue := readIssue(t, r.pool, reconcileRoot); issue.Phase != phase.Implementing {
 		t.Fatalf("the issue stands in %s, want %s: the test's own premise", issue.Phase, phase.Implementing)
 	}
@@ -355,7 +355,8 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	}
 	starts := r.newsStarts()
 	want := []record.SuperviseRequest{
-		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", News: true},
+		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", Branch: taskABranch,
+			News: true},
 		{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, PlanTask: "b", Branch: taskBBranch, News: true},
 	}
 	got := make([]record.SuperviseRequest, len(starts))

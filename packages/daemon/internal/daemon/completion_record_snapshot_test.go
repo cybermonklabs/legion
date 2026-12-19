@@ -13,8 +13,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -56,15 +58,17 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-300", Issue: key,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateRetired}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing),
-			record.PhaseCopy{Phase: phase.Testing}); err != nil {
+		// The run's first phase writes its row before any task starts, and the run takes task
+		// attestations, the column's default, from then on.
+		if err := records.MarkRunStarted(ctx, tx, key, 1, "LEGION-300", observedAt, true); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-completion-snapshot",
 			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: observedAt}
+		// A's implementer step passed at head-a before its tester started.
 		tasks := []record.PlanTask{
 			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Test the widget.", State: record.TaskRunning,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, PassedHead: "head-a"},
 			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Merge the widget.", Needs: []string{"a"}, State: record.TaskWaiting},
 		}
 		steps := []record.PlanStep{
@@ -72,7 +76,10 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
 			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 		}
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := daemontest.WriteIssue(ctx, tx, records, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing)); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: token,
@@ -108,14 +115,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	// transaction, without changing the claim's immutable primary role. The retained snapshot must
 	// still name the testing run; a retro read outside it also changes false to true.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		issue, err := records.Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		issue.Phase = phase.Merging
-		if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
-			return err
-		}
 		c.ServingGeneration, c.ServedEntry = 1, 2
 		if err := r.claims.PutClaimTx(ctx, tx, c); err != nil {
 			return err
@@ -130,10 +129,26 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if _, _, err := records.EndRun(ctx, tx, prior.Ref, ""); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
+		// A's tester reports a pass of A's work at head-a, which its completion keeps as the
+		// attestation that lets A finish done (workflow's keepCompletionAttestations).
+		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "a", Attester: "a", Position: 2,
+			Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass"}); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+		// B starts once A is done, its join reads A's passed head, and its implementer step passes
+		// at head-b, the head its pass writes as its joined head too.
+		if err := recordtest.PutTasks(ctx, tx, records, observedAt.Add(time.Second), []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+			{Issue: key, Generation: 1, Task: "b", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge},
+				JoinedHead: "head-b", JoinedInputs: map[string]string{"a": "head-a"}, PassedHead: "head-b"},
+		}); err != nil {
+			return err
+		}
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if err := daemontest.WriteIssue(ctx, tx, records, *issue); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: token,
@@ -147,9 +162,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 					return record.StepRecord{Task: "b", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer),
 						Agent: string(token), Generation: 1, StartedAt: &started}
 				}}); err != nil {
-			return err
-		}
-		if err := records.MarkRunStarted(ctx, tx, key, 1, "LEGION-300", observedAt, true); err != nil {
 			return err
 		}
 		if err := records.MarkRetroStarted(ctx, tx, key, 1, observedAt); err != nil {

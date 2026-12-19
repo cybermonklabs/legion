@@ -146,12 +146,13 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 			if tc.name == "own_branch" {
 				// Under the (repo, number) key, an issue's plan names the branch its own pull
 				// request sits on so another unlinked row on a different branch of the same issue
-				// is neither the issue's own pull request nor another issue's base.
+				// is neither the issue's own pull request nor another issue's base. The version
+				// gives the task the retro's walk already put at the merge on the issue's branch,
+				// and the task keeps where it stands.
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					v := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 						Source: record.PlanSourceOwner, GivenBy: stackedArchitect(t, root), GivenAt: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}
-					task := record.PlanTask{Issue: child, Generation: 1, Task: "default", PlanVersion: 1, Branch: "legion/ACME-1",
-						BlockText: "Build it.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}}
+					task := record.PlanTask{Issue: child, Generation: 1, Task: "default", PlanVersion: 1, BlockText: "Build it.", State: record.TaskWaiting}
 					step := record.PlanStep{Issue: child, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: "implementing"}
 					return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, []record.PlanStep{step})
 				})

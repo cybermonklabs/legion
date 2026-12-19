@@ -126,7 +126,9 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation, twoTasksAtReview()...)
-	seedTaskPRs(t, pool, root.Key, "a")
+	// Each running task holds the branch its start gave it, so each has its own pull request: b's
+	// review starts on b's, not on a's.
+	seedTaskPRs(t, pool, root.Key, "a", "b")
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)

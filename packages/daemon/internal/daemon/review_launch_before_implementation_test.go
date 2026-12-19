@@ -17,6 +17,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -117,6 +118,18 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if tc.after {
 					task := storedTaskID(t, tx, records, key, 1, "default")
+					// The implementer's step passed at the pull request's head: a run that takes task
+					// attestations records that pass on the way to the critic's step
+					// (record.Store.PassStep), as the daemon's pass of the step does.
+					stored, err := records.Plan(ctx, tx, key, 1)
+					if err != nil {
+						return err
+					}
+					if stored.TaskAttestations {
+						if err := records.PassStep(ctx, tx, key, 1, "default", head, true); err != nil {
+							return err
+						}
+					}
 					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
 						return err
 					}
@@ -143,9 +156,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					}
 				}
 				if tc.prepared {
-					if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "default")); err != nil {
-						return err
-					}
 					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
 				}
 				return nil
@@ -223,16 +233,28 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), "replace the role's type before its next launch"); err != nil {
 					return err
 				}
+				// A version gives every task of the plan, so the version that changes the role gives
+				// the stored task again, standing where its stop left it.
+				stored, err := records.Plan(ctx, tx, key, 1)
+				if err != nil {
+					return err
+				}
+				var steps []record.PlanStep
+				for i, task := range stored.Tasks {
+					stored.Tasks[i].PlanVersion = 1
+					steps = append(steps, stored.Steps[task.Task]...)
+				}
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
 					ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now()}
-				if err := records.PutPlan(ctx, tx, version, nil, nil); err != nil {
+				if err := recordtest.PutPlan(ctx, tx, records, version, stored.Tasks, steps); err != nil {
 					return err
 				}
 				if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1,
 					Role: "critic", Type: tc.next, Prompt: "# Critic"}}); err != nil {
 					return err
 				}
-				return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning)
+				return recordtest.PutTasks(ctx, tx, records, version.GivenAt, []record.PlanTask{{Issue: key, Generation: 1, Task: "default",
+					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position}}})
 			}); err != nil {
 				t.Fatal(fmt.Errorf("replace the plan's role while no task runs: %w", err))
 			}

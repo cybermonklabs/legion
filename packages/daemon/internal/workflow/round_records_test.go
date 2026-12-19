@@ -88,16 +88,8 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	}
 	version := record.PlanVersion{Issue: kept.Key, Generation: kept.Generation, Version: 1, ArtifactID: "round-plan",
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: stepClock}
-	if err := records.PutPlan(t.Context(), tx, version, tasks, flat); err != nil {
+	if err := recordtest.PutPlan(t.Context(), tx, records, version, tasks, flat); err != nil {
 		t.Fatal(err)
-	}
-	for _, task := range tasks {
-		if task.Branch != "" {
-			if _, err := tx.Exec(t.Context(), `update plan_tasks set branch = $4 where issue = $1 and generation = $2 and task = $3`,
-				kept.Key, int64(kept.Generation), task.Task, task.Branch); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 	for i, row := range rows {
 		row.Issue = kept.Key

@@ -34,14 +34,27 @@ var (
 	architectToken      = record.ArchitectToken
 	claimRow            = record.ClaimRow
 	claimHeldBy         = record.ClaimHeldBy
-	podWaitStart        = record.PodWaitStart
-	awaitsPodSince      = record.AwaitsPodSince
-	queueWaitingChecker = record.QueueWaitingChecker
 	taskOf              = record.TaskOf
+	runFixtureTx        = record.RunFixtureTx
+	runStart            = record.RunStartOf
+	start               = record.StartRunAt
+	runTask             = record.RunTask
+	end                 = record.EndOpenRun
+	storedReaderRun     = record.StoredReaderRun
+	phaseRowsStoreOf    = record.PhaseRowsStoreOf
+	keyedPullRequest    = record.KeyedPullRequest
+	renameFixture       = record.RenameFixture
+	stepRoleSQL         = record.StepRoleSQL
+	readRunningRows     = record.ReadRunningRows
 	planGivenAt         = record.PlanGivenAt
 	ownersPlan          = record.OwnersPlan
 	putPlan             = record.PutPlan
+	joinedPlan          = record.JoinedPlan
+	implementerSteps    = record.ImplementerSteps
+	atFirstStep         = record.AtFirstStep
 	readPlan            = record.ReadPlan
+	settledHeadsAt      = record.SettledHeadsAt
+	settledEntry        = record.SettledEntry
 	chainIssue          = record.ChainIssue
 	recordOf            = record.RecordOf
 	inLine              = record.InLine
@@ -49,15 +62,15 @@ var (
 )
 
 const (
-	podWaitIssue = record.PodWaitIssue
-	podWaitText  = record.PodWaitText
-	planOwner    = record.PlanOwner
-	otherOwner   = record.OtherOwner
-	planIssue    = record.PlanIssue
-	planAuthor   = record.PlanAuthor
-	planStepOne  = record.PlanStepOne
-	unrecorded   = record.Unrecorded
+	planOwner   = record.PlanOwner
+	otherOwner  = record.OtherOwner
+	planIssue   = record.PlanIssue
+	planAuthor  = record.PlanAuthor
+	planStepOne = record.PlanStepOne
+	unrecorded  = record.Unrecorded
 )
+
+type phaseRowsStore = record.PhaseRowsStore
 
 // seedAt writes issue standing at at in tx, through the record's own store (record.NewStore), by
 // recordtest.SeedAt, the one rule a test follows to seed an issue at a phase, and answers the issue
@@ -69,6 +82,17 @@ func seedAt(t *testing.T, tx pgx.Tx, issue record.Issue, at phase.Phase) record.
 		t.Fatal(err)
 	}
 	return seeded
+}
+
+// seedPlan writes version v of a plan in tx, through the record's own store (record.NewStore),
+// with each of tasks standing where it says, by recordtest.PutPlan, the daemon's own writes of a
+// start and of the end of a join; each of tasks then holds the task as stored. It fails t where
+// those writes refuse the plan or leave a task otherwise than tasks has it.
+func seedPlan(t *testing.T, tx pgx.Tx, v record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) {
+	t.Helper()
+	if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), v, tasks, steps); err != nil {
+		t.Fatalf("seed version %d of the plan of %s at generation %d: %v", v.Version, v.Issue, v.Generation, err)
+	}
 }
 
 // seedEntry writes the entry on its run and fails t if the seed is refused.
@@ -97,3 +121,19 @@ func endTestRun(ctx context.Context, tx pgx.Tx, ref record.StepRef) (bool, error
 	_, ended, err := record.NewStore().EndRun(ctx, tx, ref, "")
 	return ended, err
 }
+
+// The names of record that the tests of its parent chains, its notices and its clear of a
+// generation read, under their own names (export_test.go).
+var (
+	byKey                        = record.ByKey
+	chainOf                      = record.ChainOf
+	openBeneathIn                = record.OpenBeneathIn
+	planHeld                     = record.PlanHeld
+	validNoticeKind              = record.ValidNoticeKind
+	validNoticeKinds             = record.ValidNoticeKinds
+	validDecisionKinds           = record.ValidDecisionKinds
+	retroHoldsOver               = record.RetroHoldsOver
+	queuedChangesOfAClearedIssue = record.QueuedChangesOfAClearedIssue
+)
+
+const queuedAgainMark = record.QueuedAgainMark

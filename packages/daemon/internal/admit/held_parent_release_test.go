@@ -102,15 +102,14 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
-		task := record.PlanTask{Issue: parent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceRetro}}
+		task := record.PlanTask{Issue: parent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: parent, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: parent, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
-			// The parent's plan first, so its seed finds its task where the plan puts it.
+			// The parent's plan first, so its seed places its task in it, at the retro its hold came from.
 			for _, put := range []error{
 				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
@@ -198,8 +197,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
-		task := record.PlanTask{Issue: parent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceRetro}}
+		task := record.PlanTask{Issue: parent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: parent, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: parent, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
@@ -208,7 +206,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		pauseTestProject(t, pool, fixedNow)
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
-			// The parent's plan first, so its seed finds its task where the plan puts it.
+			// The parent's plan first, so its seed places its task in it, at the retro its hold came from.
 			for _, put := range []error{
 				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,

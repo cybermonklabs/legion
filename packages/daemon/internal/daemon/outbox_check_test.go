@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -893,8 +894,9 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 	ran := lookAt.Add(-time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: root.Key, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner, GivenAt: ran}
-		if err := records.PutPlan(ctx, tx, version,
-			[]record.PlanTask{{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning}},
+		if err := recordtest.PutPlan(ctx, tx, records, version,
+			[]record.PlanTask{{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},
 			[]record.PlanStep{{Issue: root.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}); err != nil {
 			return err
 		}

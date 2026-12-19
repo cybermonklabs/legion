@@ -407,7 +407,7 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 					recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: child, Tree: root, Project: testProject, Title: child, Parent: &parent,
 						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
 
-					records.PutPlan(ctx, tx, version, tasks, steps),
+					recordtest.PutPlan(ctx, tx, records, version, tasks, steps),
 					records.PutPlanRoles(ctx, tx, child, 1, 1, []record.PlanRole{{Issue: child, Generation: 1, Role: string(role),
 						PlanVersion: 1, Type: "review", Prompt: "Review the task."}}),
 					records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "carried-spec", LatestVersion: 2, ApprovedVersion: new(2)}),
@@ -424,9 +424,6 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 				}{{"a", ownerA, tc.aReviewed}, {"b", ownerB, tc.bReviewed}} {
 					task := storedTaskID(t, tx, records, child, 1, seed.task)
 					place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-					if _, err := records.AssignTaskBranch(ctx, tx, task); err != nil {
-						t.Fatal(err)
-					}
 					kept := record.StepRecord{Task: seed.task, Step: place.Position, Kind: place.Kind, Role: string(role),
 						Type: "review", Agent: string(seed.owner), Generation: 1}
 					at := fixedNow.Add(-time.Hour)

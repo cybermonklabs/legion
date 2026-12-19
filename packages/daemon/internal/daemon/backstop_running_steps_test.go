@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -66,7 +67,7 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 		if err := records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
 		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -245,7 +246,7 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 			{Issue: pauseIssue, Generation: 1, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 			{Issue: pauseIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 		}
-		if err := r.pauses.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, r.pauses.records, version, tasks, steps); err != nil {
 			return err
 		}
 		if err := r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 1}); err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -70,8 +71,9 @@ func retryHarness(t *testing.T) (*harness, *factRecorder) {
 }
 
 // seedHeldChild records the held child and its plan from seed, stamping its steps with the issue and
-// generation. It shares the task, stop and hold writes used by both reviewer and implementer
-// retries.
+// generation: each of a and b stands where seed.at says, through the daemon's own writes
+// (recordtest.PutPlan), and its step's run opened under the claim its start ran it on, which the
+// stop of a stopped task ended. Both reviewer and implementer retries seed through it.
 func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 	t.Helper()
 	const root, key = "LEGION-208", "LEGION-209"
@@ -80,17 +82,25 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 		Title: key, Parent: &parent, Phase: seed.phase, Hold: seed.hold, Generation: 1, Status: "in_progress"}
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
-	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
-		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
-		{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", State: record.TaskWaiting, Needs: []string{"a", "b"}},
+	var tasks []record.PlanTask
+	for _, at := range seed.at {
+		task := record.PlanTask{Issue: key, Generation: 1, Task: at.task, PlanVersion: 1, BlockText: "Task " + at.task + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: at.place}}
+		switch {
+		case at.stopped:
+			task.State, task.StoppedReason = record.TaskStopped, "task "+at.task+" of "+key+" was stopped by its owner"
+		case at.held:
+			task.State = record.TaskHeld
+		}
+		tasks = append(tasks, task)
 	}
+	tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", State: record.TaskWaiting, Needs: []string{"a", "b"}})
 	for i := range seed.steps {
 		seed.steps[i].Issue, seed.steps[i].Generation = key, 1
 	}
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.PutPlan(ctx, tx, v, tasks, seed.steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, seed.steps); err != nil {
 			return err
 		}
 		stored, err := records.Plan(ctx, tx, key, 1)
@@ -99,17 +109,13 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 		}
 		for _, at := range seed.at {
 			row, _ := stored.TaskOf(at.task)
-			task := row.ID
 			place := record.TaskPlace{Kind: record.PlaceStep, Position: at.place}
-			if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
-				return err
-			}
 			step, _ := record.StepAt(stored.Steps[at.task], place)
 			worker, err := record.StepRunClaim(testProject, key, claim.Role(step.Role), step, true)
 			if err != nil {
 				return err
 			}
-			run, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
+			run, err := records.StartRun(ctx, tx, row.ID, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
 				Record: func(ref record.StepRef) record.StepRecord {
 					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: at.task, Step: at.place,
 						Kind: record.PlaceStep, Role: step.Role, Agent: string(worker), Generation: 1, StartedAt: &v.GivenAt}
@@ -118,19 +124,9 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 				return err
 			}
 			if at.stopped {
-				if err := records.StopTask(ctx, tx, task, "task "+at.task+" of "+key+" was stopped by its owner"); err != nil {
-					return err
-				}
 				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 					return err
 				}
-				continue
-			}
-			if !at.held {
-				continue
-			}
-			if err := records.HoldTask(ctx, tx, task, ""); err != nil {
-				return err
 			}
 		}
 		return nil

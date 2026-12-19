@@ -12,26 +12,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedTaskPRs gives each of tasks of key its own branch (record.Store.AssignTaskBranch) and its own
-// open pull request on that branch, numbered 44 and up in the order given, at the head head-<task>.
+// seedTaskPRs records for each of tasks of key, each of which started, its own open pull request
+// (seedTaskPR), numbered 44 and up in the order given.
 func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) {
 	t.Helper()
-	records := record.NewStore()
-	branches := make([]string, len(tasks))
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for i, task := range tasks {
-			branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, 1, task))
-			if err != nil {
-				return err
-			}
-			branches[i] = branch
-		}
-		return nil
-	})
 	for i, task := range tasks {
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 44 + i,
-			Branch: branches[i], HeadSHA: "head-" + task, Failing: []string{}})
+		seedTaskPR(t, pool, key, task, 44+i)
 	}
+}
+
+// seedTaskPR records task of key's own open pull request number, on the branch its start gave it
+// (taskBranch), at the head head-<task>.
+func seedTaskPR(t *testing.T, pool *pgxpool.Pool, key, task string, number int) {
+	t.Helper()
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number,
+		Branch: taskBranch(t, pool, key, task), HeadSHA: "head-" + task, Failing: []string{}})
 }
 
 // completedBy is the completion of the step agent runs on key, of role, naming task as the route

@@ -10,7 +10,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A stopped task keeps its pull request and ask when a later version removes its implementation
@@ -18,7 +20,10 @@ import (
 // even though b has the implementer's newer row. A child-held restart tells that same worker the
 // ask was dropped. The new line still cannot make a fresh ask.
 // The child-held case starts from the state the owner migration leaves, because no register_plan
-// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
+// reaches it: a owns the review wait, b implements freely, and c still needs a and b. It writes that
+// version, which takes a's implementation steps away, through the store's own writes, so a and b
+// keep their branches and pull requests: the version, where b goes on running, then a's start again
+// at its reviewer's step (recordtest.PutPlan).
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -56,13 +61,38 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			}
 			if tc.child {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.store.DeletePlan(t.Context(), tx, key, 1)
+					ctx, records := t.Context(), engine.store
+					version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+						GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+					roles := plan.BuiltinRoles()
+					var tasks []record.PlanTask
+					var steps []record.PlanStep
+					for _, task := range []struct {
+						id     string
+						roles  []string
+						agents []claim.Agent
+						needs  []string
+					}{
+						{"a", []string{"reviewer"}, []claim.Agent{"rev-a"}, nil},
+						{"b", []string{"implementer", "tester", "reviewer"}, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil},
+						{"c", []string{"implementer"}, []claim.Agent{"impl-c"}, []string{"a", "b"}},
+					} {
+						row := record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 2, BlockText: "Do " + task.id + ".",
+							Needs: task.needs, State: record.TaskWaiting}
+						if task.needs == nil {
+							row.State, row.Place = record.TaskRunning, stepPlace(1)
+						}
+						tasks = append(tasks, row)
+						for i, role := range task.roles {
+							steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: i + 1, Role: role,
+								Type: roles[role].Type, Agent: task.agents[i]})
+						}
+					}
+					return recordtest.PutPlan(ctx, tx, records, version, tasks, steps)
 				})
-				seedTasks(t, pool, key, 1,
-					planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "b", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"impl-b", "test-b", "rev-b"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
+				standAsRows(t, pool, key)
+				assertTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+				assertTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
 				// Apply the held-start entry's effects to the migrated owned wait. The old
@@ -179,6 +209,9 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				for i := range stored.Tasks {
 					task := &stored.Tasks[i]
 					task.PlanVersion = 2
+					if task.Task == "a" || task.Task == "b" {
+						task.State, task.Place = record.TaskRunning, stepPlace(1)
+					}
 					if task.Task == "a" {
 						steps = append(steps, record.PlanStep{Issue: root.Key, Generation: 1, Task: "a", Position: 1,
 							Role: "reviewer", Type: "review", Agent: tc.worker})
@@ -186,18 +219,7 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 						steps = append(steps, stored.Steps[task.Task]...)
 					}
 				}
-				if err := records.PutPlan(t.Context(), tx, version, stored.Tasks, steps); err != nil {
-					return err
-				}
-				for _, task := range []string{"a", "b"} {
-					if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
-						return err
-					}
-					if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(1), record.TaskRunning); err != nil {
-						return err
-					}
-				}
-				return nil
+				return recordtest.PutPlan(t.Context(), tx, records, version, stored.Tasks, steps)
 			})
 			standAsRows(t, pool, root.Key)
 			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
@@ -308,7 +330,7 @@ func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 						steps = append(steps, stored.Steps[task.Task]...)
 					}
 				}
-				return records.PutPlan(t.Context(), tx, version, stored.Tasks, steps)
+				return recordtest.PutPlan(t.Context(), tx, records, version, stored.Tasks, steps)
 			})
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: agentClaim(t, key, "implementer"), Entry: 4})
 			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {

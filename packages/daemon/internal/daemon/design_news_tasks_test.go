@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -44,7 +45,7 @@ func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	}
 	var member *record.Issue
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.PutPlan(r.ctx, tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(r.ctx, tx, r.records, version, tasks, steps); err != nil {
 			return err
 		}
 		var err error

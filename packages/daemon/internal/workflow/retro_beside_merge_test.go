@@ -420,9 +420,17 @@ func TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue(t *testi
 			case "wrong agent":
 				report.By = "another-worker"
 			case "stale run":
+				// The issue went on to its next generation, which carried its plan and so stands
+				// where its carried rows put it: the retro's run is of the generation before.
 				issue := *issueRecord(t, r.pool, key)
-				issue.Generation++
-				seedIssue(t, r.pool, issue)
+				next := issue
+				next.Generation++
+				seedRecord(t, r.pool, func(tx pgx.Tx) error {
+					if err := r.engine.store.CarryPlan(t.Context(), tx, key, issue.Generation, next.Generation, true); err != nil {
+						return err
+					}
+					return r.engine.WriteIssue(t.Context(), tx, next)
+				})
 			case "closed issue":
 				r.person(t, key, "done")
 				want = "DEFECT_ISSUE_CLOSED"

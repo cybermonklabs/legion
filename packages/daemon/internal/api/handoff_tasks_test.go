@@ -45,8 +45,10 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 	for _, task := range []struct {
 		id                string
 		implementer, test claim.Agent
-	}{{"a", "implementer-2", "tester"}, {"b", "implementer", "tester-2"}} {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", State: record.TaskWaiting})
+		place, pass       int
+	}{{"a", "implementer-2", "tester", 2, 3}, {"b", "implementer", "tester-2", 1, 1}} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.place}, Counts: record.ReturnCounts{Pass: task.pass}})
 		steps = append(steps,
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: task.implementer},
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 2, Role: "tester", Type: "testing", Agent: task.test})
@@ -64,26 +66,7 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 		if err := records.DeletePlan(ctx, tx, key, 1); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		for _, at := range []struct {
-			task        string
-			place, pass int
-		}{{"a", 2, 3}, {"b", 1, 1}} {
-			task, _ := stored.TaskOf(at.task)
-			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
-				return err
-			}
-			if err := records.PutReturnCounts(ctx, tx, key, 1, at.task, record.ReturnCounts{Pass: at.pass}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -112,7 +95,8 @@ func seedReviewedTasks(t *testing.T, h *harness, key string, mReviews bool) {
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Counts: record.ReturnCounts{Pass: 1}},
 		{Issue: key, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Task m.", Needs: []string{"a"}, State: record.TaskWaiting},
 	}
 	steps := []record.PlanStep{
@@ -137,13 +121,7 @@ func seedReviewedTasks(t *testing.T, h *harness, key string, mReviews bool) {
 		if err := records.DeletePlan(ctx, tx, key, 1); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-			return err
-		}
-		return records.PutReturnCounts(ctx, tx, key, 1, "a", record.ReturnCounts{Pass: 1})
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -211,26 +189,16 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 	for _, task := range []struct {
 		id                string
 		implementer, test claim.Agent
-	}{{"a", "implementer-2", "tester-2"}, {"b", "implementer-3", "tester-3"}} {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", State: record.TaskWaiting})
+		place             int
+	}{{"a", "implementer-2", "tester-2", 2}, {"b", "implementer-3", "tester-3", 1}} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.place}})
 		steps = append(steps,
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: task.implementer},
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 2, Role: "tester", Type: "testing", Agent: task.test})
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		a, _ := stored.TaskOf("a")
-		b, _ := stored.TaskOf("b")
-		if err := records.MoveTask(ctx, tx, a.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
-		return records.MoveTask(ctx, tx, b.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -451,29 +419,16 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	for _, task := range []struct {
 		id                string
 		implementer, test claim.Agent
-	}{{"a", "implementer", "tester-2"}, {"b", "implementer-2", "tester"}} {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", State: record.TaskWaiting})
+		place, pass       int
+	}{{"a", "implementer", "tester-2", 1, 0}, {"b", "implementer-2", "tester", 2, 2}} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.place}, Counts: record.ReturnCounts{Pass: task.pass}})
 		steps = append(steps,
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: task.implementer},
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 2, Role: "tester", Type: "testing", Agent: task.test})
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		a, _ := stored.TaskOf("a")
-		b, _ := stored.TaskOf("b")
-		if err := records.MoveTask(ctx, tx, a.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, b.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
-		return records.PutReturnCounts(ctx, tx, key, 1, "b", record.ReturnCounts{Pass: 2})
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -528,26 +483,17 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 		id                string
 		needs             []string
 		implementer, test claim.Agent
-	}{{"a", nil, "implementer", "tester"}, {"b", []string{"a"}, "implementer-2", "tester-2"}} {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", Needs: task.needs, State: record.TaskWaiting})
+		state             record.TaskState
+		place             int
+	}{{"a", nil, "implementer", "tester", record.TaskDone, 2}, {"b", []string{"a"}, "implementer-2", "tester-2", record.TaskRunning, 1}} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", Needs: task.needs,
+			State: task.state, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.place}})
 		steps = append(steps,
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: task.implementer},
 			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 2, Role: "tester", Type: "testing", Agent: task.test})
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		a, _ := stored.TaskOf("a")
-		b, _ := stored.TaskOf("b")
-		if err := records.MoveTask(ctx, tx, a.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
-			return err
-		}
-		return records.MoveTask(ctx, tx, b.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+		return recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}

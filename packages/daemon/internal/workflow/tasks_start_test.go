@@ -27,9 +27,9 @@ import (
 // the starts of a's agent and b's agent are queued, each under its own claim, the agent its step
 // names. b passes: c runs and d waits. a passes, on stepRoot's #42 on the issue's branch, which a
 // took: d still waits, for c. c passes: d runs. d passes: e runs. e passes: its merge, with its
-// retro beside it, since e merges and the run walks the retro beside the merge. b,
-// c and d each pass on a pull request of its own, on the branch its first start takes (seedTaskPRs
-// gives c and d theirs before they start: the names their starts would give).
+// retro beside it, since e merges and the run walks the retro beside the merge. b, c and d each pass
+// on a pull request of its own, on the branch its first start gave it (seedTaskPR), recorded once
+// that start ran.
 //
 // The fault it catches is a task that starts before its needs are done (its control: c's needs
 // taken out of the plan, so c starts at the first step beside a and b, and the assertion that c
@@ -64,7 +64,7 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 		t.Fatalf("the implementer's starts of %s name the claims %v, want %v: one for the agent of a's step and one for b's", root.Key, got, want)
 	}
 
-	seedTaskPRs(t, pool, root.Key, "b", "c", "d")
+	seedTaskPR(t, pool, root.Key, "b", 44)
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
@@ -79,12 +79,14 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
 
+	seedTaskPR(t, pool, root.Key, "c", 45)
 	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "e", record.TaskWaiting, noAct)
 
+	seedTaskPR(t, pool, root.Key, "d", 46)
 	taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "d", record.TaskDone, stepPlace(1))
@@ -135,9 +137,9 @@ func block(id, text string, needs ...string) plan.Task {
 
 // A stopped task starts again, when a later version changes it, only where each task it needs is
 // done; else it waits for them, and starts when they are done (startReady). Task a runs, b and d
-// ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
-// version that changes b and d starts b again at its first step, under its agent's claim, its pass
-// raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
+// ran and are stopped, and c needs a, b and d, so c is the task that merges. A later version that
+// changes b, and changes d to need a, starts b again at its first step, under its agent's claim, its
+// pass raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
 // reason gone. The issue stands in implementing throughout: a runs.
 //
 // The fault it catches is a task that starts again before its needs are done (its control:
@@ -151,7 +153,7 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
 	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again."), block("c", "", "a", "b", "d"), block("d", " Again.", "a"))

@@ -9,13 +9,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -51,33 +52,32 @@ func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust fun
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
 		var tasks []record.PlanTask
 		var steps []record.PlanStep
+		first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		for _, id := range []string{"a", "b"} {
-			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, State: record.TaskPassed, Place: first,
+				PassedHead: "source-" + id})
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + id)})
 		}
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: first,
+			JoinedHead: "joined-head", JoinedInputs: map[string]string{"a": "source-a", "b": "source-b"}})
 		if joined {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: "tester"})
 		}
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: position, Role: string(role), Type: stepType, Agent: claim.Agent(role), Together: joined})
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
+		// The run's row, which takes task attestations, comes before the plan: c starts only once
+		// its needs are done, or passed in a run that takes task attestations (record.Store.StartTask),
+		// and only such a run writes a and b's passes and the head c's join left.
 		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true); err != nil {
 			return err
 		}
-		for _, id := range []string{"a", "b"} {
-			if err := records.SetPassedHead(ctx, tx, key, 1, id, "source-"+id); err != nil {
-				return err
-			}
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
+			return err
 		}
-		if role == claim.RoleReviewer {
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: position,
-				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
-				return err
-			}
+		if role != claim.RoleReviewer {
+			return nil
 		}
-		return records.SetJoinedHeads(ctx, tx, key, 1, "c", "joined-head", map[string]string{"a": "source-a", "b": "source-b"})
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: position,
+			Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -195,13 +195,17 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	completion(t, h.complete(req))
 	before := tokens.mints.Load()
 	// The same recorded completion must not be rejudged against a wait or an unavailable
-	// comparison. The first accepted identity, not today's input state, answers its replay.
+	// comparison. The first accepted identity, not today's input state, answers its replay. C's
+	// step passes at another head (record.Store.PassStep, the daemon's one write of a pass) and
+	// then waits for its inputs' attestations, so today's state holds that wait, and its joined
+	// head no longer proves the head the completion read.
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		since := time.Now()
-		if err := record.NewStore().SetStepWait(ctx, tx, tester.issue, 1, "c", record.StepWaitAttestation, &since); err != nil {
+		records := record.NewStore()
+		if err := records.PassStep(ctx, tx, tester.issue, 1, "c", "another-joined-head", true); err != nil {
 			return err
 		}
-		return record.NewStore().SetJoinedHeads(ctx, tx, tester.issue, 1, "c", "another-joined-head", nil)
+		since := time.Now()
+		return records.SetStepWait(ctx, tx, tester.issue, 1, "c", record.StepWaitAttestation, &since)
 	}); err != nil {
 		t.Fatal(err)
 	}

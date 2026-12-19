@@ -27,11 +27,12 @@ func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 
 // heldChildIn is heldChild on rig: the root stands in implementing, and the root's architect holds
 // its claim as session-architect. tasks are given in the order they started, and each task that
-// started holds the branch its start gave it: the child's own for the first, which no task stopped
-// before its first step held then, and legion/LEGION-209.<id> for each after it. A task that never
-// ran holds none. Task a is the plan's task that merges, and #43 is its own pull request: on the
-// branch its start gave it, or, where a never ran, on the child's own branch, which a takes at its
-// first start where it needs no other task (record.StoredPlan.TaskOfBranch).
+// started holds the branch its start gave it (record.Store.StartTask, through seedTasks): the
+// child's own for the first, which no task stopped before its first step held then, and
+// legion/LEGION-209.<id> for each after it. A task that never ran holds none. Task a is the plan's
+// task that merges, and #43 is its own pull request: on the branch its start gave it, or, where a
+// never ran, on the child's own branch, which a takes at its first start where it needs no other
+// task (record.PlanTask.BranchOf).
 func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
 	t := rig.t
 	t.Helper()
@@ -41,21 +42,7 @@ func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
 		Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
 		Generation: waitGeneration, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
 	seedTasks(t, rig.pool, waitChild, waitGeneration, tasks...)
-	merges, first := claim.IssueBranch(waitChild), true
-	for _, task := range tasks {
-		if !task.place.Started() {
-			continue
-		}
-		branch := claim.IssueBranch(waitChild)
-		if !first {
-			branch += "." + task.id
-		}
-		first = false
-		seedTaskBranch(t, rig.pool, waitChild, task.id, branch)
-		if task.id == "a" {
-			merges = branch
-		}
-	}
+	merges := tasksOf(t, rig.pool, rig.engine, waitChild)["a"].BranchOf(waitChild)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
 		Branch: merges, Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	seedArchitectClaim(t, rig.pool, waitRoot)
@@ -579,25 +566,13 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 		return record.NewStore().MarkRunStarted(t.Context(), tx, waitChild, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
 	})
 	needed := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)}
+	// a's start waited for the join of b, which ended on b's passed head at joined-a (the workflow's
+	// taskJoined, through the helper's join end).
 	merges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskRunning,
-		place: stepPlace(1)}
+		place: stepPlace(1), joined: "joined-a"}
 	rig := heldChildIn(newWaitRigOn(t, pool, ""), needed, merges)
 	assertAttestationRun(t, pool, waitChild, waitGeneration)
 	ran := waitMergedAt.Add(-time.Hour)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		// a's start waited for the join of b, which ended on b's passed head (the workflow's taskJoined).
-		if _, err := records.WaitForJoin(ctx, tx, waitChild, waitGeneration, "a", ran); err != nil {
-			return err
-		}
-		if err := records.SetJoinedHeads(ctx, tx, waitChild, waitGeneration, "a", "joined-a", map[string]string{"b": "head-b"}); err != nil {
-			return err
-		}
-		if err := records.SetJoinResult(ctx, tx, waitChild, waitGeneration, "a", nil, false); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, waitChild, waitGeneration, "a", record.StepWaitNone, nil)
-	})
 	// a's arrival at its implementer's step showed the child in implementing's status, which its stop
 	// leaves as it was.
 	child := rig.issue(waitChild)

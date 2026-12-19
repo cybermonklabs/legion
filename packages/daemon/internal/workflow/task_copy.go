@@ -18,10 +18,12 @@ import (
 // first task of the generation to start, else the first give of the task's slug the generation gave
 // no task, nor, from the issue's newest next change on, a generation before that change, and the
 // issue's own branch again for the one task a later version of a plan of one gives in place of its
-// stopped task). A task whose
-// branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
-// (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
-// task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
+// stopped task), before the reads the start makes of its branch; the store's write of the start
+// gives the same branch again (record.Store.StartTask). A task whose branch is not the issue's own,
+// or that needs other tasks, then waits for the join of its needs (record.PlanTask.JoinsNeeds): the
+// move that starts it writes the wait (record.Store.StartTask, through Engine.moveTask), and the
+// start queues the task's task_branch row (Engine.start). The task that holds the issue's own
+// branch and needs none
 // waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
 // the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
 // starts of a task at its first step: the start of each ready task (startReady) and the start again
@@ -53,9 +55,9 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 
 // taskJoined applies the end of a task's join (intake.TaskJoined) in the fact's transaction: where
 // the step of the task waits for this join (the task running at the fact's generation, its step
-// waiting for its join, on the branch and with the needs the join read), it writes the needs whose
-// merge GitHub refused as a conflict and whether the join branch merged into the task's branch, in
-// one write (record.Store.SetJoinResult), ends the wait, and starts the step at the task's place
+// waiting for its join, on the branch and with the needs the join read), it writes the end of the
+// join, the needs whose merge GitHub refused as a conflict, whether the join branch merged into the
+// task's branch and the end of the wait (record.Store.EndJoin), and starts the step at the task's place
 // through Engine.start, the one place a step starts, with what the start that waited kept
 // (record.PlanTask.WaitedStart): so at no commit does the step wait for nothing with nothing of it
 // started, and its start raises its entry, or writes that the step waits for its agent where that
@@ -97,6 +99,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
 		return intake.Result{}, nil
 	}
+	end := record.JoinEnd{Conflicts: fact.Conflicts, Unmerged: fact.Unmerged}
 	if stored.TaskAttestations {
 		current, ready := stored.JoinInputs(fact.Task)
 		// The join runs again with a new attempt (requeueJoin) for either of two reasons. An input
@@ -113,14 +116,9 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 				return intake.Result{}, nil
 			}
 		}
-		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, fact.Inputs); err != nil {
-			return intake.Result{}, err
-		}
+		end.Head, end.Inputs = fact.Head, fact.Inputs
 	}
-	if err := e.store.SetJoinResult(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Conflicts, fact.Unmerged); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, fact.Task, record.StepWaitNone, nil); err != nil {
+	if err := e.store.EndJoin(ctx, tx, issue.Key, issue.Generation, fact.Task, end); err != nil {
 		return intake.Result{}, err
 	}
 	// The task is read again on the issue as it stands now, so that its running steps hold the

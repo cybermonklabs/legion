@@ -22,14 +22,16 @@ import (
 
 // keyedTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the tasks it needs, and where it stands. No agent is named beside the steps:
-// seedKeyed names each from the steps' keys alone.
+// the step before it, the tasks it needs, where it stands, and whether its first step still waits
+// for the join its start queued (planTask.joins). No agent is named beside the steps: seedKeyed
+// names each from the steps' keys alone.
 type keyedTask struct {
 	id    string
 	steps []string
 	needs []string
 	state record.TaskState
 	place record.TaskPlace
+	joins bool
 }
 
 // seedKeyed writes version 1 of the owner's plan of key at generation, holding tasks (seedTasks),
@@ -53,7 +55,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	named := record.NameAgents(nil, held, nil, steps)
 	seeded := make([]planTask, len(tasks))
 	for i, task := range tasks {
-		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, state: task.state, place: task.place}
+		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, state: task.state, place: task.place, joins: task.joins}
 		for _, step := range named {
 			if step.Task == task.id {
 				seeded[i].agents = append(seeded[i].agents, step.Agent)
@@ -259,9 +261,9 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
 		})
-		seedTaskPRs(t, pool, root.Key, "p", "x", "y")
 
 		firstStep(t, pool, engine, root.Key)
+		seedTaskPRs(t, pool, root.Key, "p", "x", "y")
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
@@ -399,8 +401,8 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 // agent k, x, a tester's, has passed, and a, `implementer:k`, which needs x and comes before m in
 // task id order, waits for k. z, a reviewer's, needs a and m. x needs p, an implementation task
 // already done, whose head head-p the store records (seedTasks), so the plan is one Legion takes
-// (assertSupportedPlan). p worked on a branch of its own (seedTaskBranch), so m, the first task to
-// start, takes the issue's branch and stepRoot's #42 at head.
+// (assertSupportedPlan). p, the first task to start, took the issue's branch, so m works on a
+// branch of its own, with its own pull request #44 at head-m (seedTaskPRs).
 func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -414,8 +416,9 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
 	assertSupportedPlan(t, pool, root.Key, root.Generation)
-	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
+	assertTaskBranch(t, pool, root.Key, "p", claim.IssueBranch(root.Key))
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "m")
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -494,7 +497,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		// The run that actually started m names k, independent of the number of plan tasks.
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
+			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head-m", HandoffRecord: "k-m", HandoffVersion: 1}
 
 		mustTake(t, "k's completion", applyFacts(t, pool, engine)("k-implemented", completed))
 
@@ -569,7 +572,8 @@ type moveBack struct {
 // moveBackStart is the start of w's first step, `implementer:k`, after back moved w there, and the
 // run of the implementer's entry after that start (entryOf). Task m holds k at its step when
 // busy and passes on its own pull request (seedTaskPRs). Otherwise m is done and w starts at
-// once. Task w holds the issue branch and reads its own #42 again after the wait.
+// once. Task w, the first to start, holds the issue branch and reads its own #42 again after the
+// wait.
 func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequest, record.Run) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -583,10 +587,10 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 	if back.second == last {
 		last = "tester"
 	}
-	seedKeyed(t, pool, root.Key, root.Generation, m,
-		keyedTask{id: "w", steps: []string{"implementer:k", back.second}, state: record.TaskRunning, place: stepPlace(2)},
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "w", steps: []string{"implementer:k", back.second}, state: record.TaskRunning, place: stepPlace(2)}, m,
 		keyedTask{id: "z", steps: []string{last}, needs: []string{"m", "w"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "w", "legion/"+root.Key)
+	assertTaskBranch(t, pool, root.Key, "w", "legion/"+root.Key)
 	seedTaskPRs(t, pool, root.Key, "m")
 	if back.report != nil {
 		row := *back.report
@@ -747,7 +751,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -784,7 +788,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -827,7 +831,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -871,7 +875,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
-			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
+			assertTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
 		}
 		since := stepClock.Add(-time.Hour)
 		seedRecord(t, pool, func(tx pgx.Tx) error {

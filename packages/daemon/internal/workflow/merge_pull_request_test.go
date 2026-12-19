@@ -25,10 +25,11 @@ type mergingIssue struct {
 
 // mergingTasks seeds LEGION-208 at implementing and its child LEGION-209 in merging at generation
 // 3, whose plan holds task a, done at its one step, and task b, which needs a and so is the task
-// that merges, at its merge. b took legion/LEGION-209.b at its start and a, which started after it
-// in this record, the child's own branch legion/LEGION-209 (record.Store.AssignTaskBranch). a's
-// pull request #43 is merged, with its merge commit, and b's own pull request #45 is open. b's step
-// names its own agent, implementer-2, and the engine is returnEngine.
+// that merges, at its merge. a, the first task to start, took the child's own branch
+// legion/LEGION-209, and b, which started once a was done, legion/LEGION-209.b
+// (record.Store.StartTask). a's pull request #43 is merged, with its merge commit, and b's
+// own pull request #45 is open. b's step names its own agent, implementer-2, and the engine is
+// returnEngine.
 func mergingTasks(t *testing.T) mergingIssue {
 	t.Helper()
 	pool := migratedPool(t)
@@ -39,20 +40,8 @@ func mergingTasks(t *testing.T) mergingIssue {
 			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskRunning,
 				place: record.TaskPlace{Kind: record.PlaceMerge}})
 	})
-	branches := map[string]string{}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for _, task := range []string{"b", "a"} {
-			branch, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), child.Key, child.Generation, task))
-			if err != nil {
-				return err
-			}
-			branches[task] = branch
-		}
-		return nil
-	})
-	if branches["a"] != "legion/LEGION-209" || branches["b"] != "legion/LEGION-209.b" {
-		t.Fatalf("the tasks of LEGION-209 took the branches %v, want a on legion/LEGION-209 and b on legion/LEGION-209.b", branches)
-	}
+	assertTaskBranch(t, pool, child.Key, "a", "legion/LEGION-209")
+	assertTaskBranch(t, pool, child.Key, "b", "legion/LEGION-209.b")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: child.Key, Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209",
 		HeadSHA: "head-a", MergeSHA: "merge-43", Failing: []string{}})
 	b := record.PullRequest{State: record.PullRequestOpen, Issue: child.Key, Repo: "sjawhar/legion", Number: 45, Branch: "legion/LEGION-209.b",

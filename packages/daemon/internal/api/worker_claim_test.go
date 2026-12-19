@@ -39,7 +39,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 		for i, role := range line {
 			steps[i] = record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: i + 1, Role: string(role), Type: roles[string(role)].Type}
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{planned}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, []record.PlanTask{planned}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
 		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, task), planned.Place, record.RunStart{Claim: token, StartedAt: at,

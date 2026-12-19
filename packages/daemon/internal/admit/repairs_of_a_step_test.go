@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -69,19 +70,14 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 			step("b", 1, "implementer", "implementer-2"), step("b", 2, "reviewer", "reviewer-2"),
 			step("c", 1, "implementer", "implementer-3"),
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", twoStepsKey, err)
 		}
 	})
 	seedTreeAndMember(t, pool, twoStepsRoot, twoStepsKey, phase.Reviewing, 1, false)
 	takeSlot(t, pool, twoStepsKey)
 	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, twoStepsKey, 1, task)); err != nil {
-				t.Fatalf("give task %s of %s its branch: %v", task, twoStepsKey, err)
-			}
-		}
+		records := record.NewStore()
 		// The open run of each reviewer step, under the claim its start ran it on, with the entry
 		// that start raised at the moment it started.
 		for _, run := range []struct {

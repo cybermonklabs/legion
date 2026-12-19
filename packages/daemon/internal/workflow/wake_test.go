@@ -258,6 +258,22 @@ func settlement(head string, failing ...string) intake.PullRequestChecks {
 		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
 }
 
+// seedUnheldPullRequest records the rig's pull request #43, open at head-unheld on a branch of the
+// rig's issue that no task of the plan holds. The first task to start holds the
+// rig's #42 on the issue's branch, and a settlement of a task's pull request reaches that task's
+// steps alone; a settlement of #43 reaches every step of the issue (settlementReach).
+func seedUnheldPullRequest(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 43, Branch: "legion/LEGION-208.unheld", HeadSHA: "head-unheld", Failing: []string{}})
+}
+
+// unheldSettlement is one CI settlement of #43 (seedUnheldPullRequest) at its head.
+func unheldSettlement(failing ...string) intake.PullRequestChecks {
+	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-unheld", Generation: 1,
+		Snapshot: "head-unheld-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
+}
+
 // listedCheck is one check run a CI list names (checksListed): its name, the word it is named by,
 // the id of its run where the list names one, and its App, 0 where the list says none was named.
 type listedCheck struct {

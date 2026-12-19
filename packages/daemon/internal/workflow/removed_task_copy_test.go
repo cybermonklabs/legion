@@ -58,14 +58,10 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "w", steps: []string{"implementer:w"}, agents: []claim.Agent{"impl-w"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"k"}, state: record.TaskWaiting})
-	// Each task holds its branch, and the generation records each name it gave (plan_branches), as
-	// the starts of a, b and k left them (record.Store.AssignTaskBranch).
+	// The starts of a, b and k gave each its branch, and the generation records each name it gave
+	// (plan_branches, record.Store.AssignTaskBranch).
 	for _, task := range []struct{ id, branch string }{{"a", "legion/LEGION-208"}, {"b", "legion/LEGION-208.b"}, {"k", "legion/LEGION-208.k"}} {
-		seedTaskBranch(t, pool, root.Key, task.id, task.branch)
-		if _, err := pool.Exec(t.Context(), `insert into plan_branches (issue, generation, branch) values ($1, $2, $3)`,
-			root.Key, int64(root.Generation), task.branch); err != nil {
-			t.Fatalf("record that the generation gave %s: %v", task.branch, err)
-		}
+		assertTaskBranch(t, pool, root.Key, task.id, task.branch)
 	}
 	apply := applyFacts(t, pool, engine)
 	kBlock, zBlock := keyed(t, "k", "", []string{"tester:k"}), keyed(t, "z", "", []string{"reviewer:z"}, "k")
@@ -100,7 +96,7 @@ func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedTaskBranch(t, pool, root.Key, "x", "legion/LEGION-208")
+	assertTaskBranch(t, pool, root.Key, "x", "legion/LEGION-208")
 	apply := applyFacts(t, pool, engine)
 	if result := apply("stop-x", ownersStop(t, root, "x")); result.Refusal != nil {
 		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)

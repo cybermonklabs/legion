@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -34,11 +32,6 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskRunning,
 			place: record.TaskPlace{Kind: record.PlaceRetro}})
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, changeGeneration, "b"))
-		return err
-	})
 	rig.standIn(waitRoot, phase.Retro, "retro")
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
 	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headTwo})
@@ -89,12 +82,20 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 			waitRoot, got.Generation, got.NextChange, got.NextChanges, changeGeneration)
 	}
 
-	// The change opened a pull request of its own, so c's ready implementation moves to its merge.
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
+	// The change opened a pull request of its own on c's branch, which c's start gave it after b,
+	// which started first, took the issue's, so c's ready implementation moves to its merge.
+	branch := tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].Branch
+	if branch == "" || branch == claim.IssueBranch(waitRoot) {
+		t.Fatalf("task c's start gave it the branch %q, want a branch of its own beside b's", branch)
+	}
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: branch,
 		Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
+	// The change's merger is done, and GitHub merges #44 on c's branch (waitRig.changeMerges holds
+	// a pull request on the issue's branch, which b holds here).
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "change-merger", HandoffCommit: headTwo})
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 44, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: rig.now})
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if row := defect("after the change merged"); row.carriedBy != changeGeneration || !row.merged {
 		t.Fatalf("defect %d after the change merged = %+v, want it carried by generation %d and merged", id, row, changeGeneration)

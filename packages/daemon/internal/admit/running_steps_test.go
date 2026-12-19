@@ -80,11 +80,9 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 					Type: plan.BuiltinRoles()[role].Type, Agent: claim.Agent(role + "-" + task)})
 			}
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		tasks[2].State, tasks[2].StoppedReason = record.TaskStopped, "the owner stopped it"
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
-		}
-		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), "the owner stopped it"); err != nil {
-			t.Fatalf("stop task c of %s: %v", key, err)
 		}
 	})
 }
@@ -288,7 +286,7 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: string(checker), Type: plan.TypeTesting,
 					Agent: claim.Agent("checker-" + task)})
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
 	})
@@ -355,7 +353,7 @@ func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 		version := record.PlanVersion{Issue: member, Generation: 1, Source: record.PlanSourceDefault, GivenAt: fixedNow}
 		tasks := []record.PlanTask{{Issue: member, Generation: 1, Task: task, BlockText: "The project's default steps.", StepsByDefault: true,
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}}}
-		if err := records.PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(t.Context(), tx, records, version, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
 		}
 	})
@@ -425,9 +423,6 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := t.Context(), record.NewStore()
-		if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "b")); err != nil {
-			t.Fatal(err)
-		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
 			StepTask: "b", StepPlace: 2}); err != nil {
 			t.Fatal(err)

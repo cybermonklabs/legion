@@ -14,13 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step,
-// each on its own branch with its own pull request, and c, which needs both, waiting: a's step
-// runs on the reviewer's own claim and b's on its second agent's, reviewer-2 (record.PlaceAgents),
-// and b stands in state b. Each step's open run is on its claim (seedRunAt), a's at the higher
-// entry, so the reviewer's entry now across the issue (record.RoleEntryRun) is a's run's, the
-// role's own token, while b's own run is reviewer-2's. It answers the pool, the engine, the
-// reviewer's own claim and reviewer-2's.
+// twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step, a
+// on the issue's branch, which it took as the first to start, with stepRoot's #42, and b on its own
+// branch with its own #45, and c, which needs both, waiting: a's step runs on the reviewer's own
+// claim and b's on its second agent's, reviewer-2 (record.PlaceAgents), and b stands in state b.
+// Each step's open run is on its claim (seedRunAt), a's at the higher entry, so the reviewer's
+// entry now across the issue (record.RoleEntryRun) is a's run's, the role's own token, while b's
+// own run is reviewer-2's. It answers the pool, the engine, the reviewer's own claim and
+// reviewer-2's.
 func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine, claim.Token, claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -31,15 +32,11 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 		planTask{id: "a", steps: steps, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: b, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	for _, task := range []struct {
-		id, head string
-		number   int
-	}{{"a", "head-a", 44}, {"b", "head-b", 45}} {
-		own := "legion/LEGION-208." + task.id
-		seedTaskBranch(t, pool, root.Key, task.id, own)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: task.number,
-			Branch: own, HeadSHA: task.head, Failing: []string{}})
-	}
+	assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	own := claim.TaskBranch(root.Key, "b")
+	assertTaskBranch(t, pool, root.Key, "b", own)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
+		Branch: own, HeadSHA: "head-b", Failing: []string{}})
 	first, second := agentClaim(t, root.Key, "reviewer"), agentClaim(t, root.Key, "reviewer-2")
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: second, StepTask: "b", StepPlace: 2})
@@ -168,7 +165,7 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 			}
 			if tc.generation > 1 {
 				root.Generation = tc.generation
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, phase.Admitted)
 				seedTasks(t, pool, root.Key, root.Generation, planTask{id: "a", steps: steps, agents: agents, state: record.TaskRunning, place: tc.place})
 			}
 			want := agentClaim(t, key, "implementer-2")

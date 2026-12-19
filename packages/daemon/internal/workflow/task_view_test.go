@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,14 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks calls record.PutPlan
-// directly, which writes each step's Agent exactly as the test gives it, so a plan of several
-// tasks of one role names each agent as the test needs.
+// the step before it, the name of the step's agent beside it, the tasks it needs, where it stands,
+// whether its first step still waits for the join its start queued, and, in a run that takes task
+// attestations, the head its steps passed at and the head its join left, where the test names them.
+// The agents are named as given, not by record.NameAgents: seedTasks writes each step's Agent
+// exactly as the test gives it (recordtest.PutPlan), so a plan of several tasks of one role names
+// each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -29,12 +33,19 @@ type planTask struct {
 	needs  []string
 	state  record.TaskState
 	place  record.TaskPlace
+	joins  bool
+	passed string
+	joined string
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
-// whose own steps passed keeps their head, "head-<id>". The store writes each task at the case's
-// place, then updates the issue's copy from those rows (standAsRows). The issue must be recorded.
+// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
+// store's own writes put each task at the case's state and place (recordtest.PutPlan), a stopped
+// task stopped by its owner, each after the tasks it needs (needsFirst), then it updates the issue's
+// copy from those rows (standAsRows). A task that joins keeps its step's wait for the join of its
+// first start (record.StepWaitJoin), with what that start keeps for after the wait
+// (firstStartKept). In a run that takes task attestations, which the run's row says before the plan
+// is written, each task keeps the heads those writes leave (nameHeads). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -43,34 +54,111 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var rows []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range tasks {
-		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+		row := record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
+			Needs: task.needs, State: task.state, Place: task.place, PassedHead: task.passed, JoinedHead: task.joined}
+		if task.state == record.TaskStopped {
+			row.StoppedReason = "the owner stopped it"
+		}
+		if task.joins {
+			row.StepWait, row.WaitedStart = record.StepWaitJoin, firstStartKept
+		}
+		rows = append(rows, row)
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
 				Type: roles[role].Type, Agent: task.agents[i], Together: joined})
 		}
 	}
+	ordered := needsFirst(rows)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+		run, err := records.RunRetro(ctx, tx, key, generation)
+		if err != nil {
 			return err
 		}
-		for _, task := range tasks {
-			if !task.state.StepsPassed() {
-				continue
-			}
-			head := "head-" + task.id
-			if err := records.SetPassedHead(ctx, tx, key, generation, task.id, head); err != nil {
-				return err
-			}
-			if err := records.SetJoinedHeads(ctx, tx, key, generation, task.id, head, nil); err != nil {
-				return err
-			}
+		if run != nil && run.TaskAttestations {
+			nameHeads(ordered, steps)
 		}
-		return nil
+		return recordtest.PutPlan(ctx, tx, records, v, ordered, steps)
 	})
 	standAsRows(t, pool, key)
+}
+
+// nameHeads names on each of rows, in the order recordtest.PutPlan takes them, the heads a run that
+// takes task attestations leaves where the row names none: head-<id> as the passed head of a task
+// past the pass of its last implementation step, whose own steps passed or that stands after that
+// step (record.Store.PassStep, which the daemon writes on the way past it), and head-<id> as the
+// joined head of a task whose start's join ended and that names no passed head (record.Store.EndJoin,
+// which reads that join's inputs from the passed heads of the task's needs; where the task names a
+// passed head, its join's end and its pass write that head as the joined one). A start joins where
+// the task needs others or works on a branch of its own, which each task to start takes but the
+// first, which takes the issue's own branch (record.Store.StartTask). steps are the plan's steps.
+func nameHeads(rows []record.PlanTask, steps []record.PlanStep) {
+	first := true
+	for i := range rows {
+		row := &rows[i]
+		if row.PassedHead == "" && pastItsPass(*row, steps) {
+			row.PassedHead = "head-" + row.Task
+		}
+		if !row.Place.Started() {
+			continue
+		}
+		joins := !first || len(row.Needs) > 0
+		first = false
+		if joins && row.StepWait != record.StepWaitJoin && row.PassedHead == "" && row.JoinedHead == "" {
+			row.JoinedHead = "head-" + row.Task
+		}
+	}
+}
+
+// pastItsPass says whether task, of a plan whose steps are steps, stands past the pass of its last
+// step of the type implementation (record.StepOfPlace of the retro): its own steps passed, at a
+// place after its steps, or at a step after that one.
+func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
+	if task.State.StepsPassed() || task.Place.Started() && task.Place.Kind != record.PlaceStep {
+		return true
+	}
+	var own []record.PlanStep
+	for _, step := range steps {
+		if step.Task == task.Task {
+			own = append(own, step)
+		}
+	}
+	last, implements := record.StepOfPlace(own, record.TaskPlace{Kind: record.PlaceRetro})
+	return implements && task.Place.Kind == record.PlaceStep && task.Place.Position > last.Position
+}
+
+// firstStartKept is what the engine's first start of a task waiting at no act keeps for after the
+// wait of its step (startReady): the phase the task left, admitted, and the mark of a first start,
+// with no reason, pull request or re-admission of its own.
+var firstStartKept = record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
+
+// needsFirst is rows with each task after every task of rows it needs, and otherwise in rows'
+// order: the order in which recordtest.PutPlan takes them where they stand, since a start is refused
+// before its needs finished, and the first task to start takes the issue's branch. Tasks that need
+// each other are left in rows' order for the plan's write to refuse.
+func needsFirst(rows []record.PlanTask) []record.PlanTask {
+	placed := map[string]bool{}
+	unplaced := func(need string) bool {
+		return !placed[need] && slices.ContainsFunc(rows, func(row record.PlanTask) bool { return row.Task == need })
+	}
+	ordered := make([]record.PlanTask, 0, len(rows))
+	for len(ordered) < len(rows) {
+		next := slices.IndexFunc(rows, func(row record.PlanTask) bool {
+			return !placed[row.Task] && !slices.ContainsFunc(row.Needs, unplaced)
+		})
+		if next < 0 {
+			for _, row := range rows {
+				if !placed[row.Task] {
+					ordered = append(ordered, row)
+				}
+			}
+			return ordered
+		}
+		placed[rows[next].Task] = true
+		ordered = append(ordered, rows[next])
+	}
+	return ordered
 }
 
 // stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),
@@ -161,14 +249,12 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 // leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
+	// A's implementer already passed at the head its reviewer now reads.
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2),
+			passed: "head-a"},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
-	// A's implementer already passed at the head its reviewer now reads.
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
-	})
 	deliverStart(t, pool, root.Key, "a", claim.RoleReviewer)
 	mustTake(t, "A's completed review", f.complete("a", claim.RoleReviewer, "reviewer", "", "a-reviewed"))
 
@@ -220,6 +306,7 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		}
 		return nil
 	})
+	seedTaskPR(t, pool, root.Key, "c", 45)
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
 	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
@@ -405,16 +492,6 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			var bBranch string
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a")); err != nil {
-					return err
-				}
-				var err error
-				bBranch, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"))
-				return err
-			})
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
 				agentClaim(t, root.Key, "implementer"), record.RunEntry{Entry: 1}, stepClock, true)
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
@@ -430,7 +507,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				t.Fatalf("the aggregate phase = %s, want implementing from task a", at)
 			}
 			pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
+				Branch: taskBranch(t, pool, root.Key, "b"), Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)

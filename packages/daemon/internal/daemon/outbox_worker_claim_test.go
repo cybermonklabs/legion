@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -47,7 +48,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 			{Issue: issue.Key, Generation: 1, Task: "t", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "a"},
 			{Issue: issue.Key, Generation: 1, Task: "t", Position: 2, Role: "tester", Type: "testing", AgentKey: "a"},
 		})
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
 		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, "t"), task.Place,

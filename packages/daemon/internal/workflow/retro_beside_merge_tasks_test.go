@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // heldParentOfTwoTasks seeds LEGION-208, a parent whose plan holds two tasks, on the line of the
@@ -27,28 +28,15 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
+	})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, needs: []string{"a"},
 			state: record.TaskRunning, place: stepPlace(2)})
-	branches := map[string]string{}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		st := record.NewStore()
-		if err := st.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true); err != nil {
-			return err
-		}
-		for _, task := range []string{"b", "a"} {
-			branch, err := st.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, task))
-			if err != nil {
-				return err
-			}
-			branches[task] = branch
-		}
-		return nil
-	})
-	if branches["a"] != "legion/LEGION-208" || branches["b"] != "legion/LEGION-208.b" {
-		t.Fatalf("the tasks of LEGION-208 took the branches %v, want a on legion/LEGION-208 and b on legion/LEGION-208.b", branches)
-	}
+	assertTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
+	assertTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: root.Key, Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: "head-a", MergeSHA: "merge-42", Failing: []string{}})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45, Branch: "legion/LEGION-208.b",
@@ -69,7 +57,8 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 }
 
 // laterTaskText writes version 2 of the plan of key at generation, which gives task the text text
-// and keeps every other task, its steps and where each stands as the store holds them (PutPlan).
+// and gives every other task and its steps again, each task standing where the store holds it
+// (recordtest.PutPlan leaves a task that stands where it says).
 func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task, text string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -81,14 +70,14 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 		v := stored.Version
 		v.Version = 2
 		var steps []record.PlanStep
-		for i := range stored.Tasks {
+		for i, row := range stored.Tasks {
 			stored.Tasks[i].PlanVersion = v.Version
-			if stored.Tasks[i].Task == task {
+			if row.Task == task {
 				stored.Tasks[i].BlockText = text
 			}
-			steps = append(steps, stored.Steps[stored.Tasks[i].Task]...)
+			steps = append(steps, stored.Steps[row.Task]...)
 		}
-		return st.PutPlan(t.Context(), tx, v, stored.Tasks, steps)
+		return recordtest.PutPlan(t.Context(), tx, st, v, stored.Tasks, steps)
 	})
 }
 

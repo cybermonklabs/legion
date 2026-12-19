@@ -40,7 +40,7 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 		for i, at := range targets {
 			v, tasks, steps := ownersPlan(at.issue, at.generation, 1, planOwner, planGivenAt)
 			tasks[0].State, tasks[0].Place = record.TaskRunning, step1
-			putPlan(t, tx, v, tasks, steps)
+			seedPlan(t, tx, v, tasks, steps)
 			id, err := recordtest.TaskOf(ctx, tx, records, at.issue, at.generation, "a")
 			must(t, err)
 			if id.Issue() != at.issue || id.Generation() != at.generation || id.String() != "a" {
@@ -111,20 +111,14 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		var steps []record.PlanStep
 		for _, id := range []string{"a", "b"} {
 			tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".",
-				State: record.TaskWaiting})
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: implementer,
 				Type: record.BuiltinDeployment.Roles[implementer].Type})
 		}
-		putPlan(t, tx, record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+		seedPlan(t, tx, record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 			Source: record.PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, tasks, steps)
-		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
-		must(t, err)
-		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
-		must(t, err)
-		branchA, err := records.AssignTaskBranch(ctx, tx, a)
-		must(t, err)
-		branchB, err := records.AssignTaskBranch(ctx, tx, b)
-		must(t, err)
+		a, b := tasks[0].ID, tasks[1].ID
+		branchA, branchB := tasks[0].Branch, tasks[1].Branch
 		if branchA == branchB {
 			t.Fatalf("tasks a and b were both given %s, want a branch each", branchA)
 		}
@@ -212,12 +206,31 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		ofB := start(b, "b-run")
 		readsPullRequest("attempt 1 of a", newer, prA)
 		readsPullRequest("b's run", ofB, prB)
-		if _, err := tx.Exec(ctx, `update plan_tasks set branch = '' where issue = $1 and generation = $2 and task = $3`,
-			issue.Key, int64(issue.Generation), b.String()); err != nil {
-			t.Fatalf("take b's branch off its row: %v", err)
+		// b's next branch comes as the daemon gives one: its owner stops b, a later version removes
+		// it, and the version after gives it again, whose start takes the next give of its slug,
+		// since GitHub keeps the branch the removed b held.
+		if _, _, err := records.EndRun(ctx, tx, ofB, ""); err != nil {
+			t.Fatalf("end b's run: %v", err)
 		}
-		replaced, err := records.AssignTaskBranch(ctx, tx, b)
+		must(t, records.StopTask(ctx, tx, b, "the owner stopped it"))
+		version := func(n int, ids ...string) {
+			var given []record.PlanTask
+			var givenSteps []record.PlanStep
+			for _, id := range ids {
+				given = append(given, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: n, BlockText: "Build " + id + ".",
+					State: record.TaskWaiting})
+				givenSteps = append(givenSteps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: implementer,
+					Type: record.BuiltinDeployment.Roles[implementer].Type})
+			}
+			must(t, records.PutPlan(ctx, tx, record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: n, ArtifactID: planAuthor,
+				Source: record.PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, given, givenSteps))
+		}
+		version(2, "a")
+		must(t, records.DeleteTasks(ctx, tx, issue.Key, issue.Generation, []string{"b"}))
+		version(3, "a", "b")
+		_, err = records.StartTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "b").ID, place, at)
 		must(t, err)
+		replaced := taskOf(t, tx, issue.Key, issue.Generation, "b").Branch
 		if replaced == branchA || replaced == branchB {
 			t.Fatalf("b's next branch is %s, want one neither task held (a %s, b %s)", replaced, branchA, branchB)
 		}
@@ -229,10 +242,11 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 	})
 }
 
-// The store's task operations take a task with no run, at no act. Requiring a StepRef for a task
-// operation would refuse these tasks before their first run. The first counted start must issue
+// The store's task operations take a task with no run: a task its start moved to its first step
+// before that step's run starts, and one stopped before it ever started. Requiring a StepRef for a
+// task operation would refuse these tasks before their first run. The first counted start must issue
 // attempt 1, not a pre-run sentinel or attempt 0. The workflow's TestTaskOperationsBeforeTheFirstRun
-// holds the same rule on the engine's path, at a step whose run has not started.
+// holds the same rule on the engine's path.
 func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -242,17 +256,15 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		issue := issueFixture(planIssue)
 		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		version, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
-		tasks[0].State = record.TaskRunning
+		tasks[0].State, tasks[0].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1,
 			BlockText: "A task stopped before its first run.", State: record.TaskWaiting})
-		putPlan(t, tx, version, tasks, steps)
+		seedPlan(t, tx, version, tasks, steps)
 		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
-		must(t, err)
-		branch, err := records.AssignTaskBranch(ctx, tx, a)
 		must(t, err)
 		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
 		must(t, err)
-		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: branch,
+		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: tasks[0].Branch,
 			HeadSHA: "head", State: record.PullRequestOpen, MergeState: record.MergeStateClean, Failing: []string{}}
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		noRuns := func() {
@@ -265,15 +277,25 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		}
 		noRuns()
 		must(t, records.HoldTask(ctx, tx, a, record.HoldEscalated))
-		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place.Started() {
-			t.Fatalf("the pre-run hold reads %+v, want held at no act", held)
+		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place != tasks[0].Place {
+			t.Fatalf("the pre-run hold reads %+v, want held at its first step", held)
 		}
-		// A release at no act, where no act ran, leaves the task waiting there for its first act:
-		// no act is no place a task runs at.
+		must(t, records.ReleaseTask(ctx, tx, a))
+		if released := taskOf(t, tx, issue.Key, issue.Generation, "a"); released.State != record.TaskRunning || released.Place != tasks[0].Place ||
+			released.HoldReason != "" || released.HoldOriginUnknown {
+			t.Fatalf("the pre-run release reads %+v, want running at its first step with no hold reason", released)
+		}
+		// A task held at no act is a row an older release left, with no origin of its hold the record
+		// knows: no write of this release holds a task there, since none runs there. A release of it
+		// leaves it waiting there for its first act, as a task never held waits.
+		if _, err := tx.Exec(ctx, `update plan_tasks set state = 'held', running_kind = '', position = 0, hold_origin_unknown = true
+			where issue = $1 and generation = $2 and task = 'a'`, issue.Key, int64(issue.Generation)); err != nil {
+			t.Fatal(err)
+		}
 		must(t, records.ReleaseTask(ctx, tx, a))
 		if released := taskOf(t, tx, issue.Key, issue.Generation, "a"); released.State != record.TaskWaiting || released.Place.Started() ||
 			released.HoldReason != "" || released.HoldOriginUnknown {
-			t.Fatalf("the pre-run release reads %+v, want waiting at no act with no hold reason", released)
+			t.Fatalf("the release of a task an older release held at no act reads %+v, want waiting at no act with no hold reason", released)
 		}
 		if got, err := records.PullRequestOfTask(ctx, tx, a); err != nil || got == nil || got.Number != pr.Number {
 			t.Fatalf("PullRequestOfTask before a run = %+v, %v; want #%d", got, err, pr.Number)

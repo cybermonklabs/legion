@@ -422,7 +422,7 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 							Role: string(role), Type: stepType(role)})
 					}
 				}
-				if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+				if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 					return err
 				}
 			}

@@ -1106,7 +1106,11 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 }
 
 // putSeededChild records issue as a seeded child stands: the issue with its retained merge
-// snapshot, its approved design gate, plan and run entry, and defect, whose id it answers.
+// snapshot, its approved design gate, plan and run entry, and defect, whose id it answers. Each of
+// tasks is given waiting (recordtest.PutPlan), the seed starts it and puts it where issue's phase
+// stands, with the runs of its walk (recordtest.SeedAt), and refuses a branch the task names that
+// the start did not give it; the counts the task names are then written as its walk keeps them
+// (record.Store.PutReturnCounts).
 func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, gate string, plan record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, row record.PhaseRow, from phase.Phase, defect record.Defect) (int64, error) {
 	if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
@@ -1122,11 +1126,32 @@ func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue rec
 		LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
 		return 0, err
 	}
-	if err := r.records.PutPlan(ctx, tx, plan, tasks, steps); err != nil {
+	given := make([]record.PlanTask, len(tasks))
+	for i, task := range tasks {
+		given[i] = record.PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, PlanVersion: task.PlanVersion,
+			BlockText: task.BlockText, Needs: task.Needs, Merges: task.Merges, StepsByDefault: task.StepsByDefault}
+	}
+	if err := recordtest.PutPlan(ctx, tx, r.records, plan, given, steps); err != nil {
 		return 0, err
 	}
 	if _, err := recordtest.SeedAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 		return 0, err
+	}
+	stored, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return 0, err
+	}
+	for _, task := range tasks {
+		seeded, ok := stored.TaskOf(task.Task)
+		switch {
+		case !ok:
+			return 0, fmt.Errorf("the plan of %s at generation %d holds no task %s after its seed", issue.Key, issue.Generation, task.Task)
+		case task.Branch != "" && seeded.Branch != task.Branch:
+			return 0, fmt.Errorf("the seed of %s gave task %s the branch %q, want %q", issue.Key, task.Task, seeded.Branch, task.Branch)
+		}
+		if err := r.records.PutReturnCounts(ctx, tx, task.Issue, task.Generation, task.Task, task.Counts); err != nil {
+			return 0, err
+		}
 	}
 	if err := r.records.PutPhase(ctx, tx, row); err != nil {
 		return 0, err
@@ -1160,7 +1185,7 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
 			record.PlanVersion{Issue: child.Key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 1, Task: "old", PlanVersion: 1, BlockText: "The merged work.",
-				State: record.TaskDone, Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
+				Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
 			[]record.PlanStep{{Issue: child.Key, Generation: 1, Task: "old", Position: 1, Role: "implementer",
 				Type: planwords.TypeImplementation, Agent: "implementer"}},
 			record.PhaseRow{Issue: child.Key, Role: claim.RoleMerger, Claim: r.tokenOf(child.Key, claim.RoleMerger), Entry: 7,
@@ -1207,7 +1232,6 @@ func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 			record.PlanVersion{Issue: child.Key, Generation: 2, Version: 1, ArtifactID: artifact,
 				Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Keep the retry within its budget.",
-				State:  record.TaskWaiting,
 				Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
 			[]record.PlanStep{
 				{Issue: child.Key, Generation: 2, Task: "a", Position: 1, Role: "implementer", Type: planwords.TypeImplementation, Agent: "implementer"},

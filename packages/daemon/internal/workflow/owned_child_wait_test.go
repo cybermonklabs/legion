@@ -441,7 +441,7 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 			planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting},
 			planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-		seedTaskPRs(t, pool, root.Key, "a", "b")
+		seedTaskPR(t, pool, root.Key, "b", 45)
 		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 		wait := cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.AwaitingChildren, "in_progress")
 
@@ -459,6 +459,7 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b"); len(starts) != 0 {
 			t.Fatalf("b's reviewer's starts while the child is open = %+v, want none: b's start waits", starts)
 		}
+		seedTaskPR(t, pool, root.Key, "a", 44)
 
 		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // These fixtures serve both record and record_test. The external tests use the bodies exported
@@ -26,6 +27,19 @@ const (
 
 var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
 
+// atFirstStep is where a task's start moves it: its first step.
+var atFirstStep = TaskPlace{Kind: PlaceStep, Position: 1}
+
+// implementerSteps is one step of each of tasks of the plan of issue at generation, its
+// implementer's, the first place each runs at.
+func implementerSteps(issue string, generation uint64, tasks ...string) []PlanStep {
+	steps := make([]PlanStep, len(tasks))
+	for i, task := range tasks {
+		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: planStepOne, Type: "implementation"}
+	}
+	return steps
+}
+
 // planRole fills every stored role field so round trips expose a dropped column.
 func planRole(issue string, generation uint64, version int, name string) PlanRole {
 	return PlanRole{
@@ -35,18 +49,34 @@ func planRole(issue string, generation uint64, version int, name string) PlanRol
 }
 
 // ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
-// owner gives it at version: every field of each of its rows is written, so a round trip that
-// drops a column is a round trip the plan tests can fail for.
+// owner gives it at version: every field of each of its rows is written but the task's needs, which
+// name other tasks of a plan, so a round trip that drops a column is a round trip the plan tests can
+// fail for.
 func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
 	tasks := []PlanTask{{
 		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
-		Needs: []string{"b"}, Merges: true,
-		StepsByDefault: true, State: TaskWaiting,
+		Merges: true, StepsByDefault: true, State: TaskWaiting,
 	}}
 	steps := []PlanStep{
 		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
 		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+	}
+	return v, tasks, steps
+}
+
+// joinedPlan is an explicitly stored joined default plan of issue at generation, with no planner:
+// one task default whose steps are `implementer tester+reviewer acceptance:owner`, running at its
+// tester's step 2, the first step of the join. This release's new default plans are serial.
+func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
+	v := PlanVersion{Issue: issue, Generation: generation, Version: 0, Source: PlanSourceDefault, GivenAt: planGivenAt}
+	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 2}}}
+	steps := []PlanStep{
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 2, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 3, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
+		{Issue: issue, Generation: generation, Task: plan.DefaultTask, Position: 4, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
 	}
 	return v, tasks, steps
 }
@@ -73,6 +103,17 @@ func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredP
 		t.Fatalf("read the plan of %s at generation %d: %v", issue, generation, err)
 	}
 	return plan
+}
+
+// settledHeadsAt is the clock the settled heads of the fixtures were read at.
+var settledHeadsAt = time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
+
+// settledEntry is head's fence as one settlement of ci, run id, left it: the run and a status of
+// deploy stamped with head.
+func settledEntry(head string, id int64) Settlement {
+	return Settlement{Head: head, CheckRuns: []AttemptRun{{Name: "ci", ID: id, Head: head, Conclusion: RunSucceeded, GitHubConclusion: "success"}},
+		Failing: []string{}, Generation: id, Snapshot: head + "-snapshot",
+		Statuses: []CommitStatus{{Context: "deploy", State: CommitStatusSuccess, CreatedAt: settledHeadsAt, Head: head}}}
 }
 
 // chainIssue is one member of the tree the chain tests are read over, on the repository every

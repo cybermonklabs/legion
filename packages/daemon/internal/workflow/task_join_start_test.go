@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // joinRowsOf is each task_branch row of the outbox of key, oldest first, as `<task> at <generation>`.
@@ -132,11 +132,14 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 // issue's own branch and needs none queues no row, and its step starts at once, as the one task of
 // a plan of one does (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
 //
+// The first start's wait keeps what seedTasks's joins keeps (firstStartKept), so a test that
+// seeds a task waiting for the join of its first start seeds the row the engine leaves.
+//
 // The fault it catches is a first step whose entry is raised before the join of its needs ended
 // (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
 // and the assertion that it waits fails), and a step that waits for a join where it joins nothing:
 // a move back (its control: Engine.moveTask writing the wait on every move into running), or the
-// start of the task that holds the issue's branch and needs none (its control: joinsNeeds answering
+// start of the task that holds the issue's branch and needs none (its control: record.PlanTask.JoinsNeeds answering
 // true). Under either control that step queues a task_branch row, starts nothing and waits, and
 // each of the three assertions of its case fails: the two cases end no join after their act
 // (taskMovesRaw, firstStepRaw), and assert the rows and the starts before the wait.
@@ -152,8 +155,8 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
-		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
-		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
+		assertTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
+		assertTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -166,7 +169,11 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1"}) {
 			t.Fatalf("the task_branch rows of %s = %v, want d's one", root.Key, rows)
 		}
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitJoin)
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitJoin)
+		if kept := tasks["d"].WaitedStart; !reflect.DeepEqual(kept, firstStartKept) {
+			t.Fatalf("d's first start keeps %+v for after its join, want %+v, what seedTasks's joins keeps", kept, firstStartKept)
+		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
 			t.Fatalf("the implementer's starts of %s = %+v, want none: d's step waits for its join", root.Key, starts)
 		}
@@ -189,8 +196,8 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)})
-		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
-		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
+		assertTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
+		assertTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
@@ -225,7 +232,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			planTask{id: "d", steps: []string{"implementer:d", "reviewer:d"}, agents: []claim.Agent{"impl-d", "rev-d"}, needs: []string{"x"},
 				state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)})
-		seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
+		assertTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 
 		taskMovesRaw(t, pool, engine, root.Key, "d", TriggerReviewRejected, "The review requests changes.")
 
@@ -277,25 +284,33 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1),
+			joins: true})
 	branch := "legion/" + root.Key + ".d"
-	seedTaskBranch(t, pool, root.Key, "d", branch)
-	attempt := joinWaits(t, pool, root.Key, root.Generation, "d")
+	assertTaskBranch(t, pool, root.Key, "d", branch)
+	var attempt int
 	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Plan(t.Context(), tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		d, _ := stored.TaskOf("d")
+		attempt = d.JoinAttempt
 		row, err := record.NewOutboxRow(root.Key, record.TaskBranch{Generation: root.Generation, Task: "d", Attempt: attempt}, stepClock)
 		if err != nil {
 			return err
 		}
-		return record.NewStore().Enqueue(t.Context(), tx, row)
+		return records.Enqueue(t.Context(), tx, row)
 	})
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		next := root
 		next.Generation++
-		if err := recordtest.WriteIssue(ctx, tx, engine.store, next); err != nil {
+		if err := engine.store.CarryPlan(ctx, tx, root.Key, root.Generation, next.Generation, true); err != nil {
 			return err
 		}
-		return engine.store.CarryPlan(ctx, tx, root.Key, root.Generation, next.Generation, true)
+		return engine.WriteIssue(ctx, tx, next)
 	})
 
 	if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1", "d at 2"}) {
@@ -328,7 +343,7 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 // ends no join after the start (firstStepRaw), so a step that waited is read waiting.
 //
 // The fault it catches is the one task of a plan of one waiting for a join (its control:
-// joinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
+// record.PlanTask.JoinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
 // waits, and the assertions of the rows, the starts and the wait each fail).
 func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()

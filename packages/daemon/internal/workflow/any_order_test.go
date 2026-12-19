@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -138,11 +137,7 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Planning)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "planner")
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
-				record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-		})
+		startsAt(t, pool, root.Key, root.Generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 		if start := lastStartOf(t, pool, root.Key, claim.RoleImplementer); start.Phase != phase.Retro {

@@ -627,20 +627,10 @@ func sameReadOwnPullRequest(t *testing.T) {
 			seedTasks(t, rig.pool, waitRoot, changeGeneration,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-			branches := map[string]string{}
-			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				for _, task := range []string{"b", "a"} {
-					records := record.NewStore()
-					branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, changeGeneration, task))
-					if err != nil {
-						return err
-					}
-					branches[task] = branch
-				}
-				return nil
-			})
 			rig.standIn(waitRoot, phase.Implementing, "in_progress")
-			if branches["a"] != claim.IssueBranch(waitRoot) || branches["b"] == branches["a"] {
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			branches := map[string]string{"a": tasks["a"].Branch, "b": tasks["b"].Branch}
+			if branches["a"] != claim.IssueBranch(waitRoot) || branches["b"] == "" || branches["b"] == branches["a"] {
 				t.Fatalf("the two tasks' branches = %v, want a on the issue's branch and b on its own", branches)
 			}
 			a := record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,

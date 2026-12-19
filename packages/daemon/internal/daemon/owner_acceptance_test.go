@@ -147,11 +147,12 @@ func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
 	return b
 }
 
-// ownerBaseBeforeRuns holds the schema before the step runs' migration. Its callers write
-// historical issues and runs with that schema's columns, then migrate before any current reader.
+// ownerBaseBeforeRuns holds the schema the release before the step runs leaves
+// (releaseBeforeTheStepRuns). Its callers write historical issues and runs with that schema's
+// columns, then migrate before any current reader.
 func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *store.Store) {
 	t.Helper()
-	st, _ := storeBefore(t, migrationsFrom(t, stepRunsMigrationSuffix)...)
+	st, _ := storeOfRelease(t, releaseBeforeTheStepRuns)
 	b := ownerBase{t: t, ctx: context.Background(), pool: st.Pool(), records: record.NewStore(),
 		at: time.Now().UTC().Truncate(time.Second)}
 	for _, issue := range issues {

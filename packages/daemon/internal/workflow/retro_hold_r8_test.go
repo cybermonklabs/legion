@@ -44,7 +44,8 @@ func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine
 // approvesReviewOf settles key's review round as approved, as settleRound moves it: the
 // reviewer's phases row as the round left it, with the handoff the retro's task names written to
 // the store so a later read of the row finds it, and no reason (review.go's roundApproved).
-// The approval and ancestry evidence name the PR head; the report keeps its own handoff commit.
+// The approval names the PR head; the report keeps its own handoff commit. Key's run takes no task
+// attestations (migratedPool), so the pass waits for no read of the head's ancestry.
 func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
@@ -68,31 +69,6 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		}
 		if !ready {
 			t.Fatal("the reviewer could not attest the current PR head")
-		}
-		if s.plan.TaskAttestations {
-			task, _ := s.plan.TaskOf(s.walk.Task)
-			if task.JoinedInputs == nil {
-				task.JoinedInputs = map[string]string{}
-			}
-			evidence, err := engine.store.Attestations(ctx, tx, key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			inputs, ready := s.plan.ReadInputs(task.Task, evidence)
-			if !ready {
-				t.Fatal("the task's inputs are not ready for the read the test writes")
-			}
-			// A read of the PR head that found every input the task carries, and the inputs it compared.
-			task.JoinedInputs[record.HeadReadKey(task.Task)] = pr.HeadSHA
-			task.JoinedInputs[record.ReadInputsKey(task.Task)] = record.ReadInputsDigest(inputs)
-			if err := engine.store.SetJoinedHeads(ctx, tx, key, issue.Generation, task.Task, pr.HeadSHA, task.JoinedInputs); err != nil {
-				return err
-			}
-			// The pass persists the scope's join snapshot, so read the ancestry evidence into it.
-			s, err = firstScope(ctx, tx, engine, issue)
-			if err != nil {
-				return err
-			}
 		}
 		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
 	})

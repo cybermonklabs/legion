@@ -1,9 +1,11 @@
-package record
+package record_test
 
 import (
 	"context"
 	"slices"
 	"testing"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 
 	"github.com/jackc/pgx/v5"
 
@@ -161,7 +163,7 @@ func TestARetroHeldParentDoesNotWaitOnAChildInVerifying(t *testing.T) {
 			if !slices.Equal(heldParents, []string{parent}) {
 				t.Fatalf("the parents held before their retro = %v, want %s: the fixture is no such parent", heldParents, parent)
 			}
-			holds := retroHoldsOf(&passChain{issues: issues}, heldParents, nil, nil)[parent]
+			holds := retroHoldsOver(issues, heldParents)[parent]
 			want := []string{}
 			if tc.holds {
 				want = []string{child}

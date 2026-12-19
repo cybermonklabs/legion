@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
@@ -237,7 +238,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		issue := record.Issue{Key: f.key, Tree: f.key, Project: f.project, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
 			Title: "A new check joins the same change", Rank: made.Rank, Phase: phase.Held, Hold: &record.Hold{From: from}, Status: "in_progress", DispatchStatus: "in_progress",
 			Generation: 2, TreeGeneration: 1, NextChange: 2, NextChanges: 1, NextChangeFollows: doneByChecksPull, HandedOver: true, LastDispatchSeq: made.LastSeq, CloseWaitSince: &entered}
-		if err := f.records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, f.records, issue); err != nil {
 			return err
 		}
 		merge := record.Merge{Number: doneByChecksPull, Head: stepRecordsHead, SHA: doneByChecksMergeCommit, Base: "main", Repo: liveRepo, MergedAt: at.Add(-time.Hour)}
@@ -254,15 +255,6 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		}
 		f.aID, err = f.records.PutDefect(ctx, tx, record.Defect{Issue: f.key, Generation: 1, Kind: record.DefectKindCheck, Check: reasonA, Result: f.firstA, Head: doneByChecksMergeCommit, Text: "Check A failed at M.", ReportedAt: at, CarriedBy: 2})
 		if err != nil {
-			return err
-		}
-		wait := record.StoredWait{Entered: entered, NextChange: &record.WaitChange{Generation: 2, Since: at, Reasons: []record.WaitReason{{ID: f.aID, Kind: record.DefectKindCheck, Check: reasonA, Text: "Check A failed at M.", Since: at}}}}
-		encoded, err := json.Marshal(wait)
-		if err != nil {
-			return err
-		}
-		// PutStanding does not write the merge snapshot. Update only the wait here.
-		if _, err = tx.Exec(ctx, `update issues set close_wait=$2 where key=$1`, f.key, encoded); err != nil {
 			return err
 		}
 		answer, err := json.Marshal(record.CheckReadAnswer{Results: initial})
@@ -294,18 +286,25 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		if from == phase.Retro {
 			typ = ""
 		}
-		if err := f.records.PutPlan(ctx, tx, record.PlanVersion{Issue: f.key, Generation: 2, Version: 0, Source: record.PlanSourceDefault, GivenAt: at},
-			[]record.PlanTask{{Issue: f.key, Generation: 2, Task: stepplan.DefaultTask, BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}}, steps); err != nil {
+		tasks := []record.PlanTask{{Issue: f.key, Generation: 2, Task: stepplan.DefaultTask, BlockText: "The project's default steps.", StepsByDefault: true,
+			Place: place, State: record.TaskHeld}}
+		if err := recordtest.PutPlan(ctx, tx, f.records, record.PlanVersion{Issue: f.key, Generation: 2, Version: 0, Source: record.PlanSourceDefault, GivenAt: at},
+			tasks, steps); err != nil {
 			return err
 		}
-		task, err := recordtest.TaskOf(ctx, tx, f.records, f.key, 2, stepplan.DefaultTask)
+		task := tasks[0].ID
+		// The issue stands held on its plan's task rows, so it is written there once they are; that
+		// write is the whole record, so the wait goes on after it.
+		if err := daemontest.WriteIssue(ctx, tx, f.records, issue); err != nil {
+			return err
+		}
+		wait := record.StoredWait{Entered: entered, NextChange: &record.WaitChange{Generation: 2, Since: at, Reasons: []record.WaitReason{{ID: f.aID, Kind: record.DefectKindCheck, Check: reasonA, Text: "Check A failed at M.", Since: at}}}}
+		encoded, err := json.Marshal(wait)
 		if err != nil {
 			return err
 		}
-		if err := f.records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
-			return err
-		}
-		if err := f.records.HoldTask(ctx, tx, task, ""); err != nil {
+		// PutStanding does not write the merge snapshot. Update only the wait here.
+		if _, err = tx.Exec(ctx, `update issues set close_wait=$2 where key=$1`, f.key, encoded); err != nil {
 			return err
 		}
 		if _, err := f.records.StartRun(ctx, tx, task, place, record.RunStart{

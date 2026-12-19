@@ -31,7 +31,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 		Project: "LEGION", Tree: key, Title: "a join", Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "00000", LastDispatchSeq: 1}
 	v := record.PlanVersion{Issue: key, Generation: 2, Version: 0, Source: record.PlanSourceDefault, GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{{Issue: key, Generation: 2, Task: planwords.DefaultTask, BlockText: "The project's default steps.", StepsByDefault: true,
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}}
+		State: record.TaskWaiting}}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 2, Task: planwords.DefaultTask, Position: 1, Role: "implementer", Type: planwords.TypeImplementation, Agent: "implementer"},
 		{Issue: key, Generation: 2, Task: planwords.DefaultTask, Position: 2, Role: "tester", Type: planwords.TypeTesting, Agent: "tester"},

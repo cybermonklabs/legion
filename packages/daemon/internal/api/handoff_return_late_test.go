@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -29,28 +30,25 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
 	roles := plan.BuiltinRoles()
+	// give writes a version of the plan whose one task a stands running at its step 1: the first
+	// version's write starts it there, and a later one finds it there and writes it nothing.
 	give := func(version int, named ...string) {
 		t.Helper()
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			v := record.PlanVersion{Issue: root, Generation: 1, Version: version, ArtifactID: planDoc, Source: record.PlanSourceOwner,
 				GivenBy: rootArchitect208, GivenAt: time.Date(2026, 11, 20, 9, version, 0, 0, time.UTC)}
-			task := record.PlanTask{Issue: root, Generation: 1, Task: "a", PlanVersion: version, BlockText: "Build the widget.", State: record.TaskWaiting}
+			task := record.PlanTask{Issue: root, Generation: 1, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
 			steps := make([]record.PlanStep, len(named))
 			for i, role := range named {
 				steps[i] = record.PlanStep{Issue: root, Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type}
 			}
-			return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+			return recordtest.PutPlan(ctx, tx, record.NewStore(), v, []record.PlanTask{task}, steps)
 		}); err != nil {
 			t.Fatalf("seed version %d of the plan of %s: %v", version, root, err)
 		}
 	}
 	give(2, "implementer", "reviewer", "tester")
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
-	}); err != nil {
-		t.Fatalf("seed the place of task a of %s: %v", root, err)
-	}
 	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt), and its
 	// architect, the plan's giver, is live.
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,

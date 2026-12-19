@@ -45,7 +45,7 @@ func pullRequestForTest(t *testing.T, tx pgx.Tx, issue string, generation uint64
 
 // Each task of an issue keeps its own pull request, on its own branch: the pull request of task b
 // opened after task a's stands beside it rather than taking its place, and a later write of a's
-// row leaves b's as it was. Each task's branch is the one its start gave it (AssignTaskBranch).
+// row leaves b's as it was. Each task's branch is the one its start gave it (StartTask).
 // Each task's row is read by the issue and the task; the row of the task that merges, the one
 // task no task needs, is read by the issue alone, for one issue and for several at once; and every
 // row of the issue is read in task order. An issue with no plan rows keeps its one row under the
@@ -61,16 +61,11 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+		seedPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
-				Merges: true, State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
+				Merges: true, State: TaskRunning, Place: atFirstStep},
+		}, implementerSteps(planIssue, issue.Generation, "a", "b"))
 		seedAt(t, tx, issue, issue.Phase)
 		seedAt(t, tx, noPlan, phase.Admitted)
 		must(t, records.PutPullRequest(ctx, tx, a))
@@ -132,29 +127,20 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, noMerge))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+		seedPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
-				Merges: true, State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
+				Merges: true, State: TaskRunning, Place: atFirstStep},
+		}, implementerSteps(planIssue, issue.Generation, "a", "b"))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "a", "legion/LEGION-208", 41)))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 42)))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
-		putPlan(t, tx, PlanVersion{Issue: noMerge.Key, Generation: noMerge.Generation, Version: 1, ArtifactID: planAuthor,
+		seedPlan(t, tx, PlanVersion{Issue: noMerge.Key, Generation: noMerge.Generation, Version: 1, ArtifactID: planAuthor,
 			Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskRunning},
+			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskDone, Place: atFirstStep},
 			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the gadget.",
-				Needs: []string{"a"}, Merges: true, State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b"} {
-			_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, noMerge.Key, noMerge.Generation, task).ID)
-			must(t, err)
-		}
+				Needs: []string{"a"}, Merges: true, State: TaskRunning, Place: atFirstStep},
+		}, implementerSteps(noMerge.Key, noMerge.Generation, "a", "b"))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noMerge.Key, "a", "legion/LEGION-210", 44)))
 	})
 	keys := []string{planIssue, noPlan.Key, noMerge.Key, "LEGION-404"}
@@ -211,7 +197,7 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 // LEGION-208 has no plan rows, so it reads the task "", which is its merge's. Then a plan of two
 // tasks is given, a and b, b needing a and merging, both waiting with no branch: a task that waits
 // with none holds none, so #41 is no task's and b's merge has no pull request. Task a's first
-// start gives it legion/LEGION-208 (AssignTaskBranch), and #41 is a's from then on, read by task,
+// start gives it legion/LEGION-208 (StartTask), and #41 is a's from then on, read by task,
 // by number and among the issue's; b's merge still has none, since b holds no branch. #42,
 // recorded on legion/LEGION-208.b while b waits with no branch, is no task's, and b's once b's
 // start gives it that branch, and it is then the merge's. A second pull request, #44, opened on
@@ -272,15 +258,17 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
-		}, nil)
+		}, implementerSteps(planIssue, issue.Generation, "a", "b"))
 	})
 	read("both tasks wait with no branch", "a", nil)
 	merge("both tasks wait with no branch", nil)
 	every("both tasks wait with no branch", []string{"#LEGION-208"})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		if branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil || branch != "legion/LEGION-208" {
-			t.Fatalf("task a's start took %q, %v, want the issue's branch", branch, err)
+		_, err := records.StartTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID, atFirstStep, planGivenAt)
+		must(t, err)
+		if branch := taskOf(t, tx, planIssue, issue.Generation, "a").Branch; branch != "legion/LEGION-208" {
+			t.Fatalf("task a's start took %q, want the issue's branch", branch)
 		}
 	})
 	read("a holds legion/LEGION-208", "a", &first)
@@ -298,8 +286,12 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		if branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "b").ID); err != nil || branch != "legion/LEGION-208.b" {
-			t.Fatalf("task b's start took %q, %v, want legion/LEGION-208.b", branch, err)
+		// b starts once its need a is done.
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID, atFirstStep, TaskDone))
+		_, err := records.StartTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "b").ID, atFirstStep, planGivenAt)
+		must(t, err)
+		if branch := taskOf(t, tx, planIssue, issue.Generation, "b").Branch; branch != "legion/LEGION-208.b" {
+			t.Fatalf("task b's start took %q, want legion/LEGION-208.b", branch)
 		}
 	})
 	read("b holds legion/LEGION-208.b", "b", &ofB)
@@ -338,25 +330,17 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
+		seedPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
-				Merges: true, State: TaskWaiting},
-		}, nil)
-		// Each task takes its branch at its start, a's first, and then stands where its work is.
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID, TaskPlace{}, TaskDone))
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "b").ID, TaskPlace{Kind: PlaceMerge}, TaskRunning))
+				Merges: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceMerge}},
+		}, implementerSteps(planIssue, issue.Generation, "a", "b"))
 		seedAt(t, tx, issue, issue.Phase)
-		putPlan(t, tx, PlanVersion{Issue: single.Key, Generation: single.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+		seedPlan(t, tx, PlanVersion{Issue: single.Key, Generation: single.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
 			{Issue: single.Key, Generation: single.Generation, Task: "x", PlanVersion: 1, BlockText: "Build the widget.", Merges: true,
 				State: TaskRunning, Place: TaskPlace{Kind: PlaceMerge}},
-		}, nil)
+		}, implementerSteps(single.Key, single.Generation, "x"))
 		seedAt(t, tx, single, single.Phase)
 		for _, pr := range []PullRequest{ofA, ofB, one} {
 			must(t, records.PutPullRequest(ctx, tx, pr))
@@ -389,7 +373,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 // A conflict notice is written on the one pull request its caller read, the one its repository and
 // number name (PutConflictNotice), not on every row of the issue at the notice's head. The issue's
 // plan holds task a, on the issue's own branch, task c, on its .c branch, and task b, which needs
-// both, on its .b branch (AssignTaskBranch). The rows are a's #7 and b's #8 in
+// both, on its .b branch, each the branch its start gave it. The rows are a's #7 and b's #8 in
 // acme/widgets and a linked #8 in acme/gadgets on c's branch name, all at head-shared.
 // The foreign row is no task's own pull request. The notice of head-shared written on b's #8
 // is b's alone: b's row holds it, and neither a's row nor the linked row holds a notice.
@@ -415,17 +399,12 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+		seedPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
+			{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Package the widget.", State: TaskDone, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a", "c"},
-				Merges: true, State: TaskWaiting},
-			{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Package the widget.", State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b", "c"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
+				Merges: true, State: TaskRunning, Place: atFirstStep},
+		}, implementerSteps(planIssue, issue.Generation, "a", "b", "c"))
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
@@ -486,7 +465,7 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 // branch names (SetStackedCheckWait), the issue's merged pull request, and on no other task's:
 // pull_requests_stacked_check_shape (20261130100000) refuses a wait on a pull request that has not
 // merged. LEGION-208's plan holds task a, on legion/LEGION-208, whose pull request #7 is open, and
-// task b, on legion/LEGION-208.b (AssignTaskBranch), whose pull request #8 merged into
+// task b, on legion/LEGION-208.b (its start's), whose pull request #8 merged into
 // legion/LEGION-200. The wait for legion/LEGION-200 written on b's branch is b's alone: the waits
 // on that base name b's row (StackedCheckWaits), and a's open row holds none. Clearing the issue's
 // waits (ClearStackedCheckWaits) leaves no row waiting. Control: the update on the issue alone,
@@ -504,16 +483,11 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+		seedPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
-				Merges: true, State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
+				Merges: true, State: TaskRunning, Place: atFirstStep},
+		}, implementerSteps(planIssue, issue.Generation, "a", "b"))
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
@@ -578,16 +552,11 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
-		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+		seedPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
-				Merges: true, State: TaskWaiting},
-		}, nil)
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-				t.Fatalf("give task %s its branch: %v", task, err)
-			}
-		}
+				Merges: true, State: TaskRunning, Place: atFirstStep},
+		}, implementerSteps(planIssue, issue.Generation, "a", "b"))
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
@@ -671,7 +640,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 		{name: "the tree's clear after a re-admission", planned: true, want: b, clear: func(tx pgx.Tx, issue Issue) error {
 			readmitted := issue
 			readmitted.Generation++
-			if err := recordtest.WriteIssue(ctx, tx, records, readmitted); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, readmitted, phase.Admitted); err != nil {
 				return err
 			}
 			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
@@ -685,18 +654,13 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 				issue := issueFixture(planIssue)
 				inTx(t, st, func(tx pgx.Tx) {
 					if tc.planned {
-						putPlan(t, tx, PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+						seedPlan(t, tx, PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 							Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-							{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+							{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
+							{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskDone, Place: atFirstStep},
 							{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.", Needs: []string{"a", "c"},
-								Merges: true, State: TaskWaiting},
-							{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
-						}, nil)
-						for _, task := range []string{"a", "b", "c"} {
-							if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
-								t.Fatalf("give task %s its branch: %v", task, err)
-							}
-						}
+								Merges: true, State: TaskRunning, Place: atFirstStep},
+						}, implementerSteps(planIssue, issue.Generation, "a", "b", "c"))
 						seedAt(t, tx, issue, issue.Phase)
 					} else {
 						seedAt(t, tx, issue, phase.Admitted)
@@ -750,11 +714,9 @@ func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
 		tasks[0].State, tasks[0].Place = TaskRunning, step1
-		putPlan(t, tx, v, tasks, steps)
-		a = taskOf(t, tx, planIssue, issue.Generation, "a").ID
-		branch, err := records.AssignTaskBranch(ctx, tx, a)
-		must(t, err)
-		first := taskPullRequest(planIssue, "a", branch, 41)
+		seedPlan(t, tx, v, tasks, steps)
+		a = tasks[0].ID
+		first := taskPullRequest(planIssue, "a", tasks[0].Branch, 41)
 		first.Base = "feature/widget"
 		must(t, records.PutPullRequest(ctx, tx, first))
 		run, err := startTestRun(ctx, tx, a, step1, agent, string(claim.RoleImplementer), RunEntry{}, at)
@@ -763,7 +725,7 @@ func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
 			t.Fatalf("end the implementer's run of task a = %t, %v; want it ended now", done, err)
 		}
 		ended = run.Ref
-		later := taskPullRequest(planIssue, "a", branch, 42)
+		later := taskPullRequest(planIssue, "a", tasks[0].Branch, 42)
 		later.Base = issue.DefaultBranch
 		must(t, records.PutPullRequest(ctx, tx, later))
 	})
@@ -787,6 +749,81 @@ func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
 		slices.Sort(set)
 		if !slices.Equal(set, []int{41, 42}) {
 			t.Fatalf("the projection's set of %s = %v, want #41 and #42: the own pull request chooses no row out of it", planIssue, set)
+		}
+	})
+}
+
+// The narrow latest-run pull request reads distinguish a place with no run from a run that names
+// none, including after that run ends and a pull request opens later on the branch. They read
+// nothing at an unstarted place, fence the exact task generation and place, and keep the run
+// present when its named pull request row is gone.
+func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := t.Context()
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		tasks := []PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+			BlockText: "Build the widget.", State: TaskRunning, Place: atFirstStep}}
+		seedPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}, tasks, implementerSteps(issue.Key, issue.Generation, "a"))
+		task, branch := tasks[0].ID, tasks[0].Branch
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		check := func(why string, tx pgx.Tx, task TaskID, place TaskPlace, wantRun bool, wantNumber int) {
+			t.Helper()
+			for _, read := range []struct {
+				name string
+				read func(context.Context, pgx.Tx, TaskID, TaskPlace) (*PullRequest, bool, error)
+			}{
+				{"whole", records.PullRequestOfLatestRun},
+				{"row", records.PullRequestRowOfLatestRun},
+				{"identity", func(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error) {
+					named, ran, err := records.LatestRunPullRequest(ctx, tx, task, place)
+					if named == nil {
+						return nil, ran, err
+					}
+					return &PullRequest{Repo: named.Repo, Number: named.Number}, ran, err
+				}},
+			} {
+				pr, ran, err := read.read(ctx, tx, task, place)
+				if err != nil || ran != wantRun || (pr == nil) != (wantNumber == 0) ||
+					pr != nil && (pr.Number != wantNumber || !strings.EqualFold(pr.Repo, issue.Repo)) {
+					t.Fatalf("%s, %s read = %+v, ran %t, %v; want #%d, ran %t",
+						why, read.name, pr, ran, err, wantNumber, wantRun)
+				}
+			}
+		}
+		check("unstarted place reads nothing", nil, task, TaskPlace{}, false, 0)
+		check("before the first run", tx, task, place, false, 0)
+		start := runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", planGivenAt)
+		unnamed, err := records.StartRun(ctx, tx, task, place, start)
+		must(t, err)
+		check("open run naming none", tx, task, place, true, 0)
+		end(t, tx, unnamed.Ref)
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41,
+			Branch: branch, Base: issue.DefaultBranch, State: PullRequestOpen, HeadSHA: "head-41", Failing: []string{}}))
+		check("ended unnamed run does not take a later row", tx, task, place, true, 0)
+		named, err := records.StartRun(ctx, tx, task, place, start)
+		must(t, err)
+		check("open named run", tx, task, place, true, 41)
+		end(t, tx, named.Ref)
+		check("ended named run", tx, task, place, true, 41)
+		check("another place has no run", tx, task, TaskPlace{Kind: PlaceStep, Position: 2}, false, 0)
+		earlier := runTask(t, tx, issue.Key, issue.Generation-1, "a")
+		check("another generation has no run", tx, earlier, place, false, 0)
+		_, err = tx.Exec(ctx, `delete from pull_requests where issue = $1 and number = 41`, issue.Key)
+		must(t, err)
+		// The identity is still stored on the run; only the row reads answer none.
+		for _, read := range []func(context.Context, pgx.Tx, TaskID, TaskPlace) (*PullRequest, bool, error){
+			records.PullRequestOfLatestRun, records.PullRequestRowOfLatestRun,
+		} {
+			if pr, ran, err := read(ctx, tx, task, place); err != nil || !ran || pr != nil {
+				t.Fatalf("the run whose pull request row is gone = %+v, ran %t, %v; want no row, ran true", pr, ran, err)
+			}
+		}
+		if kept, ran, err := records.LatestRunPullRequest(ctx, tx, task, place); err != nil || !ran || !kept.Names(issue.Repo, 41) {
+			t.Fatalf("the run whose pull request row is gone keeps %+v, ran %t, %v; want the identity of #41", kept, ran, err)
 		}
 	})
 }

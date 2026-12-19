@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -72,24 +73,36 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 }
 
 // runStep moves task to its step at position, running, worked in role by the claim token, as the
-// step's start writes it: the task's place on the plan rows, the run of that step under that claim
-// raising entry (record.RunStart.Entry; the run of the task's earlier step ended, as its move ends
-// it), role's phases row naming that claim at that step, and the root where its tasks then put it
+// step's start writes it: the task moves there by the daemon's own writes (recordtest.PutTasks),
+// so a task that waits or was stopped starts at its first step, its join ended where it joins its
+// needs, and moves on from there; the run of that step under that claim raises entry
+// (record.RunStart.Entry; the run of the task's earlier step ended, as its move ends it), role's
+// phases row names that claim at that step, and the root stands where its tasks then put it
 // (standsAsRows).
 func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, token claim.Token, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		taskID := storedTaskID(r.t, tx, r.records, reconcileRoot, 1, task)
-		if err := r.records.MoveTask(r.ctx, tx, taskID, record.TaskPlace{Kind: record.PlaceStep, Position: position},
-			record.TaskRunning); err != nil {
+		stored, err := r.records.Plan(r.ctx, tx, reconcileRoot, 1)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			return fmt.Errorf("the record holds no plan of %s", reconcileRoot)
+		}
+		now, ok := stored.TaskOf(task)
+		if !ok {
+			return fmt.Errorf("the plan of %s holds no task %s", reconcileRoot, task)
+		}
+		at := time.Now().UTC()
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+		if err := recordtest.PutTasks(r.ctx, tx, r.records, at, []record.PlanTask{{Issue: reconcileRoot, Generation: 1, Task: task,
+			State: record.TaskRunning, Place: place}}); err != nil {
 			return err
 		}
 		if err := r.endRunsOf(tx, task); err != nil {
 			return err
 		}
-		at := time.Now().UTC()
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
-		if _, err := r.records.StartRun(r.ctx, tx, taskID, place, record.RunStart{Claim: token, StartedAt: at,
+		if _, err := r.records.StartRun(r.ctx, tx, now.ID, place, record.RunStart{Claim: token, StartedAt: at,
 			Entry: record.RunEntry{Entry: entry, Task: "Work the step."},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}

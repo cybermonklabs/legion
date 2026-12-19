@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // changesBody is the request for changes the review of these tests makes: the reason the review
@@ -72,6 +73,17 @@ func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 			return err
 		}
 		return record.NewStore().PutPlanRoles(t.Context(), tx, key, generation, 2, definedRows)
+	})
+}
+
+// startsAt takes task of key's plan at generation, waiting at no act, to running at place, as the
+// daemon takes a task there (recordtest.PutTasks): its start at its first step, the end of the join
+// that start waits for where it waits for one, and its move to place.
+func startsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, place record.TaskPlace) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return recordtest.PutTasks(t.Context(), tx, record.NewStore(), stepClock,
+			[]record.PlanTask{{Issue: key, Generation: generation, Task: task, State: record.TaskRunning, Place: place}})
 	})
 }
 

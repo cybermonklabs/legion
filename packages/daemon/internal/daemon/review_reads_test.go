@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -910,11 +911,9 @@ func TestARateLimitOnTheReviewsReadEndsTheRead(t *testing.T) {
 // while the reviewer's phases row now names a's rev-a, reviewToApply reads the reviewer's session
 // through workflow.Engine.ReviewerSession on the pull request's own task's copy: on task b's pull
 // request #87, on the branch b's start gave it, a review-App review carrying rev-b's session
-// decides the round and one carrying rev-a's session is refused. The tasks are written waiting and
-// given their branches before they move to their reviewer steps, as each start gives a task its
-// branch (record's AssignTaskBranch): a gives first and takes the issue's own branch, #86's, and b
-// takes legion/CAPTURE-1.b. A task written running with no branch reads as holding the issue's own
-// branch, so a branch given beside it is another.
+// decides the round and one carrying rev-a's session is refused. The tasks start, a first, before
+// they move to their reviewer steps (recordtest.PutPlan), and each start gives its task its branch:
+// b's is legion/CAPTURE-1.b, the branch of #87.
 //
 // The fault it catches is ReviewerSession passing the bare issue to reviewersClaim rather than the
 // task's copy (its control: ReviewerSession passing *recorded instead of s.issue, under which
@@ -959,9 +958,10 @@ func TestReviewReadReadsThePullRequestsTasksReviewerSession(t *testing.T) {
 		}
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: givenAt}
+		reviewing := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
-			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning, Place: reviewing},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning, Place: reviewing},
 			{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Merge.", State: record.TaskWaiting,
 				Needs: []string{"a", "b"}},
 		}
@@ -972,21 +972,10 @@ func TestReviewReadReadsThePullRequestsTasksReviewerSession(t *testing.T) {
 			{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "rev-b"},
 			{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-c"},
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
 		}
-		for _, task := range []string{"a", "b"} {
-			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
-			if err != nil {
-				return err
-			}
-			if task == "b" {
-				prB.Branch = branch
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
+		prB.Branch = tasks[1].Branch
 		for _, step := range []struct {
 			task  string
 			token claim.Token

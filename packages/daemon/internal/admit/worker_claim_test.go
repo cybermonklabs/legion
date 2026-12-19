@@ -238,7 +238,7 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 		stored.Version.ArtifactID, stored.Version.Source = "plan", record.PlanSourceOwner
 		stored.Version.GivenBy, stored.Version.GivenAt = agentToken(t, key, "architect"), fixedNow
 		steps := append(slices.Clone(stored.Steps["a"]), stored.Steps["b"]...)
-		if err := records.PutPlan(ctx, tx, stored.Version, stored.Tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, stored.Version, stored.Tasks, steps); err != nil {
 			t.Fatal(err)
 		}
 		startStepRun(t, tx, records, key, 1, "a", stepA.Place, implA, record.RunEntry{Entry: 2}, fixedNow)
@@ -356,7 +356,7 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 				if err := records.DeletePlan(t.Context(), tx, key, 1); err != nil {
 					t.Fatal(err)
 				}
-				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+				if err := recordtest.PutPlan(context.Background(), tx, records, v, tasks, steps); err != nil {
 					t.Fatalf("seed the two-task plan: %v", err)
 				}
 				if err := records.PutPhase(context.Background(), tx,
@@ -460,7 +460,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 				if err := records.DeletePlan(t.Context(), tx, key, 1); err != nil {
 					t.Fatal(err)
 				}
-				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+				if err := recordtest.PutPlan(context.Background(), tx, records, v, tasks, steps); err != nil {
 					t.Fatalf("seed the one-task plan: %v", err)
 				}
 				if err := records.PutPhase(context.Background(), tx,
@@ -541,7 +541,7 @@ func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim
 		if err := record.NewStore().DeletePlan(t.Context(), tx, key, 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := record.NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), v, tasks, steps); err != nil {
 			t.Fatalf("seed the two-task plan of %s: %v", key, err)
 		}
 	})
@@ -751,7 +751,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		steps = append(steps,
 			record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
 			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"})
-		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, records, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
 		}
 		if err := records.PutPhase(context.Background(), tx,

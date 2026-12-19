@@ -138,8 +138,9 @@ func (rig *taskBranchRig) pullRequestStates() map[int]string {
 
 // The merge of the pull request of the task that merges closes each other open pull request of the
 // issue's tasks, as the implement App, each with the comment `Merged in #<n>.`: b needs a, c and d,
-// so b is the task that merges. a's pull request #1 is on the issue's branch, b's #2, c's #3 and
-// d's #4 on their own, and #5 is on a branch no task of the issue holds, which Legion did not open.
+// so b is the task that merges, and it started once they finished. a's pull request #1 is on the
+// issue's branch, b's #2, c's #3 and d's #4 on their own, and #5 is on a branch no task of the
+// issue holds, which Legion did not open.
 // #4 merges first, which queues no close: d is no task that merges. Then #2 merges: the merge
 // queues one row that closes #1 and #3, which comments `Merged in #2.` on each and then closes it,
 // and leaves #2, the merged #4 and #5 alone. The row run again finds both closed and does nothing
@@ -152,6 +153,7 @@ func (rig *taskBranchRig) pullRequestStates() map[int]string {
 func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a", "c", "d"}}, plannedTask{id: "c"}, plannedTask{id: "d"})
+	rig.begin(t, "b")
 	closing := &closingGitHub{}
 	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"), rig.branch(t, "b"), rig.branch(t, "c"), rig.branch(t, "d"), "legion/LEGION-208.gone")
 	closeRows := func() []record.TaskPullRequestsClose {

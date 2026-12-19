@@ -31,6 +31,7 @@ func TestATaskWithSeveralNeedsStartsFromItsJoinBranch(t *testing.T) {
 	rig := newTaskBranchRig(t, joinBranchPlan...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 	row, err := rig.queue("d")
 	if err != nil {
 		t.Fatalf("queue task d's row: %v", err)
@@ -89,6 +90,7 @@ func TestAJoinBranchThatConflictsStandsOnTheNeedsThatJoined(t *testing.T) {
 	rig := newTaskBranchRig(t, joinBranchPlan...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"x.txt": "from c\n"}, "c")
+	rig.begin(t, "d")
 
 	rig.run(t, "d")
 
@@ -127,6 +129,7 @@ func TestEachShapeOfTaskStartsFromTheRefsR3Names(t *testing.T) {
 			rig.run(t, "c")
 			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a"}, "a")
 			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c"}, "c")
+			rig.begin(t, "d")
 			branch := rig.branch(t, "d")
 			join := branch + ".join"
 			rig.run(t, "d")

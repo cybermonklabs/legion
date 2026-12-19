@@ -39,10 +39,10 @@ func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task 
 }
 
 // The plan of an issue is four tables keyed by the issue and its generation, the roles a version
-// defines among them (plan_roles): one task and its two
-// steps read back as they were written, every column of each, and the generation beside it reads
-// no plan at all. A plan given before the daemon records its issue is written at generation 0, and
-// no row of the issues table is needed for it: the plan names an issue the daemon has not recorded.
+// defines among them (plan_roles): its tasks and their steps read back as they were written, every
+// column of each, and the generation beside it reads no plan at all. A plan given before the daemon
+// records its issue is written at generation 0, its task a needing its task b, and no row of the
+// issues table is needed for it: the plan names an issue the daemon has not recorded.
 // The reviewer's step runs together with the implementer's (PlanStep.Together), a join
 // plan.Supported refuses, which the record stores as it stores any step: it judges no plan. Plan
 // and PlansOf each read that mark back.
@@ -56,10 +56,14 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	tasks[0].Counts = ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 3}
 	steps[1].Together = true
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
+	earlyTasks[0].Needs = []string{"b"}
+	earlyTasks = append(earlyTasks, PlanTask{Issue: unrecorded, Generation: 0, Task: "b", PlanVersion: 1, BlockText: "Build the gadget.",
+		State: TaskWaiting})
+	earlySteps = append(earlySteps, PlanStep{Issue: unrecorded, Generation: 0, Task: "b", Position: 1, Role: planStepOne, Type: "implementation"})
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		putPlan(t, tx, early, earlyTasks, earlySteps)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -231,9 +235,9 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 
 // A run of a child again, a person's todo on it and a re-admission of a root start the owner's plan
 // from its start (CarryPlan with carried false): the new generation holds the same versions and
-// the same steps, each task waiting at no act with every count 0; the old generation's rows stay
-// as they were. The count of starts of each place is not the plan's: it lives in step_starts alone
-// (record.StepPlace), which the copy does not touch.
+// the same steps, each task waiting at no act with every count 0 and no branch, which its start
+// gives it again; the old generation's rows stay as they were. The count of starts of each place is
+// not the plan's: it lives in step_starts alone (record.StepPlace), which the copy does not touch.
 func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -244,14 +248,14 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
 	})
 
 	fresh := v
 	fresh.Generation = 2
 	freshTask := tasks[0]
-	freshTask.Generation, freshTask.State, freshTask.Place = 2, TaskWaiting, TaskPlace{}
+	freshTask.Generation, freshTask.State, freshTask.Place, freshTask.Branch = 2, TaskWaiting, TaskPlace{}, ""
 	freshTask.Counts = ReturnCounts{}
 	var freshSteps []PlanStep
 	for _, step := range steps {
@@ -280,7 +284,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, "LEGION-OLD", 1, 2, true))
 	})
@@ -647,18 +651,19 @@ func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
 }
 
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
-// (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A move takes
-// a stopped task's reason away, since the task is no longer stopped: the one move of a stopped
-// task that keeps it in the workflow is its start again at step 1 (workflow's startAtFirstStep). A stop
+// (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. The one way
+// back into the workflow of a stopped task is its start again at step 1 (StartTask, workflow's
+// startAtFirstStep), which takes its stop's reason away, since the task is no longer stopped. A stop
 // is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
 // plan has and a stop without its reason are refused.
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+	tasks[0].State, tasks[0].Place = TaskRunning, atFirstStep
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
+		seedPlan(t, tx, v, tasks, steps)
 	})
 	stands := func(tx pgx.Tx) PlanTask {
 		t.Helper()
@@ -678,7 +683,8 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		if got := stands(tx); got.State != TaskStopped || got.StoppedReason != why || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its stop = %s (%q) at %+v, want stopped at step 2 with its reason", got.State, got.StoppedReason, got.Place)
 		}
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		_, err := records.StartTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, planGivenAt)
+		must(t, err)
 		if got := stands(tx); got.State != TaskRunning || got.StoppedReason != "" || got.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) {
 			t.Fatalf("task a after its start again at step 1 = %s (%q) at %+v, want running at step 1 with no reason", got.State, got.StoppedReason, got.Place)
 		}
@@ -733,9 +739,9 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	records := NewStore()
 	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
+	tasks[0].State, tasks[0].Place = TaskRunning, step2
 	inTx(t, st, func(tx pgx.Tx) {
-		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
+		seedPlan(t, tx, v, tasks, steps)
 	})
 	acts := []struct {
 		name string
@@ -797,10 +803,10 @@ func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
 			st := migratedStore(t)
 			ctx := context.Background()
 			v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+			tasks[0].State, tasks[0].Place = TaskRunning, step2
 			records := NewStore()
 			inTx(t, st, func(tx pgx.Tx) {
-				putPlan(t, tx, v, tasks, steps)
-				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
+				seedPlan(t, tx, v, tasks, steps)
 				if tc.stopped {
 					must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
 				}
@@ -856,9 +862,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 		for _, issue := range []Issue{current, older, elsewhere} {
 			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
-		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, current.Key, current.Generation, "a").ID, tasks[0].Place, TaskRunning))
-		must(t, records.PutReturnCounts(ctx, tx, current.Key, current.Generation, "a", tasks[0].Counts))
+		seedPlan(t, tx, v, tasks, steps)
 		olderV, olderTasks, olderSteps := ownersPlan(older.Key, older.Generation-1, 2, planOwner, planGivenAt)
 		putPlan(t, tx, olderV, olderTasks, olderSteps)
 		otherV, otherTasks, otherSteps := ownersPlan(elsewhere.Key, elsewhere.Generation, 2, planOwner, planGivenAt)
@@ -980,9 +984,11 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 			seedAt(t, tx, member, at)
 		}
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: noPlan, Role: claim.RoleImplementer}))
-		putPlan(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
+		// The task's counts are of the line it walked to its merge, where it was done.
+		seedPlan(t, tx, PlanVersion{Issue: converted, Generation: 2, Source: PlanSourceDefault, GivenAt: planGivenAt},
 			[]PlanTask{{Issue: converted, Generation: 2, Task: "default", BlockText: "The project's default steps.",
-				StepsByDefault: true, State: TaskDone, Counts: counts}}, nil)
+				StepsByDefault: true, State: TaskDone, Place: TaskPlace{Kind: PlaceMerge}, Counts: counts}},
+			implementerSteps(converted, 2, "default"))
 		_, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = any($1)`,
 			[]string{root.Key, converted, outside})
 		must(t, err)

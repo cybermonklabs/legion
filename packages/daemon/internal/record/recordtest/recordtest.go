@@ -1,4 +1,7 @@
-// Package recordtest is what a test outside record needs to seed the record: SeedAt writes an issue
+// Package recordtest is what a test outside record needs to seed the record: PutPlan writes a plan
+// with each task where the test says, and PutTasks takes tasks of a plan the store holds already
+// where it says, by the daemon's own writes of a start, of the end of a join and of a pass
+// (record.Store.StartTask, record.Store.EndJoin, record.Store.PassStep); SeedAt writes an issue
 // standing at a phase as the workflow leaves it there, through the rows where an issue stands is
 // computed from, so no test writes a phase those rows do not put the issue at; SeedEntry writes the
 // entry a phase worker stands on where the workflow keeps it, on the run whose start raised it.
@@ -83,8 +86,10 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     (issue.Hold, which it requires), held there for the hold's reason, or stopped there for a
 //     stop (record.HoldTaskStopped); stopped at no act for a stop held from admitted, the stop of
 //     a task its owner stopped before its first act (workflow's stop of a waiting task); and done
-//     at its merge for verifying and done. A task it puts at a place takes its branch as its first
-//     start gives it (record.Store.AssignTaskBranch). A plan of several tasks is the test's, its
+//     at its merge for verifying and done. It puts the task there through PutTasks, the writes the
+//     daemon makes on the way: a task it puts at a place takes its branch as its first start gives
+//     it (record.Store.StartTask), and a task it puts back at no act goes there as the daemon's
+//     wait at no act moves it. A plan of several tasks is the test's, its
 //     tasks standing where the test put them, but for verifying and done, where each task that is
 //     not done or left is moved to done, the task that merges at its merge, and each open run of
 //     the generation is ended.
@@ -429,7 +434,8 @@ func ownedWait(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (r
 	return issue, nil
 }
 
-// placeTask puts the one task of stored, issue's plan, where s says, with its runs (SeedAt).
+// placeTask puts the one task of stored, issue's plan, where s says, through the writes PutTasks
+// makes, with its runs (SeedAt).
 func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored *record.StoredPlan, s standing) error {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
@@ -454,34 +460,17 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 		_, err := endOpenRuns(ctx, tx, records, issue, keep)
 		return err
 	}
-	moved := s.state
-	if moved == record.TaskHeld || moved == record.TaskStopped {
-		// A held or stopped task was running at its place when the hold or the stop came, and a
-		// task stopped at no act was waiting there for its first step.
-		moved = record.TaskRunning
-		if !place.Started() {
-			moved = record.TaskWaiting
-		}
+	want := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.Task, Place: place, State: s.state, HoldReason: s.reason}
+	if s.state == record.TaskStopped {
+		want.StoppedReason = "task " + task.Task + " of " + issue.Key + " was stopped by its owner"
 	}
-	if task.Place != place || task.State != moved {
-		if err := records.MoveTask(ctx, tx, task.ID, place, moved); err != nil {
-			return err
-		}
+	if stored.TaskAttestations && task.PassedHead == "" && pastItsPass(want, steps) {
+		// A run that takes task attestations writes the head of the pass of the task's last
+		// implementation step on the way past it (record.Store.PassStep).
+		want.PassedHead = "head-" + task.Task
 	}
-	if place.Started() {
-		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
-			return err
-		}
-	}
-	switch s.state {
-	case record.TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
-			return err
-		}
-	case record.TaskStopped:
-		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
-			return err
-		}
+	if err := PutTasks(ctx, tx, records, time.Now().UTC(), []record.PlanTask{want}); err != nil {
+		return err
 	}
 	return placeRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s)
 }

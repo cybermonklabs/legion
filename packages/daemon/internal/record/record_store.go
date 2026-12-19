@@ -1169,6 +1169,11 @@ type Store interface {
 	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
 	// start kept for after that wait, and clears the hold's unknown-origin mark.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
+	// StartTask writes the start of a waiting or stopped task at place, the one write of a start: its
+	// branch, its move running to place, and, where it works on a branch of its own or needs other
+	// tasks, its step's wait for the join of its needs since at, whose attempt it answers (0 for no
+	// wait). A task one of whose needs has not finished its own steps is refused.
+	StartTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) (int, error)
 	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
 	// step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
@@ -1185,7 +1190,7 @@ type Store interface {
 	// needs, since at, and answers the attempt of that join, one more than the task's last.
 	WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error)
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
-	// its join or its agent, kept for the start after the wait.
+	// its join or its agent, kept for the start after the wait; the end of a join clears it (EndJoin).
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
 	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
 	// place as taken, with the step a failed report named to return to where it is earlier than the
@@ -1221,6 +1226,14 @@ type Store interface {
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
 	SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error
+	// EndJoin writes the end of the join of task: its joined head and inputs where the run takes task
+	// attestations, what the join found (SetJoinResult), the clear of what its start kept, and the
+	// end of its step's wait for it.
+	EndJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, end JoinEnd) error
+	// PassStep writes the heads a step's pass records in a run that takes task attestations: the
+	// passed head of an implementing step, or of a task that implements at no step, and the joined
+	// head with the inputs its join read.
+	PassStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, implemented bool) error
 	// Attestation evidence survives phase clears and is keyed independently for each input.
 	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -40,7 +41,7 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+		if err := recordtest.PutPlan(t.Context(), tx, records, v, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
 		id := storedTaskID(t, tx, records, key, generation, task.Task)

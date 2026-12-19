@@ -14,17 +14,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // seedTasks records CAPTURE-1 in implementing with a plan of the tasks ids, each of an
-// implementer's step and a reviewer's, started in id order, so the first takes the issue's branch
-// legion/CAPTURE-1 and the second legion/CAPTURE-1.b (record.Store.AssignTaskBranch). The task
-// reviewing stands at its review and each other task at its implementer's step, with a stored
-// run under that step's claim. The last implementing task's own phases row completed at
-// handoff-<task>. Each of prs is recorded.
+// implementer's step and a reviewer's, started in id order (recordtest.PutPlan), so the first takes
+// the issue's branch legion/CAPTURE-1 and the second legion/CAPTURE-1.<id>, legion/CAPTURE-1.b for
+// b (record.Store.StartTask). The task reviewing stands at its review and each other task at its
+// implementer's step, with a stored run under that step's claim. The last implementing task's own
+// phases row completed at handoff-<task>. Each of prs is recorded.
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()
@@ -32,39 +33,28 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 	v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	var rows []record.PlanTask
 	var steps []record.PlanStep
+	implementing := ""
 	for i, id := range ids {
 		suffix := strings.Repeat("-2", i)
-		rows = append(rows, record.PlanTask{Issue: "CAPTURE-1", Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".", State: record.TaskWaiting})
+		at := 1
+		if id == reviewing {
+			at = 2
+		} else {
+			implementing = id
+		}
+		rows = append(rows, record.PlanTask{Issue: "CAPTURE-1", Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".",
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: at}, State: record.TaskRunning})
 		steps = append(steps,
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer" + suffix)},
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent("reviewer" + suffix)})
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, rows, steps); err != nil {
 			return err
 		}
 		stored, err := records.Plan(ctx, tx, "CAPTURE-1", 1)
 		if err != nil {
 			return err
-		}
-		implementing := ""
-		for _, id := range ids {
-			at := 1
-			if id == reviewing {
-				at = 2
-			} else {
-				implementing = id
-			}
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, id)); err != nil {
-				return err
-			}
-			task, found := stored.TaskOf(id)
-			if !found {
-				t.Fatalf("read task %s of CAPTURE-1 at generation 1: the plan holds no such task", id)
-			}
-			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
-				return err
-			}
 		}
 		// The issue stands in implementing over the tasks just placed (seedIssueAt): a task at an
 		// implementer's step runs the least finished work.

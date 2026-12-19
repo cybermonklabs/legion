@@ -50,11 +50,11 @@ func roleAtPlace(task planTask) claim.Role {
 }
 
 // factOfB is one row of TestEveryFactOfATaskMovesOnlyThatTask: a kind of fact Engine.apply takes
-// that names a task through a claim, a pull request or the owner. Tasks a and b run, each on its own
-// branch with its own pull request (a's #44 at head-a on legion/LEGION-208.a, b's #45 at head-b on
-// legion/LEGION-208.b), and c, which needs both, waits. The issue stands at at, the phase its tasks
-// put it in. prepare, where given, moves the record further before the fact; fact is addressed to
-// b; and b stands after it in state at place.
+// that names a task through a claim, a pull request or the owner. Tasks a and b run, a on the
+// issue's branch, which it took as the first task to start, with stepRoot's #42, and b on its own
+// branch with its own pull request (#45 at head-b on legion/LEGION-208.b), and c, which needs both,
+// waits. The issue stands at at, the phase its tasks put it in. prepare, where given, moves the
+// record further before the fact; fact is addressed to b; and b stands after it in state at place.
 type factOfB struct {
 	name    string
 	at      phase.Phase
@@ -91,6 +91,8 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	bAccepting := running("b", []string{"implementer", "acceptance:owner", "reviewer"}, []claim.Agent{"implementer-2", "", "reviewer-2"}, 2)
 	bHeld := bReviewing
 	bHeld.state = record.TaskHeld
+	bJoining := bImplementing
+	bJoining.joins = true
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	const repo, branch = "sjawhar/legion", "legion/LEGION-208.b"
 	given := func(fact intake.Fact) func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
@@ -143,13 +145,12 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
 				return intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleReviewer}
 			}, state: record.TaskRunning, place: stepPlace(2)},
-		// Both tasks implement, so the issue's first matching task in task-id order is a.
-		{name: "the end of a join", at: phase.Implementing, a: aImplementing, b: bImplementing,
+		// Both tasks implement, so the issue's first matching task in task-id order is a. b's step
+		// waits for the join its start queued.
+		{name: "the end of a join", at: phase.Implementing, a: aImplementing, b: bJoining,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				const key = "LEGION-208"
 				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-				// Mark the wait before an issueOf read boots the fixture and opens b's run.
-				joinWaits(t, pool, key, 1, "b")
 				assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(1), record.StepWaitJoin)
 				assertNothingStarted(t, pool, key, "b", stepPlace(1))
 			},
@@ -219,15 +220,10 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			root := stepRoot(t, pool, row.at)
 			seedTasks(t, pool, root.Key, root.Generation, row.a, row.b,
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			for _, task := range []struct {
-				id, head string
-				number   int
-			}{{"a", "head-a", 44}, {"b", "head-b", 45}} {
-				own := "legion/LEGION-208." + task.id
-				seedTaskBranch(t, pool, root.Key, task.id, own)
-				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: task.number,
-					Branch: own, HeadSHA: task.head, Failing: []string{}})
-			}
+			assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			assertTaskBranch(t, pool, root.Key, "b", branch)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 45,
+				Branch: branch, HeadSHA: "head-b", Failing: []string{}})
 			if row.prepare != nil {
 				row.prepare(t, pool, engine)
 			}

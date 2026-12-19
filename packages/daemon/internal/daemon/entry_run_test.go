@@ -101,7 +101,7 @@ func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, versi
 	if err := records.DeletePlan(ctx, tx, version.Issue, version.Generation); err != nil {
 		return err
 	}
-	if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+	if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 		return err
 	}
 	stored, err := records.Plan(ctx, tx, version.Issue, version.Generation)
@@ -115,9 +115,6 @@ func seedRunningPlan(ctx context.Context, tx pgx.Tx, records record.Store, versi
 	for _, task := range stored.Tasks {
 		if !task.State.RunningOrHeld() {
 			continue
-		}
-		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
-			return err
 		}
 		step, _ := record.StepOfPlace(stored.Steps[task.Task], task.Place)
 		role := record.PlaceRoleAt(stored.Steps[task.Task], task.Place)

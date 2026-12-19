@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // An owner's plan of one task starts with no branch of its own: at its first step the one task
@@ -46,16 +47,23 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 // own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
 // row that names it (start): the row makes its branch on GitHub, at the work of its needs.
 // Each case writes the plan's rows through the record and starts each task on its scope itself, as
-// startReady does, so each task starts where the case puts it; the third is a state no start writes
-// (see the case).
+// startReady does, so each task starts where the case puts it, and a task starts only after each of
+// its needs is done (record.Store.StartTask). The third case's task holds the issue's branch and
+// needs another, which a later version reaches (see the case).
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// needs is the needs of each task of the plan, by id.
 		needs map[string][]string
+		// first is the tasks of a version 1 before the case's version, each started and then stopped
+		// by its owner; the case's version is then version 2, after which each waits at no act again
+		// with its pass raised, as the engine leaves a stopped task a version changes.
+		first []string
 		// starts is the tasks that start, in order.
 		starts []string
+		// done is the tasks moved to done after their start, before the next start.
+		done map[string]bool
 		// branches is the branch each task holds after the starts.
 		branches map[string]string
 		// rows is the task each task_branch row names, in the order they were queued.
@@ -72,19 +80,23 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			name:     "a task that needs another queues its row",
 			needs:    map[string][]string{"a": nil, "b": {"a"}},
 			starts:   []string{"a", "b"},
+			done:     map[string]bool{"a": true},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
 			rows:     []string{"b"},
 		},
 		{
-			// A state no start writes: once plans with needs run, a task starts after the tasks it
-			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds joinsNeeds's rule alone: a task that needs others
-			// queues its row whatever branch it holds, so its branch joins the work of its needs.
+			// Once plans with needs run, a task starts after the tasks it needs, so the issue's
+			// branch, which the generation's first task to start takes, is given already, save to
+			// a task that started on it before a later version gave it a need. The case holds
+			// record.PlanTask.JoinsNeeds's rule: a task that needs others queues its row whatever
+			// branch it holds, so its branch joins the work of its needs.
 			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
-			starts:   []string{"a"},
-			branches: map[string]string{"a": "legion/LEGION-208", "b": ""},
-			rows:     []string{"a"},
+			first:    []string{"a"},
+			starts:   []string{"b", "a"},
+			done:     map[string]bool{"b": true},
+			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
+			rows:     []string{"b", "a"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,19 +105,44 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, Source: record.PlanSourceOwner,
 				ArtifactID: planArtifact, GivenAt: engine.now()}
-			tasks := map[string]record.PlanTask{}
+			stepOf := func(id string) record.PlanStep {
+				return record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"}
+			}
+			var first []record.PlanTask
+			var firstSteps []record.PlanStep
+			for _, id := range tc.first {
+				first = append(first, record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: 1,
+					BlockText: "Build part " + id + ".", State: record.TaskStopped, Place: stepPlace(1), StoppedReason: "the owner stopped it"})
+				firstSteps = append(firstSteps, stepOf(id))
+			}
+			if len(first) > 0 {
+				version.Version = 2
+			}
 			var rows []record.PlanTask
 			var steps []record.PlanStep
 			for _, id := range []string{"a", "b"} {
-				tasks[id] = record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: 1,
-					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting}
-				rows = append(rows, tasks[id])
-				steps = append(steps, record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: id, Position: 1,
-					Role: "implementer", Type: "implementation"})
+				rows = append(rows, record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: id, PlanVersion: version.Version,
+					BlockText: "Build part " + id + ".", Needs: tc.needs[id], State: record.TaskWaiting})
+				steps = append(steps, stepOf(id))
 			}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				if len(first) > 0 {
+					earlier := version
+					earlier.Version = 1
+					if err := recordtest.PutPlan(ctx, tx, engine.store, earlier, first, firstSteps); err != nil {
+						return err
+					}
+				}
 				if err := engine.store.PutPlan(ctx, tx, version, rows, steps); err != nil {
 					return err
+				}
+				for _, id := range tc.first {
+					if err := engine.store.MoveTask(ctx, tx, storedTaskID(t, tx, engine.store, root.Key, root.Generation, id), record.TaskPlace{}, record.TaskWaiting); err != nil {
+						return err
+					}
+					if err := engine.store.PutReturnCounts(ctx, tx, root.Key, root.Generation, id, record.ReturnCounts{Pass: 1}); err != nil {
+						return err
+					}
 				}
 				for _, task := range tc.starts {
 					s, err := engine.scopeOf(ctx, tx, root, task)
@@ -120,6 +157,11 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					}
 					if err := engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{StepWaitFrom: phase.Admitted}, readPull(nil)); err != nil {
 						return err
+					}
+					if tc.done[task] {
+						if err := engine.store.MoveTask(ctx, tx, storedTaskID(t, tx, engine.store, root.Key, root.Generation, task), stepPlace(1), record.TaskDone); err != nil {
+							return err
+						}
 					}
 				}
 				return nil

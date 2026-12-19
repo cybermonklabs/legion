@@ -200,12 +200,12 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 
 // seed records the tree as the daemon would hold it mid-run. seedGatedRoot records the root at
 // heldMergeCloseHead. Each child is recorded under the root, handed to Legion, at generation 1
-// with a plan of one task, a, whose steps are the implementer's and the reviewer's, on the child's
-// own issue branch (record.Store's AssignTaskBranch), so the child's pull request is that task's
-// own. The six held children stand held from admitted for their stopped task at the status todo,
-// holding no slot, task a stopped before its first step, as the workflow's own tests of these
-// scenarios seed one. The running child stands implementing at the status in_progress, holding a
-// slot of its own, task a running at its implementer's step, and its implementer's claim
+// with a plan of one task, a, whose steps are the implementer's and the reviewer's; the start of
+// a takes the child's own issue branch (record.Store's StartTask), so the child's pull request is
+// that task's own. The six held children stand held from admitted for their stopped task at the
+// status todo, holding no slot, task a stopped before its first step, as the workflow's own tests
+// of these scenarios seed one. The running child stands implementing at the status in_progress,
+// holding a slot of its own, task a running at its implementer's step, and its implementer's claim
 // mid-launch, serving run 1, as the package's proofs seed a running issue. Each child is on the
 // board under the root at its status, and the board answers the results read of a, b, c, e and g
 // with their one check (verify). No child has a pull request yet: each one's opens and merges as
@@ -292,31 +292,21 @@ func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status str
 }
 
 // seedPlan records version 1 of c's plan at generation 1, given by the root's architect: task a,
-// standing in state at place, whose steps are the implementer's and the reviewer's, on c's own issue
-// branch.
+// standing in state at place, whose steps are the implementer's and the reviewer's.
 func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMergeChild, state record.TaskState, place record.TaskPlace) error {
 	version := record.PlanVersion{Issue: c.key, Generation: 1, Version: 1, ArtifactID: "plan-" + c.key, Source: record.PlanSourceOwner,
 		GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now()}
 	task := record.PlanTask{Issue: c.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: state, Place: place}
+	if state == record.TaskStopped {
+		task.StoppedReason = "the owner stopped it"
+	}
 	steps := []record.PlanStep{
 		{Issue: c.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: planwords.TypeImplementation,
 			Agent: claim.RoleAgentName(claim.RoleImplementer)},
 		{Issue: c.key, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: planwords.TypeReview,
 			Agent: claim.RoleAgentName(claim.RoleReviewer)},
 	}
-	if err := r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-		return err
-	}
-	stored, err := r.records.Plan(ctx, tx, c.key, 1)
-	if err != nil {
-		return err
-	}
-	planned, ok := stored.TaskOf("a")
-	if !ok {
-		return fmt.Errorf("the plan of %s holds no task a", c.key)
-	}
-	_, err = r.records.AssignTaskBranch(ctx, tx, planned.ID)
-	return err
+	return recordtest.PutPlan(ctx, tx, r.records, version, []record.PlanTask{task}, steps)
 }
 
 // childToken is the claim token of role on c, as the daemon spells it.

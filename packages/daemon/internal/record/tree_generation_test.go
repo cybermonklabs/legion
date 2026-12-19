@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -86,7 +85,7 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	}
 
 	root.Generation = 2
-	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, root)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, root, phase.Admitted) })
 	if got := runGenerationOf(t, st, runRoot); got != 1 {
 		t.Fatalf("the root's tree generation after its write at generation 2 = %d, want 1: only the clear of the whole tree raises it", got)
 	}
@@ -108,8 +107,6 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 // leaves that run.
 func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	st := migratedStore(t)
-	ctx := context.Background()
-	records := NewStore()
 	member := runIssue(runMember)
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, runIssue(runRoot), phase.Implementing)
@@ -117,7 +114,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	})
 
 	member.Tree, member.Generation, member.HandedOverFrom = runMember, 3, runRoot
-	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, member)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, member, phase.Admitted) })
 	if got := runGenerationOf(t, st, runMember); got != 3 {
 		t.Fatalf("the tree generation of %s as a root of its own at generation 3 = %d, want 3", runMember, got)
 	}
@@ -126,7 +123,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	}
 
 	member.Generation = 4
-	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, member)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, member, phase.Admitted) })
 	if got := runGenerationOf(t, st, runMember); got != 3 {
 		t.Fatalf("the tree generation of %s after its write at generation 4 in its own tree = %d, want 3", runMember, got)
 	}
@@ -171,7 +168,7 @@ func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {
 	}
 
 	got.Generation = 3
-	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, *got)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, *got, phase.Admitted) })
 	if changed := read(runRoot); changed.ReadmittedGeneration != 2 || changed.ReadmittedSeq != 17 || changed.Readmitted() != nil {
 		t.Fatalf("%s after its next change holds the re-admitted generation %d at sequence %d and reads %+v, want 2 at 17 kept and no re-admission of generation 3",
 			runRoot, changed.ReadmittedGeneration, changed.ReadmittedSeq, changed.Readmitted())

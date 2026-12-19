@@ -65,8 +65,8 @@ func stepVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 
 // seedStepsAt writes the plan of key's run whose task a has the steps words, with the type of
 // each role in types stored for it (the plan's rows as a deployment that defines those roles
-// stores them), and its task running at step at, and writes the copy of where those rows put key
-// (standAsRows).
+// stores them), and its task started and running at step at (startsAt), and writes the copy of
+// where those rows put key (standAsRows).
 func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, at int, types map[string]string, words ...string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, generation, words...)
@@ -75,10 +75,7 @@ func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 			t.Fatalf("store the type of %s: %v", role, err)
 		}
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), stepPlace(at), record.TaskRunning)
-	})
+	startsAt(t, pool, key, generation, "a", stepPlace(at))
 	standAsRows(t, pool, key)
 }
 
@@ -1371,15 +1368,11 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 			root := stepRoot(t, pool, tc.at)
 			seedTasks(t, pool, root.Key, root.Generation, tc.a, tc.b,
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			for _, task := range []struct {
-				id, head string
-				number   int
-			}{{"a", "head-a", 44}, {"b", "head-b", 45}} {
-				own := "legion/LEGION-208." + task.id
-				seedTaskBranch(t, pool, root.Key, task.id, own)
-				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: task.number,
-					Branch: own, HeadSHA: task.head, Failing: []string{}})
-			}
+			assertTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			own := claim.TaskBranch(root.Key, "b")
+			assertTaskBranch(t, pool, root.Key, "b", own)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
+				Branch: own, HeadSHA: "head-b", Failing: []string{}})
 
 			result := applyFacts(t, pool, engine)("move-back-of-b", intake.BackwardMove{Issue: root.Key, Requester: tc.by, To: tc.to,
 				Reason: "the check missed a case", Task: "b"})
@@ -1451,10 +1444,7 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	engine := closingTreeOn(t, pool, "", func(child record.Issue) {
 		seedIssue(t, pool, child)
 		seedStepsPlan(t, pool, child.Key, child.Generation, "implementer")
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, child.Key, child.Generation, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
-		})
+		startsAt(t, pool, child.Key, child.Generation, "a", record.TaskPlace{Kind: record.PlaceMerge})
 		standAsRows(t, pool, child.Key)
 	})
 

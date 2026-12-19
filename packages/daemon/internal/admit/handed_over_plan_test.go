@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -34,9 +35,9 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 	parent := root
 	version := record.PlanVersion{Issue: child, Generation: 1, Version: 2, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
-	task := record.PlanTask{Issue: child, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
+	tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
 		Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 2},
-		Counts: record.ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}}
+		Counts: record.ReturnCounts{Pass: 2, Rounds: 1, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}}}
 	steps := []record.PlanStep{
 		{Issue: child, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: child, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
@@ -45,7 +46,7 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 		records := record.NewStore()
 		// The child's plan first, so its seed finds its task where the plan puts it.
 		for _, put := range []error{
-			records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+			recordtest.PutPlan(ctx, tx, records, version, tasks, steps),
 			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
@@ -65,14 +66,14 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 
 	carried := version
 	carried.Generation = 2
-	carriedTask := task
+	carriedTask := tasks[0]
 	carriedTask.Generation = 2
 	want := &record.StoredPlan{Version: carried, Tasks: []record.PlanTask{carriedTask}, Steps: map[string][]record.PlanStep{}, Roles: []record.PlanRole{}}
 	for _, step := range steps {
 		step.Generation = 2
 		want.Steps[step.Task] = append(want.Steps[step.Task], step)
 	}
-	old := &record.StoredPlan{Version: version, Tasks: []record.PlanTask{task}, Steps: map[string][]record.PlanStep{"a": steps}, Roles: []record.PlanRole{}}
+	old := &record.StoredPlan{Version: version, Tasks: []record.PlanTask{tasks[0]}, Steps: map[string][]record.PlanStep{"a": steps}, Roles: []record.PlanRole{}}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		got, err := records.Plan(ctx, tx, child, 2)

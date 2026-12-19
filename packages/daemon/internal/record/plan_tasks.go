@@ -13,6 +13,109 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
+// StartTask writes the start of task at place, the one write of a start (the workflow's start of a
+// waiting task and its start again of a stopped one, at its first step, through Engine.moveTask):
+// it gives the task its branch (AssignTaskBranch), moves it running to place (MoveTask), and, where
+// the task works on a branch of its own or needs other tasks (PlanTask.JoinsNeeds), writes that its
+// step waits for the join of its needs since at (WaitForJoin), answering that join's attempt, 0
+// where the step waits for none. A task that is not waiting or stopped, and a task one of whose needs
+// has not finished its own steps (StoredPlan.UnfinishedNeed), are refused, naming why.
+func (s *Postgres) StartTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) (int, error) {
+	describe := fmt.Sprintf("start task %s of %s at generation %d at %s %d", task.id, task.issue, task.generation, place.Kind, place.Position)
+	if task.zero() {
+		return 0, fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	branch, err := s.AssignTaskBranch(ctx, tx, task)
+	if err != nil {
+		return 0, err
+	}
+	stored, err := s.Plan(ctx, tx, task.issue, task.generation)
+	if err != nil {
+		return 0, err
+	}
+	row, ok := stored.TaskOf(task.id)
+	switch {
+	case !ok:
+		return 0, fmt.Errorf("%s: the plan holds no such task", describe)
+	case row.State != TaskWaiting && row.State != TaskStopped:
+		return 0, fmt.Errorf("%s: a start moves a waiting or stopped task, and this one is %s (State)", describe, row.State)
+	}
+	if need := stored.UnfinishedNeed(row); need != "" {
+		return 0, fmt.Errorf("%s: its need %s has not finished its own steps (Needs)", describe, need)
+	}
+	if err := s.move(ctx, tx, task, place, TaskRunning); err != nil {
+		return 0, err
+	}
+	row.Branch = branch
+	if !row.JoinsNeeds(task.issue) {
+		return 0, nil
+	}
+	return s.WaitForJoin(ctx, tx, task.issue, task.generation, task.id, at)
+}
+
+// JoinEnd is what the end of a task's join found: the needs whose merge GitHub refused as a
+// conflict, whether the join branch merged into the task's own branch, and, in a run that takes task
+// attestations, the head the join left and its inputs' passed heads it read (Head "" in a run that
+// takes none).
+type JoinEnd struct {
+	Conflicts []string
+	Unmerged  bool
+	Head      string
+	Inputs    map[string]string
+}
+
+// EndJoin writes the end of the join of task of the plan of issue at generation, the one write of
+// that end (the workflow's taskJoined): the joined head and its inputs where end names a head
+// (SetJoinedHeads), what the join found (SetJoinResult), the end of what the start that waited kept
+// (KeepWaitedStart with none), which the start after the join has read before this write, and the
+// end of its step's wait for the join (SetStepWait with StepWaitNone).
+func (s *Postgres) EndJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, end JoinEnd) error {
+	if end.Head != "" {
+		if err := s.SetJoinedHeads(ctx, tx, issue, generation, task, end.Head, end.Inputs); err != nil {
+			return err
+		}
+	}
+	if err := s.SetJoinResult(ctx, tx, issue, generation, task, end.Conflicts, end.Unmerged); err != nil {
+		return err
+	}
+	if err := s.KeepWaitedStart(ctx, tx, issue, generation, task, WaitedStart{}); err != nil {
+		return err
+	}
+	return s.SetStepWait(ctx, tx, issue, generation, task, StepWaitNone, nil)
+}
+
+// PassStep writes the heads a step's pass records in a run that takes task attestations, the one
+// write of that pass (the workflow's transition): the task's passed head where implemented says the
+// step is its implementing one, or the task implements at no step, and its joined head, head, with
+// the inputs its join read. The join's end (EndJoin) and two writes of an attestation, the read of
+// the task's own head and a completion that keeps its attestations, write the joined head too.
+func (s *Postgres) PassStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, implemented bool) error {
+	stored, err := s.Plan(ctx, tx, issue, generation)
+	if err != nil {
+		return err
+	}
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return fmt.Errorf("record the pass of task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
+	}
+	if implemented || !stored.Implements(task) {
+		if err := s.SetPassedHead(ctx, tx, issue, generation, task, head); err != nil {
+			return err
+		}
+	}
+	return s.SetJoinedHeads(ctx, tx, issue, generation, task, head, row.JoinedInputs)
+}
+
+// DoneState is the state a task's move to done leaves it in, the one rule of that move: passed in a
+// run that takes task attestations for a task that does not merge, which waits there for the run's
+// final attestation, and done otherwise.
+func DoneState(attestations, merges bool) TaskState {
+	if attestations && !merges {
+		return TaskPassed
+	}
+	return TaskDone
+}
+
 // AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
 // the branch its row holds already, else the first name the generation has not given, in this
 // order: the issue's own branch (claim.IssueBranch), then each give of the task's slug
@@ -290,9 +393,9 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 // (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
 // the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
 // start after the wait raises the entry and tells the task that start would have. Every move and
-// every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
-// (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not
-// hold is refused, naming it.
+// every stop of the task clears it (MoveTask, StopTask), and so does the end of its join (EndJoin);
+// a carry that carries its run copies it (CarryPlan). A task that is not running, whose step waits
+// for neither, or that the plan does not hold is refused, naming it.
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,

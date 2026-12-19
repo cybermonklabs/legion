@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -378,7 +379,7 @@ func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, re
 	t.Helper()
 	previous, prior := version, task
 	previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
-	if err := records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
+	if err := recordtest.PutPlan(ctx, tx, records, previous, []record.PlanTask{prior}, priorSteps); err != nil {
 		return err
 	}
 	id := storedTaskID(t, tx, records, version.Issue, version.Generation, task.Task)
@@ -394,10 +395,10 @@ func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, re
 	if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 		return err
 	}
-	if err := records.StopTask(ctx, tx, id, "the owner stopped it"); err != nil {
+	if err := records.StopTask(ctx, tx, id, task.StoppedReason); err != nil {
 		return err
 	}
-	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
+	return recordtest.PutPlan(ctx, tx, records, version, []record.PlanTask{task}, steps)
 }
 
 // spawnsOfToken is how many fresh spawns the runtime made of token (no session resumed).

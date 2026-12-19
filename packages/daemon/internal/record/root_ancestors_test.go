@@ -1,8 +1,10 @@
-package record
+package record_test
 
 import (
 	"context"
 	"testing"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 
 	"github.com/jackc/pgx/v5"
 
