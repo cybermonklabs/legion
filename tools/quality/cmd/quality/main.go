@@ -78,7 +78,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newCensus(stdout, stderr), newReport(stdout), newPlant(stdout), newRuns(stdout), newReplay(stdout))
+	root.AddCommand(newCensus(stdout, stderr), newReport(stdout), newPlant(stdout), newRuns(stdout), newReplay(stdout), newWarm(stdout))
 	return root
 }
 

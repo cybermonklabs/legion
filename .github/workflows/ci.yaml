@@ -333,7 +333,11 @@ jobs:
           cache: false
 
       # Restore before Go creates read-only module files that can prevent a later restore.
-      # ci-caches.yaml's envoy job fills this native compiler cache on main.
+      # ci-caches.yaml's quality job fills it on main: the module sources and build cache of the
+      # report's builds and of golangci-lint's loads of every Go package of main, and golangci-lint's
+      # own cache of those packages, so the report's golangci-lint row compiles and analyses only
+      # the packages that differ from that commit and the packages that import them.
+      # why: .github/ci-notes/ci-caches.md#the-go-quality-family
       - name: Restore the quality report's native Go cache
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
@@ -342,8 +346,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+            ${{ runner.temp }}/golangci-lint
+          key: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
       - name: Setup Bun
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -363,6 +368,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          # The directory the restore above fills, which golangci-lint reads its cache from.
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint
           QUALITY_REPORT: ${{ vars.QUALITY_REPORT }}
         run: |
           if [ "$QUALITY_REPORT" = off ]; then echo "The repository variable QUALITY_REPORT is off: no report"; exit 0; fi

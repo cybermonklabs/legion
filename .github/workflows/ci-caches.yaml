@@ -425,11 +425,82 @@ jobs:
           KEY: ${{ steps.go-envoy-darwin-vet.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-darwin-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+  # go-quality: what the quality report's Go reads in ci.yaml's pr-title, on its runner and Go: the
+  # module sources and build cache of its own build, golangci-lint's build and golangci-lint's
+  # loads of every package of every Go module, and golangci-lint's own cache of those packages.
+  # why: .github/ci-notes/ci-caches.md#the-go-quality-family
+  quality:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    outputs:
+      go-quality-arm64: ${{ steps.saved.outputs.go-quality-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pr-title's Go, whose standard library golangci-lint keys by its path under GOROOT.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # The newest entry of the family, which the run below builds and analyses on.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      - id: go-quality
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ${{ runner.temp }}/golangci-lint
+          key: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      # golangci-lint's cache has Go's layout and marks what it reads as Go's build cache does, so
+      # the working set script keeps each of the two to what this run used.
+      # why: .github/ci-notes/ci-caches.md#the-go-quality-family
+      - name: Mark the restored build cache's and golangci-lint cache's entries unused until the run uses them
+        run: |
+          .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-quality-working-set"
+          GOCACHE=$RUNNER_TEMP/golangci-lint .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/golangci-lint-working-set"
+
+      # GOLANGCI_LINT_CACHE is where pr-title's report finds that cache too.
+      - name: Build the quality report and run golangci-lint over every Go module, as the report runs it
+        env:
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint
+        run: |
+          go -C tools/quality/cmd/quality build .
+          tools/quality/cmd/quality/quality warm
+
+      - name: Delete the build cache's and golangci-lint cache's entries the run did not use, and the module zips
+        run: |
+          .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-quality-working-set"
+          GOCACHE=$RUNNER_TEMP/golangci-lint .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/golangci-lint-working-set"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ${{ runner.temp }}/golangci-lint
+          key: go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-quality.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-quality-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, envoy, envoy-test, envoy-race, envoy-darwin-vet]
+    needs: [daemon, envoy, envoy-test, envoy-race, envoy-darwin-vet, quality]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
@@ -443,6 +514,7 @@ jobs:
           - { job: envoy-test, family: go-envoy-test, arch: arm64 }
           - { job: envoy-race, family: go-envoy-race, arch: arm64 }
           - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
+          - { job: quality, family: go-quality, arch: arm64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

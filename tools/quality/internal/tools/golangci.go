@@ -394,6 +394,30 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	return result, nil
 }
 
+// WarmGolangci runs golangci-lint as Run runs it on a side, over the whole of every Go module of
+// the head (each go.mod whose class there is go-module), so that golangci-lint's own cache
+// (GOLANGCI_LINT_CACHE, else golangci-lint under the user's cache directory) holds each package
+// of the head: the facts it exports to the packages that import it, and its findings.
+// golangci-lint keys an entry by its package's files, each named by its module's path and its
+// path inside the module (a file of the standard library by its absolute path under GOROOT), by
+// the keys of the package's imports, by golangci-lint's version and by the configuration's linter
+// settings, and never by the directory a tree is in. So a report's sides, in worktrees of their
+// own, analyse only the packages that differ from that head and the packages that import them,
+// and read the rest from the cache. ci-caches.yaml's golangci-lint fill runs it on main, through
+// `quality warm`, and pr-title restores what it saved.
+func WarmGolangci(ctx context.Context, env run.Env) (run.Result, error) {
+	modules, err := golangciModules(ctx, env, "head", env.Head)
+	if err != nil {
+		return run.Result{}, err
+	}
+	units := make([]string, 0, len(modules))
+	for _, module := range slices.Sorted(maps.Keys(modules)) {
+		units = append(units, golangciWhole(module))
+	}
+	plan := run.Plan{Pin: strings.TrimPrefix(GolangciVersion, "v"), Units: units}
+	return golangciTool{}.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot}, plan)
+}
+
 // golangciListFields are the fields golangciInventory reads of each package go list prints:
 // where the package is and which patterns of the command line matched it, its Go files by what
 // the build context does with each, and the errors of loading it and its dependencies.

@@ -674,9 +674,10 @@ def quality_kind(job, step):
         return "provenance"
     if action == "actions/upload-artifact" and (step.get("with") or {}).get("name") == "quality-report":
         return "upload"
-    # The report's own native Go cache; the test legs restore go-envoy-test for their host-go tests.
+    # The report's own native Go cache, which ci-caches.yaml's quality job fills; the test legs
+    # restore go-envoy-test for their host-go tests.
     if job in {"targets", "pr-title"} and action == "actions/cache/restore" and \
-            str((step.get("with") or {}).get("key", "")).startswith("go-envoy-"):
+            str((step.get("with") or {}).get("key", "")).startswith("go-quality-"):
         return "restore"
     if job in {"targets", "pr-title"} and "bun install" in command:
         return "dependencies"
@@ -891,16 +892,26 @@ class QualityGoCache(unittest.TestCase):
         self.assertEqual(setup["id"], "setup-go")
         self.assertIs(setup["with"]["cache"], False)
         restore = next(step for step in steps if str(step.get("uses", "")).startswith("actions/cache/restore@"))
-        key = "go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}"
+        key = "go-quality-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}"
+        golangci_cache = "${{ runner.temp }}/golangci-lint"
         self.assertEqual(restore["with"], {
-            "path": "~/go/pkg/mod\n~/.cache/go-build\n",
+            "path": f"~/go/pkg/mod\n~/.cache/go-build\n{golangci_cache}\n",
             "key": key,
             "restore-keys": key + "-",
         })
-        producer = load((REPO / ".github/workflows/ci-caches.yaml").read_text())["jobs"]["envoy"]["steps"]
-        saved = next(step for step in producer if str(step.get("uses", "")).startswith("actions/cache/save@"))
+        fill = load((REPO / ".github/workflows/ci-caches.yaml").read_text())["jobs"]["quality"]["steps"]
+        saved = next(step for step in fill if str(step.get("uses", "")).startswith("actions/cache/save@"))
         self.assertEqual(saved["with"]["path"], restore["with"]["path"])
         self.assertEqual(saved["with"]["key"], key + "-${{ github.sha }}")
+        # golangci-lint reads its cache from GOLANGCI_LINT_CACHE, which names the restored
+        # directory in the report's step and in the fill's run; and the two jobs set up one Go,
+        # whose standard library golangci-lint keys by its path.
+        producer = next(step for step in steps if quality_kind("pr-title", step) == "producer")
+        self.assertEqual(producer["env"]["GOLANGCI_LINT_CACHE"], golangci_cache)
+        warm = next(step for step in fill if "quality/quality warm" in str(step.get("run", "")))
+        self.assertEqual(warm["env"]["GOLANGCI_LINT_CACHE"], golangci_cache)
+        fill_setup = next(step for step in fill if str(step.get("uses", "")).startswith("actions/setup-go@"))
+        self.assertEqual(fill_setup["with"]["go-version-file"], setup["with"]["go-version-file"])
 
     def test_late_disabled_and_widened_quality_go_restores_are_caught(self):
         for mutation, case_name in (("after build", "pull request"), ("disabled on PR", "pull request"),
