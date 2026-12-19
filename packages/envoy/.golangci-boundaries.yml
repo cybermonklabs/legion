@@ -132,6 +132,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -248,6 +250,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -334,6 +338,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -412,6 +418,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -468,6 +476,8 @@ linters:
             - '**/packages/envoy/dispatchwire/deploys/**.go'
             - '**/packages/envoy/dispatchwire/events/deploys.go'
             - '**/packages/envoy/cmd/merge-window/**.go'
+            - '**/packages/envoy/internal/dispatch/cievents/**.go'
+            - '**/packages/envoy/internal/dispatch/lanerepair/**.go'
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
@@ -558,6 +568,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -638,6 +650,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -742,6 +756,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -813,6 +829,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -913,6 +931,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -1021,6 +1041,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -1110,6 +1132,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -1219,6 +1243,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -1413,6 +1439,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/specresults$
             - github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - github.com/sjawhar/envoy/cmd/merge-window$
+            - github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - github.com/sjawhar/envoy/internal/dispatch/delivery$
             - github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -1589,6 +1617,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -1759,6 +1789,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -1833,6 +1865,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -2023,6 +2057,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -2132,6 +2168,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -2208,6 +2246,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -2319,6 +2359,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
@@ -2441,6 +2483,8 @@ linters:
             - '**/packages/envoy/dispatchwire/deploys/**.go'
             - '**/packages/envoy/dispatchwire/events/deploys.go'
             - '**/packages/envoy/cmd/merge-window/**.go'
+            - '**/packages/envoy/internal/dispatch/cievents/**.go'
+            - '**/packages/envoy/internal/dispatch/lanerepair/**.go'
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
@@ -2608,6 +2652,8 @@ linters:
             - '**/packages/envoy/dispatchwire/deploys/**.go'
             - '**/packages/envoy/dispatchwire/events/deploys.go'
             - '**/packages/envoy/cmd/merge-window/**.go'
+            - '**/packages/envoy/internal/dispatch/cievents/**.go'
+            - '**/packages/envoy/internal/dispatch/lanerepair/**.go'
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
