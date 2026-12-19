@@ -33,10 +33,29 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	return database, blockIndexServiceOn(t, database)
 }
 
+// blockIndexServiceTracedBy is blockIndexService whose service runs on a pool whose every
+// statement tracer sees (storetest.TracedStore), the pools the service opens from that pool's
+// configuration among them: a test names the backends of the call it watches through it
+// (storetest.RunningStatements, NewRunningCall), while its own reads and holds go through the
+// database answered, a pool tracer never sees.
+func blockIndexServiceTracedBy(t *testing.T, tracer pgx.QueryTracer) (*store.Store, *Service) {
+	t.Helper()
+	database := storetest.Open(t)
+	seedBlockIndexDatabase(t, database)
+	return database, blockIndexProcess(t, storetest.TracedStore(t, database, tracer), "")
+}
+
 // blockIndexServiceOn is a document service whose settle delay is an hour, so no timer settles a
-// document during a test, on database, which it seeds with project CORE and its issues CORE-1,
-// where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
+// document during a test, on database, which it seeds (seedBlockIndexDatabase).
 func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
+	t.Helper()
+	seedBlockIndexDatabase(t, database)
+	return blockIndexProcess(t, database, "")
+}
+
+// seedBlockIndexDatabase seeds database with project CORE and its issues CORE-1, where the
+// documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
+func seedBlockIndexDatabase(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
@@ -46,7 +65,6 @@ func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return blockIndexProcess(t, database, "")
 }
 
 // blockIndexProcess is one process's document service on database, serving the build of commit
@@ -875,10 +893,12 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 // comment's owner lock, which an edit holds from before its first read to its commit, finds the
 // edit moved the comment's owed row once it commits, and so writes nothing and leaves the
 // comment owed; the next tick indexes the edited text and settles it. Neither waits on the
-// other for good.
+// other for good. The wait is for the tick's own backend, the one its marked context names
+// (storetest.NewRunningCall).
 func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	ticking := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, ticking)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var comment string
@@ -908,10 +928,10 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	var tick BlockIndexTick
 	go func() {
 		var err error
-		tick, err = service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err = service.ReconcileBlockIndex(ticking.Within(ctx), BlockIndexCursors{}, liveAheadDocuments{})
 		ticked <- err
 	}()
-	waitForLockWait(t, ctx, database, "%owner_lock%", ticked)
+	waitForLockWait(t, ctx, database, ticking, "%owner_lock%", ticked)
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
@@ -1424,7 +1444,9 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 // waits, holding no transaction id; what it loses is the re-read under the lock. So the holder is
 // another indexer of the same version: while the arm waits it records the version indexed, as an
 // index of it does, and commits. Read under the lock, the document is owed nothing and the arm
-// indexes nothing; read before it, the arm indexes a version already indexed.
+// indexes nothing; read before it, the arm indexes a version already indexed. The wait is for the
+// tick's own backend, the one its marked context names (storetest.NewRunningCall), and that
+// backend is the one read for a transaction id (storetest.HoldsTransactionID).
 func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -1482,7 +1504,8 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 		},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
-			database, service := blockIndexService(t)
+			ticking := storetest.NewRunningCall()
+			database, service := blockIndexServiceTracedBy(t, ticking)
 			ctx := context.Background()
 			document := createOwedDocument(t, database, service, "CORE-1", "", "notes", "# Notes\n\nA paragraph.\n", "")
 			settle(t, database, document)
@@ -1505,14 +1528,18 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 			}
 			ticked := make(chan answer, 1)
 			go func() {
-				tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+				tick, err := service.ReconcileBlockIndex(ticking.Within(ctx), BlockIndexCursors{}, liveAheadDocuments{})
 				ticked <- answer{tick: tick, err: err}
 			}()
-			if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the block-index tick", ticked); answered {
+			tickPID, early, answered := storetest.WaitForRunningQueuedBehind(t, holder, ticking, ticked)
+			if answered {
 				t.Fatalf("the tick answered (%#v, %v) while this test held the document's owner lock: %s wrote under no owner lock",
 					early.tick, early.err, arm.name)
-			} else if holdingXid != 0 {
-				t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
+			}
+			if holdingXid, err := storetest.HoldsTransactionID(ctx, database, tickPID); err != nil {
+				t.Fatal(err)
+			} else if holdingXid {
+				t.Fatalf("the tick's backend %d waits on the owner lock holding a transaction id, want none", tickPID)
 			}
 			if arm.meanwhile != nil {
 				arm.meanwhile(t, holder, document)
