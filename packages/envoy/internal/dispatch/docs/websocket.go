@@ -1204,11 +1204,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if logged.Unobserved {
 		// No observer saw this commit, so nothing will store it: a class queued for it would never
 		// settle, and under AnswerOnceStored this instance answers every later frame 0. Loading
-		// from the store is the one state the room and the store agree on, so the room fails and
-		// its replacement loads from the store. failRoom takes the room state's lock, as the queues
-		// below do, then the suppression slots' lock, and evicts on a goroutine of its own, so this
-		// drain waits neither for ygo's close of the room nor for a settlement's document lock
-		// (readPoint).
+		// from the store is the one state the room and the store agree on, so the room fails: its
+		// eviction closes its sockets, each browser sends what it holds when it reconnects, and the
+		// room that replaces this one loads from the store. failRoom takes the room state's lock, as
+		// the queues below do, then the suppression slots' lock, and evicts on a goroutine of its
+		// own, so this drain waits neither for ygo's close of the room nor for a settlement's
+		// document lock (readPoint).
 		s.failRoom(room, errUnobservedCommit)
 		return false, false, false
 	}
