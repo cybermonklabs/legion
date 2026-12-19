@@ -8,7 +8,10 @@ import { usePendingChord } from "./keymap";
  *  It is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's layers and the
  *  elements in each): it stands 1rem above the status layer's property, which the hook chooses so
  *  the indicator lies over no foot element and stays on the screen, and never lower than its
- *  floor (`--foot-floor`, which its classes set per breakpoint). */
+ *  floor (`--foot-floor`, which its classes set per breakpoint). It stands at the right edge of
+ *  the page's column (`--column-end`, `hooks/useColumnEdges.ts`), as the status corner does,
+ *  beside the margin or its collapsed rail rather than over them, and never nearer the window's
+ *  edge than 1rem. */
 export function ChordIndicator(): ReactNode {
   const pending = usePendingChord();
   const indicatorRef = useRef<HTMLOutputElement>(null);
@@ -18,7 +21,7 @@ export function ChordIndicator(): ReactNode {
   }
   return (
     <output
-      className={`fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-40 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
+      className={`fixed right-[max(1rem,var(--column-end,1rem))] bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-40 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
       data-testid="chord-indicator"
       ref={indicatorRef}
     >

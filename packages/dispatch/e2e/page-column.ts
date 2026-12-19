@@ -129,16 +129,20 @@ function readColumn(ask: ColumnAsk): ColumnReading {
  * drawn over a dialog of `under`, and each name of `needs` - a box of `beside` or `under` - with
  * no box, since a reading that found nothing to read the float against shows nothing. The page
  * is read once two readings a poll apart agree (`settledValue`), so a page still laying itself
- * out after a resize or a press is not read halfway.
+ * out after a resize or a press is not read halfway; `poll` sets that poll's intervals and
+ * timeout, for a float that shows for a moment only.
  */
 export async function columnProblems(
   page: Page,
   cell: string,
   ask: ColumnAsk,
-  needs: readonly string[] = []
+  needs: readonly string[] = [],
+  poll?: { intervals: number[]; timeout: number }
 ): Promise<string[]> {
-  const reading = await settledValue(`${cell}: the float against its column`, () =>
-    page.evaluate(readColumn, ask)
+  const reading = await settledValue(
+    `${cell}: the float against its column`,
+    () => page.evaluate(readColumn, ask),
+    poll
   );
   const problems = needs
     .filter((name) => !reading.shown.includes(name))

@@ -855,6 +855,59 @@ test("Pending changes stands inside the page's column, clear of the margin, its 
   }
 });
 
+// The chord indicator, shown while a chord is half typed, stands at the right edge of the page's
+// column too: beside the margin's column or its collapsed rail from `xl`, over neither, and over
+// none of the rail's Show margin. The chord times out in a second, so each reading's two reads
+// are 50 ms apart, and the chord is ended by a key bound to nothing (`F2`) before the next width.
+// SLOW(>=2s): an issue page read at five widths with the margin shown and hidden.
+test("the chord indicator stands inside the page's column, clear of the margin and its collapsed rail, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A half-typed chord" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("heading", { name: "A half-typed chord" })).toBeVisible();
+    const chord = page.getByTestId("chord-indicator");
+    const indicator: ColumnAsk = {
+      beside: BESIDE_THE_PAGE,
+      column: "#main-content",
+      float: '[data-testid="chord-indicator"]',
+    };
+    const problems: string[] = [];
+    for (const margin of ["shown", "hidden"] as const) {
+      if (margin === "hidden") {
+        await resizeTo(page, { height: 900, width: 1600 });
+        await page.getByRole("button", { name: "Hide margin" }).click();
+        await expect(page.getByTestId("margin-rail")).toBeVisible();
+      }
+      for (const width of COLUMN_WIDTHS) {
+        await resizeTo(page, { height: 900, width });
+        await page.keyboard.press("g");
+        await expect(chord).toBeVisible();
+        const beside = margin === "shown" ? "the margin" : "the margin's rail";
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${width}x900, margin ${margin}`,
+            indicator,
+            width >= 1280 ? [beside] : [],
+            { intervals: [50], timeout: 800 }
+          ))
+        );
+        await page.keyboard.press("F2");
+        await expect(chord).toHaveCount(0);
+      }
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("the iPhone Conversation fits controls and keeps the composer above the review panel @phone @phone-only", async ({
   browser,
 }, testInfo) => {
