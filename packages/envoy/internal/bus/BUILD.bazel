@@ -322,6 +322,7 @@ go_test(
         "stream_generation_test.go",
         "stream_leader_test.go",
         "stream_max_consumers_test.go",
+        "stream_no_leader_test.go",
         "stream_replicas_test.go",
         "stream_start_test.go",
         "stream_state_test.go",

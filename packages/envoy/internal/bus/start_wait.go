@@ -182,11 +182,24 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
-	var lastErr error
+	var lastErr, leaderless error
 	for sends := 1; ; sends++ {
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
-			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
+			return last, unansweredUntil(sends-1, lastErr, leaderless, context.Cause(ctx))
+		}
+		if noLeader(err) {
+			if leaderless == nil {
+				logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
+					slog.String("request", request), slog.String("error", err.Error()),
+					slog.String("retry_in", bucketAppliedInterval.String()))
+			}
+			sends--
+			leaderless = err
+			if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+				return last, unansweredUntil(sends, lastErr, leaderless, ended)
+			}
+			continue
 		}
 		if !unanswered(err) {
 			return answer, err
@@ -196,9 +209,14 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 			slog.String("request", request), slog.Int("sent", sends), slog.String("error", err.Error()))
 		awaitReconnect(ctx, readLimitOf(ctx).clock, err)
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
-			return last, unansweredUntil(sends, lastErr, ended)
+			return last, unansweredUntil(sends, lastErr, leaderless, ended)
 		}
 	}
+}
+
+func noLeader(err error) bool {
+	var refusal *nats.APIError
+	return errors.As(err, &refusal) && refusal.ErrorCode == nats.JSErrCodeJetStreamNotAvailable
 }
 
 func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
@@ -210,8 +228,13 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 	Reconnected(waitCtx, err)
 }
 
-func unansweredUntil(sends int, last, ended error) error {
-	if last == nil {
+func unansweredUntil(sends int, last, leaderless, ended error) error {
+	switch {
+	case leaderless != nil && last == nil:
+		return fmt.Errorf("JetStream had no leader when the wait ended: %w: %w", leaderless, ended)
+	case leaderless != nil:
+		return fmt.Errorf("%d sends drew no answer and JetStream had no leader when the wait ended: %w: %w: %w", sends, last, leaderless, ended)
+	case last == nil:
 		return fmt.Errorf("no send answered when the wait ended: %w", ended)
 	}
 	return fmt.Errorf("%d sends drew no answer when the wait ended: %w: %w", sends, last, ended)
