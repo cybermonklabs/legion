@@ -125,6 +125,12 @@ type Deps struct {
 	// tuples too; a build of the release before this one inserts no list, and its announcement
 	// lists none.
 	TupleKinds func() []string
+	// MembershipWake and AnnouncedWake are the announcer's wakes, on processes.MembershipChannel
+	// and AnnouncedChannel, registered on the process's listener hub before it runs (cmd/dispatch's
+	// configureWakes). A nil wake is never signalled, so an Announcer with neither passes at start
+	// and at the due times its passes ask for alone.
+	MembershipWake <-chan struct{}
+	AnnouncedWake  <-chan struct{}
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
@@ -175,31 +181,17 @@ func (a *Announcer) Run(ctx context.Context) {
 }
 
 func (a *Announcer) wake(ctx context.Context) <-chan struct{} {
-	return duty.MergeWakes(ctx, a.deps.Pool.Wake(processes.MembershipChannel), a.deps.Pool.Wake(AnnouncedChannel))
+	return duty.MergeWakes(ctx, a.deps.MembershipWake, a.deps.AnnouncedWake)
 }
 
 // loop is Run's woken loop on wake, so a test runs it on a wake it signals itself, and reads its
 // waits. A pass runs whole (pass) at the first pass, where a wake came since the pass before, and
 // where that pass left something to retry; otherwise it is a pass at a lapse, which runs whole
-// only where a heartbeat lapsed or its read failed. The goroutine that tells a wake apart ends
-// with ctx.
+// only where a heartbeat lapsed or its read failed. The goroutine that tells a wake apart
+// (duty.FlagOnWake) ends with ctx.
 func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLoop {
 	var notified atomic.Bool
-	woken := make(chan struct{}, 1)
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-wake:
-				notified.Store(true)
-				select {
-				case woken <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
+	woken := duty.FlagOnWake(ctx, wake, &notified)
 	return duty.WokenLoop{Wake: woken, Clock: a.clock, Pass: func(ctx context.Context) time.Time {
 		if notified.Swap(false) || !a.settled {
 			return a.pass(ctx)

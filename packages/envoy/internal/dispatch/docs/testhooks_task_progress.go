@@ -24,7 +24,7 @@ var (
 )
 
 // TaskProgressCause is what started a round of the task progress reconciliation's loop
-// (runTaskProgressReconciliation).
+// (RunTaskProgressReconciliation).
 type TaskProgressCause string
 
 const (
@@ -134,19 +134,20 @@ func (w *taskProgressWorker) roundEnded(cause TaskProgressCause, driftLeft bool)
 }
 
 // holdIfPaused holds the loop, at rest, under the pause asked of it, until a resume ends that
-// pause or ctx ends, and reports whether it held it; with no pause asked it reports false at once.
-// The loop calls it at the start of each pass after its boot, with no transaction and no owner lock
-// of its own open, so a pause is held only once the round that ran as it was asked has ended, and
-// a pass that held the loop runs no round.
-func (w *taskProgressWorker) holdIfPaused(ctx context.Context) bool {
+// pause or ctx ends; with no pause asked it returns at once. The loop calls it at the start of each
+// pass after its boot, with no transaction and no owner lock of its own open, so a pause is held
+// only once the round that ran as it was asked has ended. Once it returns, the pass runs a round
+// only where a signal of the loop's channels came that no round has begun after, or a due time
+// came (RunTaskProgressReconciliation).
+func (w *taskProgressWorker) holdIfPaused(ctx context.Context) {
 	if w == nil {
-		return false
+		return
 	}
 	w.mu.Lock()
 	pause := w.pause
 	if pause == nil || pause.held {
 		w.mu.Unlock()
-		return false
+		return
 	}
 	pause.held = true
 	close(pause.holding)
@@ -155,7 +156,6 @@ func (w *taskProgressWorker) holdIfPaused(ctx context.Context) bool {
 	case <-ctx.Done():
 	case <-pause.ended:
 	}
-	return true
 }
 
 // state is the worker's state now.
@@ -247,9 +247,9 @@ func (s *Service) PauseTaskProgressWorker(ctx context.Context) (TaskProgressWork
 
 // ResumeTaskProgressWorker ends the pause asked of this process's task progress worker or holding
 // it, ErrTaskProgressPauseNotArmed where none is, and answers the worker's state as the resume
-// left it. A held loop goes back to its wait: the resume runs no round, so the next round is the
-// one the next wake or due time starts, a wake that came while the loop was held among them. A
-// pause the loop had not yet come to rest under is withdrawn.
+// left it. The held pass goes on: it runs a round only for a signal of the loop's channels that
+// came with the pause or while it held, or a due time that came, and otherwise goes back to its
+// wait. A pause the loop had not yet come to rest under is withdrawn.
 func (s *Service) ResumeTaskProgressWorker() (TaskProgressWorkerState, error) {
 	worker := s.hooks.taskProgressWorker()
 	if worker == nil {

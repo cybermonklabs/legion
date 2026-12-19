@@ -15,8 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -337,7 +339,7 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
-// taskProgressLoop is a reconciliation loop (runTaskProgressReconciliation) whose wakes are the
+// taskProgressLoop is a reconciliation loop (RunTaskProgressReconciliation) whose wakes are the
 // test's own channels, so no notification of the database reaches it: it runs a round at its boot,
 // when the test wakes it, and at each due time a pass of it asked for. The test hooks' worker counts
 // the rounds it has ended.
@@ -366,7 +368,7 @@ func runTaskProgressLoopIn(t *testing.T, parent context.Context, service *Servic
 	}
 	go func() {
 		defer close(loop.done)
-		service.runTaskProgressReconciliation(ctx, loop.owed, loop.membership)
+		service.RunTaskProgressReconciliation(ctx, loop.owed, loop.membership)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
@@ -375,16 +377,22 @@ func runTaskProgressLoopIn(t *testing.T, parent context.Context, service *Servic
 	return loop
 }
 
+// taskProgressWakes registers the loop's two wakes on hub, as cmd/dispatch's configureWakes
+// registers them on the process's hub before it runs.
+func taskProgressWakes(hub *hubtest.Hub) (owed, membership <-chan struct{}) {
+	return hub.Wake(TaskProgressOwedChannel), hub.Wake(processes.MembershipChannel)
+}
+
 // runServedTaskProgress starts service's loop as the server starts it
-// (RunTaskProgressReconciliation), on the wakes of its store's listener hub, and stops it when the
-// test ends.
-func runServedTaskProgress(t *testing.T, service *Service) {
+// (RunTaskProgressReconciliation) on owed and membership, the wakes of a listener hub
+// (taskProgressWakes), and stops it when the test ends.
+func runServedTaskProgress(t *testing.T, service *Service, owed, membership <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunTaskProgressReconciliation(ctx)
+		service.RunTaskProgressReconciliation(ctx, owed, membership)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()

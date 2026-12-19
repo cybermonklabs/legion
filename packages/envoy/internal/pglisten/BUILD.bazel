@@ -9,7 +9,6 @@ go_library(
     srcs = [
         "hub.go",
         "listener.go",
-        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pglisten",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -22,7 +21,6 @@ go_library(
 go_test(
     name = "pglisten_test",
     srcs = [
-        "export_test.go",
         "hub_test.go",
         "listener_test.go",
         "parallel_rule_test.go",

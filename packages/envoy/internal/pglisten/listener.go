@@ -1,13 +1,13 @@
 // Package pglisten holds one Postgres LISTEN connection that redials: the loop every feature that
 // learns of another process's commits from the database runs. Two envoy-dispatch processes serve
-// one Postgres, and the secrets broker now runs two pods over one database of its own,
+// one Postgres (INFRA-66), and the secrets broker now runs two pods over one database of its own,
 // so what one process commits reaches the others only through the database, and a connection
 // waiting for a notification must outlive every failure between it and the server. Its Dispatch
 // users are the delivery hub, the event stream relay and, under DISPATCH_TEST_HOOKS alone, the
 // test hooks' fan-out to every process (internal/dispatch/api), the events outbox
 // (internal/dispatch/outbox), and the process's shared listener hub (Hub), on which the document
 // rooms' room sync is registered (internal/dispatch/docs) and every change-driven background
-// loop of the server takes its wake (store.Pool.Wake); the other is the broker's cross-pod
+// loop of the server takes its wake (cmd/dispatch); the other is the broker's cross-pod
 // secret-reread fan-out (internal/cipher/reread). Serving two programs is why the package sits
 // here rather than under internal/dispatch, as internal/pgmigrate does for the two migration
 // runners.
@@ -47,7 +47,7 @@ const (
 	backoffMax   = 30 * time.Second
 )
 
-// Listener holds one LISTEN connection of its own: it dials, listens on Channels,
+// Listener holds one LISTEN connection of its own (LEGION-690): it dials, listens on Channels,
 // reports each notification, pings the connection when it is idle, and redials on any error. Run
 // is the whole of it, and nothing is opened until it is called.
 type Listener struct {
@@ -93,12 +93,6 @@ type Listener struct {
 	// past the deadline it means, so a half-open connection is given up at the moment the test
 	// chooses, and no ping on a healthy one meets a deadline a loaded machine's clock reached first.
 	Clock clock.Clock
-
-	// hub is the Hub this listener runs for (Hub.Run), nil on every other Listener: a hub's
-	// listener LISTENs on the channels the hub holds when it dials (Hub.dialing) rather than on
-	// Channels, and takes up a registration the hub makes while a connection stands on that
-	// connection (Hub.catchUp).
-	hub *Hub
 }
 
 // Run blocks until ctx ends, then closes its connection and returns. Each time a connection
@@ -120,7 +114,7 @@ func (l *Listener) Run(ctx context.Context) {
 		failures++
 		wait := l.backoffFor(failures)
 		slog.Warn(l.owner()+": a Postgres listener has no connection; redialing",
-			"channels", strings.Join(l.channelNames(), ","), "error", err, "attempt", failures, "wait_ms", wait.Milliseconds())
+			"channels", strings.Join(l.Channels, ","), "error", err, "attempt", failures, "wait_ms", wait.Milliseconds())
 		timer := l.clock().NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -134,12 +128,6 @@ func (l *Listener) Run(ctx context.Context) {
 // listen dials one connection, listens on every channel, and reports what arrives on it until ctx
 // ends or the connection fails, then closes it. listened is whether its LISTEN succeeded; err is
 // why it stopped.
-//
-// A hub's listener waits for each notification under late, a context a registration the hub makes
-// after the dial ends (Hub.dialing, Hub.registered). A wait late ended is no failure: pgx ends a
-// wait by its socket's deadline, which leaves the connection open, as it does at the idle period's
-// end, so the listener LISTENs on the hub's new channels on the same connection (Hub.catchUp) and
-// waits again.
 func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	c := l.clock()
 	dialCtx, cancelDial := c.WithTimeout(ctx, l.dialWait())
@@ -149,21 +137,10 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 		return false, fmt.Errorf("dial: %w", err)
 	}
 	defer l.close(conn)
-	channels, late := l.Channels, ctx
-	stopLate := context.CancelFunc(func() {})
-	defer func() { stopLate() }()
-	if l.hub != nil {
-		late, stopLate = context.WithCancel(ctx)
-		channels = l.hub.dialing(stopLate)
-		defer l.hub.disarm()
-	}
-	listenOn := func(channels []string) error {
-		listenCtx, cancel := c.WithTimeout(ctx, l.pingWait())
-		defer cancel()
-		_, err := conn.Exec(listenCtx, statement(channels))
-		return err
-	}
-	if err := listenOn(channels); err != nil {
+	listenCtx, cancel := c.WithTimeout(ctx, l.pingWait())
+	_, err = conn.Exec(listenCtx, l.statement())
+	cancel()
+	if err != nil {
 		return false, fmt.Errorf("listen: %w", err)
 	}
 	// The last round trip this connection proved it could make: the LISTEN above, a notification
@@ -174,7 +151,7 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 		l.OnConnected()
 	}
 	for {
-		waitCtx, cancel := c.WithTimeout(late, l.idle()-c.Now().Sub(proven))
+		waitCtx, cancel := c.WithTimeout(ctx, l.idle()-c.Now().Sub(proven))
 		notification, err := conn.WaitForNotification(waitCtx)
 		reached := errors.Is(waitCtx.Err(), context.DeadlineExceeded)
 		cancel()
@@ -191,23 +168,6 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 		}
 		if ctx.Err() != nil {
 			return true, ctx.Err()
-		}
-		if late.Err() != nil {
-			stopLate()
-			late, stopLate = context.WithCancel(ctx)
-			if err := l.hub.catchUp(stopLate, func(channels []string) error {
-				if err := listenOn(channels); err != nil {
-					return err
-				}
-				proven = c.Now()
-				return nil
-			}); err != nil {
-				if ctx.Err() != nil {
-					return true, ctx.Err()
-				}
-				return true, fmt.Errorf("listen on a channel registered since the connection's LISTEN: %w", err)
-			}
-			continue
 		}
 		if !reached {
 			return true, fmt.Errorf("wait for a notification: %w", err)
@@ -228,22 +188,13 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	}
 }
 
-// statement listens on every one of channels in one round trip: with no arguments pgx sends it over
-// the simple protocol, which runs every statement in it.
-func statement(channels []string) string {
-	if len(channels) == 0 {
+// statement listens on every channel in one round trip: with no arguments pgx sends it over the
+// simple protocol, which runs every statement in it.
+func (l *Listener) statement() string {
+	if len(l.Channels) == 0 {
 		return ""
 	}
-	return "listen " + strings.Join(channels, "; listen ")
-}
-
-// channelNames is the channels the listener listens on, for its log line: a hub's, every channel
-// registered on it so far.
-func (l *Listener) channelNames() []string {
-	if l.hub != nil {
-		return l.hub.channelNames()
-	}
-	return l.Channels
+	return "listen " + strings.Join(l.Channels, "; listen ")
 }
 
 // close closes conn within the ping timeout on the listener's clock, so a half-open connection's

@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -428,51 +427,6 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 			t.Fatalf("round %d: close: %v", round, err)
 		}
 	}
-}
-
-// A loop takes its wake from the pool (Wake), which hands it out from the process's one listener
-// hub (SetListenerHub), before or after the hub runs: a wake taken before Run is signalled after
-// the first LISTEN, which shows the hub running and connected; one taken after it is LISTENed on
-// that connection; and a NOTIFY on its channel signals it.
-func TestAPoolWakeFiresOnItsChannelsNotify(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	hub := &pglisten.Hub{Owner: "store pool wake test", Dial: database.Pool.Listener}
-	database.Pool.SetListenerHub(hub)
-	first := database.Pool.Wake("store_pool_wake_first")
-	ctx, cancel := context.WithCancel(context.Background())
-	ran := make(chan struct{})
-	go func() {
-		defer close(ran)
-		hub.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the hub's Run to return", ran)
-	})
-	testwait.Receive(t, "the wake taken before Run, after the first LISTEN", first)
-
-	wake := database.Pool.Wake("store_pool_wake_test")
-	testwait.Receive(t, "the wake taken after Run, once its LISTEN stands", wake)
-	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify('store_pool_wake_test', '')`); err != nil {
-		t.Fatalf("notify: %v", err)
-	}
-	testwait.Receive(t, "the wake after a NOTIFY on its channel", wake)
-}
-
-// A wake asked of a pool no hub was set on is a process wired out of order, and panics naming the
-// channel and the call that was missing, rather than hand back a wake that never fires.
-func TestAPoolWakeBeforeSetListenerHubPanicsNamingIt(t *testing.T) {
-	t.Parallel()
-	pool := NewPool(nil)
-	defer func() {
-		recovered := recover()
-		message, _ := recovered.(string)
-		if !strings.Contains(message, "SetListenerHub") || !strings.Contains(message, "store_pool_wake_test") {
-			t.Fatalf("Wake before SetListenerHub recovered %v, want a panic naming SetListenerHub and the channel", recovered)
-		}
-	}()
-	pool.Wake("store_pool_wake_test")
 }
 
 // RoomAppends hands out connections of a pool of its own: a connection taken there is not one of

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,7 +39,7 @@ const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ]
 // fixture hook stores a version of one more issue with no count, as a writer that records none
 // would. Then:
 //   - every write answers its success status (a transaction Postgres ends with 40P01 answers 500),
-//     and the two builds' writes overlap in time;
+//     and while the builds write beside each other, a write of each is in flight at one moment;
 //   - no commit owed an issue its count but the fixture's version: an audit trigger the row adds to
 //     task_progress_owed keeps each owed row, also one the task progress loop deletes at once, so
 //     a version of either build that owed its issue is named here;
@@ -51,6 +50,9 @@ const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ]
 //     both processes has ended, and neither process logged one.
 //
 // The same pairing runs this tree on both sides, and every claim holds there too.
+//
+// Control: atOnce running each build's jobs to their end before it releases the other build's; the
+// row fails, naming when each build's writes ran (requireOverlap).
 func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -247,17 +249,23 @@ type rollJob struct {
 	requests []rollRequest
 }
 
-// rollWrites runs jobs at once and keeps every write that failed, and when each build's writes
-// began and ended.
+// rollWrites runs jobs at once and keeps every write that failed, and when each write of the last
+// batch it ran was in flight, by build.
 type rollWrites struct {
-	mu          sync.Mutex
-	failures    []string
-	first, last map[string]time.Time
+	mu       sync.Mutex
+	failures []string
+	spans    map[string][]rollSpan
 }
 
+// rollSpan is when one write was in flight: from before its request was sent until its answer was
+// read.
+type rollSpan struct{ began, ended time.Time }
+
 // atOnce releases one goroutine for each job together and answers the body of each request, by job
-// and request, nil for a request that failed.
+// and request, nil for a request that failed. It keeps when each request was in flight in place of
+// the last batch's.
 func (w *rollWrites) atOnce(jobs []rollJob) [][][]byte {
+	w.spans = map[string][]rollSpan{}
 	answers := make([][][]byte, len(jobs))
 	start := make(chan struct{})
 	var group sync.WaitGroup
@@ -281,15 +289,7 @@ func (w *rollWrites) send(job rollJob, request rollRequest) []byte {
 	ended := time.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.first == nil {
-		w.first, w.last = map[string]time.Time{}, map[string]time.Time{}
-	}
-	if first, ok := w.first[job.build]; !ok || began.Before(first) {
-		w.first[job.build] = began
-	}
-	if ended.After(w.last[job.build]) {
-		w.last[job.build] = ended
-	}
+	w.spans[job.build] = append(w.spans[job.build], rollSpan{began: began, ended: ended})
 	what := fmt.Sprintf("the %s build's %s %s", job.build, request.method, request.path)
 	switch {
 	case err != nil:
@@ -309,16 +309,41 @@ func (w *rollWrites) requireLanded(t *testing.T, writes string) {
 	}
 }
 
+// requireOverlap fails unless a write of the previous build and one of the current build were in
+// flight at one moment of the last batch. Each build's stretch, from its first write to its last,
+// overlaps the other's also where the builds' writes take turns one at a time, so it compares the
+// writes themselves.
 func (w *rollWrites) requireOverlap(t *testing.T) {
 	t.Helper()
-	previousFirst, previousLast := w.first["previous"], w.last["previous"]
-	currentFirst, currentLast := w.first["current"], w.last["current"]
-	if !previousFirst.Before(currentLast) || !currentFirst.Before(previousLast) {
-		t.Fatalf("the builds' writes did not overlap: the previous build's ran %s to %s, the current build's %s to %s",
-			previousFirst.Format(time.RFC3339Nano), previousLast.Format(time.RFC3339Nano), currentFirst.Format(time.RFC3339Nano), currentLast.Format(time.RFC3339Nano))
+	previous, current := w.spans["previous"], w.spans["current"]
+	for _, p := range previous {
+		for _, c := range current {
+			if p.began.Before(c.ended) && c.began.Before(p.ended) {
+				t.Logf("a write of each build was in flight at once: the previous build's ran %s to %s, the current build's %s to %s",
+					p.began.Format(time.RFC3339Nano), p.ended.Format(time.RFC3339Nano), c.began.Format(time.RFC3339Nano), c.ended.Format(time.RFC3339Nano))
+				return
+			}
+		}
 	}
-	t.Logf("writes overlapped: the previous build's ran %s to %s, the current build's %s to %s",
-		previousFirst.Format(time.RFC3339Nano), previousLast.Format(time.RFC3339Nano), currentFirst.Format(time.RFC3339Nano), currentLast.Format(time.RFC3339Nano))
+	t.Fatalf("no write of the previous build was in flight while one of the current build was: the previous build's %d writes ran %s, the current build's %d %s",
+		len(previous), rollStretch(previous), len(current), rollStretch(current))
+}
+
+// rollStretch is when the first of spans began and the last of them ended.
+func rollStretch(spans []rollSpan) string {
+	if len(spans) == 0 {
+		return "at no time"
+	}
+	first, last := spans[0].began, spans[0].ended
+	for _, span := range spans[1:] {
+		if span.began.Before(first) {
+			first = span.began
+		}
+		if span.ended.After(last) {
+			last = span.ended
+		}
+	}
+	return first.Format(time.RFC3339Nano) + " to " + last.Format(time.RFC3339Nano)
 }
 
 // rollSearchItem is an item of search_items and words its text must hold.
@@ -413,7 +438,7 @@ func rollRequireOnlyFixtureOwed(t *testing.T, database *store.Store, previous, c
 }
 
 // rollOwnApplications is the application names of the row's own connections to database, read
-// before any process connects: the store's pool's and the listener hub storetest gives it.
+// before any process connects: the store's pool's.
 func rollOwnApplications(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var connected []string
@@ -422,7 +447,7 @@ func rollOwnApplications(t *testing.T, database *store.Store) []string {
 		where datname = current_database() and backend_type = 'client backend'`).Scan(&connected); err != nil {
 		t.Fatalf("read the row's own connections: %v", err)
 	}
-	return append(connected, database.Pool.Config().ConnConfig.RuntimeParams["application_name"], storetest.ListenerHubApplication)
+	return append(connected, database.Pool.Config().ConnConfig.RuntimeParams["application_name"])
 }
 
 // rollRequireProcessBackends fails unless each build's processes hold a backend under their

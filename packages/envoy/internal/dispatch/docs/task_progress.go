@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -138,7 +137,7 @@ const taskProgressBatch = 50
 // The due times of the loop (RunTaskProgressReconciliation) after a pass that left an owed issue
 // it could not lock or record: taskProgressRetryFirst after the first such pass, each later one
 // twice as long after the one before, never more than taskProgressRetryCeiling
-// (taskProgressRetryBackoff), until a pass leaves none. A writer that holds an issue and then
+// (retryBackoffInForce), until a pass leaves none. A writer that holds an issue and then
 // writes nothing announces nothing, so these due times are what counts the issue once it lets go;
 // the ceiling holds an issue held for long to one pass a minute.
 const (
@@ -146,18 +145,17 @@ const (
 	taskProgressRetryCeiling = time.Minute
 )
 
-var taskProgressRetryBackoff = retry.Backoff{Base: taskProgressRetryFirst, Cap: taskProgressRetryCeiling}
-
 // RunTaskProgressReconciliation counts, for as long as ctx lives, the primary document of each
 // issue task_progress_owed holds whose stored task count is not this build's count of its latest
 // version (TaskProgressDrift), in batches (ReconcileTaskProgress). It is a woken loop
 // (duty.RunWoken) with no lease: one pass at start, which counts what is owed however it came to
 // be owed - the drift the migration that made the table owed (20261217042209), a notification no
-// process heard - then a pass on each wake, and one at each due time a pass asks for. Its wakes
-// come from the store's listener hub (store.Pool.Wake), which also signals each of them after each
-// LISTEN, so what was owed while the hub had no connection is counted then: TaskProgressOwedChannel,
-// which the deferred triggers notify when the commit of a version or of an issue left the issue's
-// count behind its latest version (migration 20261217042206), and processes.MembershipChannel. With
+// process heard - then a pass on each wake, and one at each due time a pass asks for. Its two
+// wakes are registered on the process's listener hub before the hub runs (cmd/dispatch's
+// configureWakes), which signals each of them after each LISTEN too, so what was owed while the
+// hub had no connection is counted then: owed, on TaskProgressOwedChannel, which the deferred
+// triggers notify when the commit of a version or of an issue left the issue's count behind its
+// latest version (migration 20261217042206), and membership, on processes.MembershipChannel. With
 // nothing owed and nothing due it holds no timer and makes no statement.
 //
 // A trigger cannot judge a count read by another rule, since the rule is this build's label
@@ -171,47 +169,36 @@ var taskProgressRetryBackoff = retry.Backoff{Base: taskProgressRetryFirst, Cap: 
 // waiting (store.TryLockOwners), so two processes never write one issue at once, and a lease
 // another build's process held would run none of it. An issue a pass could not lock or record
 // stays owed, and the pass asks for the next one taskProgressRetryFirst after it, doubling to a
-// minute (taskProgressRetryBackoff), until a pass leaves none. Each issue's latest version markdown
+// minute (retryBackoffInForce), until a pass leaves none. Each issue's latest version markdown
 // is read for its task items alone (pmdoc.CountTasksMarkdown), so a spec the Proof schema refuses
 // elsewhere - a table row wider than its header - is still counted; an issue whose spec the reader
 // cannot read at all is logged and counted as holding none, so one broken document does not hold
 // the rest back. No wait of the loop holds a transaction or an owner lock, and every wait ends with
 // ctx, which is when the loop returns. Its timer and the waits of each pass run on the service's
 // clock (Deps.Clock).
-func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
-	s.runTaskProgressReconciliation(ctx, s.store.Pool.Wake(TaskProgressOwedChannel), s.store.Pool.Wake(processes.MembershipChannel))
-}
-
-// runTaskProgressReconciliation is the loop on owed, the wake of TaskProgressOwedChannel, and
-// membership, that of processes.MembershipChannel. Forwarding a signal to the merged wake can
-// outlast the round that cleared its flag, so the arrival of a signal alone earns no round: worked
-// records a signal of either channel that no round has begun after. changed records an owe step
-// owed, by a membership signal or by a failed owe step, and a retry it leaves runs at its due time,
-// which neither a pause nor a served signal brings forward. A pause and a notification that arrive
-// together are one signal of the merged wake, so a fresh signal taken with a test's pause
-// (taskProgressWorker) still runs its round once the pause ends.
-func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membership <-chan struct{}) {
+//
+// Forwarding a signal to the merged wake can outlast the round that cleared its flag, so the arrival
+// of a signal alone earns no round: worked records a signal of either channel that no round has
+// begun after, and a pass after the boot runs a round only for it or at the due time the last round
+// asked for. changed records an owe step owed, by a membership signal or by a failed owe step, and a
+// retry it leaves runs at its due time, which neither a pause nor a served signal brings forward. A
+// pass after the boot first holds under a pause a test asked of the loop (taskProgressWorker), and
+// once resumed decides by the same rule, so a signal that came with the pause or during it is served
+// by that pass.
+func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membership <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	worker := s.hooks.taskProgressWorker()
 	var changed, worked atomic.Bool
 	backoff := s.taskProgressTest.retryBackoffInForce()
 	cause := TaskProgressBoot
-	var (
-		due  time.Time
-		wait time.Duration
-	)
+	var due time.Time
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:    duty.MergeWakes(ctx, flagOnWake(ctx, owed, &worked), flagOnWake(ctx, flagOnWake(ctx, membership, &changed), &worked), worker.askedPause()),
+		Wake:    duty.MergeWakes(ctx, duty.FlagOnWake(ctx, owed, &worked), duty.FlagOnWake(ctx, membership, &changed, &worked), worker.askedPause()),
 		Clock:   s.clock,
 		Waiting: s.taskProgressTest.waitingHook(),
 		Pass: func(ctx context.Context) time.Time {
 			if cause != TaskProgressBoot {
-				if worker.holdIfPaused(ctx) {
-					if worked.Load() {
-						return s.clock.Now()
-					}
-					return due
-				}
+				worker.holdIfPaused(ctx)
 				if !worked.Load() && (due.IsZero() || s.clock.Now().Before(due)) {
 					return due
 				}
@@ -231,40 +218,14 @@ func (s *Service) runTaskProgressReconciliation(ctx context.Context, owed, membe
 			worker.roundEnded(cause, driftLeft)
 			cause = TaskProgressOwed
 			if !driftLeft {
-				wait, due = 0, time.Time{}
+				backoff.Reset()
+				due = time.Time{}
 				return due
 			}
-			wait = backoff.Next(wait)
-			due = s.clock.Now().Add(wait)
+			due = s.clock.Now().Add(backoff.Next())
 			return due
 		},
 	})
-}
-
-// flagOnWake is a wake signalled on each signal of wake, which sets flag first, so the pass the
-// signal earns knows it came, whatever other wake it shares that pass with (duty.MergeWakes). It
-// keeps a wake's shape: a buffer of one and a send that never blocks. A nil wake answers nil. Its
-// goroutine ends with ctx.
-func flagOnWake(ctx context.Context, wake <-chan struct{}, flag *atomic.Bool) <-chan struct{} {
-	if wake == nil {
-		return nil
-	}
-	flagged := make(chan struct{}, 1)
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-wake:
-				flag.Store(true)
-				select {
-				case flagged <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-	return flagged
 }
 
 // taskProgressOweBatch is the most stamps one transaction of the step that owes the stamps of
@@ -350,7 +311,7 @@ func (s *Service) oweOtherRules(ctx context.Context) bool {
 // taskProgressPassRetryFirst before the first, doubling up to taskProgressPassRetryCeiling. A
 // retry follows a batch that failed or a pass that reached the end of the owed issues with an owed
 // issue left, and the five wait 3.4 s in all before the pass leaves what is left to the loop's due
-// time (taskProgressRetryBackoff). Five retries halve a batch of taskProgressBatch down to one
+// time (retryBackoffInForce). Five retries halve a batch of taskProgressBatch down to one
 // issue (ReconcileTaskProgress).
 const (
 	taskProgressPassRetries      = 5
@@ -765,7 +726,7 @@ func (s *Service) runTaskProgressTransaction(
 
 // taskProgressTest is what a test sets on a service to drive its reconciliation's loop and
 // batches (Service.taskProgressTest); nil, as every server leaves it, runs them under
-// taskProgressRetryBackoff, taskProgressLimits and taskProgressOweBatch with no hook. firstRetry,
+// retryBackoffInForce's schedule, taskProgressLimits and taskProgressOweBatch with no hook. firstRetry,
 // when set, replaces taskProgressRetryFirst as the loop's first retry wait, bounds, when set,
 // replaces taskProgressLimits, and oweBatch, when set, replaces taskProgressOweBatch. inCount runs
 // in a batch's count phase, once its snapshot has committed and before it counts, with no
@@ -787,10 +748,13 @@ type taskProgressTest struct {
 	rulesOwed        func()
 }
 
-func (t *taskProgressTest) retryBackoffInForce() retry.Backoff {
-	backoff := taskProgressRetryBackoff
+// retryBackoffInForce is the loop's schedule of due times after a pass that left an owed issue:
+// taskProgressRetryFirst, or firstRetry where a test set it, doubling up to
+// taskProgressRetryCeiling.
+func (t *taskProgressTest) retryBackoffInForce() duty.Backoff {
+	backoff := duty.Backoff{First: taskProgressRetryFirst, Max: taskProgressRetryCeiling}
 	if t != nil && t.firstRetry != 0 {
-		backoff.Base = t.firstRetry
+		backoff.First = t.firstRetry
 	}
 	return backoff
 }

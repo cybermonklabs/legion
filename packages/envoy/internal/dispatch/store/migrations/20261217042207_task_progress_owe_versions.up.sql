@@ -6,9 +6,14 @@
 -- and records its count after it, in the same transaction (docs.RecordTaskProgress).
 --
 -- Its own migration, so the transaction holds artifact_versions' SHARE ROW EXCLUSIVE alone, for
--- the catalog write, which version writes queue behind for that moment, under the runner's lock
--- timeout. That lock waits for every transaction that has inserted a version, so each one that did
--- so before the trigger stood has committed before the seed (20261217042209) reads the drift.
+-- the catalog write. That lock waits for every transaction that has inserted a version, so each one
+-- that did so before the trigger stood has committed before the seed (20261217042209) reads the
+-- drift. Every version write that comes while the migration waits for the lock queues behind it, so
+-- the migration waits half a second at most, as 20261217042201 does on the queue's writes, and the
+-- runner applies it again after a lock timeout while its retry budget holds
+-- (pgmigrate.LockTimeoutRetryBudget).
+set local lock_timeout = '500ms';
+
 create constraint trigger task_progress_owe_versions after insert on artifact_versions
   deferrable initially deferred
   for each row

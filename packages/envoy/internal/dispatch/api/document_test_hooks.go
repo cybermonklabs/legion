@@ -293,8 +293,9 @@ func (s *server) pauseTaskProgressWorker(w http.ResponseWriter, r *http.Request)
 }
 
 // resumeTaskProgressWorker ends the pause of this process's task progress worker and answers its
-// state (docs.Service.ResumeTaskProgressWorker): a held worker goes back to its wait for its tick,
-// and runs no round on the resume's account. 404 PAUSE_NOT_ARMED where no pause is asked or held.
+// state (docs.Service.ResumeTaskProgressWorker): the held worker runs a round only for a
+// notification that came with the pause or while it held, or for a due time that came, and none on
+// the resume's account. 404 PAUSE_NOT_ARMED where no pause is asked or held.
 func (s *server) resumeTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {

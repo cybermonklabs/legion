@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,7 +27,7 @@ import (
 // commits, while the worker is held at rest. Once resumed, the loop, woken by the trigger's
 // notification on TaskProgressOwedChannel, counts and stamps the version and deletes the row in the
 // transaction that writes the count. The loop runs as the server runs it
-// (RunTaskProgressReconciliation), on the test store's own listener hub.
+// (RunTaskProgressReconciliation), on the wakes of a listener hub of the test's own.
 func TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -34,7 +35,10 @@ func TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify(t *testing.T) {
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	runServedTaskProgress(t, service)
+	hub := hubtest.New(t, database)
+	owed, membership := taskProgressWakes(hub)
+	hub.Start()
+	runServedTaskProgress(t, service, owed, membership)
 	awaitCounted(t, database, key, 1, 2, 1)
 	requireTaskOwed(t, database, "once the boot round has counted the seeded issue,")
 
@@ -173,12 +177,17 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 
 // A count a stamp of another rule vouches for, written after the loop's boot, is owed once a
 // process leaves the registry, as a process of another build, which stamps by its own rule, leaves
-// it at the end of a roll. The loop runs as the server runs it (RunTaskProgressReconciliation). The
-// test holds the listener hub's first dial until the boot round has ended, so the signal the
-// membership wake takes after the hub's LISTEN comes after the boot and owes the stamps once more;
-// once the loop has owed them twice, the test writes the stamp, so only a change of membership
-// after that can owe it. The delete of a registry row notifies processes.MembershipChannel at its
-// commit (migration 20261217042200).
+// it at the end of a roll, and not before. The loop runs as the server runs it
+// (RunTaskProgressReconciliation), on a fake clock (Deps.Clock). The test holds the listener hub's
+// first dial until the boot round has ended, so the signal the membership wake takes after the
+// hub's LISTEN comes after the boot and owes the stamps once more; once the loop has owed them
+// twice and come to rest, the test writes the stamp. With no change of membership the stamp stays
+// unowed: the loop rests with no timer armed for a later moment, and over an hour of its clock it
+// owes nothing. Only the deregistration then owes it. The delete of a registry row notifies
+// processes.MembershipChannel at its commit (migration 20261217042200).
+//
+// Control: owing the other rules' stamps at the boot alone fails at the deregistration; owing them
+// on a timer arms a wait for a later moment, and the test fails at the rest.
 func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -191,12 +200,17 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 		t.Fatalf("register a process: %v", err)
 	}
 	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true})
+	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	var owed atomic.Int64
-	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }}
-	listen := storetest.HoldListenerHubDial(t, database)
-	runServedTaskProgress(t, service)
+	waits := make(chan loopWait, 1024)
+	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}
+	hub := hubtest.New(t, database)
+	listen := hub.HoldDial()
+	owedWake, membershipWake := taskProgressWakes(hub)
+	hub.Start()
+	runServedTaskProgress(t, service, owedWake, membershipWake)
 	awaitCounted(t, database, key, 1, 2, 1)
 	loop := testwait.Until(t, "the loop to end its boot round", func() (TaskProgressWorkerState, bool) {
 		state := readWorker(t, service)
@@ -210,10 +224,21 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 		steps := owed.Load()
 		return steps, steps >= 2
 	})
+	for {
+		wait := testwait.Receive(t, "the loop to rest after the round its membership wake's signal ran", waits)
+		if wait.ok && wait.at.After(fake.Now()) {
+			t.Fatalf("the loop armed a wait for %s, later than its clock's %s, with nothing owed and nothing to retry: a timer would run a pass no change asked for", wait.at, fake.Now())
+		}
+		if !wait.ok && wait.rounds >= 2 {
+			break
+		}
+	}
 
 	storeCount(t, database, key, 2, 3, 1)
 	stampCount(t, database, key, 1, "old-rule")
 	requireTaskOwed(t, database, "after a stamp of another rule,")
+	fake.Advance(time.Hour)
+	requireTaskOwed(t, database, "an hour of the loop's clock after a stamp of another rule, with no change of membership,")
 	if steps := owed.Load(); steps != 2 {
 		t.Fatalf("the loop owed the other rules' stamps %d times with no change of membership, want 2", steps)
 	}
@@ -296,19 +321,23 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 }
 
 // A notification sent while the listener hub has no connection reaches no one, and the hub's
-// signal of every wake after its next LISTEN runs the loop. The hub's connection is ended and its
-// redial held (storetest.DropListenerHub) before the loop starts, so the loop's wakes are
-// registered while the hub has none, and the signal after the redial's LISTEN is the first they
-// can take. The loop runs as the server runs it (RunTaskProgressReconciliation), on a clock the
-// test never moves, so no timer of its can run a round: it rests after its boot round; a version
-// with no count, committed then by SQL as a build that records none writes it, is owed and stays
-// uncounted while the redial is held; and once the hub redials, the loop counts it.
+// signal of every wake after its next LISTEN runs the loop. The test takes both wakes' signals of
+// the hub's first LISTEN, then ends the hub's connection and holds its redial (Drop) before the
+// loop starts, so the signal after the redial's LISTEN is the first the loop can take. The loop runs
+// as the server runs it (RunTaskProgressReconciliation), on a clock the test never moves, so no
+// timer of its can run a round: it rests after its boot round; a version with no count, committed
+// then by SQL as a build that records none writes it, is owed and stays uncounted while the redial
+// is held; and once the hub redials, the loop counts it.
 func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
-	testwait.Receive(t, "the listener hub's first LISTEN", database.Pool.Wake(TaskProgressOwedChannel))
-	release := storetest.DropListenerHub(t, database)
+	hub := hubtest.New(t, database)
+	owed, membership := taskProgressWakes(hub)
+	hub.Start()
+	testwait.Receive(t, "the owed wake's signal of the hub's first LISTEN", owed)
+	testwait.Receive(t, "the membership wake's signal of the hub's first LISTEN", membership)
+	release := hub.Drop()
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
@@ -317,7 +346,7 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	waits := make(chan loopWait, 64)
 	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
-	runServedTaskProgress(t, service)
+	runServedTaskProgress(t, service, owed, membership)
 	if rested := awaitRest(t, waits, "the loop to rest after its boot round"); rested.rounds != 1 {
 		t.Fatalf("the loop first rested after %d rounds, want its boot round alone", rested.rounds)
 	}

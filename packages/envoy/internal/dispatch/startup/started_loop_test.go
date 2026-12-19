@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,6 +44,16 @@ func waitingWhere(t *testing.T, run *dutytest.Run, fake *clocktest.Fake, what st
 // fakeLoopClock is the fake an announcer's loop runs on in the tests of its waits.
 func fakeLoopClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+}
+
+// withHubWakes is deps with the announcer's two wakes registered on a listener hub of the test's
+// own on database (hubtest.Wakes), as cmd/dispatch's configureWakes registers them on the
+// process's hub.
+func withHubWakes(t *testing.T, database *store.Store, deps Deps) Deps {
+	t.Helper()
+	wakes := hubtest.Wakes(t, database, processes.MembershipChannel, AnnouncedChannel)
+	deps.MembershipWake, deps.AnnouncedWake = wakes[0], wakes[1]
+	return deps
 }
 
 // statementLog is a tracer (pgx.QueryTracer) of an announcer's pool that keeps every statement the
@@ -142,7 +153,7 @@ func requireLapseAt(t *testing.T, what string, wait dutytest.Wait, now, lapse, b
 // A roll's last old process deregisters at the end of its drain, and that delete's notification
 // of the registry's members (processes.MembershipChannel) wakes the announcer, which announces the
 // new build at once rather than at the next lapse of a member's heartbeat. The announcer runs Run's
-// loop on Run's wake (loop, wake), on the database's listener hub, and its clock is a fake nothing
+// loop on Run's wake (loop, wake), on a listener hub of the test's own (withHubWakes), and its clock is a fake nothing
 // moves, so no due time it asks for comes and only a wake runs a pass. Its boot pass and the
 // passes the hub's LISTENs give its wakes read a C1 process and a C2 process live and announce
 // nothing; the C1 process deregisters, and the pass its delete wakes announces C2 and publishes
@@ -153,7 +164,7 @@ func TestTheAnnouncerAnnouncesWhenTheLastOldProcessLeaves(t *testing.T) {
 	old := register(t, database, c1)
 	register(t, database, c2)
 	publisher := &recordingPublisher{}
-	announcer := New(serving(database.Pool, publisher, c2))
+	announcer := New(withHubWakes(t, database, serving(database.Pool, publisher, c2)))
 	fake := fakeLoopClock()
 	announcer.clock = fake
 	run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, announcer.wake(ctx)) })
@@ -296,7 +307,7 @@ func TestAProcessThatLapsesAfterAPassReadTheFleetIsFoundAtTheNextLapse(t *testin
 func TestALapsedProcessThatRejoinsWakesTheAnnouncer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	members := database.Pool.Wake(processes.MembershipChannel)
+	members := hubtest.Wakes(t, database, processes.MembershipChannel)[0]
 	testwait.Receive(t, "the registry's members' wake once its LISTEN stands", members)
 	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	heartbeats := clocktest.New(start)
@@ -434,7 +445,7 @@ func TestTheAnnouncersReadsOfTheRegistryUseTheHeartbeatIndex(t *testing.T) {
 
 // An announcement another process inserted, as a process whose bus is down announces, is
 // published by this process at the insert's notification (AnnouncedChannel). The announcer runs
-// Run's loop on Run's wake on the database's listener hub, on a fake clock nothing moves, with a
+// Run's loop on Run's wake on a listener hub of the test's own (withHubWakes), on a fake clock nothing moves, with a
 // connected publisher and no live process, so it announces nothing of its own. Once it waits after
 // its boot pass and the passes the hub's LISTENs give its wakes, a row inserted as another process
 // inserts one wakes it, and it publishes the row.
@@ -442,7 +453,7 @@ func TestAnAnnouncementAnotherProcessInsertedIsPublishedOnItsNotify(t *testing.T
 	t.Parallel()
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
-	announcer := New(serving(database.Pool, publisher, c1))
+	announcer := New(withHubWakes(t, database, serving(database.Pool, publisher, c1)))
 	fake := fakeLoopClock()
 	announcer.clock = fake
 	run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, announcer.wake(ctx)) })

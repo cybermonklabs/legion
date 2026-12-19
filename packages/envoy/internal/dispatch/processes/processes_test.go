@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -489,14 +490,14 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 // leaves it (a prune's delete, as Deregister's), and not on the heartbeat of a live process, which
 // changes no member: a loop that reads the members (the build announcer) is woken by a change of
 // them alone. The registration's heartbeat runs on a fake clock no one moves, so each heartbeat is
-// the test's own (renew), and a notification on a marker channel sent after it, which the
-// process's one hub connection delivers in commit order, says that the heartbeat's commit sent
-// nothing.
+// the test's own (renew), and a notification on a marker channel sent after it, which the test's
+// one listener hub connection (hubtest.Wakes) delivers in commit order, says that the heartbeat's
+// commit sent nothing.
 func TestAJoinARejoinAndAPruneEachNotifyMembership(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	members := database.Pool.Wake(MembershipChannel)
-	marker := database.Pool.Wake("processes_membership_test_marker")
+	wakes := hubtest.Wakes(t, database, MembershipChannel, "processes_membership_test_marker")
+	members, marker := wakes[0], wakes[1]
 	testwait.Receive(t, "the membership wake once its LISTEN stands", members)
 	testwait.Receive(t, "the marker wake once its LISTEN stands", marker)
 

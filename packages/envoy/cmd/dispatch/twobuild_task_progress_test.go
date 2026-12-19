@@ -103,9 +103,16 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 // A real old process writes a late 1/1 during a rollout while the head's worker is paused. The
 // uncounted version the fixture hook stored owed the issue at its commit (task_progress_owed) and
 // notified the head, which takes the notification once it is resumed; a resume runs no round of
-// its own. The round that notification runs must correct the old process's count while the old
-// process still serves, and the old process's normal drain and deregistration, which notify the
-// registry's membership, wake another round with no drift.
+// its own. While the paused worker leaves the late count standing, both present issue reads answer
+// it, and the head's read at a cut counts the version at the cut again: the late count names the
+// latest version, but no stamp vouches for it, since the old build stamps nothing and the stamp
+// the head's create wrote still names version 1. The round that notification runs must correct
+// the old process's count while the old process still serves, and the old process's normal drain
+// and deregistration, which notify the registry's membership, wake another round with no drift.
+//
+// Control: with the read at a cut trusting every stored count that names the version at the cut
+// (the stamp test left out of api's tasksAtTheCutStatement), that read answers the late 1/1 and
+// this test fails on it.
 func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)
@@ -160,7 +167,15 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	requireTaskProgressAPI(t, current, key, "1/1", "")
 	requireTaskProgressVersion(t, roll.database, key, before)
 	requireTaskProgressOwed(t, roll.database, key, true)
-	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q", oldInstance, old.Cmd.Process.Pid, late, old.logLines(taskProgressRecountLine))
+	var cut time.Time
+	if err := roll.database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&cut); err != nil {
+		t.Fatalf("read the database's cut while the late count stands: %v", err)
+	}
+	requireTaskProgressAPI(t, current, key, "null", "?as_of="+url.QueryEscape(cut.UTC().Format(time.RFC3339Nano)))
+	if stands := readTaskProgressTuple(t, roll.database, key); stands != late {
+		t.Fatalf("the stored count is %+v after the read at a cut, want the late count %+v still standing", stands, late)
+	}
+	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q as_of=%s", oldInstance, old.Cmd.Process.Pid, late, old.logLines(taskProgressRecountLine), cut.Format(time.RFC3339Nano))
 
 	resumed := taskProgressControl(t, current, http.MethodDelete)
 	if resumed.Pause != docs.TaskProgressRunning {
@@ -180,12 +195,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	if len(listed) != 1 || listed[0].Key != key || listed[0].Progress.Tasks != nil {
 		t.Fatalf("current list after the correction: %s, want just %s with progress.tasks null", list, key)
 	}
-	var cut time.Time
-	if err := roll.database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&cut); err != nil {
-		t.Fatalf("read the database's cut after correction: %v", err)
-	}
-	requireTaskProgressAPI(t, current, key, "null", "?as_of="+url.QueryEscape(cut.UTC().Format(time.RFC3339Nano)))
-	t.Logf("correction actor=head instance=%s pid=%d owed_barrier=%s tuple=%+v old_still_live=%s list=%s as_of=%s unchanged_version=%+v", instance, current.Cmd.Process.Pid, jsonBody(t, corrected), readTaskProgressTuple(t, roll.database, key), oldInstance, list, cut.Format(time.RFC3339Nano), before)
+	t.Logf("correction actor=head instance=%s pid=%d owed_barrier=%s tuple=%+v old_still_live=%s list=%s unchanged_version=%+v", instance, current.Cmd.Process.Pid, jsonBody(t, corrected), readTaskProgressTuple(t, roll.database, key), oldInstance, list, before)
 
 	// The round count before the old process's deregistration, which notifies the registry's
 	// membership and so wakes the round the next barrier waits for.

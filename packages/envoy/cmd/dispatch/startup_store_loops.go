@@ -86,11 +86,12 @@ func (startup *startupState) startStoreLoops() {
 	// build below). Two writers keep it, both started here, among the loops, and stopping with ctx
 	// as they do.
 	//
-	// The worker runs in every process with no lease: every second it drains the queue the
-	// triggers fill inside each person's write, at once again while a batch is full, and each of
-	// its batches takes the one transaction lock the fill's batches take, so two processes'
-	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
-	go api.RunSearchItemsWorker(ctx, database)
+	// The worker runs in every process with no lease: it drains the queue the triggers fill inside
+	// each person's write on each commit that notifies api.EventsChannel, its wake configureWakes
+	// registers, at most once a second and at once again while a batch is full, and each of its
+	// batches takes the one transaction lock the fill's batches take, so two processes' workers and
+	// the fill write the table one batch at a time (api.RunSearchItemsWorker).
+	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
 	// over every item, and one process of a roll makes it under the lease search-items-fill while
@@ -133,9 +134,10 @@ func (startup *startupState) startStoreLoops() {
 	// The document rooms' room sync, registered on the hub configureWakes builds and run beside it:
 	// a document written by another process is announced over Postgres, and the room this process
 	// holds for it catches up from the stored updates within that round trip, so its browsers see
-	// the write without a reconnect. A loop started after this line takes its wake from the running
-	// hub (store.Pool.Wake). Both stop with ctx, like the loops beside them; the service's NOTIFY
-	// sender stays open until documentService.Shutdown has drained the rooms.
+	// the write without a reconnect. The hub takes no registration once it runs, so every wake
+	// configureWakes registers and every room-sync handler is registered before the line that
+	// starts it. Both stop with ctx, like the loops beside them; the service's NOTIFY sender stays
+	// open until documentService.Shutdown has drained the rooms.
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
 	go listenerHub.Run(ctx)
@@ -149,11 +151,11 @@ func (startup *startupState) startStoreLoops() {
 	// boot and every ten minutes.
 	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
 	// Issues owed their task count (task_progress_owed) are counted again
-	// (docs.Service.RunTaskProgressReconciliation), woken through the listener hub. It takes no
-	// lease: every process runs it, since a process of an earlier build could hold a shared lease
-	// without doing this work, and its batches try each issue's owner lock without waiting, so two
-	// processes never write one issue at once.
-	go documentService.RunTaskProgressReconciliation(ctx)
+	// (docs.Service.RunTaskProgressReconciliation), on its two wakes configureWakes registers. It
+	// takes no lease: every process runs it, since a process of an earlier build could hold a shared
+	// lease without doing this work, and its batches try each issue's owner lock without waiting, so
+	// two processes never write one issue at once.
+	go documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
 	// The references route serves each document mention's stored excerpt; this fills the ones no
 	// version write stored: every mention indexed before migration 0092, and each rebuild-refs
 	// inserts (LEGION-531), woken by the refs trigger that announces each mention left owed.

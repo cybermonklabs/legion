@@ -192,31 +192,32 @@ func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
 	}
 }
 
-// A signal a round already served earns no second round. While a pause holds the loop, an issue is
-// owed and the loop's wake signalled; the signal is forwarded towards the merged wake while the
-// loop is held in a pass. The resume ends that pass, which asks to run again at once, so the loop
-// can hold both a timer that has fired (the service's clock is a fake, which fires a timer armed
-// for a moment it has reached at once) and the signal, and takes them in an order Go's select picks
-// at random. When it takes the timer first, the round it runs counts the issue and the signal is
-// left for the pass after it, whose round would read nothing new. Each turn waits for the loop's
-// first rest after the round that counted its issue, and requires one round for each turn there:
-// RunWoken reports a rest only once no wake waits in the merged wake. A signal still inside a
-// forwarding goroutine at that rest earns its pass later, so the test also holds the real clock
-// after the last turn and requires one round for each turn once more.
+// A signal a round already served earns no second round. Each turn holds the loop under a pause
+// inside a pass, before the pass reads whether a signal came (holdIfPaused), and while it holds,
+// owes an issue and signals the loop's wake. The wake's goroutine records the signal (worked) and
+// forwards it to the merged wake, where it waits, since the held loop takes nothing. Once resumed,
+// the held pass reads the signal and runs the round, which counts the issue and clears worked; the
+// forwarded signal then earns one more pass, with worked clear and nothing due. That pass is the one
+// a notification forwarded after the round that served it earns, here certain to come after that
+// round: the test drains the loop's recorded waits before the resume, while the held loop records
+// none, then waits for the first attempt after the resume, which is that pass's, since the held
+// pass's round leaves nothing due, and for the rest after it, which the loop reports only once that
+// pass has returned and no wake waits (duty.WokenLoop.Waiting). At that rest the worker must have
+// ended one round for each turn. Where the wake's goroutine records the signal only after the held
+// pass read worked, the held pass runs no round and the forwarded signal's pass runs it; the count
+// at the rest is the same.
 //
-// Control: with every pass after the boot running a round, a left signal that earns a pass of its
-// own ends a round more, which the test finds at that turn's rest, at a later turn, or at its end.
-// A left signal still being forwarded when the next turn asks its pause can merge with the pause's
-// signal and earn no pass, so one run of the control can miss.
+// Control: with every pass after the boot running a round (the skip rule removed), the forwarded
+// signal's pass ends a round more, and the test fails at its first turn, in every run.
 func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service, counter, _ := tracedTaskProgressService(t, database)
+	service, _, _ := tracedTaskProgressService(t, database)
 	waits := make(chan loopWait, 1024)
 	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
 	loop := runTaskProgressLoop(t, service)
 	loop.awaitRounds(t, 1, "the loop to end its boot round")
-	const turns = 10
+	const turns = 3
 	for turn := 1; turn <= turns; turn++ {
 		pauseWorker(t, service)
 		key := seedUncountedIssue(t, database, turn, oneOfTwo)
@@ -224,26 +225,18 @@ func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 		testwait.Until(t, "the loop's wake to leave its channel while the pause holds the loop", func() (int, bool) {
 			return len(loop.owed), len(loop.owed) == 0
 		})
-		resumeWorker(t, service)
-		what := fmt.Sprintf("the loop to rest after the round of turn %d", turn)
-		rested := awaitRest(t, waits, what)
-		for rested.rounds < 1+turn {
-			rested = awaitRest(t, waits, what)
+		for len(waits) > 0 {
+			<-waits
 		}
+		resumeWorker(t, service)
+		attempt := fmt.Sprintf("the attempt the forwarded signal of turn %d earns", turn)
+		for !testwait.Receive(t, attempt, waits).ok {
+		}
+		rested := awaitRest(t, waits, fmt.Sprintf("the loop to rest after the pass the forwarded signal of turn %d earns", turn))
 		if rested.rounds != 1+turn {
-			t.Fatalf("at rest after turn %d the worker had ended %d rounds, want %d: its boot round and one for each wake", turn, rested.rounds, 1+turn)
+			t.Fatalf("at rest after the pass the forwarded signal of turn %d earned, the worker had ended %d rounds, want %d: its boot round and one for each wake", turn, rested.rounds, 1+turn)
 		}
 		requireCounted(t, database, key, 1, 2, 1)
-	}
-	before := counter.Count()
-	testwait.Span(t, 2*time.Second,
-		"a signal still being forwarded at the last rest earns its pass after that rest; the span "+
-			"gives that pass and any round it runs the real clock to start and end in")
-	if made := counter.Count() - before; made != 0 {
-		t.Errorf("the loop made %d statements after its last rest, with nothing owed, want none", made)
-	}
-	if rounds := readWorker(t, service).Rounds; rounds != 1+turns {
-		t.Errorf("after the last turn the worker has ended %d rounds, want %d: its boot round and one for each wake", rounds, 1+turns)
 	}
 }
 
