@@ -54,16 +54,20 @@ func countedWalkLine(walk string, n int, walking, answer string) string {
 }
 
 // Count the API, the text package it reads documents through, and the standard-library helpers
-// that can do a scan, a sort or a match on their behalf: slices, sort, maps, strings, bytes and
-// regexp. Counting only the API would treat slices.Contains or strings.Index as one step,
-// regardless of how much it examines. An assembly routine under strings or bytes (IndexByte, the
-// byte compares) holds no statement and counts as the one statement that calls it, so a scan
-// repeated per text still counts once a call. The specform tests separately count document
-// parsing so that its cost does not hide a repeated list walk.
+// that can do a scan, a sort or a match on their behalf: slices, sort, maps, strings and regexp.
+// Counting only the API would treat slices.Contains or strings.Index as one step, regardless of
+// how much it examines. An assembly routine under strings (IndexByte, the byte compares) holds no
+// statement and counts as the one statement that calls it, so a scan repeated per text still
+// counts once a call. bytes is left out: every counted run is this package's test binary, which
+// links nats-server (TestMain, testnats.Main), and nats-server's server/pse, from its init, runs
+// bytes.Fields over /proc/<pid>/stat once a second for as long as the process lives (periodic),
+// so a run's statements of bytes grow with its wall time and not with its walk. A call from a
+// counted package into bytes counts as the one statement that makes it. The specform tests
+// separately count document parsing so that its cost does not hide a repeated list walk.
 var countedWalkPackages = []string{
 	"github.com/sjawhar/envoy/internal/dispatch/api",
 	"github.com/sjawhar/envoy/internal/dispatch/text",
-	"slices", "sort", "maps", "strings", "bytes", "regexp",
+	"slices", "sort", "maps", "strings", "regexp",
 }
 
 // countedWalkBuild is this process's one counted test binary (countedWalkBinary): the first test
@@ -192,16 +196,20 @@ func countedWalk(t *testing.T, binary, walk string, n int, want string, fixture 
 
 // packageNoise is the least work, in statements, a package must do at the smaller size for
 // requireLinearCount to judge it by itself: below it, what a run counts in the package is not the
-// walk's. A counted run counts every goroutine of its process, and the counts of two runs of the
-// same input differ by work of the process beside the walk: a sort of an input in map order varies
-// by tens of statements, and a background read now and then runs bytes.Fields over a few hundred
-// bytes: 2,742, 5,331 and 7,954 statements of bytes in single runs measured, so a package the walk
-// never touches can read thousands. Work for each pair of a row's units passes it at every row's
-// smaller size: the fewest units a row has at it is 250, 31,125 pairs.
+// walk's. A counted run counts every goroutine of its process, so the counts of two runs of the
+// same input differ by the work of the process beside the walk. In the counted packages that is a
+// few hundred statements, and a minute more of a run's life adds about as many: over four runs of
+// each child of the walks of termListWalks, slices differed by up to 320 statements, sort by up
+// to 86 and every other counted package by at most 1; and a child that only built its input and
+// then slept 60 s counted about 300 statements of slices more than one that did not sleep, up to
+// 141 of sort, and not one more of the others. bytes is not counted (countedWalkPackages): the
+// same child counted about 160,000 statements of it more. Work for each pair of a row's units
+// passes packageNoise at every row's smaller size: the fewest units a row has at it is 250, 31,125
+// pairs.
 const packageNoise = 10_000
 
 // minCountedWork is the least total a row must count at its smaller size: five times packageNoise,
-// so that the work of the process beside the walk, which the subtraction of the run that only
+// so that the process's noise in the counted packages, which the subtraction of the run that only
 // builds its input does not cancel, cannot move a linear row's growth past levelTwoWorkGrowth
 // (that needs noise of twice the smaller total) or its walking run below its building one.
 const minCountedWork = 5 * packageNoise

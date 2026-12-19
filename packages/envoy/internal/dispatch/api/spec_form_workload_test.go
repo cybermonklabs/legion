@@ -74,13 +74,15 @@ func judgeLevelTwo(t *testing.T, q queryer, roots []string, artifact string) lev
 // its counted work grows less than levelTwoWorkGrowth times (requireLinearCount), so it does no
 // counted work for each pair of texts.
 // The work is the statements the judgment executes in the API, in the text package and in the
-// standard-library helpers countedWalkPackages names (slices, sort, maps, strings, bytes, regexp),
+// standard-library helpers countedWalkPackages names (slices, sort, maps, strings, regexp),
 // counted in the walks' counted test binary; work under them that holds no statement, an assembly
-// scan of strings or bytes, counts as the one call that reaches it. The form's own work table
-// counts its parsing (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each counted
-// run opens the parent's settled database without a document service or background workers, and
-// the run that only opens its input is subtracted from the run that also judges; no clock decides
-// the result. The SQL count bounds database work.
+// scan of strings, or that lies in a package the list leaves out, such as bytes, counts as the one
+// call that reaches it. The form's own work table counts its parsing
+// (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each counted run opens the parent's
+// settled database without a document service or background workers, and the run that only opens
+// its input is subtracted from the run that also judges; no clock decides the result, and a
+// minute of a run's life adds a few hundred statements at most to the counted packages
+// (packageNoise). The SQL count bounds database work.
 // Both sizes stand under the root before either is judged. The race build counts no work, as the
 // walks of the list of terms do (raceEnabled): the plain run that api_norace_counted_test makes of
 // it does.
