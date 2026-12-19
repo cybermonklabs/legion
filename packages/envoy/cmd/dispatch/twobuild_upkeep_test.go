@@ -109,6 +109,8 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	older.waitForLog(t, 30*time.Second, coverageRecountedLine)
 	assertUpkeepRoutes(t, db, source, older, current)
 	holdHeadUpkeepRecount(t, db)
+	// Every item as the release before leaves it, which the head's activation must keep.
+	beforeActivation := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	stop(t, older)
 	ageOutEarlierUpkeep(t, db)
 	waitForUpkeepGate(t, db, true)
@@ -116,7 +118,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		embedding_queue q join issues i on q.kind='issue' and q.id=i.key
 		where i.key=$1 and q.project_key=i.project_key and q.content_hash = `+upkeepIssueTextHash+`)`, before.Key)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), current)
-	requireUpkeepItemsMatchSource(t, db, headShape)
+	requireUpkeepItemsKept(t, beforeActivation, requireUpkeepItemsMatchSource(t, db, headShape), written)
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, headShape), written)
 	waitForNoUpkeepMarks(t, db)
 }
@@ -235,7 +237,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		where source = any($1) and id <> all($2::bigint[]))`, upkeep.OwnSources, leftover) {
 		t.Fatal("the release before's writes after it registered left marks of the worker's own sources")
 	}
-	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
+	beforeActivation := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	// Each owner's windows as the release before leaves them, the comments and documents it wrote
 	// among them, which the head's reactivation must keep.
 	rolled := upkeepWindows(t, db, releaseBeforeShape)
@@ -247,7 +249,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	waitForNoUpkeepMarks(t, db)
 	requireQueueAgreesWithOldShape(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
-	requireUpkeepItemsMatchSource(t, db, headShape)
+	requireUpkeepItemsKept(t, beforeActivation, requireUpkeepItemsMatchSource(t, db, headShape), written)
 	requireUpkeepWindowsKept(t, rolled, upkeepWindows(t, db, headShape), written)
 	requireNoUpkeepMarks(t, db)
 }
@@ -266,6 +268,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	if len(seeded["document_block:"+seededOwner]) != 1 {
 		t.Fatalf("the old shape holds no window of %s before the head runs: %v", seededOwner, seeded)
 	}
+	seededItems := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	head := b.startCurrent(t, env)
 	prepareUpkeepProject(t, db, head)
@@ -277,7 +280,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	waitForNoUpkeepMarks(t, db)
 	// The head's own reading of every item and count before the rollback.
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
-	requireUpkeepItemsMatchSource(t, db, headShape)
+	requireUpkeepItemsKept(t, seededItems, requireUpkeepItemsMatchSource(t, db, headShape))
 	requireUpkeepWindowsKept(t, seeded, upkeepWindows(t, db, headShape))
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	stop(t, head)
@@ -941,6 +944,30 @@ func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepIte
 	}
 	if len(differences) != 0 {
 		t.Fatalf("items the operation changed:\n%s", strings.Join(differences, "\n"))
+	}
+}
+
+// requireUpkeepItemsKept fails naming each item of before that after lost or changed: each is
+// held after at its hash, project and dead mark, and an item that waited for its vector before
+// may hold it since. An item first held after is not compared, since requireUpkeepItemsMatchSource
+// judges it. The items of except, which the test wrote between the two reads, are left out: an
+// issue by its key, a window by its owner (<kind>:<owner>).
+func requireUpkeepItemsKept(t *testing.T, before, after map[upkeepItem]upkeepItemState, except ...string) {
+	t.Helper()
+	var differences []string
+	for item, old := range before {
+		owner, _, _ := strings.Cut(item.id, "#")
+		if item.kind == "issue" && slices.Contains(except, item.id) || slices.Contains(except, item.kind+":"+owner) {
+			continue
+		}
+		got, isHeld := after[item]
+		lostVector := old.stored && !got.stored
+		if !isHeld || got.hash != old.hash || got.project != old.project || got.dead != old.dead || lostVector {
+			differences = append(differences, fmt.Sprintf("%s %s holds %+v (present %t); before the operation it held %+v", item.kind, item.id, got, isHeld, old))
+		}
+	}
+	if len(differences) != 0 {
+		t.Fatalf("items the operation lost or changed:\n%s", strings.Join(differences, "\n"))
 	}
 }
 
