@@ -507,6 +507,7 @@ MODULES = {
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingWaits",
+        "Cores.Workflow.Faults.LateReportJoinWait",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.MergeAtClosedPull",
         "Cores.Workflow.Faults.MergeMissingWaits",
@@ -571,6 +572,7 @@ MODULES = {
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
         "Cores.Workflow.HeadsWalk",
+        "Cores.Workflow.JoinWaitingRules",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
@@ -826,6 +828,9 @@ MODULES = {
     "Cores.Workflow.Faults.LackingWaits": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.Faults.LateReportJoinWait": [
+        "Cores.Workflow.JoinWaitingRules",
+    ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
     ],
@@ -1041,6 +1046,9 @@ MODULES = {
     ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.JoinWaitingRules": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.LackingOnce": [
         "Cores.Workflow.DoneOnlyWalk",

@@ -33,7 +33,8 @@ The theorems, each over every state the statement reads:
   `Faults/RevokeWaitKeepsOwed.lean` refutes them for the revoke with the attestation wait before 17:05Z, which keeps
   the attester's owed start.
 - `onMain_refused`: a report rule 14c refuses with FAILED_INPUTS_ON_MAIN leaves the whole state as it was but for the
-  effect allocator, its one effect the refusal.
+  effect allocator, its one effect the refusal. Rule 9a comes before rule 14c, so the statement reads a report rule 9a
+  passes (`¬ JoinWaiting`, LEGION 2026-12-19 18:27:35Z); a report rule 9a refuses is `JoinWaitingRules`' case.
 - `doneState_passed`, `returnedInput_running`: a revoked input runs, and a move past its line leaves a task that does
   not merge passed on an attesting plan, so the settle's `finishAttested` is what makes it done (`settle_moves_frame`).
   Over every event, `done_only_through_attestation` (`DoneOnlyStep.lean`) states it whole: a task that does not merge,
@@ -64,7 +65,7 @@ theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.
   (returnAttested_answers st ti c).2.1 ha himp hin hf
 
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
-    (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
+    (hjw : ¬ JoinWaiting s r) (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
     (hc : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "FAILED_INPUTS_ON_MAIN") :
     Refused s 409 "FAILED_INPUTS_ON_MAIN" (report s t r) := by
@@ -72,7 +73,7 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
     unfold AttestationRefused
     rw [hc]
     decide
-  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hl, hR, hF, hA⟩
+  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hjw, hl, hR, hF, hA⟩
   rwa [AttestRules.attestationOf_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :

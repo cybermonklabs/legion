@@ -6146,6 +6146,51 @@
       "name": "Workflow.Faults.MergePullIgnored.after_end_open_starts",
       "module": "Cores.Workflow.Faults.MergePullIgnored",
       "test": "TestLean_Faults_MergePullIgnored_after_end_open_starts"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_waiting_refused",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_waiting_refused"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_wait_kept",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_wait_kept"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_waiting_refused_step",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_waiting_refused_step"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.not_current_not_join_waiting",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_not_current_not_join_waiting"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.case_holds",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_case_holds"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route_today",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route_today"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route_attests",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route_attests"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.control_stopped",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_control_stopped"
     }
   ],
   "faults": [
@@ -8055,6 +8100,16 @@
       "test": "TestLean_Faults_MergePullIgnored_refutes",
       "valid": "Workflow.Faults.MergePullIgnored.control",
       "valid_test": "TestLean_Faults_MergePullIgnored_control"
+    },
+    {
+      "id": "late-report-join-wait-taken",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "refutes": "Workflow.JoinWaitingRules.join_waiting_refused_step",
+      "witness": "Workflow.Faults.LateReportJoinWait.refutes",
+      "test": "TestLean_Faults_LateReportJoinWait_refutes",
+      "valid": "Workflow.Faults.LateReportJoinWait.control_open",
+      "valid_test": "TestLean_Faults_LateReportJoinWait_control_open"
     }
   ]
 }

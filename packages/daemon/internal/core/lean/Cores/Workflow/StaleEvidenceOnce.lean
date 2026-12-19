@@ -536,11 +536,11 @@ theorem report_pass_after {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9, l10⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
-  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9
+  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9 l10
   have hl := late_of_not_reviewer s r hrole
   have sP : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
     rcases hst with h | h <;> rw [h] <;> decide
@@ -555,8 +555,8 @@ theorem report_pass_after {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   have vP : (r.verdict == VerdictPass) = true := by rw [hv]; decide
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9, fwk,
-    ha, sP, sI, sT, sR, vP, Bool.and_false, Bool.false_or]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9, l10,
+    fwk, ha, sP, sI, sT, sR, vP, Bool.and_false, Bool.false_or]
   repeat' (with_reducible apply finishesK_ite)
   all_goals first | with_reducible apply finishesK_settle | with_reducible apply finishesK_settle'
   all_goals repeat' after_step
