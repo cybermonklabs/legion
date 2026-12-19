@@ -118,9 +118,6 @@ MODULES = {
     "Cores.Acceptance.Workflow.B3Closed": [
         "Cores.Workflow.Proofs",
     ],
-    "Cores.Acceptance.Workflow.B4Closed": [
-        "Cores.Workflow.C5",
-    ],
     "Cores.Acceptance.Workflow.C7Closed": [
         "Cores.Workflow.Proofs",
     ],
@@ -148,7 +145,6 @@ MODULES = {
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.ResetAllocator",
-        "Cores.Workflow.Faults.RestartMoots",
         "Cores.Workflow.Faults.ReturnOweFailure",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
@@ -509,6 +505,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.HeldForever",
+        "Cores.Workflow.Faults.InferredRecorded",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
@@ -546,7 +543,6 @@ MODULES = {
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
-        "Cores.Workflow.Faults.RestartMoots",
         "Cores.Workflow.Faults.ReturnOweFailure",
         "Cores.Workflow.Faults.ReviewModelSol",
         "Cores.Workflow.Faults.ReviewReportRefused",
@@ -840,6 +836,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeldForever": [
         "Cores.Workflow.HeldCompletion",
     ],
+    "Cores.Workflow.Faults.InferredRecorded": [
+        "Cores.Workflow.Proofs",
+    ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
         "Cores.Workflow.Proofs",
@@ -963,9 +962,6 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ResetAllocator": [
         "Cores.Workflow.Proofs",
-    ],
-    "Cores.Workflow.Faults.RestartMoots": [
-        "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.ReturnOweFailure": [
         "Cores.Workflow.ProofsReturn",
@@ -1474,7 +1470,6 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
             "Cores.Acceptance.Workflow.AwaitStartStateClosed",
             "Cores.Acceptance.Workflow.AwaitStateUnheld",
-            "Cores.Acceptance.Workflow.B4Closed",
             "Cores.Acceptance.Workflow.C7Closed",
             "Cores.Acceptance.Workflow.EntryForgetsHeldStart",
             "Cores.Acceptance.Workflow.FaultTypes",

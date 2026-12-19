@@ -315,7 +315,7 @@ set_option maxHeartbeats 1000000 in
 theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
     RFinishes s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
@@ -325,9 +325,9 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
   all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
   all_goals repeat' rreach_step
@@ -341,7 +341,7 @@ set_option maxHeartbeats 1000000 in
 theorem report_rfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : ¬ Current s r) :
     RFinishes s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
@@ -352,9 +352,9 @@ theorem report_rfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1,
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
     l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
   all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
@@ -445,16 +445,12 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     MainOut s (report s t r) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact mainOut_refuse hk
-  · rw [report_appliedSame h]; exact mainOut_same hc hm []
-  · rw [report_changedRetry h]; exact mainOut_refuse hk
-  · rw [report_writeFailed h]; exact mainOut_refuse hk
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]; exact mainOut_same hc hm []
-    · rw [h1]; exact mainOut_refuse hk
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]; exact mainOut_refuse hk
   · obtain ⟨w, hw⟩ := report_stale (t := t) h; rw [hw]; exact mainOut_refuseSpent hk
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h; rw [hw]; exact mainOut_refuseSpent hk
   · obtain ⟨w, hw⟩ := report_author (t := t) h; rw [hw]; exact mainOut_refuse hk

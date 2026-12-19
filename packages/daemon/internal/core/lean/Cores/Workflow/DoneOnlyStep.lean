@@ -269,22 +269,14 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     DoneOut s (report s t r) := by
   have ha : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
   have hk : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := ha.toKeeps
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact doneOut_refuse ha hk
-  · rw [report_appliedSame h]
-    exact doneOut_same hN []
-  · rw [report_changedRetry h]
-    exact doneOut_refuse ha hk
-  · rw [report_writeFailed h]
-    exact doneOut_refuse ha hk
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      exact doneOut_same hN []
-    · rw [h1]
-      exact doneOut_refuse ha hk
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    exact doneOut_refuse ha hk
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]
     exact doneOut_refuseSpent ha hk

@@ -17,9 +17,10 @@ and every event:
   start) is followed at once by one `Open` of kind `start`, subject
   `<issue>/<task>/<place>/<role>/agent-wait`, episode the await's id, work limit `StartBound`. No other
   `Open` is emitted: each `Open` follows its trigger at once. A resent owe does not open another
-  obligation. An applied retry emits nothing, and a report the step takes is an applied retry after it.
-- (a) `refused_again_opens_nothing`: a report the step refuses without spending its key (rules 2, 4,
-  7, 8a, 8b, 8c, 14 to 16, a `returnTo` below 0, a merger's report of no run), sent again, opens
+  obligation. A report the step takes spends its key: `applied` holds it with its body after, which the runner reads
+  to answer the same report again with no step (the copy has no rule for a key `applied` holds: `Workflow.report`).
+- (a) `refused_again_opens_nothing`: a report the step refuses without spending its key (rules 3, 4,
+  7, 8a, 8b, 8c, 14 to 16, a `returnTo` below 0, a merger's report of no run or its receipt's repeat), sent again, opens
   nothing. 8c owes the current entry's task the first time; on a repeat it resends the owe without
   opening another obligation.
 - (b) `close_only_at_outcome`: a `Close` of kind `step` is emitted only for an owed task in `s.owed`,
@@ -56,7 +57,7 @@ and every event:
 
 Each statement is a `def` over a step function, so a planted fault refutes it: `Faults/OpenTwice.lean`,
 `Faults/CloseEarly.lean`, `Faults/MootAnyBy.lean`, `Faults/WorkPointCloses.lean`, `Faults/OweAgain.lean`,
-`Faults/OpenOnResend.lean`, `Faults/RestartMoots.lean`, `Faults/StartPointClosesOther.lean`,
+`Faults/OpenOnResend.lean`, `Faults/StartPointClosesOther.lean`,
 `Faults/StartMootUnwithdrawn.lean`, `Faults/MootUnentered.lean`, `Faults/SettleStartOpens.lean`,
 `Faults/RunEndLeavesOwed.lean` and `Faults/AwaitAgentAgain.lean`.
 
@@ -2755,26 +2756,14 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 /-! ## The reports and their outputs -/
 
 theorem report_cases (s : State) (r : Report) :
-    InvalidReturnTo r ∨ AppliedSame s r ∨ ChangedRetry s r ∨
-      (0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed) ∨
-      NoRun s r ∨ StaleAttempt s r ∨
+    InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
       (Serves s r ∧
         (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
       AnotherAuthor s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ (Judged s r ∧ RefusedLater s r) ∨
       Taken s r := by
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
-  have h0' : 0 ≤ r.returnTo := Int64.not_lt.mp h0
-  by_cases hA : (appliedOf s.applied r.key).2 = true
-  · by_cases hb : (appliedOf s.applied r.key).1.report = r.body
-    · exact Or.inr (Or.inl ⟨h0', hA, hb⟩)
-    · exact Or.inr (Or.inr (Or.inl ⟨h0', Or.inl ⟨hA, hb⟩⟩))
-  have hA' : (appliedOf s.applied r.key).2 = false := Bool.eq_false_iff.mpr hA
-  by_cases hk : r.write = WriteKeyReused
-  · exact Or.inr (Or.inr (Or.inl ⟨h0', Or.inr ⟨hA', hk⟩⟩))
-  by_cases hf : r.write = WriteFailed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨h0', hA', hk, hf⟩)))
-  have hF : Fresh s r := ⟨h0', hA', hk, hf⟩
+  have hF : Fresh s r := Int64.not_lt.mp h0
   have hS : NoRun s r ∨ StaleAttempt s r ∨ Serves s r := by
     by_cases hz : r.serving = 0
     · by_cases ht : (taskIndex s.tasks r.task).2 = true
@@ -2785,14 +2774,14 @@ theorem report_cases (s : State) (r : Report) :
       · simp only [not_or, Decidable.not_not] at hg
         exact Or.inr (Or.inr ⟨hF, Or.inr ⟨hz, hg.1, hg.2⟩⟩)
   rcases hS with hS | hS | hS
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hS))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hS)))))
+  · exact Or.inr (Or.inl hS)
+  · exact Or.inr (Or.inr (Or.inl hS))
   by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
   simp only [not_or, Bool.not_eq_false] at hx
   have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩)))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hW : OfTheWorker s r := ⟨hO, by
     by_cases h1 : (Case.task s r).id = ""
     · exact Or.inl h1
@@ -2802,14 +2791,12 @@ theorem report_cases (s : State) (r : Report) :
     · exact Or.inr (Or.inr (Or.inl h3))
     exact Or.inr (Or.inr (Or.inr (Classical.byContradiction fun h4 => hw ⟨h1, h2, h3, h4⟩)))⟩
   by_cases h5a : StaleEntryAhead s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a)))))
   by_cases h5b : StaleEntryBehind s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b)))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b))))))
   by_cases hRL : RefusedLater s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
-      ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-      ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨⟨hW, h5a, h5b⟩, hRL⟩)))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨hW, h5a, h5b⟩, hRL⟩)))))))
 
 /-! ## The effects of every step -/
 
@@ -2949,7 +2936,7 @@ theorem good_servesNoRun {t : Core.Time} {T : Task} {r : Report} (he : e.kind = 
   unfold servesNoRun
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
   split
-  · exact good_nil
+  · exact good_refuse (ok_init t he)
   · split
     · exact good_refuse (ok_init t he)
     · exact good_refuse (ok_init t he)
@@ -2971,11 +2958,8 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
   · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
-  rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s e.report with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact good_refuse (ok_init _ he)
-  · rw [report_appliedSame h]; exact good_nil
-  · rw [report_changedRetry h]; exact good_refuse (ok_init _ he)
-  · rw [report_writeFailed h]; exact good_refuse (ok_init _ he)
   · rw [report_noRun h]; exact good_servesNoRun he
   · obtain ⟨w, hw⟩ := report_stale (t := e.«at») h
     rw [hw]; exact good_refuseSpent (ok_init _ he)
@@ -3963,7 +3947,10 @@ theorem owes_eq_any (claim : String) (run : Run) : ∀ l : List Owed,
 
 /-! ## The statements -/
 
-/-- C5 (a) over a step function. -/
+/-- C5 (a) over a step function. Its last clause: a report the step takes from a state whose `applied` lacks its key
+spends the key, with its body; the runner's `Spent` reads that (`workflowcore.go:206-210`), so the same report again
+is answered `Repeat` with no step (`corerun/apply.go:198-206`). The clause "an applied retry emits nothing" is gone
+with rule 1, the rule that answered it: no step meets a key `applied` holds (`Workflow.report`'s docstring). -/
 def OpenOnce (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event),
     let effs := (stepFn s e).2
@@ -3972,8 +3959,9 @@ def OpenOnce (stepFn : State → Event → State × List Effect) : Prop :=
     (∀ (i : Nat) (hi : i < effs.length), effs[i].kind = EffectOpen →
       ∃ (j : Nat) (hj : j < effs.length) (o : Core.Open), j + 1 = i ∧ expects s effs[j] = some o ∧
         effs[i].open = o) ∧
-    (e.kind = EventReport → AppliedSame s e.report → effs = []) ∧
-    (e.kind = EventReport → Taken s e.report → AppliedSame (stepFn s e).1 e.report)
+    (e.kind = EventReport → Taken s e.report → (appliedOf s.applied e.report.key).2 = false →
+      (appliedOf (stepFn s e).1.applied e.report.key).2 = true ∧
+        (appliedOf (stepFn s e).1.applied e.report.key).1.report = e.report.body)
 
 def ResendOpensNothing (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), let effs := (stepFn s e).2
@@ -3986,16 +3974,16 @@ the step. -/
 def CloseOnlyAtOutcome (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectClose → CloseOK s e (stepFn s e).2 f
 
-/-- The events at which a rule of the copy withdraws an obligation (doc.go, "Rules of Step"); a delivery, a restart
-and any other work point withdraw nothing. -/
+/-- The events at which a rule of the copy withdraws an obligation (doc.go, "Rules of Step"); a delivery and any other
+work point withdraw nothing. -/
 def Withdrawing (e : Event) : Prop :=
   e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAgentAvailable ∨
     e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨ e.kind = EventAwaitAgent ∨ e.kind = EventSettle ∨
     e.kind = EventSettleStart
 
 /--
-C5 (c) over a step function. A `Moot` occurs only at a `Withdrawing` event, never at a delivery, a
-restart or the work point of a delivery or notice.
+C5 (c) over a step function. A `Moot` occurs only at a `Withdrawing` event, never at a delivery or the work point of
+a delivery or notice.
 -/
 def MootOnlyAtWithdrawal (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectMoot →
@@ -4012,17 +4000,13 @@ def WorkPointClosesNothing (stepFn : State → Event → State × List Effect) :
       f.close.kind = "start" ∧ f.close.episode = e.point.episode ∧ f.close.subject = e.point.subject ∧
         f.close.outcome = Core.Started
 
-/--
-C5 (d) for a restart (R7, "a restart included"): it changes nothing and emits nothing, so it closes
-and withdraws nothing.
--/
-def RestartChangesNothing (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventRestart → stepFn s e = (s, [])
-
-/-- C5 (a) for a report the step refuses without spending its key: sent again, it opens nothing. -/
+/-- C5 (a) for a report the step refuses without spending its key: sent again, it opens nothing. The key is one
+`applied` lacks before the step, as on every state the runner steps (`Workflow.report`'s docstring: the loader leaves
+`applied` empty, and a spent key is answered `Repeat` before any step); the reports whose key `applied` held were rule
+1's, which is gone. -/
 def RefusedAgainOpensNothing (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventReport → (stepFn s e).1.applied = s.applied →
-    ∀ f ∈ (stepFn (stepFn s e).1 e).2, f.kind ≠ EffectOpen
+  ∀ (s : State) (e : Event), e.kind = EventReport → (appliedOf s.applied e.report.key).2 = false →
+    (stepFn s e).1.applied = s.applied → ∀ f ∈ (stepFn (stepFn s e).1 e).2, f.kind ≠ EffectOpen
 
 /-- C5 for a settle before a start (`doc.go`, "A SettleStart at time t"): it emits only the run-end pass's effects,
 step moots by run end and `stopped` `end_step`s; it owes, opens and closes nothing. -/
@@ -4202,25 +4186,23 @@ theorem taken_applied {s : State} {e : Event} (hT : Taken s e.report) (he : e.ki
 C5 (a): each non-resent `owe_task` or `owe_entry` effect is followed at once by one `Open` of kind `step` of the
 owed run's subject, episode the owe's id, owner the issue's architect, work limit `DeliverBound`; the
 `stop` of a task stops is followed at once by one `Open` of kind `notice` of `<issue>/<task>`, episode
-the stop's id, `NoticeBound`; every `Open` is so preceded; an applied retry emits nothing; and a report
-the step takes is an applied retry after it.
+the stop's id, `NoticeBound`; every `Open` is so preceded; and a report the step takes spends its key with its body.
 -/
 theorem open_once : OpenOnce step := by
   intro s e
   have hg := step_good s e
-  refine ⟨paired_next s _ hg.1, paired_prev s _ hg.1, fun hk hA => ?_, fun hk hT => ?_⟩
-  · rw [step_report_eq hk, report_appliedSame hA]
-  · rw [step_report_eq hk]
-    have ha := taken_applied hT hk
-    have hap := appliedOf_putApplied (b := e.report.body) hT.1.1.1.1.1.2.1
-    exact ⟨hT.1.1.1.1.1.1, by rw [ha, hap], by rw [ha, hap]⟩
+  refine ⟨paired_next s _ hg.1, paired_prev s _ hg.1, fun hk hT hA => ?_⟩
+  rw [step_report_eq hk]
+  have ha := taken_applied hT hk
+  have hap := appliedOf_putApplied (b := e.report.body) hA
+  exact ⟨by rw [ha, hap], by rw [ha, hap]⟩
 
 /-- C5 at an `AwaitAgent`: at most one `Open`, the wait's start obligation or the owed start's step obligation. -/
 theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
   intro s e he
   refine ⟨await_agent_opens_at_most_one he, fun f hf hk => ?_⟩
   obtain ⟨i, hi, hie⟩ := List.getElem_of_mem hf
-  obtain ⟨-, h2, -, -⟩ := open_once s e
+  obtain ⟨-, h2, -⟩ := open_once s e
   obtain ⟨j, hj, o, -, hexp, hfo⟩ := h2 i hi (by rw [hie]; exact hk)
   rw [hie] at hfo
   unfold expects at hexp
@@ -4329,13 +4311,6 @@ theorem work_point_closes_nothing : WorkPointClosesNothing step := by
     · exact absurd (hk.symm.trans he) (by decide)
     · exact ⟨hs, hn.2.2.1.trans hep.symm, hsub.symm, ho⟩
 
-/-- C5 (d) for a restart: it changes nothing and emits nothing, so it withdraws no owed task. -/
-theorem restart_changes_nothing : RestartChangesNothing step := by
-  intro s e hk
-  exact step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    fun h => absurd (hk.symm.trans h.1) (by decide)
-
 /-! ### A report refused unspent, sent again -/
 
 theorem noOpen_refuse {s : State} {t : Core.Time} {status : Int64} {code w : String} :
@@ -4367,16 +4342,16 @@ theorem noOpen_refShape {s : State} {t : Core.Time} {r : Report} {out : State ×
   · exact noOpen_refuseSpent (by simp)
   · exact noOpen_refuse
 
+/-- Rule 3's answer to a report that serves no run: a refusal, unspent, whichever its code. -/
 theorem servesNoRun_shape {s : State} {t : Core.Time} {T : Task} {r : Report} :
-    servesNoRun { s, effects := [], «at» := t } T r = (s, []) ∨
-      ∃ code w, servesNoRun { s, effects := [], «at» := t } T r = refuse { s, effects := [], «at» := t } 409 code w := by
+    ∃ code w, servesNoRun { s, effects := [], «at» := t } T r = refuse { s, effects := [], «at» := t } 409 code w := by
   unfold servesNoRun
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
   split
-  · exact Or.inl rfl
+  · exact ⟨_, _, rfl⟩
   · split
-    · exact Or.inr ⟨_, _, rfl⟩
-    · exact Or.inr ⟨_, _, rfl⟩
+    · exact ⟨_, _, rfl⟩
+    · exact ⟨_, _, rfl⟩
 
 theorem spent_ne {s : State} {r : Report} {code w : String} (hA : (appliedOf s.applied r.key).2 = false) {t : Core.Time} :
     (refuseSpent { s, effects := [], «at» := t } r code w).1.applied ≠ s.applied :=
@@ -4423,45 +4398,30 @@ theorem runsFreeAt_same {s s' : State} {r : Report} (hs : SameBut s s') :
 
 /-- C5 (a) for a report refused without spending its key: the same report sent again opens nothing. -/
 theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
-  intro s e he hap
+  intro s e he hA hap
   rw [step_report_eq he] at hap ⊢
   rw [step_report_eq he]
   generalize e.«at» = t at hap ⊢
-  generalize e.report = r at hap ⊢
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  generalize e.report = r at hA hap ⊢
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h, report_invalidReturnTo h]
     exact noOpen_refuse
-  · rw [report_appliedSame h, report_appliedSame h]
-    simp
-  · rw [report_changedRetry h]
-    rw [report_changedRetry (s := (refuse { s, effects := [], «at» := t } 409 "HANDOFF_RETRY_CHANGED"
-      (retryChangedWords s.issue)).1) h]
-    exact noOpen_refuse
-  · rw [report_writeFailed h]
-    rw [report_writeFailed (s := (refuse { s, effects := [], «at» := t } 502 "DISPATCH_WRITE_FAILED"
-      (writeFailedWords s.issue)).1) h]
-    exact noOpen_refuse
-  · rw [report_noRun h] at hap ⊢
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      rw [report_noRun h, h1]
-      simp
-    · rw [h1]
-      have h' : NoRun (refuse { s, effects := [], «at» := t } 409 code w).1 r := NoRun.same rfl h
-      rw [report_noRun h']
-      rcases servesNoRun_shape (s := (refuse { s, effects := [], «at» := t } 409 code w).1) (t := t)
-        (T := ((refuse { s, effects := [], «at» := t } 409 code w).1.tasks.getD
-          (taskIndex (refuse { s, effects := [], «at» := t } 409 code w).1.tasks r.task).1 default)) (r := r)
-        with h2 | ⟨code', w', h2⟩
-      · rw [h2]; simp
-      · rw [h2]; exact noOpen_refuse
+  · rw [report_noRun h]
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    have h' : NoRun (refuse { s, effects := [], «at» := t } 409 code w).1 r := NoRun.same rfl h
+    rw [report_noRun h']
+    obtain ⟨code', w', h2⟩ := servesNoRun_shape (s := (refuse { s, effects := [], «at» := t } 409 code w).1) (t := t)
+      (T := ((refuse { s, effects := [], «at» := t } 409 code w).1.tasks.getD
+        (taskIndex (refuse { s, effects := [], «at» := t } 409 code w).1.tasks r.task).1 default)) (r := r)
+    rw [h2]; exact noOpen_refuse
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw] at hap
-    exact absurd hap (spent_ne h.1.2.1)
+    exact absurd hap (spent_ne hA)
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
     rw [hw] at hap
-    exact absurd hap (spent_ne h.1.1.2.1)
+    exact absurd hap (spent_ne hA)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
     obtain ⟨w', hw'⟩ := report_author (t := t) (s := (refuse { s, effects := [], «at» := t } 409
@@ -4527,7 +4487,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
   · have hS := report_later (t := t) hJ hRL
     rcases hS with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw] at hap
-      exact absurd hap (spent_ne hJ.1.1.1.1.2.1)
+      exact absurd hap (spent_ne hA)
     · rw [hw]
       exact noOpen_refShape (report_later (t := t)
         (s := (refuse { s, effects := [], «at» := t } status code w).1) (Judged.same rfl hJ) (RefusedLater.same rfl hRL))
@@ -4536,7 +4496,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
       rw [show report s t r = _ from hout]
       exact hok.applied
     rw [ha] at hap
-    exact absurd hap (putApplied_ne h.1.1.1.1.1.2.1)
+    exact absurd hap (putApplied_ne hA)
 
 /-! ## Coverage: each statement's cases occur -/
 
@@ -4704,7 +4664,7 @@ theorem merged_with_owed_refutes_old_moot_contract : ¬ OldMootOnlyAtWithdrawal 
 /--
 Each trigger of C5 (a) occurs: a planner's pass owes the implementer's task (`owe_task`), a stale
 tester's pass owes its current entry again (`owe_entry`), and a busy agent's start is held
-(`await_agent`), each followed by its `Open`; an applied retry and a taken report occur.
+(`await_agent`), each followed by its `Open`; a taken report occurs.
 -/
 theorem open_once_coverage :
     (kinds (step (at_ 1) (NewReport 200 planner)).2).take 2 = [EffectOweTask, EffectOpen] ∧
@@ -4717,7 +4677,6 @@ theorem open_once_coverage :
     (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2).take 2 = [EffectOweTask, EffectOpen] ∧
     (expects (at_ 2)
       ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.getD 0 default)).isSome ∧
-    AppliedSame { at_ 1 with applied := [{ key := planner.key, report := planner.body }] } planner ∧
     Taken (at_ 1) planner := by
   decide
 
@@ -4731,15 +4690,14 @@ theorem resend_opens_nothing_coverage :
 
 /--
 A report refused without spending its key occurs that opens the first time: the stale tester's pass
-owes its current entry with its `Open`, leaves the keys as they were, and sent again opens nothing. A
-changed retry is refused unspent too.
+owes its current entry with its `Open`, leaves the keys as they were, and sent again opens nothing. A merger's repeat
+of the completion its receipt holds is refused unspent too (`Workflow.repeated_receipt_refused`, `Proofs.lean`).
 -/
 theorem refused_again_opens_nothing_coverage :
     (step reentered (NewReport 200 staleTester)).1.applied = reentered.applied ∧
     (kinds (step reentered (NewReport 200 staleTester)).2).contains EffectOpen ∧
     ¬ (kinds (step (step reentered (NewReport 200 staleTester)).1 (NewReport 200 staleTester)).2).contains
-      EffectOpen ∧
-    (step (at_ 1) (NewReport 200 { planner with write := WriteKeyReused })).1.applied = (at_ 1).applied := by
+      EffectOpen := by
   decide
 
 /-- A delivered event closes its owed task `delivered`, and a taken report closes its run's `advanced`. -/
@@ -4761,16 +4719,6 @@ theorem moot_only_at_withdrawal_coverage :
     (step overRun (NewSettle 300)).2.any
       (fun f => f.kind == EffectMoot && f.moot.by_ == Core.RunEnd) := by
   decide +kernel
-
-/--
-A restart occurs while a task is owed: the step must leave the owed task, and the acceptance's
-faulted step (`Faults/RestartMoots.lean`) withdraws it.
--/
-theorem restart_changes_nothing_coverage :
-    (NewRestart 300).kind = EventRestart ∧
-    (owing (at_ 2) (owedAt 2 Implementer "i")).owed.any (fun o => o.effect == 9) ∧
-    (step (owing (at_ 2) (owedAt 2 Implementer "i")) (NewRestart 300)).1.owed ≠ [] := by
-  decide
 
 /-- A work point names an owed task's episode while that task is owed. -/
 theorem work_point_closes_nothing_coverage :
@@ -4909,8 +4857,6 @@ info: 'Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [
 #guard_msgs in #print axioms moot_only_at_withdrawal
 /-- info: 'Workflow.work_point_closes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms work_point_closes_nothing
-/-- info: 'Workflow.restart_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms restart_changes_nothing
 /-- info: 'Workflow.refused_again_opens_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refused_again_opens_nothing
 /-- info: 'Workflow.open_once_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -4921,10 +4867,6 @@ info: 'Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [
 #guard_msgs in #print axioms moot_only_at_withdrawal_coverage
 /-- info: 'Workflow.work_point_closes_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms work_point_closes_nothing_coverage
-/--
-info: 'Workflow.restart_changes_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms restart_changes_nothing_coverage
 /-- info: 'Workflow.refused_again_opens_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refused_again_opens_nothing_coverage
 /-- info: 'Workflow.Ok.enterReady' depends on axioms: [propext, Classical.choice, Quot.sound] -/
