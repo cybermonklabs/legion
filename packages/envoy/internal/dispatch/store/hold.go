@@ -577,7 +577,10 @@ func RetryHeld[T any](ctx context.Context, pool HeldPool, attempt func() (T, err
 		if !ok {
 			return answer, err
 		}
-		if err := busy.Wait(ctx, pool); err != nil {
+		waits, cancel := context.WithTimeout(ctx, time.Second)
+		err = busy.Wait(waits, pool)
+		cancel()
+		if err != nil {
 			return answer, err
 		}
 	}
