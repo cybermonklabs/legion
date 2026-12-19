@@ -24,9 +24,12 @@ import (
 // initdb gives its name (pg_proc.dat: nextval 1574, currval 1575, setval 1576 and 1765, lastval
 // 2559, pg_get_serial_sequence 1665), in pg_catalog and still in the fixed pg_language.dat oid
 // 12 (internal); every other function of one of those names or oids, or in language oid 12
-// (internal) or 13 (c) with one of their C functions as its source, is named. It answers one row
-// per offence, and a row also when events.id has no nextval('events_id_seq') default, since the
-// read would then see nothing.
+// (internal) or 13 (c) with one of their C functions as its source, is named. A function whose
+// SET clause gives standard_conforming_strings, backslash_quote or client_encoding a value is named
+// too: PL/pgSQL reads its body under that value when it runs, so the migration guard, which reads
+// with libpg_query's fixed ones (eventidtest's textReadingSettings), cannot have read what runs.
+// It answers one row per offence, and a row also when events.id has no nextval('events_id_seq')
+// default, since the read would then see nothing.
 const eventIDCatalogOffences = `
 	with own as (
 		select ad.oid from pg_attrdef ad join pg_attribute a on a.attrelid = ad.adrelid and a.attnum = ad.adnum
@@ -54,6 +57,12 @@ const eventIDCatalogOffences = `
 		and not (n.nspname = 'pg_catalog' and p.prolang = 12
 			and (p.proname, p.oid) in (values ('nextval'::name, 1574::oid), ('currval', 1575), ('setval', 1576),
 				('setval', 1765), ('lastval', 2559), ('pg_get_serial_sequence', 1665)))
+	union all
+	select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+		|| ' sets ' || split_part(c.setting, '=', 1) || ', under which PostgreSQL reads its body otherwise than the migration guard'
+	from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		cross join lateral unnest(p.proconfig) as c(setting)
+	where lower(split_part(c.setting, '=', 1)) in ('standard_conforming_strings', 'backslash_quote', 'client_encoding')
 	union all
 	select 'events.id has no nextval(''events_id_seq'') default: this check reads nothing'
 	where not exists (select 1 from own)`

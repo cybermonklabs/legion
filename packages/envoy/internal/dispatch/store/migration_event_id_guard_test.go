@@ -30,6 +30,8 @@ func migrationEventIDOffences(path, sql string) []string {
 			offences = append(offences, at+"calls "+finding.Name+" outside the broker's event insert path: "+finding.Statement)
 		case eventidtest.SequenceFunctionNamed:
 			offences = append(offences, at+"names "+finding.Name+", where no call shows the sequence it draws from: "+finding.Statement)
+		case eventidtest.TextReadingSetting:
+			offences = append(offences, at+"names "+finding.Name+", a setting under which PostgreSQL reads SQL text otherwise than this guard: "+finding.Statement)
 		case eventidtest.SequenceAlter:
 			offences = append(offences, at+finding.Name+" of the events id sequence or default: "+finding.Statement)
 		case eventidtest.DynamicSQL:

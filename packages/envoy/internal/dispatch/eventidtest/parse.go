@@ -19,6 +19,7 @@ type FindingKind string
 const (
 	SequenceCall             FindingKind = "sequence call"
 	SequenceFunctionNamed    FindingKind = "sequence function named"
+	TextReadingSetting       FindingKind = "setting that changes how SQL text reads"
 	SequenceAlter            FindingKind = "sequence alter"
 	DynamicSQL               FindingKind = "dynamic SQL"
 	EventWriteWithoutColumns FindingKind = "event write without columns"
@@ -34,7 +35,9 @@ const (
 // the one pg_catalog.currval read of the latest event id (store.LatestEventID), or a nextval or
 // setval of one plain string literal naming another sequence. A SequenceFunctionNamed finding is
 // nextval or setval named anywhere else in the tree, where no call shows which sequence it draws
-// from; its Name says which function, and in which kind of statement.
+// from; its Name says which function, and in which kind of statement. A TextReadingSetting
+// finding is one of textReadingSettings named anywhere in the tree, or a RESET ALL; its Name says
+// which, and in which kind of statement.
 type Finding struct {
 	Kind      FindingKind
 	Name      string
@@ -212,6 +215,12 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 				w.readName(body)
 			case "A_Const":
 				w.readStringConstant(body)
+			case "VariableSetStmt":
+				w.readSetting(body)
+			case "AlterDatabaseSetStmt", "AlterRoleSetStmt", "AlterSystemStmt":
+				// libpg_query writes their setstmt's fields without the VariableSetStmt node name.
+				fields, _ := objectFields(body)
+				w.readSetting(fields["setstmt"])
 			case "InsertStmt":
 				w.readInsert(body)
 			case "MergeStmt":
@@ -273,9 +282,20 @@ func (w *sqlWalker) walkCallArguments(raw json.RawMessage) error {
 // can be handed out outside the insert's default.
 var sequenceFunctions = []string{"nextval", "setval"}
 
+// textReadingSettings are the settings under which PostgreSQL's scanner reads the same bytes of
+// SQL text differently, where libpg_query reads every text under one fixed value of each:
+// standard_conforming_strings off makes a backslash escape the quote after it, so a literal runs
+// on and text libpg_query reads as a string or an alias runs as statements; backslash_quote
+// decides whether a \' in a literal is taken; client_encoding converts a text's bytes before the
+// scanner reads them. PL/pgSQL reads a routine's body when it runs, under the session's values or
+// the routine's own SET clause, so a value set anywhere can reach a body read later. The scanner
+// takes no other setting: escape_string_warning only warns.
+var textReadingSettings = []string{"standard_conforming_strings", "backslash_quote", "client_encoding"}
+
 // readName refuses a String node of the tree, an identifier or a name given as a string, that is
 // nextval or setval: a name list's last part, an operator's or aggregate's function, a cast's,
-// trigger's or handler's. Case is ignored, so a quoted name in other case is refused too.
+// trigger's or handler's; or that is one of textReadingSettings. Case is ignored, so a quoted name
+// in other case is refused too.
 func (w *sqlWalker) readName(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
 	name := rawString(fields["sval"])
@@ -284,11 +304,16 @@ func (w *sqlWalker) readName(raw json.RawMessage) {
 			w.add(SequenceFunctionNamed, function+" in a "+w.statementKind)
 		}
 	}
+	for _, setting := range textReadingSettings {
+		if strings.EqualFold(name, setting) {
+			w.add(TextReadingSetting, setting+" in a "+w.statementKind)
+		}
+	}
 }
 
-// readStringConstant refuses a string constant that holds the name nextval or setval anywhere in
-// it, such as a regproc or regprocedure literal: the guard does not read the string as a name, so
-// it refuses every string that could be one.
+// readStringConstant refuses a string constant that holds the name nextval or setval, or one of
+// textReadingSettings, anywhere in it, such as a regproc literal or set_config's first argument:
+// the guard does not read the string as a name, so it refuses every string that could be one.
 func (w *sqlWalker) readStringConstant(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
 	value, _ := objectFields(fields["sval"])
@@ -296,6 +321,29 @@ func (w *sqlWalker) readStringConstant(raw json.RawMessage) {
 	for _, function := range sequenceFunctions {
 		if strings.Contains(text, function) {
 			w.add(SequenceFunctionNamed, function+" in a string constant of a "+w.statementKind)
+		}
+	}
+	for _, setting := range textReadingSettings {
+		if strings.Contains(text, setting) {
+			w.add(TextReadingSetting, setting+" in a string constant of a "+w.statementKind)
+		}
+	}
+}
+
+// readSetting refuses a SET, SET LOCAL, RESET or SET ... FROM CURRENT of one of
+// textReadingSettings, wherever it stands: a statement of its own, a routine's SET clause, ALTER
+// FUNCTION, ALTER DATABASE, ALTER ROLE or ALTER SYSTEM. It refuses RESET ALL too, which puts each
+// of them back to the database's or role's value, not the value the runner reads migrations under.
+func (w *sqlWalker) readSetting(raw json.RawMessage) {
+	fields, _ := objectFields(raw)
+	if rawString(fields["kind"]) == "VAR_RESET_ALL" {
+		w.add(TextReadingSetting, "RESET ALL in a "+w.statementKind)
+		return
+	}
+	name := rawString(fields["name"])
+	for _, setting := range textReadingSettings {
+		if strings.EqualFold(name, setting) {
+			w.add(TextReadingSetting, setting+" in a "+w.statementKind)
 		}
 	}
 }
@@ -550,7 +598,7 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 			if err != nil {
 				return err
 			}
-			at, found, err := dollarQuotedBody(w.statement, body)
+			at, found, err := dollarQuotedBody(w.statement, body, asOptionLocation(options)-w.location)
 			if err != nil {
 				return err
 			}
@@ -587,11 +635,33 @@ func (w *sqlWalker) readPLpgSQLBody(body string) error {
 	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as "+tag+rewritten+tag, body)
 }
 
-// dollarQuotedBody answers where body stands in statement as the whole content of a
-// dollar-quoted string that libpg_query's scanner reads, so that the rewritten body replaces the
-// routine's own body and nothing else; a body quoted any other way is not found, and the routine
-// is parsed as written.
-func dollarQuotedBody(statement, body string) (int, bool, error) {
+// asOptionLocation answers where a routine's AS option starts in the analysed text, or -1.
+func asOptionLocation(options json.RawMessage) int {
+	list, _ := rawList(options)
+	for _, option := range list {
+		body, ok := namedNode(option, "DefElem")
+		if !ok {
+			continue
+		}
+		fields, _ := objectFields(body)
+		if strings.EqualFold(rawString(fields["defname"]), "as") {
+			if location, present := fields["location"]; present {
+				return rawInt(location)
+			}
+		}
+	}
+	return -1
+}
+
+// dollarQuotedBody answers where body stands in statement as the content of the routine's AS
+// string: the first string token libpg_query's scanner reads at or after from, the AS option's own
+// offset in statement, where that string is dollar-quoted and holds exactly body. So the rewritten
+// body replaces the routine's own body and nothing else, such as a parameter default holding the
+// same text. Any other case is not found, and the routine is parsed as written.
+func dollarQuotedBody(statement, body string, from int) (int, bool, error) {
+	if from < 0 || from > len(statement) {
+		return 0, false, nil
+	}
 	scan, err := scanWithRecovery(statement)
 	if err != nil {
 		if isFatalParserError(err) {
@@ -601,35 +671,41 @@ func dollarQuotedBody(statement, body string) (int, bool, error) {
 	}
 	for _, token := range scan.GetTokens() {
 		start, end := int(token.GetStart()), int(token.GetEnd())
-		if token.GetToken() != pganalyze.Token_SCONST || start < 0 || start > end || end > len(statement) {
+		if start < from || token.GetToken() != pganalyze.Token_SCONST {
 			continue
+		}
+		if start > end || end > len(statement) {
+			return 0, false, nil
 		}
 		text := statement[start:end]
 		if !strings.HasPrefix(text, "$") {
-			continue
+			return 0, false, nil
 		}
 		second := strings.IndexByte(text[1:], '$')
 		if second < 0 {
-			continue
+			return 0, false, nil
 		}
 		tag := text[:second+2]
 		if len(text) >= 2*len(tag) && strings.HasSuffix(text, tag) && text[len(tag):len(text)-len(tag)] == body {
 			return start + len(tag), true, nil
 		}
+		return 0, false, nil
 	}
 	return 0, false, nil
 }
 
-// rowtypeDeclarationsAsRecord declares each variable of a relation's row type that has no default,
-// `<relation>%rowtype;`, as `record;` before libpg_query parses the routine. libpg_query reads a
-// routine with no catalog, so it takes a relation's row type for a scalar and refuses the whole
-// routine at an assignment to one of its fields, as in the real migration
-// 20261212052520_meaning_vectors.up.sql; a record's fields resolve when the routine runs. Only
-// tokens libpg_query's scanner reads outside strings and comments are rewritten, so no string the
-// walk reads changes, and each line break of the rewritten text is kept, so the parsed routine's
-// lines are the lines readRecordDefaults scans. A declaration with a default stays a scalar,
-// whose default the walk reads. A body the scanner cannot read is left as it is, for the parse and
-// readRecordDefaults to refuse; a scanner panic is returned.
+// rowtypeDeclarationsAsRecord rewrites each `<name>[.<name>] % rowtype ;` that libpg_query's
+// scanner reads outside strings and comments to `record;`, in a declaration or anywhere else in
+// the body, before libpg_query parses the routine. libpg_query reads a routine with no catalog, so
+// it takes a relation's row type for a scalar and refuses the whole routine at an assignment to one
+// of its fields, as in the real migration 20261212052520_meaning_vectors.up.sql; a record's fields
+// resolve when the routine runs. The replaced text holds only names, dots, `%`, `rowtype` and the
+// comments between them, never a call or a string, so the rewrite takes away nothing the walk must
+// refuse, in a declaration or in a statement such as `x := y % rowtype;`. Each line break of the
+// replaced text is kept, so the parsed routine's lines are the lines readRecordDefaults scans. A
+// declaration with a default is not rewritten and stays a scalar, whose default the walk reads. A
+// body the scanner cannot read is left as it is, for the parse and readRecordDefaults to refuse;
+// a scanner panic is returned.
 func rowtypeDeclarationsAsRecord(body string) (string, error) {
 	scan, err := scanWithRecovery(body)
 	if err != nil {
