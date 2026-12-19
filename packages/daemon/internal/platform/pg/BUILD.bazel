@@ -63,6 +63,7 @@ go_test(
         anchored(_SOURCE_WALK),
     ],  # keep
     embed = [":pg"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/testlog",
@@ -75,11 +76,16 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_tools//go/packages",
     ],
 )
 
-# The source checks read the checkout and load Envoy's store with the host Go tool.
+# The source checks, in the tree of the files declared here (source_tree_git, testcheckout), a git
+# repository of one commit: the advisory-lock scan lists the daemon module's production Go files with
+# git ls-files and git grep, which read that commit of //packages/daemon:tree, every file under
+# packages/daemon; the guard check reads Envoy's store from its non-test Go files (go_files) with
+# go/build and go/parser, running no go command, and opens a database on pg_test's own Postgres
+# server (services, inherited). So it runs in the sandbox under block-network, reaches no server a
+# job runs, and its passes are cached.
 # keep
 go_test_part(
     name = "pg_source_walk_test",
@@ -90,16 +96,9 @@ go_test_part(
         anchored(_SOURCE_WALK),
     ],
     data = [
-        "//:go.work",
-        "//:go.work.sum",
         "//packages/daemon:tree",
-        "//packages/envoy:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
+        "//packages/envoy/internal/dispatch/store:go_files",
     ],
-    tags = [
-        "external",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = [],
+    tools = ["source_tree_git"],
 )

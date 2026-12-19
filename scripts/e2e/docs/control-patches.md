@@ -19,15 +19,17 @@ The test runs in the test legs of `ci.yaml`, which select it from the graph like
   A patch that names a file the package does not hold, or that adds or removes a file, fails.
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
 
-- A TypeScript control: a `bun_script_test` in `scripts/BUILD.bazel` that applies the patch in its copy of the tree, then runs the type checks the driver runs, or that the web build a person makes for the driver runs: the dashboard's app program, and for `signin-scopes` contracts and cipher-client first.
+- A TypeScript control: a `ts_control_test` of `bazel/controls.bzl` in `scripts/BUILD.bazel`, a `bun_script_test` that applies the patch in its copy of the tree, then runs the type checks the driver runs, or that the web build a person makes for the driver runs: the dashboard's app program, and for `signin-scopes` contracts and cipher-client first.
   It runs neither the dashboard's bundle build nor, for `signin-scopes`, contracts' `gen:go` and the Go builds after it.
 
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.
 
 ## The inventory
 
-`//scripts:e2e_control_patches` holds every patch under `scripts/e2e/testdata/` and `scripts/e2e/controls/` to one control test, or to a reason in its `excluded` that it has none.
+`//scripts:e2e_control_patches` holds every patch under `scripts/e2e/testdata/` and `scripts/e2e/controls/`, at any depth, to one control test, or to a reason in its `excluded` that it has none.
 A new control patch fails it until a control test applies it, so a new control cannot skip the check.
+A control counts for the patch its apply step reads, not for a patch its runfiles hold: `go_control_test` gives the patch it applies, and `ts_control_test` writes its apply line and a `<name>_patch` target, which the inventory lists, from one `patch` attribute.
+A test that carries a patch it never applies names no patch, so the inventory fails it, and the patch counts as uncovered.
 
 | Driver | Controls | Tests |
 | --- | --- | --- |

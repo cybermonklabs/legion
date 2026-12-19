@@ -182,28 +182,29 @@ func (s *Service) RunSchemaAdmission(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := s.recheckSchemaAdmissions(ctx); err != nil && ctx.Err() == nil {
+			if _, err := s.recheckSchemaAdmissions(ctx); err != nil && ctx.Err() == nil {
 				s.log().Warn("dispatch: re-check the document sockets' schema admission", "error", err)
 			}
 		}
 	}
 }
 
-// recheckSchemaAdmissions is one pass of RunSchemaAdmission. A socket it closes gets
-// contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects, and the
-// reconnect's admission decides again: read-only, unless a process that admits the page serves it.
-// A pass that cannot read the live processes closes nothing.
-func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
+// recheckSchemaAdmissions is one pass of RunSchemaAdmission, and answers how many sockets it
+// closed. A socket it closes gets contracts.DocumentAdmissionRevokedCloseCode, on which the
+// provider reconnects, and the reconnect's admission decides again: read-only, unless a process
+// that admits the page serves it. A pass that cannot read the live processes closes nothing.
+func (s *Service) recheckSchemaAdmissions(ctx context.Context) (int, error) {
 	fleet, err := readSchemaFleet(ctx, s.store.Pool)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for _, admission := range s.schemaAdmissions.revokeUnless(fleet) {
+	revoked := s.schemaAdmissions.revokeUnless(fleet)
+	for _, admission := range revoked {
 		s.log().Info("dispatch: close a writable document socket the live server processes no longer admit; the provider reconnects",
 			"room", admission.key.room, "schema_version", admission.page.version, "schema_creatable", admission.page.creatable,
 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
 	}
-	return nil
+	return len(revoked), nil
 }
 
 // errSchemaRevoked is the cause a re-check cancels a revoked socket's own context with. ygo

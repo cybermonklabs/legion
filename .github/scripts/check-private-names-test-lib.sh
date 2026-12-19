@@ -56,7 +56,6 @@ example_host_suffix="example"
 vendored_nats="packages/claude-envoy/dist/envoy-channel.js"
 tailnet_suffix="ts.net"
 tailnet_label="realtailnet"
-tailnet_example="example-tailnet"
 
 # The term list every case runs the guard under, unless a case sets its own: placeholder terms
 # standing in for the deployment's own list (PRIVATE_NAME_TERMS, an Actions secret), on a pull
