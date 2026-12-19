@@ -169,7 +169,7 @@ begin
     where n.name_of is not null
     order by n.name_of
   loop
-    perform pg_advisory_xact_lock(hashtext('dispatch-item-name'), hashtext(item_name));
+    null; -- CONTROL: the writer's exclusive name lock taken on no name.
   end loop;
 end $$;
 revoke execute on function public.dispatch_lock_item_names(text[], text[]) from public;
