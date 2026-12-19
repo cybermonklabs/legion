@@ -122,7 +122,7 @@ func statementArgumentTexts(args []any) []string {
 // body, a malformed one and the body it takes (validBodies), and sends the same request again for a
 // document that does not exist. It names each fault: a statement sent on the request's context that
 // names the document (hiddenDocumentStatements), or any statement at all on a route silent names; a
-// request that reached the handler without the mark of the document (markDocumentHidden); a request
+// request that reached the handler without the mark of the document alone (markPathIDHidden); a request
 // that reached the handler where the same request for the missing document did not, or that did not
 // where that one did; and a route no request reached at all, whose walk hears nothing of its
 // handler. Each Idempotency-Key starts with walk, so two walks claim none of each other's keys. It

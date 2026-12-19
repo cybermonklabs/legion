@@ -41,9 +41,13 @@ const (
 // (snoozed), or the caller's reply in its thread (replied). An ask on a file of an agent's
 // conversation (onFile), which no project owns, stands on no issue: its own session reads it, and
 // the unlisted person does not (access.ItemOwnerClause, by the conversation's party, that session).
+// A row by its short id (short) names the ask by its first 8 hex digits, which the prefix layer
+// resolves before the route runs, against a missing ask's first 8; a twin row's ask shares those 8
+// with a second ask of the same conversation, so a caller who sees both is answered that the
+// prefix names two (ID_AMBIGUOUS).
 type askWrite struct {
-	route, path, body                            string
-	answered, followed, snoozed, replied, onFile bool
+	route, path, body                                         string
+	answered, followed, snoozed, replied, onFile, short, twin bool
 }
 
 // name is write's name in the walk's rows: its route, its path, its body and what it was prepared
@@ -56,7 +60,10 @@ func (write askWrite) name() string {
 	for _, held := range []struct {
 		name  string
 		holds bool
-	}{{"answered", write.answered}, {"followed", write.followed}, {"snoozed", write.snoozed}, {"replied", write.replied}, {"on a conversation's file", write.onFile}} {
+	}{
+		{"answered", write.answered}, {"followed", write.followed}, {"snoozed", write.snoozed}, {"replied", write.replied},
+		{"on a conversation's file", write.onFile}, {"by its short id", write.short}, {"beside a second ask of that short id", write.twin},
+	} {
 		if held.holds {
 			name += ", " + held.name
 		}
@@ -114,6 +121,12 @@ func askWrites() []askWrite {
 		// The ask on a conversation's file holds no opening event and no node, which the whole ask's
 		// read needs; its followers read stands on the ask's row alone.
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true},
+		// The prefix layer resolves a short id before any route runs, so one route reads each kind
+		// of ask by it: the private project's, the conversation file's, and a file's that shares its
+		// short id with a second ask.
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", short: true},
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true},
+		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", onFile: true, short: true, twin: true},
 	}
 }
 
@@ -179,10 +192,11 @@ func (rig *privateProjectRig) openAsk(t *testing.T, issue string) string {
 	}](t, opened).ID
 }
 
-// fileAsk stores a file of conversationSession's conversation and an ask on it, and answers the
-// ask's id. No route writes an ask on a conversation's file; a row an older binary left is what a
-// read finds, as TestBM25CountsOnlyConversationFilesTheViewerMayRead seeds one.
-func (rig *privateProjectRig) fileAsk(t *testing.T) string {
+// fileAsk stores a file of conversationSession's conversation and an ask on it, under id where id
+// is not empty, and answers the ask's id. No route writes an ask on a conversation's file; a row an
+// older binary left is what a read finds, as TestBM25CountsOnlyConversationFilesTheViewerMayRead
+// seeds one.
+func (rig *privateProjectRig) fileAsk(t *testing.T, id string) string {
 	t.Helper()
 	var ask string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -190,12 +204,21 @@ func (rig *privateProjectRig) fileAsk(t *testing.T) string {
 			insert into artifacts (session_id, slug, name, kind, created_by)
 			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
 			returning id)
-		insert into asks (artifact_id, author, question)
-		select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
-		returning id::text`, conversationSession).Scan(&ask); err != nil {
+		insert into asks (id, artifact_id, author, question)
+		select coalesce(nullif($2, '')::uuid, gen_random_uuid()), id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
+		returning id::text`, conversationSession, id).Scan(&ask); err != nil {
 		t.Fatalf("store an ask on a conversation's file: %v", err)
 	}
 	return ask
+}
+
+// fileTwins stores two asks on conversationSession's files whose ids share their first 8 hex
+// digits, and answers the first.
+func (rig *privateProjectRig) fileTwins(t *testing.T) string {
+	t.Helper()
+	first := rig.fileAsk(t, "")
+	rig.fileAsk(t, first[:9]+"0000-4000-8000-000000000000")
+	return first
 }
 
 // fileSessionToken is a broker token of the rig's caller whose session is conversationSession,
@@ -329,9 +352,12 @@ func namesAskByPath(route apiRoute) bool {
 // names for an ask of its own, is taken, but where the route refuses that kind of credential for
 // any ask: for a scope it lacks, before anything is read (refusedForScope), or as askCaller.refuses
 // lists. The ask on a conversation's file (askWrite.onFile) answers the unlisted person as a missing
-// one too, and its control is the same read by that conversation's own session, which is taken.
-// Every route that names an ask or its issue by its path (namesAskByPath) has a request in
-// askWrites, so a route added later is walked.
+// one too, and its control is the same read by that conversation's own session, which is taken. By
+// its short id (askWrite.short), which the prefix layer resolves before the route runs, each ask
+// answers as a short id no ask has; one the file's ask shares with a second ask (askWrite.twin)
+// answers so too, where the conversation's own session is answered that it names two. Every route
+// that names an ask or its issue by its path (namesAskByPath) has a request in askWrites, so a
+// route added later is walked.
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
@@ -355,7 +381,12 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	for _, caller := range rig.askCallers(t) {
 		for _, write := range writes {
 			if write.onFile {
-				ask := rig.fileAsk(t)
+				ask := ""
+				if write.twin {
+					ask = rig.fileTwins(t)
+				} else {
+					ask = rig.fileAsk(t, "")
+				}
 				cases = append(cases, sent{write: write, caller: caller, hidden: ask, control: ask, controlBy: rig.presenting(t, rig.fileSessionToken())})
 				continue
 			}
@@ -375,15 +406,20 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		if method != http.MethodGet {
 			hiddenKey, missingKey = fmt.Sprintf("ask-walk-%d-hidden", index), fmt.Sprintf("ask-walk-%d-missing", index)
 		}
+		// A row by its short id names each ask by its first 8 hex digits, the missing one too.
+		hiddenID, missingID, controlID := c.hidden, missingAsk, c.control
+		if c.write.short {
+			hiddenID, missingID, controlID = c.hidden[:8], missingAsk[:8], c.control[:8]
+		}
 		before := rig.askWritten(t, c.issue, c.hidden)
-		hidden := rig.sendWrite(c.write, c.issue, c.hidden, c.hiddenEvent, soon, c.caller.hidden, hiddenKey)
-		hiddenAgain := rig.sendWrite(c.write, c.issue, c.hidden, c.hiddenEvent, soon, c.caller.hidden, hiddenKey)
+		hidden := rig.sendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.hidden, hiddenKey)
+		hiddenAgain := rig.sendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.hidden, hiddenKey)
 		after := rig.askWritten(t, c.issue, c.hidden)
-		missing := rig.sendWrite(c.write, missingIssue, missingAsk, c.hiddenEvent, soon, c.caller.hidden, missingKey)
-		missingAgain := rig.sendWrite(c.write, missingIssue, missingAsk, c.hiddenEvent, soon, c.caller.hidden, missingKey)
+		missing := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, c.caller.hidden, missingKey)
+		missingAgain := rig.sendWrite(c.write, missingIssue, missingID, c.hiddenEvent, soon, c.caller.hidden, missingKey)
 		// The missing request's own targets, and the key it was sent under, which an answer echoes,
 		// read as the private request's.
-		read := []string{missingAsk, c.hidden, missingIssue, c.issue}
+		read := []string{missingID, hiddenID, missingIssue, c.issue}
 		if hiddenKey != "" {
 			read = append(read, missingKey, hiddenKey)
 		}
@@ -403,10 +439,12 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		if after != before {
 			t.Errorf("%s: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
-		taken := rig.sendWrite(c.write, c.issue, c.control, c.controlEvent, soon, c.controlBy, "")
+		taken := rig.sendWrite(c.write, c.issue, controlID, c.controlEvent, soon, c.controlBy, "")
 		refused, listed := c.caller.refuses[c.write.route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
+		case c.write.twin && answersCode(t, taken, apicode.IDAmbiguous):
+			t.Logf("CONTROL %s: the conversation's own session, who sees both asks, is answered that the short id names two, %d %s", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		case refusedForScope(t, routes[c.write.route], taken) && refusedForScope(t, routes[c.write.route], hidden):
 			t.Logf("CONTROL %s: refused the scope its route needs, %d %s, as the unlisted person's request was", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		case listed && answersCode(t, taken, refused):
