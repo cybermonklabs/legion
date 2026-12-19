@@ -165,6 +165,7 @@ func TestTheMarkSweepLeavesADocumentAtOrPastTheDecodeCapAsItWas(t *testing.T) {
 // adds no struct, so the sweep takes it off a document at the decode cap: the copy it counted shows
 // the sweep adding nothing, and the document it leaves is still within the cap.
 func TestTheMarkSweepStillSweepsADocumentAtTheDecodeCapWhereItAddsNoStruct(t *testing.T) {
+	// Not parallel: it holds a million-struct document in its room and a browser's copy of it.
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := sweepableDocument(t, logger, func(seed string) string { return seed })
 	room := pushToTheCap(t, service, artifactID)
@@ -186,6 +187,7 @@ func TestTheMarkSweepStillSweepsADocumentAtTheDecodeCapWhereItAddsNoStruct(t *te
 // carries on with the ids unrepaired and counts no failure, and the backfill reports the document
 // skipped.
 func TestTheBlockIDStampLeavesADocumentAtOrPastTheDecodeCapAsItWas(t *testing.T) {
+	// Not parallel: each row holds a million-struct document in its room and a browser's copy.
 	for _, document := range []struct {
 		name string
 		push func(t *testing.T, service *Service, artifactID string) *crdt.Doc
@@ -222,6 +224,7 @@ func TestTheBlockIDStampLeavesADocumentAtOrPastTheDecodeCapAsItWas(t *testing.T)
 // left byte for byte as it was, settlement logs that it withheld the answer and why, and the
 // settlement counts no failure, so the room it runs on does not fail.
 func TestSettlementWithholdsAnAnswerFromADocumentAtOrPastTheDecodeCapAndCountsNoFailure(t *testing.T) {
+	// Not parallel: each row holds a million-struct document in its room and a browser's copy.
 	for _, document := range []struct {
 		name string
 		push func(t *testing.T, service *Service, artifactID string) *crdt.Doc
@@ -320,6 +323,7 @@ func TestOneBuildsSettlementLeavesADecidedAsksBlockAtTheDecodeCapAsItWas(t *test
 // decode cap settlement withholds it: the copy is left byte for byte as it was, its stored history
 // still decodes, and the settlement counts no failure.
 func TestSettlementLeavesACopyAtTheDecodeCapAsItWasOnceItsSourceIsResolved(t *testing.T) {
+	// Not parallel: it holds a million-struct document in its room and a browser's copy of it.
 	logs, logger := testLogger(slog.LevelInfo)
 	service, original := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -343,6 +347,7 @@ func TestSettlementLeavesACopyAtTheDecodeCapAsItWasOnceItsSourceIsResolved(t *te
 // decode cap settlement withholds it: the forged value stays, the room is left byte for byte as it
 // was, its stored history still decodes, and the settlement counts no failure.
 func TestSettlementLeavesADecisionsAttributeAtTheDecodeCapAsItWas(t *testing.T) {
+	// Not parallel: it holds a million-struct document in its room and a browser's copy of it.
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -388,6 +393,7 @@ func forgeDecider(t *testing.T, service *Service, artifactID, blockID string) {
 // ci_check, the decision keeps the forged value, the document stays within the cap and its stored
 // history decodes, and settlement logs the one repair it withheld.
 func TestSettlementStillDeletesABrokenCICheckAtTheDecodeCap(t *testing.T) {
+	// Not parallel: it holds a million-struct document in its room and a browser's copy of it.
 	logs, logger := testLogger(slog.LevelInfo)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -554,6 +560,7 @@ func liveWriteOn(t *testing.T, live *crdt.Doc, write func(fork *crdt.Doc)) (*liv
 // refuses it, on what the write adds to a copy of the room. A write well short of the cap passes
 // on the ceiling alone, with no count of anything.
 func TestAWriteIsRefusedAsUndecodableByTheRoomItsForkUndercounts(t *testing.T) {
+	// Not parallel: each row holds a room of about a million structs and a decoded copy of it.
 	t.Run("past the cap on the room, within it on the fork", func(t *testing.T) {
 		const runs, inserted = 30_000, 100_000
 		live := typedRoom(t, maxUpdateItems-120_000+runs, runs)
