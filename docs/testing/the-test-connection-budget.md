@@ -36,8 +36,10 @@ A parallel test calls `t.Parallel` before its first process starts, so no proces
 A binary uses more connections than its slots in two cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; and `cmd/dispatch`, which keeps all 8 process slots however few slots it took.
 At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
-At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take it writes the error alone.
+At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take, except the one below, it writes the error alone.
 Either way the binary exits 1 and runs no test.
+The exception is a server that nothing listens at: where the take's connect fails at the dial of every address it tries, such as a refused connection, the binary writes `testdb: nothing listens at <host:port> (<dial error>), …`, takes no slot and runs its tests, and each test that asks that server for a database fails at its own connect.
+A server that answers the connect and refuses it, a full one (SQLSTATE 53300) among them, still ends the binary.
 A run under `go test -list`, or with `DISPATCH_TEST_DATABASE_URL` unset, takes nothing.
 
 A copy of a test binary that one of its tests starts ([A Go test that starts a copy of its own test binary](a-go-test-that-starts-a-copy-of-its-own-test-binary.md#a-go-test-that-starts-a-copy-of-its-own-test-binary)) takes no slot and does not wait: its connections count in the slots of the binary that started it.

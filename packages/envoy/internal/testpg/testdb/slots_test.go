@@ -44,6 +44,7 @@ type slotsOrders struct {
 	Tests, Processes, Fewest int    // the need of takeSlotsInFD; Processes and Fewest TakeSlots's too
 	Hold                     bool   // once it took, hold the slots until its stdin ends
 	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsInFD on Dir
+	Main                     bool   // MainSlots on DISPATCH_TEST_DATABASE_URL, printing whether the binary may run its tests
 	Umask                    int    // where nonzero, the umask the child sets before its take
 	SwapRoot                 string // where nonempty, open <SwapRoot>/<SwapID> via shareSlotDir, swap it for a symlink, then takeSlotsInFD
 	SwapID                   string
@@ -63,6 +64,10 @@ var (
 	waitingLine     = regexp.MustCompile(`(?m)^testdb: waiting for (\d+) of (\d+) test connection slots on (\S+) in (\S+); (.*)$`)
 	tookLine        = regexp.MustCompile(`(?m)^testdb: took (\d+) of (\d+) test connection slots on (\S+) after ([^;\s]+)((?:; .*)?)$`)
 	copyLine        = regexp.MustCompile(`(?m)^testdb: a copy of pid (\d+), which holds slots on (\S+): taking none$`)
+	// mainAnswer is the line a child prints once MainSlots answers.
+	mainAnswer = regexp.MustCompile(`(?m)^testdb-slots-child: may run its tests=(true|false)$`)
+	// nothingListensLine is the take's line where nothing listens at the server.
+	nothingListensLine = regexp.MustCompile(`(?m)^testdb: nothing listens at (\S+) \((.*)\), so this binary takes no test connection slot there; each test that asks it for a database fails at its own connect$`)
 )
 
 // TestSlotsChild is the child process the slot rows run, and returns at once in any other run. It
@@ -104,6 +109,13 @@ func TestSlotsChild(t *testing.T) {
 			for _, h := range holders {
 				fmt.Printf("testdb-slots-child: holder pid=%d slots=%d\n", h.pid, h.slots)
 			}
+		}
+	case orders.Main:
+		var ok bool
+		slots, ok = MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), orders.Processes, orders.Fewest)
+		fmt.Printf("testdb-slots-child: may run its tests=%t\n", ok)
+		if !ok {
+			t.FailNow()
 		}
 	case orders.Server:
 		slots, err = TakeSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), orders.Processes, orders.Fewest)
@@ -506,6 +518,71 @@ func TestTheSlotDirectoryIsNamedOnlyByASystemIdentifierThatIsANumber(t *testing.
 			t.Errorf("slotDirName(%q) = %q, %v, want %q", row.answer, got, err, row.want)
 		}
 	}
+}
+
+// MainSlots takes no slot only where nothing listens at the server: there it writes the take's one
+// line, naming the server's host and port and the dial error, makes no slot directory, and answers
+// that the binary may run its tests, with its processes as asked. Where a server answers the take's
+// connect and refuses it, the binary ends, also where another address of the URL has nothing
+// listening, since a server answered there.
+func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, server string) (*slotsChild, string) {
+		t.Helper()
+		root := filepath.Join(t.TempDir(), "budget")
+		child := startSlotsChild(t, slotsOrders{Main: true, Processes: 3, Fewest: 1}, nil,
+			"DISPATCH_TEST_DATABASE_URL="+server, SlotsDirEnv+"="+root)
+		return child, root
+	}
+
+	t.Run("a server nothing listens on", func(t *testing.T) {
+		t.Parallel()
+		child, root := start(t, "postgres://postgres@127.0.0.1:1/postgres")
+		answer := child.await(t, mainAnswer, "MainSlots' answer")
+		result := child.await(t, slotsResult, "the child's take")
+		if err := child.wait(t, "the child's exit"); err != nil || answer == nil || answer[1] != "true" || result == nil {
+			t.Fatalf("the child did not run its tests (%v):\n%s", err, child.Output.String())
+		}
+		if result[1] != "0" || result[4] != "3" {
+			t.Errorf("the child took %s slots and may run %s processes, want 0 and 3:\n%s", result[1], result[4], child.Output.String())
+		}
+		lines := nothingListensLine.FindAllStringSubmatch(child.Output.String(), -1)
+		if len(lines) != 1 || lines[0][1] != "127.0.0.1:1" || !strings.Contains(lines[0][2], "dial tcp 127.0.0.1:1") {
+			t.Errorf("the take's lines where nothing listens are %q, want one naming 127.0.0.1:1 and its dial error:\n%s",
+				lines, child.Output.String())
+		}
+		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the slot directory %s after the child: %v, want none made", root, err)
+		}
+	})
+
+	t.Run("a server that refuses the connect, beside an address nothing listens on", func(t *testing.T) {
+		t.Parallel()
+		admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
+		if admin == "" {
+			t.Skip("DISPATCH_TEST_DATABASE_URL must be set for a server that answers")
+		}
+		server, err := url.Parse(admin)
+		if err != nil {
+			t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse") // url.Parse's error quotes the URL
+		}
+		refusing := url.URL{Scheme: server.Scheme, User: url.User("testdb_no_such_role"), Host: "127.0.0.1:1," + server.Host,
+			Path: "/postgres", RawQuery: server.RawQuery}
+		child, root := start(t, refusing.String())
+		answer := child.await(t, mainAnswer, "MainSlots' answer")
+		err = child.wait(t, "the child's exit")
+		if err == nil || answer == nil || answer[1] != "false" {
+			t.Fatalf("the child's exit is %v and its answer %q, want it to fail with may run its tests=false:\n%s",
+				err, answer, child.Output.String())
+		}
+		output := child.Output.String()
+		if nothingListensLine.MatchString(output) || !strings.Contains(output, "testdb: connect to the Postgres server at "+refusing.Host) {
+			t.Errorf("the child's output does not name the refused connect alone:\n%s", output)
+		}
+		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the slot directory %s after the child: %v, want none made", root, err)
+		}
+	})
 }
 
 // TakeSlots reads the slot count from the server's max_connections, superuser reserve and

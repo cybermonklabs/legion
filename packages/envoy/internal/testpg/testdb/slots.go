@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -113,11 +115,12 @@ var heldSlots []*os.File
 // takeSlotsInFD takes them, waits while the budget is spent, and lowers -test.parallel and the
 // processes where it takes fewer.
 //
-// A failure names the server by its host and port only, since adminURL carries a credential. The
-// caller prints the error and exits 1 without running its tests. TakeSlots itself prints its
-// waiting and took lines to stderr, and at the wait's bound testwait.InHelper writes its own
-// give-up line there first (`testwait: testdb.TakeSlots: gave up waiting for …`); the error then
-// repeats that text with who holds the slots.
+// A failure names the server by its host and port only, since adminURL carries a credential. Where
+// nothing listens at the server (serverSlots), the error is a *nothingListensError, and MainSlots
+// runs the tests after it; on any other, MainSlots's caller exits 1 without running them.
+// TakeSlots itself prints its waiting and took lines to stderr, and at the wait's bound
+// testwait.InHelper writes its own give-up line there first (`testwait: testdb.TakeSlots: gave up
+// waiting for …`); the error then repeats that text with who holds the slots.
 func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	slotsTaken.once.Do(func() { slotsTaken.slots, slotsTaken.err = takeSlots(adminURL, processes, fewest) })
 	return slotsTaken.slots, slotsTaken.err
@@ -126,11 +129,15 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // MainSlots is TakeSlots for a TestMain: it answers the take and whether the binary may run its
 // tests. It parses the command line where nothing has (flag.Parse), as TakeSlots does. Where
 // adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no
-// test), it takes nothing and answers processes as Processes, and true. Otherwise it answers
-// TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
-// answers false, for the caller to exit 1 without running its tests. storetest's Run calls it for
-// every package that runs it, and internal/dispatch/store's, internal/pgmigrate's,
-// consumernames/pgstore's and infra/core's natslive TestMains for theirs.
+// test), it takes nothing and answers processes as Processes, and true. Where nothing listens at
+// the server, it also takes nothing and answers processes and true, after the error's one line on
+// stderr: no connection of the binary reaches that server, and each test that asks it for a
+// database fails at its own connect. Otherwise it answers TakeSlots's take and true, or, where
+// TakeSlots fails, writes the error to stderr as one line and answers false, for the caller to exit
+// 1 without running its tests: a server that answers the take's connect and refuses it, a full one
+// (SQLSTATE 53300) among them, ends the binary, since it is the server the budget guards.
+// storetest's Run calls it for every package that runs it, and internal/dispatch/store's,
+// internal/pgmigrate's, consumernames/pgstore's and infra/core's natslive TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -141,6 +148,10 @@ func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	slots, err := TakeSlots(adminURL, processes, fewest)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, strings.ReplaceAll(err.Error(), "\n", "; "))
+		var none *nothingListensError
+		if errors.As(err, &none) {
+			return Slots{Processes: processes}, true
+		}
 		return Slots{}, false
 	}
 	return slots, true
@@ -360,7 +371,8 @@ func slotsOverride() (int, error) {
 // reserved_connections. reserved_connections is PostgreSQL 16's; current_setting's missing_ok
 // answers null for it on a server before 16, which reserves none. pg_control_system() needs no
 // superuser. The connect is bounded as a TestMain's are (WithConnectEnd with
-// testwait.MainGiveUpAt), and the read by the same end.
+// testwait.MainGiveUpAt), and the read by the same end. Where the connect fails at the dial of
+// every address it tries (dialErrors), the error is a *nothingListensError.
 func serverSlots(server url.URL) (int, string, error) {
 	end, bounded := testwait.MainGiveUpAt()
 	admin, err := WithConnectEnd(DatabaseURL(server, "postgres"), end, bounded)
@@ -375,6 +387,9 @@ func serverSlots(server url.URL) (int, string, error) {
 	}
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
+		if dials := dialErrors(err); dials != nil {
+			return 0, "", &nothingListensError{host: server.Host, dials: dials}
+		}
 		return 0, "", fmt.Errorf("testdb: connect to the Postgres server at %s to read its connection budget: %w", server.Host, err)
 	}
 	defer conn.Close(context.Background())
@@ -390,6 +405,48 @@ func serverSlots(server url.URL) (int, string, error) {
 		return 0, "", fmt.Errorf("testdb: the Postgres server at %s answered a %w", server.Host, err)
 	}
 	return slotCount(connections, superuser, reserved), name, nil
+}
+
+// nothingListensError is serverSlots's error where no server answered the connect: host is the
+// server's host and port, and dials the dial error of each address the connect tried, each of which
+// names its address and no credential.
+type nothingListensError struct {
+	host  string
+	dials []error
+}
+
+func (e *nothingListensError) Error() string {
+	texts := make([]string, len(e.dials))
+	for i, dial := range e.dials {
+		texts[i] = dial.Error()
+	}
+	return fmt.Sprintf("testdb: nothing listens at %s (%s), so this binary takes no test connection slot there; "+
+		"each test that asks it for a database fails at its own connect", e.host, strings.Join(texts, "; "))
+}
+
+// dialErrors answers the dial error of each address a failed pgx.Connect tried, where each of them
+// failed at its dial (a *net.OpError whose Op is "dial", such as a refused connection or no route),
+// and nil where any failed another way: a server that answered and refused the connect, a full one
+// (SQLSTATE 53300) among them, or a connection that failed after its dial. pgconn's ConnectError
+// holds one error for each address it tried, joined (errors.Join).
+func dialErrors(err error) []error {
+	var connect *pgconn.ConnectError
+	if !errors.As(err, &connect) {
+		return nil
+	}
+	tried := []error{connect.Unwrap()}
+	if joined, ok := tried[0].(interface{ Unwrap() []error }); ok {
+		tried = joined.Unwrap()
+	}
+	dials := make([]error, 0, len(tried))
+	for _, attempt := range tried {
+		var dial *net.OpError
+		if !errors.As(attempt, &dial) || dial.Op != "dial" {
+			return nil
+		}
+		dials = append(dials, dial)
+	}
+	return dials
 }
 
 // slotDirName is the name of the slot directory of a server whose pg_control_system() answered

@@ -41,7 +41,7 @@ import (
 // target with no services of its own, so it inherits the job's DISPATCH_TEST_DATABASE_URL and
 // DISPATCH_TEST_SLOTS_DIR (bazel/go/services.bzl's JOB_URLS) and takes its slots on the job's
 // Postgres. With the variable unset, or under -test.list, it takes nothing, and testpg.URL starts a
-// server of the test's own. Where the take fails it exits 1 and runs no test.
+// server of the test's own. Where MainSlots refuses the run it exits 1 and runs no test.
 func TestMain(m *testing.M) {
 	processes := 2 * len(testnats.Images)
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {

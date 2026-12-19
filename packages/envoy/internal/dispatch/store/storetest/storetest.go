@@ -1176,8 +1176,8 @@ func Main(m *testing.M) int { return Run(m.Run) }
 //
 // Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
 // of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots,
-// with no Dispatch processes; RunProcesses takes them for a package that runs some). Where the
-// take fails it answers 1 and runs neither run nor the template setup.
+// with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
+// MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
 // Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
@@ -1306,9 +1306,9 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 // runPackage is what Run, RunProcesses, RunEager, RunEagerFrom and RunEagerBuilt do: before run,
 // where a test could ask for a database (eagerServer), the take of the binary's slots for its tests
 // and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots), which ends the binary
-// with 1 where it fails, and then the step makeEagerly takes; then run, given the processes the
-// take allows; then the drops of the binary's own templates beside its databases', the wait for
-// all of them under the teardown's bound, and the listing of the server's templates.
+// with 1 where MainSlots refuses the run, and then the step makeEagerly takes; then run, given the
+// processes the take allows; then the drops of the binary's own templates beside its databases',
+// the wait for all of them under the teardown's bound, and the listing of the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, from []From, filled []Filled, built []Built) int {
 	shared.main = true
 	processes := most
