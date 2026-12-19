@@ -1923,6 +1923,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressClose",
     ],
+    "Cores.Workflow.Witnesses.RerunLaterWindow": [
+        "Cores.Workflow.Witnesses.GateFixes",
+    ],
     "Cores.Workflow.Witnesses.RerunOnce": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",
         "Cores.Workflow.StaleEvidenceOnce",
@@ -2133,6 +2136,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachFinishedVerifying",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
+            "Cores.Workflow.Witnesses.RerunLaterWindow",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

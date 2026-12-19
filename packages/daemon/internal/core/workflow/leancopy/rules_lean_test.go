@@ -3240,6 +3240,33 @@ func TestLean_Witnesses_GateFixes_b_on_main_attester_cannot_fail(t *testing.T) {
 	witnessesGateFixes.Check(t, "Workflow.Witnesses.GateFixes.b_on_main_attester_cannot_fail")
 }
 
+var witnessesRerunLaterWindow = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RerunLaterWindow",
+	"Workflow.Witnesses.RerunLaterWindow.window_opens",
+	"Workflow.Witnesses.RerunLaterWindow.input_returns",
+	"Workflow.Witnesses.RerunLaterWindow.merge_taken_while_input_runs",
+	"Workflow.Witnesses.RerunLaterWindow.window_stall",
+	"Workflow.Witnesses.RerunLaterWindow.window_control_moves")
+
+func TestLean_Witnesses_RerunLaterWindow_window_opens(t *testing.T) {
+	witnessesRerunLaterWindow.Check(t, "Workflow.Witnesses.RerunLaterWindow.window_opens")
+}
+
+func TestLean_Witnesses_RerunLaterWindow_input_returns(t *testing.T) {
+	witnessesRerunLaterWindow.Check(t, "Workflow.Witnesses.RerunLaterWindow.input_returns")
+}
+
+func TestLean_Witnesses_RerunLaterWindow_merge_taken_while_input_runs(t *testing.T) {
+	witnessesRerunLaterWindow.Check(t, "Workflow.Witnesses.RerunLaterWindow.merge_taken_while_input_runs")
+}
+
+func TestLean_Witnesses_RerunLaterWindow_window_stall(t *testing.T) {
+	witnessesRerunLaterWindow.Check(t, "Workflow.Witnesses.RerunLaterWindow.window_stall")
+}
+
+func TestLean_Witnesses_RerunLaterWindow_window_control_moves(t *testing.T) {
+	witnessesRerunLaterWindow.Check(t, "Workflow.Witnesses.RerunLaterWindow.window_control_moves")
+}
+
 var faultsMainGateStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MainGateStalls",
 	"Workflow.Faults.MainGateStalls.rule",
 	"Workflow.Faults.MainGateStalls.stuck_is_main_gate",

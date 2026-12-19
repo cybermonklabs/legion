@@ -100,6 +100,7 @@
       "Cores.Workflow.Witnesses.ReachFinishedVerifying",
       "Cores.Workflow.Witnesses.NarrowedMainGate",
       "Cores.Workflow.Witnesses.GateFixes",
+      "Cores.Workflow.Witnesses.RerunLaterWindow",
       "Cores.Workflow.Witnesses.HeadsRoutes",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
@@ -6994,6 +6995,31 @@
       "name": "Workflow.Witnesses.GateFixes.b_on_main_attester_cannot_fail",
       "module": "Cores.Workflow.Witnesses.GateFixes",
       "test": "TestLean_Witnesses_GateFixes_b_on_main_attester_cannot_fail"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunLaterWindow.window_opens",
+      "module": "Cores.Workflow.Witnesses.RerunLaterWindow",
+      "test": "TestLean_Witnesses_RerunLaterWindow_window_opens"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunLaterWindow.input_returns",
+      "module": "Cores.Workflow.Witnesses.RerunLaterWindow",
+      "test": "TestLean_Witnesses_RerunLaterWindow_input_returns"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunLaterWindow.merge_taken_while_input_runs",
+      "module": "Cores.Workflow.Witnesses.RerunLaterWindow",
+      "test": "TestLean_Witnesses_RerunLaterWindow_merge_taken_while_input_runs"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunLaterWindow.window_stall",
+      "module": "Cores.Workflow.Witnesses.RerunLaterWindow",
+      "test": "TestLean_Witnesses_RerunLaterWindow_window_stall"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunLaterWindow.window_control_moves",
+      "module": "Cores.Workflow.Witnesses.RerunLaterWindow",
+      "test": "TestLean_Witnesses_RerunLaterWindow_window_control_moves"
     },
     {
       "name": "Workflow.Faults.MainGateStalls.rule",
