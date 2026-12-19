@@ -1051,6 +1051,16 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 	}
+	// A merge holds no completion (LEGION 2026-12-18 16:29Z, INFRA-3570). The merge of the task's own
+	// pull request, into any branch, while the task stands in implementing reaches the workflow core as
+	// its pull_request event (ownPullRequestReady): the implementer's completion held at the merged head
+	// applies, and one held at another head ends as the refusal it would have had at its own time, its
+	// implementer owed again with the words that name the merged head.
+	if own && s.at() == phase.Implementing {
+		if err := e.ownPullRequestReady(ctx, tx, s, "merged", *pr, false, fact.MergedAt); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if pr.MergedIntoIssueBase {
 		var path stackedCheckPath
 		if issue.Phase != phase.Done && !pr.Linked {
@@ -1670,6 +1680,20 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	issue := s.issue
+	// A close holds no completion (LEGION 2026-12-18 17:48Z, INFRA-3570; a reopen is a new pull
+	// request). The close of the task's own pull request while the task stands in implementing reaches
+	// the workflow core as its pull_request event (ownPullRequestReady): the implementer's completion it
+	// held ends as the refusal it would have had at its own time, closed without merging, its
+	// implementer owed again with those words.
+	own, err := e.ownOfTask(ctx, tx, s, *pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if own && s.at() == phase.Implementing {
+		if err := e.ownPullRequestReady(ctx, tx, s, "closed", *pr, false, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	others, held, err := e.openOthers(ctx, tx, issue, *pr)
 	if err != nil {
 		return intake.Result{}, err

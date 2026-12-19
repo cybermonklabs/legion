@@ -500,7 +500,7 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackHandoffReport runs the way back of 20261217002202_phase_handoff_report
+// rollBackHandoffReport runs the way back of 20261217084902_phase_handoff_report
 // (handoffReportMigration) after the current-record reads finish: it drops phases.handoff_report
 // and phases.handoff_session, which this release's read of a phases row names, and adds
 // last_handoff again. It runs before rollBackPlanRoles, as a rollback runs the newer way back first.

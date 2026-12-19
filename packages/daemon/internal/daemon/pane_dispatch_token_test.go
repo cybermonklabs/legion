@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // A tmux daemon on dispatch_token_broker trades its own machine identity for a token of its own
@@ -40,13 +42,8 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.environ = tmuxBootEnviron(cfg.StateDir, extra...)
 
-	p, err := prepare(cfg, quietLogger(), o)
-	if err != nil {
+	if _, err := prepare(cfg, quietLogger(), o); err != nil {
 		t.Fatalf("prepare: %v", err)
-	}
-	if p.dispatchToken != "" {
-		t.Fatalf("boot planned a Dispatch bearer for the daemon's own calls under dispatch_token_broker (the panes' bearer: %t), want none",
-			p.dispatchToken == paneToken)
 	}
 	paneFile, err := os.ReadFile(runtime.SecretFilePath(cfg.StateDir, runtime.DispatchTokenFileName))
 	if err != nil {
@@ -57,7 +54,7 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 			got, got == daemonBrokerToken)
 	}
 
-	transport, err := settledDispatch(context.Background(), cfg, p.dispatchToken, getenvOf(identity), quietLogger())
+	transport, err := settledDispatch(context.Background(), cfg, getenvOf(identity), quietLogger())
 	if err != nil {
 		t.Fatalf("settle the daemon's Dispatch credential: %v", err)
 	}
@@ -87,4 +84,45 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	if _, ok := pane["AGENT_SECRETS_URL"]; !ok {
 		t.Errorf("a pane inherits no AGENT_SECRETS_URL from %q: the environment read is not the daemon's", o.environ)
 	}
+}
+
+// A daemon that configures dispatch_url on the shared dispatch_token_file bearer is refused at boot,
+// where a loaded configuration and a test's struct both meet it (readBoot): Dispatch takes a step's
+// handoff record only from the issue project's proven daemon, so such a daemon could finish no
+// step. The refusal names the setting that fixes it, under tmux and under kubernetes alike, and
+// boot reads nothing past it: no panes' token file is written. The control is the same tmux
+// daemon with dispatch_token_broker beside the file, which boots.
+func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
+	t.Parallel()
+	tmuxDaemon := func(t *testing.T) config.Config {
+		cfg := testConfig(t)
+		cfg.DispatchURL, cfg.DispatchTokenFile = "https://127.0.0.1:1", writeSecret(t, "dispatch-token", "shared-agent-token")
+		return cfg
+	}
+	kubernetesDaemon := kubernetesConfig(t, "https://127.0.0.1:1")
+	kubernetesDaemon.DispatchURL, kubernetesDaemon.DispatchTokenFile = "https://127.0.0.1:1", writeSecret(t, "dispatch-token", "shared-agent-token")
+	// What a kubernetes boot reads before the Dispatch credential (TestTheDaemonNeverSendsTheTransitionToken).
+	kubernetesDaemon.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
+	kubernetesDaemon.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+	for name, cfg := range map[string]config.Config{"runtime tmux": tmuxDaemon(t), "runtime kubernetes": kubernetesDaemon} {
+		t.Run(name, func(t *testing.T) {
+			_, err := prepare(cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
+			if err == nil || err.Error() != sharedBearerRefusal {
+				t.Fatalf("prepare = %v, want the refusal %q", err, sharedBearerRefusal)
+			}
+			if !strings.Contains(err.Error(), "set dispatch_token_broker: true") {
+				t.Fatalf("the refusal %q names no fix", err)
+			}
+			if _, statErr := os.Stat(runtime.SecretFilePath(cfg.StateDir, runtime.DispatchTokenFileName)); !os.IsNotExist(statErr) {
+				t.Fatalf("the refused boot wrote the panes' token file (%v)", statErr)
+			}
+		})
+	}
+	t.Run("control: the broker beside the panes' bearer", func(t *testing.T) {
+		cfg := tmuxDaemon(t)
+		cfg.DispatchTokenBroker = true
+		if _, err := prepare(cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))); err != nil {
+			t.Fatalf("prepare on dispatch_token_broker = %v, want the boot on", err)
+		}
+	})
 }

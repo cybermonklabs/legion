@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -28,7 +31,26 @@ import (
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_workflowcore_test", m.Run)) }
+// workflowcoreTestParallelism is how many of this package's tests run at once when the command line
+// names no -parallel. Each test clones a database of its own (newRig, testpg.ClonePool) and opens
+// pools on it, and go test's default of GOMAXPROCS would run every one of them at once: hundreds on
+// a dev box, which opens more connections than a test server allows (SQLSTATE 53300, too many
+// clients) and, beside the other packages of a whole run, more shared memory than its /dev/shm
+// holds. Four is the CI runner's own count, the one the module's other database packages hold
+// (internal/workflow's workflowTestParallelism among them).
+//
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
+const workflowcoreTestParallelism = 4
+
+// TestMain sets this package's default -parallel (workflowcoreTestParallelism) and drops the
+// migrated template newRig clones its databases from (testpg.Main).
+func TestMain(m *testing.M) {
+	if err := flag.Set("test.parallel", strconv.Itoa(workflowcoreTestParallelism)); err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(testpg.Main("legion_workflowcore_test", m.Run))
+}
 
 // issueKey is the one issue each test seeds, a root of its own tree, at generation 7 of the default
 // plan (the task default on today's steps: planner, implementer, tester, reviewer, the owner's

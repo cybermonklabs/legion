@@ -73,7 +73,8 @@ var s6Cases = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Cases",
 	"Workflow.S6Cases.retry_lingering_refused", "Workflow.S6Cases.retry_holds_fresh",
 	"Workflow.S6Cases.worker_lost_owes", "Workflow.S6Cases.owner_names_acceptance",
 	"Workflow.S6Cases.keyed_steps_listed", "Workflow.S6Cases.fail_names_acceptance",
-	"Workflow.S6Cases.held_parent_retried_on_both_lines", "Workflow.S6Cases.moved_back_hold_told")
+	"Workflow.S6Cases.held_parent_retried_on_both_lines", "Workflow.S6Cases.moved_back_hold_told",
+	"Workflow.S6Cases.outside_refused")
 
 func TestLean_S6Cases_fail_names_acceptance(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.fail_names_acceptance")
@@ -83,6 +84,9 @@ func TestLean_S6Cases_held_parent_retried_on_both_lines(t *testing.T) {
 }
 func TestLean_S6Cases_moved_back_hold_told(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.moved_back_hold_told")
+}
+func TestLean_S6Cases_outside_refused(t *testing.T) {
+	s6Cases.Check(t, "Workflow.S6Cases.outside_refused")
 }
 
 var retroHeldMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.RetroHeldMove",
@@ -185,7 +189,9 @@ func TestLean_S6Cases_keyed_steps_listed(t *testing.T) {
 
 var s6OnMainMovesBack = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.S6OnMainMovesBack",
 	"Workflow.Faults.S6OnMainMovesBack.fires", "Workflow.Faults.S6OnMainMovesBack.control",
-	"Workflow.Faults.S6OnMainMovesBack.refutes")
+	"Workflow.Faults.S6OnMainMovesBack.refutes", "Workflow.Faults.S6OnMainMovesBack.outside_fires",
+	"Workflow.Faults.S6OnMainMovesBack.outside_control", "Workflow.Faults.S6OnMainMovesBack.outside_refutes",
+	"Workflow.Faults.S6OnMainMovesBack.outside_sent_back")
 
 func TestLean_Faults_S6OnMainMovesBack_fires(t *testing.T) {
 	s6OnMainMovesBack.Check(t, "Workflow.Faults.S6OnMainMovesBack.fires")
@@ -195,6 +201,18 @@ func TestLean_Faults_S6OnMainMovesBack_control(t *testing.T) {
 }
 func TestLean_Faults_S6OnMainMovesBack_refutes(t *testing.T) {
 	s6OnMainMovesBack.Check(t, "Workflow.Faults.S6OnMainMovesBack.refutes")
+}
+func TestLean_Faults_S6OnMainMovesBack_outside_fires(t *testing.T) {
+	s6OnMainMovesBack.Check(t, "Workflow.Faults.S6OnMainMovesBack.outside_fires")
+}
+func TestLean_Faults_S6OnMainMovesBack_outside_control(t *testing.T) {
+	s6OnMainMovesBack.Check(t, "Workflow.Faults.S6OnMainMovesBack.outside_control")
+}
+func TestLean_Faults_S6OnMainMovesBack_outside_refutes(t *testing.T) {
+	s6OnMainMovesBack.Check(t, "Workflow.Faults.S6OnMainMovesBack.outside_refutes")
+}
+func TestLean_Faults_S6OnMainMovesBack_outside_sent_back(t *testing.T) {
+	s6OnMainMovesBack.Check(t, "Workflow.Faults.S6OnMainMovesBack.outside_sent_back")
 }
 
 var s6RetryStartsHeld = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.S6RetryStartsHeld",

@@ -420,6 +420,15 @@ theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' rf_step
 
+theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
+  ok_unfold [Workflow.openRound]
+  repeat' rf_step
+
+theorem Rf.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} (h : Rf X G st) :
+    Rf X G (stuckRound st t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' rf_step
+
 theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Rf X G st) :
     Rf X G (tellRejection st t row other) := by
   unfold Workflow.tellRejection
@@ -510,6 +519,16 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   ok_unfold [Workflow.returnWork]
   repeat' rf_step
 
+theorem Rf.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (endHold st ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' rf_step
+
+theorem Rf.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Rf X G st) : Rf X G (applyOnMain st at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
+  repeat' rf_step
+
 theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
@@ -582,20 +601,17 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
 
-/-- Every path of a report keeps only the input's open runs: a refusal and a repeat write none, a late report behind
-its role's entry owes again, and a taken report moves and settles its attestations. -/
+/-- Every path of a report keeps only the input's open runs: a refusal writes none, a late report behind its role's
+entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
-  · rw [report_appliedSame h]; exact runsKept_same s
-  · rw [report_changedRetry h]; exact runsKept_refuse h0
-  · rw [report_writeFailed h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · exact runsKept_same s
+    · exact runsKept_refuse h0
     · split
       · exact runsKept_refuse h0
       · exact runsKept_refuse h0
@@ -617,6 +633,7 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     rw [hout]
     exact runsKept_of (Rf.settleAttestations hR.rf)
 
+set_option maxHeartbeats 2000000 in
 theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     RunsKept s (pullRequestEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
@@ -624,6 +641,12 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   simp only [id_pure, id_run]
   repeat' split
   all_goals first
+    | (refine runsKept_of ?_
+       first
+         | ((with_reducible apply Rf.applyOnMain); exact h0)
+         | ((with_reducible apply Rf.endHold); exact h0)
+         | ((with_reducible apply Rf.moveOn); exact h0)
+         | ((with_reducible apply Rf.tellPullRequestAtAnotherHead); exact h0))
     | exact runsKept_same s
     | exact ⟨List.Sublist.refl _, rfl⟩
     | exact runsKept_of (Rf.moveOn h0)

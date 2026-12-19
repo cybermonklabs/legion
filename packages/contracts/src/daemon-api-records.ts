@@ -55,7 +55,9 @@ const EntryAnswerRow = z.strictObject({
   id: word,
   routes: words,
   noBody: z.boolean(),
-  typedSettings: z.array(z.strictObject({ key: word, until: z.literal(true).optional() })).optional(),
+  typedSettings: z
+    .array(z.strictObject({ key: word, until: z.literal(true).optional() }))
+    .optional(),
 });
 
 /** One row an entry adds to `enumerated-fields.json`, as `EntryFixture` says. */
@@ -459,9 +461,9 @@ function withAnswerRows(
         );
       }
     }
-    const settings: { key: string; since: number; until?: number }[] = (before.typedSettings ?? []).map(
-      (setting) => ({ ...setting })
-    );
+    const settings: { key: string; since: number; until?: number }[] = (
+      before.typedSettings ?? []
+    ).map((setting) => ({ ...setting }));
     for (const key of ended) {
       const held = settings.find((setting) => setting.key === key && !setting.until);
       if (held === undefined) {

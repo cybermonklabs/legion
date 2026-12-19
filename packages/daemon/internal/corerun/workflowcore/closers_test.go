@@ -41,10 +41,10 @@ var closers = map[string]closer{
 	},
 	"start": {
 		event: "agent_available (workflow.NewAgentAvailable)",
-		entry: "workflowcore.Events.Settle, the settle of each fact of the engine's handlers (events.go)",
+		entry: "workflowcore.Events.AgentAvailable, the hand-on of each fact of the engine's handlers after its settle's starts (events.go)",
 		liveAfter: func(t *testing.T) int {
 			r, plannedReport := plannedRig(t)
-			implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+			implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
 			wait := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing,
 				Report: plannedReport, Reason: "its agent works task b"}
 			r.carry("busy", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].Wait = 2, workflow.WaitAgent },

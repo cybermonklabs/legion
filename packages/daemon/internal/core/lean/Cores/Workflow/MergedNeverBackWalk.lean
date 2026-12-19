@@ -1,21 +1,27 @@
 import Cores.Workflow.C5
 import Cores.Workflow.ProofsAttest
 import Cores.Workflow.Rows.Inputs
+import Cores.Workflow.GateRules
+import Cores.Workflow.SettleAttest
 
 /-!
-# The walk: no function of the copy sends back a task whose own pull request merged to main
+# The walk: no function of the copy sends back a task whose work is on main
 
-`KeepsMerged a b`: `b` keeps `a`'s task count, and of each task its shape (`MergedNeverBack.shape`: id, needs, line) and
-its own pull request's merge, and of each task merged to main in `a` (`onMainByOwnPullRequest`), its count of returns, a
-place no earlier, its pass and its done state (`MergedNeverBack.Back`). Every function of the copy keeps it
-(`KeepsMerged.f`, through its body by `km_step`, the walk `kd_step` takes in `DoneOnlyWalk.lean`), with what each needs
-of its arguments:
+`KeepsMerged a b`: `b` keeps `a`'s task count, and of each task its core (`MergedNeverBack.core`: id, needs, line),
+its own pull request's merge, and the loader's ancestry fact `passedHeadOnMain` as far as it follows the passed head
+(`FlagFollows`: true only where it was true in `a` at the same passed head; `FlagFalls`: it falls only for a task `a`
+does not hold passed), and of each task on main now (`onMain`), its count of returns, a place no earlier than in `a`,
+its pass and its done state (`MergedNeverBack.Back`). The flag follows the passed head because the loader computes it
+from the current passed head (WF-OM1), and `passAttested`, the one function that writes a passed head, drops it there
+(ProgressProof's control_flag_outlives_head, INFRA-6532). Every function of the copy keeps `KeepsMerged` (`KeepsMerged.f`,
+through its body by `km_step`, the walk `kd_step` takes in `DoneOnlyWalk.lean`), with what each needs of its arguments:
 
-- a start (`enter` and what it calls) of a task the reference does not hold merged and passed (`Low`): a hold of the
+- a start (`enter` and what it calls) of a task the reference does not hold on main and passed (`Low`): a hold of the
   start (`holdRetro`, `awaitChildren`) or the merge's take (`takeMerge`) writes the task's state;
-- a move on (`moveOn`) of a task at a step of its line, which the reference does not hold merged and passed: it
-  raises the place by one and may write the state;
-- a return (`returnInputStep`, `returnMoved`, `rejoinAttester`, `returnWork`) of a task not merged to main.
+- a move on (`moveOn`) of a task at a step of its line, which the reference does not hold on main and passed: it
+  records its pass (`passAttested`, which may write its passed head and drop its flag), raises the place by one and may
+  write the state;
+- a return (`returnInputStep`, `returnMoved`, `rejoinAttester`, `returnWork`) of a task not on main.
 
 The statement over every step is `MergedNeverBackStep.lean`.
 -/
@@ -26,15 +32,35 @@ set_option linter.unusedSimpArgs false
 
 namespace MergedNeverBack
 
-/-- The fields of a task that say what it is and what it reads: its id, needs and line. -/
-def shape (t : Task) : String × List String × List LineStep := (t.id, t.needs, t.line)
+/-- The fields of a task that say what it is and what it reads, which no function of the copy writes: its id, needs
+and line. -/
+def core (t : Task) : String × List String × List LineStep := (t.id, t.needs, t.line)
+
+/-- `core` and the two fields only `passAttested` writes: the loader's ancestry fact and the passed head it is about.
+Every function but `passAttested` keeps a task's shape. -/
+def shape (t : Task) : String × List String × List LineStep × Bool × String :=
+  (t.id, t.needs, t.line, t.passedHeadOnMain, t.passedHead)
+
+theorem core_eq {u v : Task} (h : core u = core v) : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line := by
+  simp only [core, Prod.mk.injEq] at h
+  exact ⟨h.1, h.2.1, h.2.2⟩
 
 theorem shape_eq {u v : Task} (h : shape u = shape v) : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line := by
-  simpa [shape] using h
+  simp only [shape, Prod.mk.injEq] at h
+  exact ⟨h.1, h.2.1, h.2.2.1⟩
 
-theorem ids_of_shape {a b : List Task} (h : a.map shape = b.map shape) : a.map (·.id) = b.map (·.id) := by
+theorem core_of_shape {u v : Task} (h : shape u = shape v) : core u = core v := by
+  simp only [shape, core, Prod.mk.injEq] at h ⊢
+  exact ⟨h.1, h.2.1, h.2.2.1⟩
+
+theorem shape_onMainFact {u v : Task} (h : shape u = shape v) :
+    u.passedHeadOnMain = v.passedHeadOnMain ∧ u.passedHead = v.passedHead := by
+  simp only [shape, Prod.mk.injEq] at h
+  exact h.2.2.2
+
+theorem ids_of_core {a b : List Task} (h : a.map core = b.map core) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
-  simpa [List.map_map, Function.comp_def, shape] using this
+  simpa [List.map_map, Function.comp_def, core] using this
 
 theorem getD_default_of_le {l : List Task} {i : Nat} (h : l.length ≤ i) : l.getD i default = default := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h]
@@ -44,27 +70,66 @@ theorem taskIndex_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)) (id 
     taskIndex a id = taskIndex b id := by
   rw [Rows.taskIndex_eq, Rows.taskIndex_eq, h]
 
-/-- What a step may not change of a task merged to main, `A` in the reference, `T` now: its count of returns, an
-earlier place, its pass, its done state. -/
+/-- What a step may not change of a task on main, `A` in the reference, `T` now: its count of returns, an earlier
+place, its pass, its done state. -/
 def Back (A T : Task) : Prop :=
   T.pass = A.pass ∧ A.«at» ≤ T.«at» ∧ (stepsPassed A = true → stepsPassed T = true) ∧
     (isDone A = true → isDone T = true) ∧ (A.state = TaskDone → T.state = TaskDone)
 
-/-- What no function writes of any task: its shape and its own pull request's merge. -/
+/-- The loader's ancestry fact follows the passed head: `T` holds it only where `A` held it, at the same passed head. -/
+def FlagFollows (A T : Task) : Prop :=
+  T.passedHeadOnMain = true → A.passedHeadOnMain = true ∧ T.passedHead = A.passedHead
+
+/-- The fact falls only for a task the reference does not hold passed: a passed task records no new passed head. -/
+def FlagFalls (A T : Task) : Prop :=
+  A.passedHeadOnMain = true → T.passedHeadOnMain = false → stepsPassed A = false
+
+/-- What no function writes of any task, `A` in the reference, `T` now: its core and its own pull request's merge;
+and the ancestry fact, which follows the passed head (`FlagFollows`, `FlagFalls`). -/
 def Kept (A T : Task) : Prop :=
-  shape T = shape A ∧ T.pullState = A.pullState ∧ T.pullMergedIntoIssueBase = A.pullMergedIntoIssueBase
+  core T = core A ∧ T.pullState = A.pullState ∧ T.pullMergedIntoIssueBase = A.pullMergedIntoIssueBase ∧
+    FlagFollows A T ∧ FlagFalls A T
 
-/-- `T`, written at index `i` of a stepping from `a`: `a`'s task there kept, and not sent back where it is merged. -/
+/-- `T`, written at index `i` of a stepping from `a`: `a`'s task there kept, and not sent back while it is on main. -/
 def TaskOK (a : State) (i : Nat) (T : Task) : Prop :=
-  Kept (a.tasks.getD i default) T ∧
-    (onMainByOwnPullRequest (a.tasks.getD i default) = true → Back (a.tasks.getD i default) T)
+  Kept (a.tasks.getD i default) T ∧ (onMain T = true → Back (a.tasks.getD i default) T)
 
-/-- The reference does not hold task `i` merged and passed: a start or a move may then write its state. -/
+/-- The reference does not hold task `i` on main and passed: a start or a move may then write its state. -/
 def Low (a : State) (i : Nat) : Prop :=
-  onMainByOwnPullRequest (a.tasks.getD i default) = true → stepsPassed (a.tasks.getD i default) = false
+  onMain (a.tasks.getD i default) = true → stepsPassed (a.tasks.getD i default) = false
 
-theorem onMain_kept {A T : Task} (h : Kept A T) : onMainByOwnPullRequest T = onMainByOwnPullRequest A := by
-  unfold onMainByOwnPullRequest; rw [h.2.1, h.2.2]
+/-- A task on main now was on main in the reference, by the same pull request or by the same ancestry fact. -/
+theorem onMain_follows {A T : Task} (h : Kept A T) (hm : onMain T = true) : onMain A = true := by
+  obtain ⟨-, hps, hpm, hf, -⟩ := h
+  unfold onMain onMainByOwnPullRequest at hm ⊢
+  rw [hps, hpm] at hm
+  simp only [Bool.or_eq_true] at hm ⊢
+  rcases hm with hm | hm
+  · exact Or.inl hm
+  · exact Or.inr (hf hm).1
+
+/-- A task off main now, on main in the reference, was not passed there: its ancestry fact fell. -/
+theorem not_passed_of_off {A T : Task} (h : Kept A T) (hA : onMain A = true) (hT : onMain T = false) :
+    stepsPassed A = false := by
+  obtain ⟨-, hps, hpm, -, hfall⟩ := h
+  unfold onMain onMainByOwnPullRequest at hA hT
+  rw [hps, hpm] at hT
+  simp only [Bool.or_eq_true, Bool.or_eq_false_iff] at hA hT
+  rcases hA with hA | hA
+  · exact absurd hA (by rw [hT.1]; decide)
+  · exact hfall hA hT.2
+
+theorem Kept.of_shape {A T T' : Task} (h : Kept A T) (hsh : shape T' = shape T) (hps : T'.pullState = T.pullState)
+    (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase) : Kept A T' := by
+  obtain ⟨hc, hp, hm, hf, hfall⟩ := h
+  obtain ⟨hfl, hhd⟩ := shape_onMainFact hsh
+  refine ⟨(core_of_shape hsh).trans hc, hps.trans hp, hpm.trans hm, fun h1 => ?_, fun h1 h2 => ?_⟩
+  · rw [hfl] at h1; obtain ⟨h3, h4⟩ := hf h1; exact ⟨h3, hhd.trans h4⟩
+  · rw [hfl] at h2; exact hfall h1 h2
+
+theorem onMain_of_shape {T T' : Task} (hsh : shape T' = shape T) (hps : T'.pullState = T.pullState)
+    (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase) : onMain T' = onMain T := by
+  unfold onMain onMainByOwnPullRequest; rw [hps, hpm, (shape_onMainFact hsh).1]
 
 theorem stepsPassed_of_isDone {T : Task} (h : isDone T = true) : stepsPassed T = true := by
   unfold isDone at h; unfold stepsPassed
@@ -77,7 +142,8 @@ theorem stepsPassed_of_done {T : Task} (h : T.state = TaskDone) : stepsPassed T 
 theorem TaskOK.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hsh : shape T' = shape T)
     (hps : T'.pullState = T.pullState) (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
     (hpass : T'.pass = T.pass) (hat : T'.«at» = T.«at») (hst : T'.state = T.state) : TaskOK a i T' := by
-  refine ⟨⟨hsh.trans hT.1.1, hps.trans hT.1.2.1, hpm.trans hT.1.2.2⟩, fun hm => ?_⟩
+  refine ⟨Kept.of_shape hT.1 hsh hps hpm, fun hm => ?_⟩
+  rw [onMain_of_shape hsh hps hpm] at hm
   obtain ⟨h1, h2, h3, h4, h5⟩ := hT.2 hm
   have hsp : stepsPassed T' = stepsPassed T := by unfold stepsPassed; rw [hst]
   have hid : isDone T' = isDone T := by unfold isDone; rw [hst]
@@ -87,19 +153,20 @@ theorem TaskOK.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hs
 theorem TaskOK.low {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hl : Low a i) (hsh : shape T' = shape T)
     (hps : T'.pullState = T.pullState) (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
     (hpass : T'.pass = T.pass) (hat : T'.«at» = T.«at») : TaskOK a i T' := by
-  refine ⟨⟨hsh.trans hT.1.1, hps.trans hT.1.2.1, hpm.trans hT.1.2.2⟩, fun hm => ?_⟩
+  refine ⟨Kept.of_shape hT.1 hsh hps hpm, fun hm => ?_⟩
+  rw [onMain_of_shape hsh hps hpm] at hm
   obtain ⟨h1, h2, -, -, -⟩ := hT.2 hm
-  have hn := hl hm
+  have hn := hl (onMain_follows hT.1 hm)
   refine ⟨hpass.trans h1, hat ▸ h2, fun h => absurd h (by rw [hn]; decide), fun h => ?_, fun h => ?_⟩
   · exact absurd (stepsPassed_of_isDone h) (by rw [hn]; decide)
   · exact absurd (stepsPassed_of_done h) (by rw [hn]; decide)
 
-/-- A task written that is not merged to main. -/
+/-- A task written that is not on main. -/
 theorem TaskOK.unmerged {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T)
-    (hm : onMainByOwnPullRequest T = false) (hsh : shape T' = shape T) (hps : T'.pullState = T.pullState)
+    (hm : onMain T = false) (hsh : shape T' = shape T) (hps : T'.pullState = T.pullState)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase) : TaskOK a i T' := by
-  refine ⟨⟨hsh.trans hT.1.1, hps.trans hT.1.2.1, hpm.trans hT.1.2.2⟩, fun hA => ?_⟩
-  rw [← onMain_kept hT.1, hm] at hA
+  refine ⟨Kept.of_shape hT.1 hsh hps hpm, fun hA => ?_⟩
+  rw [onMain_of_shape hsh hps hpm, hm] at hA
   exact absurd hA (by decide)
 
 /-- A task made done. -/
@@ -109,12 +176,19 @@ theorem TaskOK.done {a : State} {i : Nat} {T : Task} (hT : TaskOK a i T) :
   obtain ⟨h1, h2, -, -, -⟩ := hT.2 hm
   exact ⟨h1, h2, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
 
-/-- A task that runs gives `Low` at its index. -/
+/-- A task that runs gives `Low` at its index: on main now, its `Back` keeps the reference's pass; off main now, its
+ancestry fact fell, which `FlagFalls` allows only where the reference does not hold it passed. -/
 theorem TaskOK.low_of {a : State} {i : Nat} {T : Task} (hT : TaskOK a i T) (hp : stepsPassed T = false) : Low a i :=
-  fun hm => by
-    cases h : stepsPassed (a.tasks.getD i default)
-    · rfl
-    · rw [(hT.2 hm).2.2.1 h] at hp; exact absurd hp (by decide)
+  fun hA => by
+    cases hm : onMain T
+    · exact not_passed_of_off hT.1 hA hm
+    · cases h : stepsPassed (a.tasks.getD i default)
+      · rfl
+      · rw [(hT.2 hm).2.2.1 h] at hp; exact absurd hp (by decide)
+
+/-- A task off main now gives `Low` at its index. -/
+theorem TaskOK.low_of_off {a : State} {i : Nat} {T : Task} (hT : TaskOK a i T) (hm : onMain T = false) : Low a i :=
+  fun hA => not_passed_of_off hT.1 hA hm
 
 theorem stepsPassed_running {T : Task} (h : T.state = TaskRunning) : stepsPassed T = false := by
   unfold stepsPassed; rw [h]; decide
@@ -151,11 +225,42 @@ theorem TaskOK.forward {a : State} {i : Nat} {T : Task} (hT : TaskOK a i T) (hok
   obtain ⟨h1, h2, h3, h4, h5⟩ := hT.2 hm
   exact ⟨h1, le_succ_of_step h2 hok hN, h3, h4, h5⟩
 
+/-- A pass recorded (`passAttested`'s first part): the passed head may move, and the ancestry fact falls where it
+does; the task's core, pull request, count of returns, place and state are kept. The reference does not hold it on
+main and passed (`Low`), so a fact that falls here falls for a task the reference does not hold passed. -/
+theorem TaskOK.record {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hl : Low a i)
+    (hc : core T' = core T) (hps : T'.pullState = T.pullState)
+    (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
+    (hfl : T'.passedHeadOnMain = true → T.passedHeadOnMain = true ∧ T'.passedHead = T.passedHead)
+    (hpass : T'.pass = T.pass) (hat : T'.«at» = T.«at») (hst : T'.state = T.state) : TaskOK a i T' := by
+  obtain ⟨hc0, hp0, hm0, hf0, hfall0⟩ := hT.1
+  have hK : Kept (a.tasks.getD i default) T' := by
+    refine ⟨hc.trans hc0, hps.trans hp0, hpm.trans hm0, fun h1 => ?_, fun h1 h2 => ?_⟩
+    · obtain ⟨h3, h4⟩ := hfl h1; obtain ⟨h5, h6⟩ := hf0 h3; exact ⟨h5, h4.trans h6⟩
+    · have hA : onMain (a.tasks.getD i default) = true := by
+        unfold onMain; rw [h1]; simp
+      exact hl hA
+  refine ⟨hK, fun hm => ?_⟩
+  have hmT : onMain T = true := by
+    unfold onMain onMainByOwnPullRequest at hm ⊢
+    rw [hps, hpm] at hm
+    simp only [Bool.or_eq_true] at hm ⊢
+    rcases hm with hm | hm
+    · exact Or.inl hm
+    · exact Or.inr (hfl hm).1
+  obtain ⟨h1, h2, h3, h4, h5⟩ := hT.2 hmT
+  have hsp : stepsPassed T' = stepsPassed T := by unfold stepsPassed; rw [hst]
+  have hid : isDone T' = isDone T := by unfold isDone; rw [hst]
+  exact ⟨hpass.trans h1, hat ▸ h2, hsp ▸ h3, hid ▸ h4, hst ▸ h5⟩
+
 theorem Back.refl (A : Task) : Back A A :=
   ⟨rfl, Int64.le_refl _, id, id, id⟩
 
+theorem Kept.refl (A : Task) : Kept A A :=
+  ⟨rfl, rfl, rfl, fun h => ⟨h, rfl⟩, fun h1 h2 => absurd h1 (by rw [h2]; decide)⟩
+
 theorem TaskOK.refl (a : State) (i : Nat) : TaskOK a i (a.tasks.getD i default) :=
-  ⟨⟨rfl, rfl, rfl⟩, fun _ => Back.refl _⟩
+  ⟨Kept.refl _, fun _ => Back.refl _⟩
 
 end MergedNeverBack
 
@@ -176,7 +281,7 @@ theorem KeepsMerged.refl (a : Stepping) (hN : (a.s.tasks.map (·.id)).Nodup) : K
 theorem KeepsMerged.task {a b : Stepping} (h : KeepsMerged a b) (i : Nat) : TaskOK a.s i (b.s.tasks.getD i default) :=
   h.2.2 i
 
-theorem KeepsMerged.shapes {a b : Stepping} (h : KeepsMerged a b) : b.s.tasks.map shape = a.s.tasks.map shape := by
+theorem KeepsMerged.cores {a b : Stepping} (h : KeepsMerged a b) : b.s.tasks.map core = a.s.tasks.map core := by
   refine List.ext_getElem (by simp [h.2.1]) fun i h1 h2 => ?_
   have := (h.task i).1.1
   simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using h1),
@@ -184,7 +289,7 @@ theorem KeepsMerged.shapes {a b : Stepping} (h : KeepsMerged a b) : b.s.tasks.ma
   simpa using this
 
 theorem KeepsMerged.ids {a b : Stepping} (h : KeepsMerged a b) : b.s.tasks.map (·.id) = a.s.tasks.map (·.id) :=
-  ids_of_shape h.shapes
+  ids_of_core h.cores
 
 theorem KeepsMerged.index {a b : Stepping} (h : KeepsMerged a b) (id : String) :
     taskIndex b.s.tasks id = taskIndex a.s.tasks id :=
@@ -390,6 +495,22 @@ theorem km_forIn {α : Type} {a init : Stepping} {l : List α} {f : α → Stepp
     cases m with
     | yield y => exact ih h1 fun b hb => hf b (List.mem_cons_of_mem _ hb)
     | done y => exact h1
+
+/-- `km_forIn` for two references at once: a loop whose passes keep both. A pass reads the second reference where a
+fact of the loop's start must hold of its current stepping (`KeepsMerged.returnLacking`). -/
+theorem km_forIn2 {α : Type} {a c init : Stepping} {l : List α} {f : α → Stepping → Id (ForInStep Stepping)}
+    (h0 : KeepsMerged a init) (h1 : KeepsMerged c init)
+    (hf : ∀ x ∈ l, ∀ y, KeepsMerged a y → KeepsMerged c y → KeepsMergedStep a (f x y) ∧ KeepsMergedStep c (f x y)) :
+    KeepsMerged a (forIn l init f) ∧ KeepsMerged c (forIn l init f) := by
+  induction l generalizing init with
+  | nil => exact ⟨h0, h1⟩
+  | cons x l ih =>
+    rw [List.forIn_cons]
+    have h2 := hf x List.mem_cons_self init h0 h1
+    generalize f x init = m at h2 ⊢
+    cases m with
+    | yield y => exact ih h2.1 h2.2 fun b hb => hf b (List.mem_cons_of_mem _ hb)
+    | done y => exact h2
 
 theorem km_forIn_range {a init : Stepping} {n : Nat} {f : Nat → Stepping → Id (ForInStep Stepping)}
     (h0 : KeepsMerged a init) (hf : ∀ x, ∀ y, KeepsMerged a y → KeepsMergedStep a (f x y)) :
@@ -710,8 +831,9 @@ theorem KeepsMerged.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   all_goals (rw [(KeepsMerged.emit (KeepsMerged.mootAgentTask h)).index]; exact TaskOK.congr ht.1 rfl rfl rfl rfl rfl rfl)
 
 theorem KeepsMerged.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsMerged a x)
-    (ht : StartOK a t) : KeepsMerged a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsMerged a x) (ht : StartOK a t) :
+    KeepsMerged a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' km_step
@@ -755,19 +877,40 @@ theorem KeepsMerged.finishAttested {a x : Stepping} (h : KeepsMerged a x) : Keep
 
 theorem KeepsMerged.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
     KeepsMergedP a (mergeAttested x ti) := by
-  show KeepsMergedP a _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' km_step
+  show KeepsMerged a (Workflow.mergeAttested x ti).2
+  -- main's #9982: the gate asks no read of a task on main, so its stepping is the rounds, or the rounds and the read.
+  rw [SettleAttest.mergeAttested_reads]
+  have hF : KeepsMerged a (Workflow.finishAttested x) := KeepsMerged.finishAttested h
+  dsimp only
+  split
+  · exact hF
+  · exact KeepsMerged.queueAttestationRead hF
 
 /-! ### The pass recorded and the merge's gate keep what `TaskOK` reads -/
 
-theorem MergedNeverBack.passRecorded_shape (st : Stepping) (ti : Nat) :
-    shape (SettleFrame.passRecorded st ti).1 = shape (st.s.tasks.getD ti default) := by
+theorem MergedNeverBack.passRecorded_core (st : Stepping) (ti : Nat) :
+    core (SettleFrame.passRecorded st ti).1 = core (st.s.tasks.getD ti default) := by
   unfold SettleFrame.passRecorded
   dsimp only
   split
   · split <;> split <;> split <;> rfl
   · rfl
+
+/-- The pass recorded keeps the ancestry fact only at the passed head it was about (ProgressProof's
+control_flag_outlives_head): where it writes a new passed head, the fact falls. -/
+theorem MergedNeverBack.passRecorded_flag (st : Stepping) (ti : Nat) :
+    (SettleFrame.passRecorded st ti).1.passedHeadOnMain = true →
+      (st.s.tasks.getD ti default).passedHeadOnMain = true ∧
+        (SettleFrame.passRecorded st ti).1.passedHead = (st.s.tasks.getD ti default).passedHead := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  split
+  · split <;> split <;> split <;> intro h <;>
+      first
+        | exact ⟨h, rfl⟩
+        | (simp only [Bool.and_eq_true, beq_iff_eq] at h; exact ⟨h.1, h.2⟩)
+        | simp_all
+  · intro h; exact ⟨h, rfl⟩
 
 theorem MergedNeverBack.passRecorded_kept (st : Stepping) (ti : Nat) :
     (SettleFrame.passRecorded st ti).1.pass = (st.s.tasks.getD ti default).pass ∧
@@ -799,13 +942,14 @@ theorem KeepsMerged.passGate {a x : Stepping} {j : Nat} {ls : Bool} {t : Task} {
     · exact KeepsMerged.put h rfl (TaskOK.congr ht rfl rfl rfl rfl rfl rfl)
     · exact h
 
-theorem KeepsMerged.passAttested {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
+theorem KeepsMerged.passAttested {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) (hl : Low a.s ti) :
     KeepsMergedP a (passAttested x ti) := by
   show KeepsMerged a (Workflow.passAttested x ti).2
   rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
   obtain ⟨hpass, hps, hpm⟩ := MergedNeverBack.passRecorded_kept x ti
   exact KeepsMerged.passGate h
-    (TaskOK.congr (h.task ti) (MergedNeverBack.passRecorded_shape x ti) hps hpm hpass (C5Reach.passRecorded_at x ti)
+    (TaskOK.record (h.task ti) hl (MergedNeverBack.passRecorded_core x ti) hps hpm
+      (MergedNeverBack.passRecorded_flag x ti) hpass (C5Reach.passRecorded_at x ti)
       (SettleFrame.passRecorded_state x ti))
 
 /-- A move on of task `ti`, which stands at a step of its line and which the reference does not hold merged and
@@ -814,10 +958,10 @@ theorem KeepsMerged.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice
     (h : KeepsMerged a x) (hti : ti < x.s.tasks.length) (hl : Low a.s ti)
     (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
     (hN : (x.s.tasks.getD ti default).line.length < 2 ^ 62) : KeepsMerged a (moveOn x ti c n w) := by
-  have hp : KeepsMerged a (Workflow.passAttested x ti).2 := KeepsMerged.passAttested h
+  have hp : KeepsMerged a (Workflow.passAttested x ti).2 := KeepsMerged.passAttested h hl
   have hti' : ti < (Workflow.passAttested x ti).2.s.tasks.length := by rw [hp.2.1, ← h.2.1]; exact hti
   have hline : ((Workflow.passAttested x ti).2.s.tasks.getD ti default).line = (x.s.tasks.getD ti default).line :=
-    (shape_eq ((hp.task ti).1.1.trans (h.task ti).1.1.symm)).2.2
+    (core_eq ((hp.task ti).1.1.trans (h.task ti).1.1.symm)).2.2
   have hat : ((Workflow.passAttested x ti).2.s.tasks.getD ti default).«at» = (x.s.tasks.getD ti default).«at» :=
     C5Reach.passAttested_at x ti hti
   have hok' : (stepAt ((Workflow.passAttested x ti).2.s.tasks.getD ti default)
@@ -832,6 +976,8 @@ theorem KeepsMerged.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice
   all_goals first
     | exact TaskOK.low (hp.task ti) hl rfl rfl rfl rfl rfl
     | exact hfw
+    | exact hl
+    | (show Low a.s _; rw [hidx]; exact hl)
     | (refine ⟨?_, ?_⟩ <;> (first | (show TaskOK a.s _ _; rw [hidx]; exact hfw) | (show Low a.s _; rw [hidx]; exact hl)))
 
 /-- What a release reads of a task held for its children at a step of its line: it stands in the list, the reference
@@ -865,16 +1011,16 @@ theorem KeepsMerged.releaseHeldRetro {a x : Stepping} (h : KeepsMerged a x) : Ke
     | exact (MergedNeverBack.release_facts (by assumption) (by assumption)).2.1
     | exact (MergedNeverBack.release_facts (by assumption) (by assumption)).2.2
 
-/-! ### The returns: each writes a task not merged to main -/
+/-! ### The returns: each writes a task not on main -/
 
 theorem MergedNeverBack.not_onMain_of_revocable {X : Task} (h : revocable X = true) :
-    onMainByOwnPullRequest X = false := by
+    onMain X = false := by
   unfold revocable at h
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
   exact h.2
 
 theorem KeepsMerged.putReturned {a p : Stepping} {id : String} (h : KeepsMerged a p)
-    (hm : onMainByOwnPullRequest (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) = false) :
+    (hm : onMain (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) = false) :
     KeepsMerged a { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } ∧
       StartOK a (returnedInput p.s id) := by
   have hT : TaskOK a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) :=
@@ -884,12 +1030,9 @@ theorem KeepsMerged.putReturned {a p : Stepping} {id : String} (h : KeepsMerged 
     rw [KeepsMerged.fresh_index h id, h.index]
   refine ⟨KeepsMerged.put h rfl hT, ?_, ?_⟩
   · rw [hidx]; exact hT
-  · rw [hidx]
-    intro hA
-    rw [← onMain_kept (h.task _).1, hm] at hA
-    exact absurd hA (by decide)
+  · rw [hidx]; exact TaskOK.low_of_off (h.task _) hm
 
-/-- One failed input's return: an input not revocable stays; a revocable one is not merged to main. -/
+/-- One failed input's return: an input not revocable stays; a revocable one is not on main. -/
 theorem KeepsMerged.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsMerged a p) : KeepsMerged a (returnInputStep p t row carried id) := by
   unfold Workflow.returnInputStep
@@ -902,18 +1045,18 @@ theorem KeepsMerged.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
       (MergedNeverBack.not_onMain_of_revocable (by simpa using hc.1))
     exact KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter hput hst))
 
-/-- The settle's return of a task not merged to main. -/
+/-- The settle's return of a task not on main. -/
 theorem KeepsMerged.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsMerged a p)
-    (hm : onMainByOwnPullRequest (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) = false) :
+    (hm : onMain (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) = false) :
     KeepsMerged a (returnMoved p id why) := by
   unfold Workflow.returnMoved
   dsimp only
   obtain ⟨hput, hst⟩ := KeepsMerged.putReturned h hm
   exact KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter hput hst))
 
-/-- A rejoin of a task not merged to main. -/
+/-- A rejoin of a task not on main. -/
 theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMerged a x)
-    (hm : onMainByOwnPullRequest (x.s.tasks.getD ti default) = false) : KeepsMerged a (rejoinAttester x ti) := by
+    (hm : onMain (x.s.tasks.getD ti default) = false) : KeepsMerged a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' km_step
   all_goals exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl
@@ -927,39 +1070,45 @@ theorem MergedNeverBack.getD_index_of_mem {l : List Task} (hN : (l.map (·.id)).
   rw [e] at hi
   rw [hi, e]
 
-/-- A task of the stepping `x` the walk reached, by its id in another stepping `p` it reached: merged to main in `p` as
-it is in `x`. -/
-theorem MergedNeverBack.onMain_at {a x p : Stepping} (hx : KeepsMerged a x) (hp : KeepsMerged a p) {t : Task}
-    (ht : t ∈ x.s.tasks) :
-    onMainByOwnPullRequest (p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default) = onMainByOwnPullRequest t := by
-  have e := MergedNeverBack.getD_index_of_mem hx.nodup ht
-  rw [onMain_kept (hp.task _).1, hp.index, ← hx.index, ← onMain_kept (hx.task _).1, e]
+/-- A task of the stepping `x`, read by its id in a stepping `p` the walk reached from `x`: off main in `p` where it is
+off main in `x`, since its own pull request's merge is kept and the ancestry fact only falls. -/
+theorem MergedNeverBack.onMain_at {x p : Stepping} (hp : KeepsMerged x p) {t : Task} (ht : t ∈ x.s.tasks)
+    (hm : onMain t = false) : onMain (p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default) = false := by
+  have e := MergedNeverBack.getD_index_of_mem hp.1 ht
+  cases h : onMain (p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default)
+  · rfl
+  · have := onMain_follows (hp.task _).1 h
+    rw [hp.index, e, hm] at this
+    exact absurd this (by decide)
 
-/-- The settle's last pass returns or rejoins only tasks not merged to main. -/
+/-- The settle's last pass returns or rejoins only tasks not on main. The loop reads each task as `x` holds it, so a
+pass keeps both `a` and `x` as references (`km_forIn2`): a task off main in `x` is off main where the pass writes it. -/
 theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (returnLacking x) := by
   rw [returnLacking_eq]
   split
   · exact h
-  · refine km_forIn h fun t ht p hp => ?_
-    show KeepsMerged a (lackingStep x.s t p)
+  · refine (km_forIn2 h (KeepsMerged.refl x h.nodup) fun t ht p hp hq => ?_).1
+    show KeepsMerged a (lackingStep x.s t p) ∧ KeepsMerged x (lackingStep x.s t p)
     unfold lackingStep
     split
     · rename_i hc
       simp only [Bool.and_eq_true] at hc
-      have hm : onMainByOwnPullRequest t = false := by
+      have hm : onMain t = false := by
         have := hc.1
         unfold returnsLacking at this
         simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
         exact this.1.1.2
-      exact KeepsMerged.returnMoved hp (by rw [MergedNeverBack.onMain_at h hp ht, hm])
+      have hm' := MergedNeverBack.onMain_at hq ht hm
+      exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
     · split
       · rename_i _ hc
-        have hm : onMainByOwnPullRequest t = false := by
+        have hm : onMain t = false := by
           unfold rejoinsUnread at hc
           simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
           exact hc.1.1.1.2
-        exact KeepsMerged.rejoinAttester hp (by rw [MergedNeverBack.onMain_at h hp ht, hm])
-      · exact hp
+        have hm' := MergedNeverBack.onMain_at hq ht hm
+        exact ⟨KeepsMerged.rejoinAttester hp hm', KeepsMerged.rejoinAttester hq hm'⟩
+      · exact ⟨hp, hq⟩
 
 /-- The return of attested work, through its trace: the attester waits, each revocable failed input returns. -/
 theorem KeepsMerged.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsMerged a x) :
@@ -988,19 +1137,23 @@ theorem KeepsMerged.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
   unfold failedTells
   exact forIn_inv (KeepsMerged a) (KeepsMerged.waitAttestation h) fun _ _ p hp => KeepsMerged.tellInputHead hp
 
-/-- A return of the reporting task `ti`, not merged to main. -/
+/-- A return of the reporting task `ti`, not on main. -/
 theorem KeepsMerged.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsMerged a x) (hti : ti < x.s.tasks.length)
-    (hm : onMainByOwnPullRequest (x.s.tasks.getD ti default) = false) :
+    (hm : onMain (x.s.tasks.getD ti default) = false) :
     KeepsMerged a (returnWork x ti rt c reason n w) := by
   have hr : KeepsMerged a (Workflow.returnAttested x ti c).2 := KeepsMerged.returnAttested h
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.1, ← h.2.1]; exact hti
-  have hm' : onMainByOwnPullRequest ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default) = false := by
-    rw [onMain_kept (hr.task ti).1, ← onMain_kept (h.task ti).1, hm]
+  have hm' : onMain ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default) = false := by
+    have hx : KeepsMerged x (Workflow.returnAttested x ti c).2 :=
+      KeepsMerged.returnAttested (KeepsMerged.refl x h.nodup)
+    cases e : onMain ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default)
+    · rfl
+    · have := onMain_follows (hx.task ti).1 e
+      rw [hm] at this; exact absurd this (by decide)
   have hidx : (taskIndex a.s.tasks ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default).id).1 = ti := by
     rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
-  have hlow : Low a.s ti := fun hA => by
-    rw [← onMain_kept (hr.task ti).1, hm'] at hA; exact absurd hA (by decide)
+  have hlow : Low a.s ti := TaskOK.low_of_off (hr.task ti) hm'
   ok_unfold [Workflow.returnWork]
   repeat' km_step
   all_goals first
@@ -1008,6 +1161,38 @@ theorem KeepsMerged.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Han
     | (refine ⟨?_, ?_⟩ <;> first
         | (show TaskOK a.s _ _; rw [hidx]; exact TaskOK.unmerged (hr.task ti) hm' rfl rfl rfl)
         | (show Low a.s _; rw [hidx]; exact hlow))
+
+/-- The end of a hold as a refusal (`endHold`, LEGION 2026-12-18 16:29Z and 17:48Z) of task `ti`, not on main: it
+enters its place again moved back, its count of returns raised. The guard of `pullRequestEvent` keeps it off a task on
+main (LEGION 20:12Z), which `applyOnMain` moves on instead. -/
+theorem KeepsMerged.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsMerged a x)
+    (hti : ti < x.s.tasks.length) (hm : onMain (x.s.tasks.getD ti default) = false) :
+    KeepsMerged a (endHold x ti reason w) := by
+  have hidx : (taskIndex a.s.tasks (x.s.tasks.getD ti default).id).1 = ti := by
+    rw [← h.index, Rows.taskIndex_nodup h.nodup hti]
+  have hlow : Low a.s ti := TaskOK.low_of_off (h.task ti) hm
+  ok_unfold [Workflow.endHold]
+  repeat' km_step
+  all_goals first
+    | exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl
+    | (refine ⟨?_, ?_⟩ <;> first
+        | (show TaskOK a.s _ _; rw [hidx]; exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl)
+        | (show Low a.s _; rw [hidx]; exact hlow))
+
+/-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z) of task `ti`, at a step of its line,
+which the reference does not hold merged and passed: it moves one place on and writes its passed head, dropping the
+loader's ancestry fact where that head moves, as `passAttested` does (`TaskOK.record`). -/
+theorem KeepsMerged.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsMerged a x) (hti : ti < x.s.tasks.length) (hl : Low a.s ti)
+    (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hN : (x.s.tasks.getD ti default).line.length < 2 ^ 62) : KeepsMerged a (applyOnMain x at' ti c n w head) := by
+  have hm : KeepsMerged a (Workflow.moveOn { x with s.movedAt := at' } ti c n w) :=
+    KeepsMerged.moveOn (KeepsMerged.mk h rfl) hti hl hok hN
+  unfold Workflow.applyOnMain
+  refine KeepsMerged.put hm rfl (TaskOK.record (hm.task ti) hl rfl rfl rfl ?_ rfl rfl rfl)
+  intro hf
+  simp only [Bool.and_eq_true, beq_iff_eq] at hf
+  exact ⟨hf.1, hf.2⟩
 
 /-! ### What rule 17 writes before a move: evidence and the joined head -/
 
@@ -1078,7 +1263,7 @@ theorem KeepsMerged.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
   ok_unfold [Workflow.rejectedAttestation]
   repeat' km_step
 
-/-! ### A reviewer's round: a rejection that returns names a task not merged to main -/
+/-! ### A reviewer's round: a rejection that returns names a task not on main -/
 
 theorem KeepsMerged.of_tasks {a x y : Stepping} (h : KeepsMerged a x) (ht : y.s.tasks = x.s.tasks) : KeepsMerged a y :=
   ⟨h.1, by rw [ht]; exact h.2.1, fun i => by rw [ht]; exact h.task i⟩
@@ -1087,16 +1272,30 @@ theorem KeepsMerged.tellRejection {a x : Stepping} {t : Task} {row : Row} {other
     KeepsMerged a (tellRejection x t row other) :=
   KeepsMerged.of_tasks h (tellRejection_tasks x t row other)
 
-/-- A rejection that returns work names a task whose own pull request did not merge to main (LEGION 2026-12-17
-22:52Z, in the fixed `rejectedAttestation`). -/
+/-- The round of a review round that answers nothing (LEGION 2026-12-17 23:07Z): an effect, no task written. -/
+theorem KeepsMerged.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsMerged a x) :
+    KeepsMerged a (openRound x ti w) := by
+  unfold Workflow.openRound
+  split
+  · exact KeepsMerged.emit h
+  · exact h
+
+/-- A round stuck other than on the merge state: a row's deferral dropped, or a notice; no task written. -/
+theorem KeepsMerged.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r : Round} (h : KeepsMerged a x) :
+    KeepsMerged a (stuckRound x t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' km_step
+
+/-- A rejection that returns work names a task whose work is not on main (LEGION 2026-12-17 22:52Z and 2026-12-18
+00:51Z, in the fixed `rejectedAttestation`). -/
 theorem MergedNeverBack.rejected_unmerged (st : Stepping) (t : Task) (row : Row)
-    (h : (rejectedAttestation st t row).1 = true) : onMainByOwnPullRequest t = false := by
-  cases hm : onMainByOwnPullRequest t
+    (h : (rejectedAttestation st t row).1 = true) : onMain t = false := by
+  cases hm : onMain t
   · rfl
   · unfold rejectedAttestation at h
     simp [hm] at h
 
-/-- A reviewer's round of task `ti`, which stands at a step of its line and which the reference does not hold merged
+/-- A reviewer's round of task `ti`, which stands at a step of its line and which the reference does not hold on main
 and passed. -/
 theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsMerged a x) (hti : ti < x.s.tasks.length)
@@ -1118,29 +1317,30 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
   by_cases c1 : (rr.outcome == RoundOutcome.roundRejected) = true
   · rw [ite_eq_left c1]
     by_cases c2 : (!R.1) = true
-    · rw [ite_eq_left c2]; exact KeepsMerged.tellRejection hR
+    · rw [ite_eq_left c2]; exact KeepsMerged.openRound (KeepsMerged.tellRejection hR)
     · rw [ite_eq_right c2]
       exact KeepsMerged.returnWork hR (by rw [htR]; exact hti) (by rw [htR]; exact hun (by simpa using c2))
   · rw [ite_eq_right c1]
     by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
     · rw [ite_eq_left c3]
       by_cases c4 : (!P.1) = true
-      · rw [ite_eq_left c4]; exact hP
+      · rw [ite_eq_left c4]; exact KeepsMerged.openRound hP
       · rw [ite_eq_right c4]
         exact KeepsMerged.moveOn hP (by rw [htA]; exact hti) hl (by rw [htA]; exact hok) (by rw [htA]; exact hN)
     · rw [ite_eq_right c3]
       repeat' km_step
 
-/-! ### The settle of the attestations: a rejoin names a task not merged to main, a move one that runs -/
+/-! ### The settle of the attestations: a rejoin, or a move of a task that runs -/
 
 /-- The body of `settleAttestations`'s loop in the fixed copy's own words (`GateRules.settleBody` reads the loop
-before LEGION's guards of 2026-12-17 22:52Z). -/
+before LEGION's guards of 2026-12-17 22:52Z; neither rejoin reads an on-main fact since LEGION's 2026-12-18 20:16Z, the
+stale-join rejoin, and 2026-12-19 02:28:59Z, the rejoin of a task waiting for attestation). -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
-  if !implements t && !onMainByOwnPullRequest t && ready &&
+  if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t then
+      !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -1149,9 +1349,9 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMainByOwnPullRequest t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMainByOwnPullRequest t &&
+  if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st
   let (word, writer) := handoffOf step.phase
@@ -1169,11 +1369,12 @@ theorem MergedNeverBack.settleAttestations_eq (st : Stepping) :
   unfold settleAttestations
   rfl
 
-/-- One pass of the loop: it leaves the stepping, rejoins a task not merged to main, or moves on a task that runs at a
-step of its line. -/
+/-- One pass of the loop: it leaves the stepping, rejoins a task that implements nothing (where its work was rejected
+or its join is stale at its wait for attestation, or where its join went stale), or moves on a task that runs at a step
+of its line. -/
 theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ onMainByOwnPullRequest t = false ∧ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+      (y = st ∨ implements t = false ∧ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
         t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold MergedNeverBack.settleBody
@@ -1184,37 +1385,138 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
     | (rename_i hc
        refine ⟨_, rfl, Or.inr (Or.inl ⟨?_, rfl⟩)⟩
        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-       first | exact hc.1.1.1.2 | exact hc.1.2 | (simp_all))
+       first | exact hc.1.1.1.1 | exact hc.1.1 | exact hc.1 | (simp_all))
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
 
-/-- The settle of the attestations, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
-steps. -/
+/-! ### The reference of a settle that rejoins a task on main -/
+
+/-- `r` is `a`'s tasks but for some tasks that implement nothing, rejoined (LEGION 2026-12-18 20:16Z): the reference a
+settle's walk keeps each task on main to, once the settle rejoined it. -/
+def MergedNeverBack.RejoinRef (a r : List Task) : Prop :=
+  r.length = a.length ∧ ∀ i, r.getD i default = a.getD i default ∨
+    implements (a.getD i default) = false ∧ r.getD i default = SettleAttest.Rejoined (a.getD i default)
+
+theorem MergedNeverBack.RejoinRef.refl (a : List Task) : MergedNeverBack.RejoinRef a a :=
+  ⟨rfl, fun _ => Or.inl rfl⟩
+
+/-- The stepping `a` with the tasks `r`. -/
+def MergedNeverBack.withTasks (a : Stepping) (r : List Task) : Stepping := { a with s := { a.s with tasks := r } }
+
+theorem MergedNeverBack.implements_of_line {u v : Task} (h : u.line = v.line) : implements u = implements v := by
+  unfold implements; rw [h]
+
+theorem MergedNeverBack.firstAttesting_of_line {u v : Task} (h : u.line = v.line) :
+    firstAttesting u = firstAttesting v := by
+  unfold firstAttesting; rw [h]
+
+/-- A task on main now, rejoined, in the reference and now: it keeps what `TaskOK` reads, its count raised in both. -/
+theorem MergedNeverBack.taskOK_rejoined {a : State} {i : Nat} {T : Task} (hT : TaskOK a i T) (hm : onMain T = true)
+    (hi : i < a.tasks.length) :
+    TaskOK { a with tasks := a.tasks.set i (SettleAttest.Rejoined (a.tasks.getD i default)) } i
+      (SettleAttest.Rejoined T) := by
+  have hget : ({ a with tasks := a.tasks.set i (SettleAttest.Rejoined (a.tasks.getD i default)) } : State).tasks.getD
+      i default = SettleAttest.Rejoined (a.tasks.getD i default) := by
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
+  unfold TaskOK
+  rw [hget]
+  obtain ⟨⟨hc, hps, hpm, hf, -⟩, hb⟩ := hT
+  obtain ⟨b1, -, -, -, -⟩ := hb hm
+  have hline : T.line = (a.tasks.getD i default).line := (core_eq hc).2.2
+  refine ⟨⟨hc, hps, hpm, hf, fun _ _ => ?_⟩, fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩⟩
+  · unfold stepsPassed; simp [SettleAttest.Rejoined]; decide
+  · show T.pass + 1 = (a.tasks.getD i default).pass + 1
+    rw [b1]
+  · show firstAttesting (a.tasks.getD i default) ≤ firstAttesting T
+    rw [MergedNeverBack.firstAttesting_of_line hline]
+    exact Int64.le_refl _
+  · intro h; exact absurd h (by unfold stepsPassed; simp [SettleAttest.Rejoined]; decide)
+  · intro h; exact absurd h (by unfold isDone; simp [SettleAttest.Rejoined]; decide)
+  · intro h; exact absurd h (by simp [SettleAttest.Rejoined]; decide)
+
+/-- A reference with the same tasks. -/
+theorem KeepsMerged.ref {a a' b : Stepping} (h : KeepsMerged a b) (ht : a'.s.tasks = a.s.tasks) :
+    KeepsMerged a' b := by
+  refine ⟨by rw [ht]; exact h.1, by rw [ht]; exact h.2.1, fun i => ?_⟩
+  have hT := h.task i
+  unfold TaskOK at hT ⊢
+  rw [ht]
+  exact hT
+
+theorem MergedNeverBack.RejoinRef.ids {a r : List Task} (h : MergedNeverBack.RejoinRef a r) :
+    r.map (·.id) = a.map (·.id) := by
+  refine List.ext_getElem (by simp [h.1]) fun i h1 h2 => ?_
+  have hi : i < r.length := by simpa using h1
+  have hi' : i < a.length := by simpa using h2
+  have e1 : r.getD i default = r[i] := by simp [List.getD_eq_getElem?_getD, hi]
+  have e2 : a.getD i default = a[i] := by simp [List.getD_eq_getElem?_getD, hi']
+  simp only [List.getElem_map]
+  rcases h.2 i with e | ⟨-, e⟩
+  · rw [← e1, ← e2, e]
+  · rw [← e1, ← e2, e]; rfl
+
+theorem MergedNeverBack.taskOK_set_ne {a : State} {r : List Task} {i k : Nat} {T U : Task} (hik : i ≠ k)
+    (h : TaskOK { a with tasks := r } i T) : TaskOK { a with tasks := r.set k U } i T := by
+  unfold TaskOK at h ⊢
+  have e : (r.set k U).getD i default = r.getD i default := by
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+  simp only at h ⊢
+  rw [e]
+  exact h
+
+/-- **The settle of the attestations**, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
+steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
+(`RejoinRef`; LEGION 2026-12-18 20:16Z), each other task as it was. A rejoin of a task off main is a return
+(`KeepsMerged.rejoinAttester`); a move reads its task in the reference as it was, since only tasks the loop already
+passed are rejoined there. -/
 theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
-    (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) : KeepsMerged a (settleAttestations x) := by
+    (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) :
+    ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
+      KeepsMerged (MergedNeverBack.withTasks a r) (settleAttestations x) := by
   rw [MergedNeverBack.settleAttestations_eq]
   split
-  · exact h
+  · exact ⟨a.s.tasks, MergedNeverBack.RejoinRef.refl _, h.ref rfl⟩
   have hF : KeepsMerged a (Workflow.finishAttested x) := KeepsMerged.finishAttested h
   generalize hS : Workflow.finishAttested x = S at hF ⊢
   have hNS : (S.s.tasks.map (·.id)).Nodup := hF.nodup
   let P : List Task → Stepping → Prop := fun done y =>
-    KeepsMerged a y ∧ ∀ u ∈ S.s.tasks, u.id ∉ done.map (·.id) →
-      (y.s.tasks.getD (taskIndex y.s.tasks u.id).1 default).«at» = u.«at»
+    ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
+      (∀ i, r.getD i default ≠ a.s.tasks.getD i default → ∃ u ∈ done, (taskIndex a.s.tasks u.id).1 = i) ∧
+      KeepsMerged (MergedNeverBack.withTasks a r) y ∧ ∀ u ∈ S.s.tasks, u.id ∉ done.map (·.id) →
+        (y.s.tasks.getD (taskIndex y.s.tasks u.id).1 default).«at» = u.«at»
   have hP : P S.s.tasks (Id.run (forIn S.s.tasks S (MergedNeverBack.settleBody S.s))) := by
-    refine Rows.forIn_prefix S.s.tasks S (MergedNeverBack.settleBody S.s) P ⟨hF, fun u hu _ => by
+    refine Rows.forIn_prefix S.s.tasks S (MergedNeverBack.settleBody S.s) P ⟨a.s.tasks,
+      MergedNeverBack.RejoinRef.refl _, fun i hi => absurd rfl hi, hF.ref rfl, fun u hu _ => by
       rw [MergedNeverBack.getD_index_of_mem hNS hu]⟩ ?_
-    intro done t rest y hl ⟨hy, hat⟩
+    intro done t rest y hl ⟨r, hR, hD, hy, hat⟩
+    have hrids : r.map (·.id) = a.s.tasks.map (·.id) := hR.ids
     have ht : t ∈ S.s.tasks := by rw [hl]; simp
     have hnd : (done ++ t :: rest).map (·.id) |>.Nodup := by rw [← hl]; exact hNS
     have htd : t.id ∉ done.map (·.id) := by
       intro hm
       simp only [List.map_append, List.map_cons] at hnd
       exact (List.nodup_append.1 hnd).2.2 _ hm _ (List.mem_cons_self) rfl
-    have hfound : t.id ∈ y.s.tasks.map (·.id) := by rw [hy.ids, ← hF.ids]; exact List.mem_map_of_mem ht
+    have hyids : y.s.tasks.map (·.id) = a.s.tasks.map (·.id) := by
+      rw [hy.ids]; exact hrids
+    have hfound : t.id ∈ y.s.tasks.map (·.id) := by rw [hyids, ← hF.ids]; exact List.mem_map_of_mem ht
     obtain ⟨hti, hid⟩ := Rows.taskIndex_mem hfound
     have hSt : S.s.tasks.getD (taskIndex S.s.tasks t.id).1 default = t := MergedNeverBack.getD_index_of_mem hNS ht
-    have hidx : (taskIndex y.s.tasks t.id).1 = (taskIndex a.s.tasks t.id).1 := by rw [hy.index]
+    have hidx : (taskIndex y.s.tasks t.id).1 = (taskIndex a.s.tasks t.id).1 := by
+      rw [taskIndex_ids hyids]
     have hidxS : (taskIndex S.s.tasks t.id).1 = (taskIndex a.s.tasks t.id).1 := by rw [hF.index]
+    -- the reference holds `t`'s task as it was: only the tasks done are rejoined in it
+    have hra : r.getD (taskIndex y.s.tasks t.id).1 default = a.s.tasks.getD (taskIndex y.s.tasks t.id).1 default := by
+      refine Classical.byContradiction fun hne => ?_
+      obtain ⟨u, hu, hui⟩ := hD _ hne
+      have hua : u.id ∈ a.s.tasks.map (·.id) := by
+        rw [← hF.ids]
+        have : u ∈ S.s.tasks := by rw [hl]; simp [hu]
+        exact List.mem_map_of_mem this
+      obtain ⟨-, huid⟩ := Rows.taskIndex_mem hua
+      have hta : t.id ∈ a.s.tasks.map (·.id) := by rw [← hF.ids]; exact List.mem_map_of_mem ht
+      obtain ⟨-, htid⟩ := Rows.taskIndex_mem hta
+      rw [hui, hidx] at huid
+      rw [huid] at htid
+      exact htd (by rw [← htid]; exact List.mem_map_of_mem hu)
     -- the other tasks keep their places under a write of task `t`'s index
     have hother : ∀ y' : Stepping, SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y y' →
         ∀ u ∈ S.s.tasks, u.id ∉ (done ++ [t]).map (·.id) →
@@ -1224,37 +1526,128 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
       have hne : u.id ≠ t.id := fun he => hud (by simp [he])
       have hix : taskIndex y'.s.tasks u.id = taskIndex y.s.tasks u.id := taskIndex_ids hfr.1.2.2.1 u.id
       rw [hix]
-      have hfu : u.id ∈ y.s.tasks.map (·.id) := by rw [hy.ids, ← hF.ids]; exact List.mem_map_of_mem hu
+      have hfu : u.id ∈ y.s.tasks.map (·.id) := by rw [hyids, ← hF.ids]; exact List.mem_map_of_mem hu
       obtain ⟨hui, huid⟩ := Rows.taskIndex_mem hfu
       have hij : (taskIndex y.s.tasks u.id).1 ≠ (taskIndex y.s.tasks t.id).1 := by
         intro he; rw [he, hid] at huid; exact hne huid.symm
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
+    have hDmono : ∀ i, r.getD i default ≠ a.s.tasks.getD i default →
+        ∃ u ∈ done ++ [t], (taskIndex a.s.tasks u.id).1 = i :=
+      fun i hi => by obtain ⟨u, hu, e⟩ := hD i hi; exact ⟨u, List.mem_append_left _ hu, e⟩
+    have hkeep : ∀ y', KeepsMerged (MergedNeverBack.withTasks a r) y' →
+        SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y y' → P (done ++ [t]) y' :=
+      fun y' hk hfr => ⟨r, hR, hDmono, hk, hother _ hfr⟩
     obtain ⟨y', hb, hc⟩ := MergedNeverBack.settleBody_cases S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨hm, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
-    · exact ⟨hy, fun u hu hud => hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
-    · refine ⟨KeepsMerged.rejoinAttester hy (by rw [MergedNeverBack.onMain_at hF hy ht, hm]), ?_⟩
-      exact hother _ (SettleFrame.rejoin_frame y _).1
-    · have hlow : Low a.s (taskIndex y.s.tasks t.id).1 := by
+    rcases hc with rfl | ⟨himp, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
+    · exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+        hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+    · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
+      · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
+      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | ⟨hi, -⟩
+      · rw [heq]
+        exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+          hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+      cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
+          (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
+      · rw [SettleAttest.rejoin_noop y _ hok']
+        exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+          hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+      -- the task on main is rejoined: so is it in the reference
+      have hfr := (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).1
+      generalize hk : (taskIndex y.s.tasks t.id).1 = k at hm hi hok' hra hti hfr
+      have hT := hy.task k
+      have hline : (y.s.tasks.getD k default).line = (a.s.tasks.getD k default).line := by
+        rw [← hra]; exact (core_eq hT.1.1).2.2
+      have hlt : (y.s.tasks.getD k default).line = t.line := by
+        have h2 := (hF.task (taskIndex S.s.tasks t.id).1).1.1
+        rw [hSt, hidxS, ← hidx, hk] at h2
+        exact hline.trans (core_eq h2).2.2.symm
+      have himpA : implements (a.s.tasks.getD k default) = false := by
+        rw [← MergedNeverBack.implements_of_line hline, MergedNeverBack.implements_of_line hlt]; exact himp
+      have htasks : (Workflow.rejoinAttester y k).s.tasks =
+          y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default)) := by
+        rw [SettleAttest.rejoin_full y k hi hok']; rfl
+      have hyl : y.s.tasks.length = r.length := hy.2.1
+      have hrk : k < r.length := by rw [← hyl]; exact hti
+      refine ⟨r.set k (SettleAttest.Rejoined (r.getD k default)), ⟨by simp [hR.1], fun i => ?_⟩, fun i hi' => ?_,
+        ⟨?_, ?_, fun i => ?_⟩, hother _ (by rw [hk]; exact hfr)⟩
+      · by_cases hik : i = k
+        · subst hik
+          right
+          refine ⟨himpA, ?_⟩
+          have e : (r.set i (SettleAttest.Rejoined (r.getD i default))).getD i default =
+              SettleAttest.Rejoined (r.getD i default) := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hrk, Option.getD_some]
+          rw [e, hra]
+        · have e : (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default = r.getD i default := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+          rw [e]
+          exact hR.2 i
+      · by_cases hik : i = k
+        · subst hik
+          refine ⟨t, by simp, ?_⟩
+          rw [← hk, hidx]
+        · have e : (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default = r.getD i default := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+          rw [e] at hi'
+          exact hDmono i hi'
+      · show ((r.set k _).map (·.id)).Nodup
+        have : (r.set k (SettleAttest.Rejoined (r.getD k default))).map (·.id) = r.map (·.id) := by
+          apply List.ext_getElem (by simp)
+          intro i h1 h2
+          simp only [List.getElem_map, List.getElem_set]
+          split
+          · rename_i he
+            subst he
+            simp [SettleAttest.Rejoined, List.getD_eq_getElem?_getD, hrk]
+          · rfl
+        rw [this]; exact hy.1
+      · show (Workflow.rejoinAttester y k).s.tasks.length = (r.set k _).length
+        rw [htasks]; simp [hyl]
+      · rw [htasks]
+        by_cases hik : i = k
+        · subst hik
+          have hyk : i < y.s.tasks.length := hti
+          have e : (y.s.tasks.set i (SettleAttest.Rejoined (y.s.tasks.getD i default))).getD i default =
+              SettleAttest.Rejoined (y.s.tasks.getD i default) := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hyk, Option.getD_some]
+          rw [e]
+          exact MergedNeverBack.taskOK_rejoined hT hm hrk
+        · have e : (y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default))).getD i default =
+              y.s.tasks.getD i default := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+          rw [e]
+          exact MergedNeverBack.taskOK_set_ne hik (hy.task i)
+    · have hlow : Low (MergedNeverBack.withTasks a r).s (taskIndex y.s.tasks t.id).1 := by
         have := TaskOK.low_of (hF.task (taskIndex S.s.tasks t.id).1) (by rw [hSt]; exact stepsPassed_running hrun)
-        rwa [hidxS, ← hidx] at this
+        rw [hidxS, ← hidx] at this
+        intro hm
+        show stepsPassed (r.getD _ default) = false
+        rw [hra]
+        exact this (by rw [← hra]; exact hm)
       have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1.1
         have h2 := (hF.task (taskIndex S.s.tasks t.id).1).1.1
         rw [hSt, hidxS, ← hidx] at h2
-        exact (shape_eq (h1.trans h2.symm)).2.2
+        change core _ = core (r.getD _ default) at h1
+        rw [hra] at h1
+        exact (core_eq (h1.trans h2.symm)).2.2
       have hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at»).2 = true := by
         rw [hat', Rows.stepAt_congr hline]; exact hok
       have hN : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line.length < 2 ^ 62 := by
-        have hsh := (hy.task (taskIndex y.s.tasks t.id).1).1.1
-        have hli := (shape_eq hsh).2.2
+        rw [hline]
+        have hli := (core_eq (hF.task (taskIndex S.s.tasks t.id).1).1.1).2.2
+        rw [hSt] at hli
         rw [hli]
-        have hai : (taskIndex y.s.tasks t.id).1 < a.s.tasks.length := by rw [← hy.2.1]; exact hti
+        have hai : (taskIndex S.s.tasks t.id).1 < a.s.tasks.length := by
+          have hyl : y.s.tasks.length = a.s.tasks.length := hy.2.1.trans hR.1
+          rw [hidxS, ← hidx, ← hyl]; exact hti
         exact hL _ (Rows.getD_mem hai)
-      refine ⟨KeepsMerged.moveOn hy hti hlow hok' hN, ?_⟩
-      exact hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
-  exact hP.1
+      exact hkeep _ (KeepsMerged.moveOn hy hti hlow hok' hN) (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
+  obtain ⟨r, hR, -, hk, -⟩ := hP
+  exact ⟨r, hR, hk⟩
 
 end Workflow

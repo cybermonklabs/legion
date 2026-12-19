@@ -23,7 +23,7 @@ structure Moves (s : State) (b : Backward) (ti : Nat) (target : Int64) : Prop wh
   onLine : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true
   running : (s.tasks.getD ti default).state = TaskRunning
   role : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = b.role
-  notOnMain : onMainByOwnPullRequest (s.tasks.getD ti default) = false
+  notOnMain : onMain (s.tasks.getD ti default) = false
   lingers : s.lingers = false
   pos : 0 < target
   earlier : target < (s.tasks.getD ti default).«at»
@@ -61,7 +61,7 @@ theorem guard_applied {s : State} {b : Backward} {ti ti' : Nat} {target target' 
     (h : backwardGuard s b ti target two = .applied ti' target') :
     ti' = ti ∧ target' = target ∧
       (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).contains b.role = true ∧
-      onMainByOwnPullRequest (s.tasks.getD ti default) = false ∧ s.lingers = false ∧ target ≠ 0 := by
+      onMain (s.tasks.getD ti default) = false ∧ s.lingers = false ∧ target ≠ 0 := by
   unfold backwardGuard at h
   dsimp only at h
   split at h

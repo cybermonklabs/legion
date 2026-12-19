@@ -8,9 +8,11 @@ LEGION's decision of 2026-12-16 16:46Z (INFRA-3570): a failure of an attester re
 back to its last implementation step, and "it becomes done again only as any task does, through `finishAttested`".
 This module holds what the statement over every step reads, and the gate's half of its proof: the gate of the settle
 (`AttestationComplete`, whose `taskAttested` the copy's `finishPass` reads) gives a pass from every attester that reads
-the task (`attested_of_taskAttested`), and what an attester reads depends only on the tasks' ids, needs and lines
-(`shape`), the plan's attests, and the evidence (`attested_congr`). The walk over every function of the copy is
-`DoneOnlyWalk.lean`.
+the task, at the task's passed head and read at a head of the attester's (`attested_of_taskAttested`), as the gate
+reads it (`attesterCovered`, `Attest.lean`: `a.sourceHead != input.passedHead` with `input := taskOf s.tasks id`, and
+`a.readHead == ""`, refuse); guarantee 7a(1) of INFRA-3570's plan and CHECK's assumption DK-6. What an attester reads
+depends only on the tasks' ids, needs and lines (`shape`), the plan's attests, and the evidence (`attested_congr`). The
+walk over every function of the copy is `DoneOnlyWalk.lean`.
 -/
 
 namespace Workflow
@@ -21,11 +23,41 @@ namespace DoneOnly
 def shape (t : Task) : String × List String × List LineStep := (t.id, t.needs, t.line)
 
 /-- Every attester of `s` that reads `id` at a place of its line, as the gate reads them (`attesterCovered`), holds a
-pass for it there in `s`'s evidence. -/
+pass for it there in `s`'s evidence, at `id`'s passed head (the head of the attested task, not the attester's) and read
+at a head of the attester's, as the gate requires (`Attest.lean`'s `attesterCovered`: `a.sourceHead != input.passedHead`
+or `a.readHead == ""` refuses, with `input := taskOf s.tasks id`). -/
 def AttestedByAll (s : State) (id : String) : Prop :=
   ∀ X ∈ s.tasks, ∀ k < X.line.length, isStepPlace X (Int64.ofNat (k + 1)) = true →
     id ∈ attestedInputs s X (Int64.ofNat (k + 1)) →
-    ∃ e ∈ s.evidence, e.task = id ∧ e.attester = X.id ∧ e.position = Int64.ofNat (k + 1) ∧ e.verdict = VerdictPass
+    ∃ e ∈ s.evidence, e.task = id ∧ e.attester = X.id ∧ e.position = Int64.ofNat (k + 1) ∧ e.verdict = VerdictPass ∧
+      e.sourceHead = (taskOf s.tasks id).1.passedHead ∧ e.readHead ≠ ""
+
+/-- `AttestedByAll` with the head the passes are at given: every attester of `s` that reads `id` holds a pass for it at
+`head`, read at a head of its own. The walk (`DoneOnlyWalk.lean`) carries it with the head of the task it writes. -/
+def AttestedAtHead (s : State) (id head : String) : Prop :=
+  ∀ X ∈ s.tasks, ∀ k < X.line.length, isStepPlace X (Int64.ofNat (k + 1)) = true →
+    id ∈ attestedInputs s X (Int64.ofNat (k + 1)) →
+    ∃ e ∈ s.evidence, e.task = id ∧ e.attester = X.id ∧ e.position = Int64.ofNat (k + 1) ∧ e.verdict = VerdictPass ∧
+      e.sourceHead = head ∧ e.readHead ≠ ""
+
+theorem attestedByAll_iff {s : State} {id : String} :
+    AttestedByAll s id ↔ AttestedAtHead s id (taskOf s.tasks id).1.passedHead := Iff.rfl
+
+/-- With distinct ids, the task of the id of the task at `i` is that task. -/
+theorem taskOf_at {l : List Task} (hN : (l.map (·.id)).Nodup) {i : Nat} (hi : i < l.length) :
+    (taskOf l (l.getD i default).id).1 = l.getD i default := by
+  unfold taskOf
+  rw [C5Frames.taskIndex_nodup hN hi]
+  rfl
+
+/-- With distinct ids, a task of the list read back at its own id's index. -/
+theorem getD_taskIndex_of_mem {l : List Task} (hN : (l.map (·.id)).Nodup) {t : Task} (ht : t ∈ l) :
+    l.getD (taskIndex l t.id).1 default = t := by
+  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht
+  have e : l.getD j default = l[j] := by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
+  have hi := Rows.taskIndex_nodup hN hj
+  rw [e] at hi
+  rw [hi, e]
 
 /-! ## What an attester reads depends on the shapes alone -/
 
@@ -109,10 +141,10 @@ theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s
   rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
     implementationInputs_shape h htu]
 
-/-- What every attester reads, and the passes it holds, are the same in two states of the same attests, shapes and
-evidence. -/
+/-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,
+shapes and evidence. -/
 theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
-    (he : s.evidence = s'.evidence) {id : String} (hA : AttestedByAll s id) : AttestedByAll s' id := by
+    (he : s.evidence = s'.evidence) {id head : String} (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
   intro X' hX' k hk hp hin
   obtain ⟨j, hj, hjX⟩ := List.getElem_of_mem hX'
   have hlen := length_of_shape h
@@ -433,8 +465,9 @@ theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id 
       · rename_i himp
         simpa [himp] using h
 
-/-- The gate of the settle gives a pass from every attester that reads the task (`AttestationComplete` reads
-`taskAttested`). -/
+/-- The gate of the settle gives a pass from every attester that reads the task, at the task's passed head and read at
+a head of the attester's (`AttestationComplete` reads `taskAttested`, whose `attesterCovered` refuses an evidence row
+whose `sourceHead` is not the input's `passedHead`, or whose `readHead` is empty). -/
 theorem attested_of_taskAttested {s : State} {id : String} (h : taskAttested s id = true) : AttestedByAll s id := by
   unfold taskAttested at h
   simp only [growAttested] at h
@@ -447,9 +480,9 @@ theorem attested_of_taskAttested {s : State} {id : String} (h : taskAttested s i
       (List.any_eq_true.mpr ⟨id, hr, by simp⟩)
     have hb := attesterCovered_spec hcov k hk hp id hin
     simp only [coverBad, Bool.or_eq_false_iff, Bool.not_eq_false', bne_eq_false_iff_eq] at hb
-    obtain ⟨⟨⟨⟨⟨hfound, -⟩, -⟩, -⟩, hv⟩, -⟩ := hb
+    obtain ⟨⟨⟨⟨⟨hfound, -⟩, -⟩, hsrc⟩, hv⟩, hread⟩ := hb
     obtain ⟨he, h1, h2, h3⟩ := evidenceOf_found hfound
-    exact ⟨_, he, h1, h2, h3, hv⟩
+    exact ⟨_, he, h1, h2, h3, hv, hsrc, beq_eq_false_iff_ne.mp hread⟩
 
 /--
 info: 'Workflow.DoneOnly.attested_of_taskAttested' depends on axioms: [propext, Classical.choice, Quot.sound]

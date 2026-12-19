@@ -61,7 +61,7 @@ theorem refutes : ¬ DoneOnlyThroughAttestation marksDone := by
   have hA := h doneOut.1 (NewReport 400 aPass) hN ha (marked.1.tasks.getD 0 default) (by rw [plant_at]; exact hm0)
     hd hm (by rw [hid]; exact hU)
   rw [plant_at, hid] at hA
-  obtain ⟨e, he, h1, h2, h3, h4⟩ := hA (marked.1.tasks.getD 2 default) hm2 0 hk hp hin
+  obtain ⟨e, he, h1, h2, h3, h4, -⟩ := hA (marked.1.tasks.getD 2 default) hm2 0 hk hp hin
   exact hno ⟨e, he, h1, by rw [h2, htid], h3, h4⟩
 
 /-- info: 'Workflow.Faults.DoneByPass.marks_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/

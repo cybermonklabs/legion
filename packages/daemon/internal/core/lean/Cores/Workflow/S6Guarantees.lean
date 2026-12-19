@@ -10,8 +10,9 @@ restart of a step's worker (`retry`) and the lost worker (`worker_lost`) rules o
 property of a step function, so a planted fault can be refuted against it (`Faults/S6*.lean`), and each holds of the
 copy's `step` over every state it names:
 
-- G1 `OnMainUnchanged` (LEGION 2026-12-17 22:52Z): no S6 event changes a task whose work is on main
-  (`onMainByOwnPullRequest`, the copy's one predicate of it, which `SeveralMerges` widens in one place).
+- G1 `OnMainUnchanged` (LEGION 2026-12-17 22:52Z): no S6 event changes a task whose work is on main (`onMain`, the
+  copy's one predicate of it since LEGION's decision of 2026-12-18 00:51Z: its own pull request merged to main, or its
+  passed head merged outside it).
 - G2 one live start per agent: `step_keeps_one_live_start` (`StartAgentWhole.lean`) over the three events.
 - G3 a fresh retry is never lost: `FreshRetryReachesStart` (it re-sends or owes the step's entry fresh, holds its start
   fresh, or finds it held fresh already), and `heldAs_fresh` with `held_starts_kept`: a held start keeps its Fresh
@@ -127,12 +128,12 @@ theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int6
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 
-/-- G1 over a step function (LEGION, 2026-12-17 22:52Z: no step changes a task whose own pull request merged to main,
-except to close it): from a state of distinct task ids, a move back, a retry or a lost worker leaves every task whose
-work is on main as it was. -/
+/-- G1 over a step function (LEGION, 2026-12-17 22:52Z: no step changes a task whose work is on main, except to close
+it): from a state of distinct task ids, a move back, a retry or a lost worker leaves every task whose work is on main
+(`onMain`) as it was. -/
 def OnMainUnchanged (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), S6Event e → (s.tasks.map (·.id)).Nodup → ∀ j, j < s.tasks.length →
-    onMainByOwnPullRequest (s.tasks.getD j default) = true →
+    onMain (s.tasks.getD j default) = true →
     (stepFn s e).1.tasks.getD j default = s.tasks.getD j default
 
 theorem backward_others (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.map (·.id)).Nodup) (j : Nat) :

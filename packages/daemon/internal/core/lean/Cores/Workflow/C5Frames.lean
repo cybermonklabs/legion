@@ -29,17 +29,20 @@ def RunEntryNamesRun (s : State) : Prop :=
   ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
     r₁.entry = r₂.entry → r₁ = r₂
 
-/-- A task's identity and line come from the input, unless it is the empty task a lookup that finds nothing
-answers (`List.getD _ _ default`): empty line, empty id. -/
+/-- A task's identity, line and own pull request (`pullState`, `pullMergedIntoIssueBase`, which no step writes) come
+from the input, unless it is the empty task a lookup that finds nothing answers (`List.getD _ _ default`): empty line,
+empty id. The own pull request is what the move into a merge reads (`takesMergeAtMove s t`, LEGION's decision of
+2026-12-18 01:51Z). -/
 def Linked (s : State) (t : Task) : Prop :=
-  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
+  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧
+    original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase
 
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
 
 theorem lines_refl (s : State) : LinesFrom s s.tasks := by
   intro t ht
-  exact Or.inr ⟨t, ht, rfl, rfl⟩
+  exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl⟩
 
 theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
     Linked s (tasks.getD i default) := by
@@ -57,10 +60,11 @@ theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
   · exact ht
 
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
-    (hid : u.id = t.id) (hline : u.line = t.line) : Linked s u := by
-  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl⟩
+    (hid : u.id = t.id) (hline : u.line = t.line) (hps : u.pullState = t.pullState := by rfl)
+    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u := by
+  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl, hp1, hp2⟩
   · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
-  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm⟩
+  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp1.trans hps.symm, hp2.trans hpm.symm⟩
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
     (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
@@ -75,11 +79,23 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
-  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl⟩
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, -, -⟩
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
     exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
+
+/-- `linked_merging`, with the input task's own pull request, which is the task's. -/
+theorem linked_merging_pull {s : State} {t : Task} {place : Int64} (h : Linked s t)
+    (hm : (stepAt t place).1.phase = Merging) :
+    ∃ original ∈ s.tasks, original.id = t.id ∧
+      (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role ∧
+      original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, hp1, hp2⟩
+  · unfold stepAt at hm
+    split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
+  · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
+    exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs], hp1, hp2⟩
 
 /-- Two tasks of a list with distinct ids and one id are one task. -/
 theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodup → a ∈ l → b ∈ l →
@@ -97,7 +113,7 @@ theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodu
 theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
     RoleNamed s t.id place (stepAt t place).1.role := by
   intro hn T hT hid _
-  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl⟩
+  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl, -, -⟩
   · exact absurd (hid.trans h0) (hn.2 T hT)
   · have hTo : T = original := eq_of_ids_nodup hn.1 hT ho (hid.trans hi.symm)
     subst hTo
@@ -127,10 +143,21 @@ def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (
     decisionHeld (Case.row s r).decision = true ∧
     ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
+/-- A pull request event can enter the task it names at the place after its own (a held completion's move), or, where
+the pull request is merged or closed, at its own place again (LEGION 2026-12-18 16:29Z and 17:48Z: a pull request
+closed without merging, or merged at another head than the held completion's commit, ends the hold as a refusal and
+enters the place again). It reads no row, so it is exact only together with the pull request statement
+`PullRequestEventRule` (`PullRequestRules.lean`), which fixes the whole answer, and the added entry is pinned by
+`HeldCompletion.hold_ends_rule`, which gives `PullRequestRules.refused` as the answer exactly where the pull request
+is closed, or merged at another head than the held completion's commit (`PullRequestRules.SettledAt`), and
+`HeldCompletion.refused_entry`, which states that answer whole as the entry of the task at its own place
+(`endHold`). Without the added disjunct this is the candidate before those rulings. -/
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default
-  p.own = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+  p.own = true ∧ selected.2 = true ∧ task = source.id ∧
+    (place = source.«at» + 1 ∨
+      (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
@@ -189,7 +216,8 @@ def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; a
+event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
+`AwaitAgent` hands over; a
 `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
 whose own head's read lacks an input; a move back's return to an earlier place; and a fresh retry's start held again. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=

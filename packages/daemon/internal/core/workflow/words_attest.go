@@ -52,18 +52,31 @@ func linkedUndecidedWords(pull, head, task string) string {
 		"Review task %s's own pull request: approve it, or request changes there and name the tasks that fail.", pull, head, task, task, task)
 }
 
-// noPullRequestWords is the words of implementsWithNoPullRequest's refusal of task's completion, pr
-// the pull request as the state holds it.
-func noPullRequestWords(task string, pr PullRequest) string {
-	if pr.State == "" {
-		return fmt.Sprintf("no pull request of task %s's branch is recorded, so this completion cannot move the task; nothing was recorded. Open the pull request and complete again.", task)
+// closedPullRequestWords is the words of the refusal of task's completion on a pull request closed
+// without merging, pr the closed pull request as the state holds it: the route's words, with the
+// reason.
+func closedPullRequestWords(task string, pr PullRequest) string {
+	return fmt.Sprintf("pull request %s of task %s is closed without merging, so this completion cannot move the task; nothing was recorded. "+
+		"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again.",
+		prName(pr.Repo, pr.Number), task)
+}
+
+// mergedAtAnotherHeadWords is the words of the refusal of task's completion at commit on a pull
+// request merged at another head, pr the merged pull request as the state holds it: they name the
+// merged head.
+func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
+	return fmt.Sprintf("pull request %s of task %s is merged at head %s, not at this completion's commit %s, so this completion cannot move the task; nothing was recorded. "+
+		"If %s holds your work, complete again with a report whose head is %s; otherwise your architect decides this issue's phase.",
+		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head)
+}
+
+// settledPullRequestWords is the words of implementsOnSettledPullRequest's refusal of task's
+// completion at commit.
+func settledPullRequestWords(task, commit string, pr PullRequest) string {
+	if pr.State == PullRequestClosed {
+		return closedPullRequestWords(task, pr)
 	}
-	into := ""
-	if pr.MergedIntoIssueBase {
-		into = " into another issue's branch"
-	}
-	return fmt.Sprintf("pull request %s of task %s is %s%s, so this completion cannot move the task; nothing was recorded. "+
-		"Open a pull request of the task's branch to its base and complete again.", prName(pr.Repo, pr.Number), task, pr.State, into)
+	return mergedAtAnotherHeadWords(task, commit, pr)
 }
 
 func inputHeadWords(input, issue, verdict, head, source, task string) string {

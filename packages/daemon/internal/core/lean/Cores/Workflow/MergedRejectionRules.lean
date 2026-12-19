@@ -28,7 +28,7 @@ open Workflow AttestRules
 implements nothing, only while some input it attests is not on main by its own pull request. -/
 def RejectionRule (rej : Stepping → Task → Row → Bool × Stepping) : Prop :=
   ∀ st t row, (rej st t row).1 = true →
-    onMainByOwnPullRequest t = false ∧ (implements t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))
+    onMain t = false ∧ (implements t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))
 
 /-- Where `rejectionTell` names a case, a told record of its kind stands after the tell. -/
 def TellRule (tell : Stepping → Task → Row → Nat → Stepping) : Prop :=
@@ -44,7 +44,7 @@ theorem headD_mem_of_length {l : List String} (h : l.length = 1) : l.headD "" �
 
 /-- A task `taskOf` returns that stands on main by its own pull request is the task asked for: the default task it
 returns otherwise has no pull request. -/
-theorem taskOf_id_of_onMain {l : List Task} {a : String} (h : onMainByOwnPullRequest (taskOf l a).1 = true) :
+theorem taskOf_id_of_onMain {l : List Task} {a : String} (h : onMain (taskOf l a).1 = true) :
     (taskOf l a).1.id = a := by
   unfold taskOf at h ⊢
   rcases hti : taskIndex l a with ⟨i, ok⟩
@@ -66,7 +66,7 @@ theorem rejectedAttestation_rule : RejectionRule rejectedAttestation := by
   split
   · simp
   rename_i hm
-  have hm' : onMainByOwnPullRequest t = false := by simpa using hm
+  have hm' : onMain t = false := by simpa using hm
   split
   · rename_i hi
     exact fun _ => ⟨hm', Or.inl hi⟩
@@ -78,7 +78,7 @@ theorem rejectedAttestation_rule : RejectionRule rejectedAttestation := by
   · rename_i hf
     refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
       (Q := fun d : Bool × Stepping => d.1 = true →
-        onMainByOwnPullRequest t = false ∧
+        onMain t = false ∧
           (implements t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split

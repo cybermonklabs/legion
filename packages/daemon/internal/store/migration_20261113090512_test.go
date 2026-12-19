@@ -47,7 +47,7 @@ func TestEveryPhasesRowTheUpgradeFindsReadsMovedBackAndALaterInsertReadsForward(
 	}
 
 	// Through this migration alone: the release before's insert below names the round columns,
-	// which leave the record at 20261217002208.
+	// which leave the record at 20261217084908.
 	migrateThrough(t, store, phaseEntryMovedBackVersion)
 
 	movedBack := func(role string) bool {

@@ -70,11 +70,11 @@ func resumedFromFile(spec runtime.SpawnSpec) runtime.SpawnSpec {
 // task-branch-adoption entry, records no maker, or records what is no number, is refused with
 // runtime.ErrResumeDirectoryUnknown, by the file and by the id alike, for the tester and reviewer:
 // the refusal names the pod, nothing of the pod is written, and
-// no start reaches the launcher, so neither the flag nor a resume without it is sent. Each such pod
-// is below the floor, which stands above the task-branch entry, and a launch keeps it until its
-// update round replaces it (the round's opening waits on its limits and a project's pause), so a
-// resume reaches it in that window. A regression that resumed without the flag would run the
-// session in its saved directory; one that sent the flag would stop an Oh My Pi that lacks it.
+// no start reaches the launcher, so neither the flag nor a resume without it is sent. The reviewer
+// stands in a pod an earlier release made below the task-branch entry, which is below this
+// daemon's floor too, alive at rollout until its update round replaces it. A regression
+// that resumed without the flag would run the session in its saved directory; one that sent the
+// flag would stop an Oh My Pi that lacks it.
 func TestAnOhMyPiResumeIntoAPodThatCannotShowResumeInCWDStartsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,7 +87,7 @@ func TestAnOhMyPiResumeIntoAPodThatCannotShowResumeInCWDStartsNothing(t *testing
 		{"recording no maker, by the file", "", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, workerToken},
 		{"recording no maker, by the id", "", byIDSpec, workerToken},
 		{"a record that is no number, by the file", "not-a-number", func(t *testing.T) runtime.SpawnSpec { return resumedFromFile(workerSpec(t)) }, workerToken},
-		{"a reviewer in a pod below the task-branch entry", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), func(t *testing.T) runtime.SpawnSpec {
+		{"a reviewer in a pod below the task-branch entry, alive at rollout below the floor", strconv.Itoa(resumeInCWDContracts.ResumeInCWD - 1), func(t *testing.T) runtime.SpawnSpec {
 			return resumedFromFile(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 		}, otherToken},
 	} {

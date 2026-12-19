@@ -43,24 +43,28 @@ func TestADuplicateEventAppliesOnce(t *testing.T) {
 	}
 }
 
-// The runner's subjects are each subject its core applied an event to, once and by subject, and no
-// subject of another core.
-func TestTheSubjectsAreEverySubjectOfTheRunnersCore(t *testing.T) {
+// The runner keeps one core_subjects row under its core's name for each subject its core applied an
+// event to, and leaves the row of another core under the same subject as it stood.
+func TestTheRunnerKeepsOneSubjectRowForEachSubjectOfItsCore(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
 	r := newTally(pool, clocktest.New(epoch))
-	if subjects, err := r.Subjects(t.Context()); err != nil || len(subjects) != 0 {
-		t.Fatalf("the subjects before any apply = %q, %v; want none", subjects, err)
+	if n := count(t, pool, `select count(*) from core_subjects where core = 'tally'`); n != 0 {
+		t.Fatalf("the tally's subject rows before any apply = %d; want none", n)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into core_subjects (core, subject, now, minted) values ('another', 'a', 0, 0)`); err != nil {
+		t.Fatal(err)
 	}
 	apply(t, r, "b", "add-1", tallyEvent{Kind: "add", N: 1})
 	apply(t, r, "a", "add-1", tallyEvent{Kind: "add", N: 1})
 	apply(t, r, "b", "add-2", tallyEvent{Kind: "add", N: 2})
-	if _, err := pool.Exec(t.Context(), `insert into core_subjects (core, subject, now, minted) values ('another', 'c', 0, 0)`); err != nil {
-		t.Fatal(err)
+	var subjects string
+	if err := pool.QueryRow(t.Context(), `select string_agg(subject, ' ' order by subject) from core_subjects where core = 'tally'`).
+		Scan(&subjects); err != nil || subjects != "a b" {
+		t.Fatalf("the tally's subject rows = %q, %v; want a b", subjects, err)
 	}
-	subjects, err := r.Subjects(t.Context())
-	if err != nil || !reflect.DeepEqual(subjects, []string{"a", "b"}) {
-		t.Fatalf("the subjects = %q, %v; want [a b]", subjects, err)
+	if n := count(t, pool, `select count(*) from core_subjects where core = 'another' and subject = 'a' and now = 0 and minted = 0`); n != 1 {
+		t.Fatalf("another core's row of subject a after the tally's applies = %d rows as it stood; want 1", n)
 	}
 }
 

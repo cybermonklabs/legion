@@ -23,11 +23,12 @@ def chainCase : Stepping :=
       tasks := [
         { (default : Task) with
           id := "y", line := [dupStep], «at» := 1, state := TaskPassed, passedHead := "hy",
-          joinedHead := "hy", joinedInputs := [{ key := "head:y", head := "hy" }] },
+          joinedHead := "hy", joinedInputs := [{ key := "head:y", head := "hy" }], readComparedKnown := true },
         { (default : Task) with
           id := "x", needs := ["y"], line := [dupStep], «at» := 1, state := TaskPassed,
           passedHead := "hx", joinedHead := "hx",
-          joinedInputs := [{ key := "head:x", head := "hx" }, { key := "y", head := "hy" }] }] },
+          joinedInputs := [{ key := "head:x", head := "hx" }, { key := "y", head := "hy" }],
+          readCompared := [{ key := "y", head := "hy" }], readComparedKnown := true }] },
     effects := [], «at» := 0 }
 
 def oneRoundOut : Stepping :=

@@ -11,7 +11,7 @@ step that attests inputs, changes statuses, and the existing start rule (`enter`
 steps passed (passed, verifying or done) and whose work is not on main by its own pull request (`revocable`) goes back to
 its last implementation step and is entered there; the attester waits for attestation at its place; an input is done
 again only as any task is, through `finishAttested`. A failure every failed input of which is on main by its own pull
-request (`onMainByOwnPullRequest`) is main's: the report is refused (FAILED_INPUTS_ON_MAIN) and nothing changes.
+request (`onMain`) is main's: the report is refused (FAILED_INPUTS_ON_MAIN) and nothing changes.
 
 The theorems, each over every state the statement reads:
 
@@ -47,13 +47,15 @@ namespace Workflow.RevokeRules
 
 open Workflow SettleAttest
 
+/-- An input is revocable exactly where its steps passed and its work is not on main: its own pull request did not
+merge to main (or merged into another issue's branch) and no person's merge put its passed head on main
+(`passedHeadOnMain`, LEGION 2026-12-18 00:51Z). -/
 theorem revocable_iff (X : Task) :
     revocable X = true ↔ (X.state = TaskPassed ∨ X.state = TaskVerifying ∨ X.state = TaskDone) ∧
-      (X.pullState ≠ PullRequestMerged ∨ X.pullMergedIntoIssueBase = true) := by
-  unfold revocable stepsPassed onMainByOwnPullRequest
-  cases X.pullMergedIntoIssueBase <;>
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', beq_eq_false_iff_ne, ne_eq, or_assoc,
-      Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false, Bool.false_eq_true, or_false, or_true, and_true]
+      (X.pullState ≠ PullRequestMerged ∨ X.pullMergedIntoIssueBase = true) ∧ X.passedHeadOnMain = false := by
+  unfold revocable stepsPassed onMain onMainByOwnPullRequest
+  cases hb : X.pullMergedIntoIssueBase <;> cases hp : X.passedHeadOnMain <;>
+    simp [hb, hp, beq_eq_false_iff_ne, and_assoc, or_assoc]
 
 theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -503,7 +505,7 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
   have key := Rows.forIn_prefix (failedFor st ti)
-    (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti))
+    (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
     (fun id p => pure (ForInStep.yield (returnInputStep p (st.s.tasks.getD ti default)
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c id)))

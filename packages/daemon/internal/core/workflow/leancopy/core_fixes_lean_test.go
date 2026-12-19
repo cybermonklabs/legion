@@ -53,7 +53,7 @@ func retroState(busy bool, told []string) workflow.State {
 func testerPass() workflow.Report {
 	return workflow.Report{Key: "tester-pass", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "a",
 		Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass",
-		Body: `{"head":"h2","verdict":"pass"}`, Write: workflow.WriteWritten, Record: "rec-test", Version: 1,
+		Body: `{"head":"h2","verdict":"pass"}`, Record: "rec-test", Version: 1,
 		Session: "s-tester"}
 }
 
@@ -94,7 +94,7 @@ func TestCoreFixesAgreeWithLean(t *testing.T) {
 		},
 	}
 	failing := workflow.Report{Key: "tester-1", Claim: "t", Role: workflow.Tester, Task: "a", Generation: 3, Serving: 3,
-		Entry: 1, Commit: "h2", Verdict: workflow.VerdictFail, Body: "{}", Write: workflow.WriteWritten,
+		Entry: 1, Commit: "h2", Verdict: workflow.VerdictFail, Body: "{}",
 		Record: "rec", Version: 1, Session: "s"}
 	cases := map[string]run{
 		"busy_retro_reentry_holds_for_open_child": {

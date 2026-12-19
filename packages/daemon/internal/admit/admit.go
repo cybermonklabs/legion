@@ -1758,6 +1758,22 @@ func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 // listing shows behind Dispatch's event log (Reconcile says why) applies nothing either, and
 // applySummary answers summaryHeld for it, for the caller to defer. A stale summary is answered
 // so before it could be held, since no fact the stream still delivers makes it any less stale.
+//
+// A summary that leaves its recorded issue level (summaryLevel) and carries the links of the row
+// it was read from (intake.DispatchIssue.LinksKnown, the issue reconcile's row reads) is applied at
+// once and still answered held. It carries no move whose author a later event must decide, so the
+// record takes its sequence, title, rank and priority now, and TakeRead below takes what that
+// sequence then fences: held unapplied, it would leave the record at its old sequence, and an older
+// event of the issue the stream still delivers, or a replay of one, would move the record back to a
+// status Dispatch has left. The key stays held all the same, so what waits for the consumer to
+// reach the listing's position — its promotion, a re-admitted root's members, a queued root's
+// adoption, a replay of its give-ups — still waits, and the release applies the summary again,
+// which finds the record level.
+//
+// Every other summary is held unapplied, the boot's and a recovery's listing among them: their
+// facts carry no links, so a record moved to the listing's sequence would fence the events the
+// stream still holds and lose the links those events carry. Such a listing's replay window is
+// closed by the replay's own hold check (intake.ReplayHeldError), so it loses nothing by waiting.
 func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, live map[string]struct{}, hold bool) (summaryOutcome, error) {
 	stored, err := a.store.Issue(ctx, tx, summary.Key)
 	if err != nil {
@@ -1772,10 +1788,31 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 			return summaryStale, nil
 		}
 	}
+	outcome := summaryApplied
 	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
-		return summaryHeld, nil
+		if stored == nil || !summary.LinksKnown || !summaryLevel(*stored, summary) {
+			return summaryHeld, nil
+		}
+		outcome = summaryHeld
 	}
-	return summaryApplied, a.applyListed(ctx, tx, summary, stored, live)
+	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
+		return summaryApplied, err
+	}
+	if summary.LinksKnown {
+		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
+			return summaryApplied, fmt.Errorf("take the links of the read of %s: %w", summary.Key, err)
+		}
+	}
+	return outcome, nil
+}
+
+// summaryLevel says whether summary leaves stored, admission's record of its issue, level: it shows
+// the status the record last saw Dispatch show, the record's own status is that status, and it
+// shows the record's legion label and parent. Such a summary moves nothing an event would move:
+// what it can change is the title, the rank, the priority and the sequence.
+func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
+	return summary.Status == stored.DispatchStatus && stored.Status == stored.DispatchStatus &&
+		summary.HandedOver == stored.HandedOver && storetext.Text(summary.Parent) == intake.ParentKey(stored.Parent)
 }
 
 // summaryOutcome is what applySummary did with a summary.
@@ -2480,6 +2517,20 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			if err != nil {
 				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
 			}
+		}
+		// The carry ends each wait of a step for its agent with the generation that opened it, so the
+		// start each such wait kept goes on to the new generation here, whole, for the workflow core to
+		// decide again. The issue is read after the hold above, whose new wait on open children may
+		// hold one of those starts.
+		resumed, err := a.store.Issue(ctx, tx, stored.Key)
+		if err != nil {
+			return err
+		}
+		if resumed == nil {
+			return fmt.Errorf("start the carried waits for agents of %s: its new generation is not recorded", stored.Key)
+		}
+		if err := a.engine.StartCarriedAgentWaits(ctx, tx, *resumed, oldGeneration); err != nil {
+			return fmt.Errorf("start the carried waits for agents of re-admitted orphan %s at generation %d: %w", stored.Key, stored.Generation, err)
 		}
 		return nil
 	}
@@ -4216,6 +4267,17 @@ func (a *Admission) Held() bool {
 	return len(a.pending) > 0
 }
 
+// HoldsIssue reports whether a summary of key waits on the Dispatch consumer: a row of the issue
+// newer than its record that admission applies at the release. The give-up replay asks it, and a
+// replay of an event of such an issue waits for the release (intake.ReplayHeldError), since that
+// event comes from outside the stream order the hold waits for.
+func (a *Admission) HoldsIssue(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, held := a.pending[key]
+	return held
+}
+
 // Target is the notification stream position Held's hold is waiting for: the highest target any
 // currently deferred key was captured against. Zero while nothing is held. A boot-owned watchdog
 // reads it to name what a long-lived hold is still waiting to reach.
@@ -4763,8 +4825,8 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 		// The member's step starts again with the tree, whatever the promotion starts of it: a
 		// phase worker's start above is handed to the workflow core, whose entry opens its run at
-		// the fact's settle (StartPromotedWorker), so no run of that task is begun here
-		// (INFRA-3570 S2); accepting's (whose agent is the owner of the member's acceptance, its own
+		// the fact's settle (StartPromotedWorker), so no run of that task is begun here;
+		// accepting's (whose agent is the owner of the member's acceptance, its own
 		// architect, record.OwnerClaim, which the catch-up at that architect's launch tells the
 		// acceptance), held's (whose hold starts none) and a role workflow.StartFor finds already
 		// started begin it here. The store's run mark decides (workflow's StartStepRecord): a run

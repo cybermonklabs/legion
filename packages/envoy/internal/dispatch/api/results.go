@@ -1167,7 +1167,7 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
+// (holdsLink), a private host (privateHost), a host of this Dispatch's own, or an
 // issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
 // `…` in its place. No line is stored: each is written when the record, its dry run or the results
 // read answers it, by the projects Dispatch holds then.
@@ -1225,23 +1225,19 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-// privateHost and tailnetHost are the two host rules of .github/scripts/check-private-names.sh,
-// read in any case as that script reads them: a host below `.internal.`, and a Tailscale MagicDNS
-// host, a DNS label then `.ts.net` with no ASCII letter or digit after it. privateHost also takes
-// a host that ends in `.internal` with no ASCII letter or digit after it (a full stop, a
-// parenthesis or a hyphen included). Both read case-insensitively, so the Kelvin sign U+212A and
-// the long s U+017F, which fold to `k` and `s`, count as letters after a host too, while `é` does
-// not. privateHost's trailing `.internal` is what the script refuses only in a pull request's own
-// text (check-pr-text.sh turns it on there), where it still lets metadata.google.internal and
-// host.docker.internal pass: over the whole repository it reads no such ending, since those names
-// are well known and not private there. The line is pasted into public text with no reader in
-// between, so it is stricter than either on purpose. The line drops every word holding one,
-// written without a scheme too, the two well-known names and the script's reserved example hosts
-// with them, since no line needs such a host.
-var (
-	privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
-	tailnetHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)`)
-)
+// privateHost is the host rule of .github/scripts/check-private-names.sh, read in any case as that
+// script reads it: a host below `.internal.`. It also takes a host that ends in `.internal` with no
+// ASCII letter or digit after it (a full stop, a parenthesis or a hyphen included). It reads
+// case-insensitively, so the Kelvin sign U+212A and the long s U+017F, which fold to `k` and `s`,
+// count as letters after a host too, while `é` does not. Its trailing `.internal` is what the
+// script refuses only in a pull request's own text (check-pr-text.sh turns it on there), where it
+// still lets metadata.google.internal and host.docker.internal pass: over the whole repository it
+// reads no such ending, since those names are well known and not private there. The line is pasted
+// into public text with no reader in between, so it is stricter than either on purpose. The line
+// drops every word holding one, written without a scheme too, the two well-known names and the
+// script's reserved example hosts with them, since no line needs such a host. A Tailscale MagicDNS
+// host is no private host: the line keeps it.
+var privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
 
 // readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
@@ -1258,7 +1254,8 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 
 // lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
 // holds an issue key where one of those keys stands in it, in any case, at the word's start or
-// after a character that is neither a letter nor a digit, followed by `-` and a number that ends
+// after a character that is neither a letter nor a digit, followed by `-` and its number
+// (text.IssueNumberShape: from 1 up, with no leading zero), that ends
 // there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
 // that a digit follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and
 // `legion-acme-acme-12-tester` hold ACME-12, and the lower case is caught because branch names and
@@ -1276,7 +1273,7 @@ func lineWordsFor(keys []string, origins text.Origins) lineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-[0-9]+(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
@@ -1290,7 +1287,7 @@ func (w lineWords) drops(word string) bool {
 // holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
 // issue key of a project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || privateHost.MatchString(word) || tailnetHost.MatchString(word) ||
+	return holdsLink(word) || privateHost.MatchString(word) ||
 		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
 }
 

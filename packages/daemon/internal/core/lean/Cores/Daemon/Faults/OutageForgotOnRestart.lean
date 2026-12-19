@@ -19,12 +19,12 @@ def stepForgetOnRestart (l : Limits) (t : Table) (e : TableEvent) : Table × Lis
 /-- The outage point event comes at its point, the entry joins item 1, then an event of the
 restart's word. -/
 def forgetRun : List TableEvent :=
-  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartWord 3881500]
+  [openEvent 1000 (deliver task), pointEvent 2011000 task pointOutage, restartWord 2011500]
 
 /-- After the event of the restart's word the entry is still open and in no item. -/
 theorem forgot_on_restart_breaks_outage_item_holds : ¬ OutageHolds stepForgetOnRestart := by
   rintro ⟨-, -, hstays, -⟩
-  have := hstays defaultLimits forgetRun 1 (pointEvent 3881000 task pointOutage)
+  have := hstays defaultLimits forgetRun 1 (pointEvent 2011000 task pointOutage)
     (newEntry defaultLimits 1000 121000 (deliver task)) rfl rfl rfl (by decide) (by decide) 3
     (newEntry defaultLimits 1000 121000 (deliver task)) (by decide) (by decide)
   exact this.1 (by decide)
@@ -33,7 +33,7 @@ theorem forgot_on_restart_breaks_outage_item_holds : ¬ OutageHolds stepForgetOn
 theorem forgot_on_restart_breaks_obligation_kept : ¬ Kept stepForgetOnRestart := by
   rintro ⟨-, -, -, -, -, -, huntaken⟩
   have := huntaken defaultLimits (stateAt stepForgetOnRestart defaultLimits forgetRun 2)
-    (restartWord 3881500) (by decide)
+    (restartWord 2011500) (by decide)
   revert this
   decide
 

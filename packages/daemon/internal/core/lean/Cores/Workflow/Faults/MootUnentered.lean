@@ -4,11 +4,15 @@ namespace Workflow.Faults.MootUnentered
 
 open C5Witness
 
+/-- Task `a`, at its merge, its own pull request merged into another issue's branch (the move into its merge reads
+the task's own pull request, LEGION's decision of 2026-12-18 01:51Z). -/
 def auditTask : Task :=
   { (default : Task) with
     id := "a"
     «at» := 1
-    line := [{ (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
+    line := [{ (default : LineStep) with phase := Merging, role := Merger, claim := "m" }]
+    pullState := PullRequestMerged
+    pullMergedIntoIssueBase := true }
 
 def auditOwed : Owed := owedAt 1 Merger "m" "a"
 
@@ -36,7 +40,9 @@ def step (s : State) (e : Event) : State × List Effect :=
 def auditMoot : Effect := fabricated auditState auditOwed ((Workflow.step auditState auditEvent).1.lastEffect + 1)
 
 def auditStateTake : State :=
-  { auditState with pullRequest.mergedIntoIssueBase := false }
+  { auditState with
+    tasks := auditing.tasks ++ [{ auditTask with pullMergedIntoIssueBase := false }]
+    pullRequest.mergedIntoIssueBase := false }
 
 def fabricatedTake (o : Owed) (id : Core.EffectID) : Effect :=
   { (default : Effect) with
@@ -143,7 +149,8 @@ theorem take_mutant_appends :
 /-- The take-merge cause the statement accepted alone before it asked the event to enter the task: a take-merge of
 `a`'s merging step, of that step's role. -/
 theorem old_accepts_take : MergeTakeCause auditStateTake (stepWithTake auditStateTake auditEvent).2 auditOwed := by
-  refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, auditTask, ?_, ?_, ?_, ?_⟩ <;> decide
+  refine ⟨⟨auditTake, ?_, ?_, ?_, ?_, ?_⟩, { auditTask with pullMergedIntoIssueBase := false }, ?_, ?_, ?_, ?_⟩ <;>
+    decide
 
 theorem unchanged_emits_no_moot :
     (Workflow.step auditState auditEvent).2.all (fun f => f.kind != EffectMoot) = true := by
@@ -155,7 +162,7 @@ theorem mutant_appends :
 
 /-- The merged-into-base cause the statement accepted alone before it asked the event to enter the task. -/
 theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed :=
-  ⟨by decide, by decide, auditTask, by decide, by decide, by decide, by decide⟩
+  ⟨auditTask, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
 theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
@@ -223,6 +230,8 @@ def settleSource : Task :=
     state := TaskRunning
     joinedHead := "h2"
     joinedInputs := [{ key := "head:a", head := "h2" }]
+    -- The read of `h2` compared the inputs `a` needs now: none (main's `read:a`, 22fa0ba1).
+    readComparedKnown := true
     line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" }] }
 
 def settleWaiting : Task :=
@@ -234,6 +243,8 @@ def settleWaiting : Task :=
     passedHead := "h2"
     joinedHead := "h2"
     joinedInputs := [{ key := "head:b", head := "h2" }]
+    -- The read of `h2` compared the inputs `b` needs now: none (main's `read:b`, 22fa0ba1).
+    readComparedKnown := true
     line := [{ (default : LineStep) with phase := StepPhase, role := "auditor", claim := "x" },
              { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
 
@@ -253,7 +264,7 @@ def settleState : State :=
 def settleReport : Report :=
   { (default : Report) with
     key := "p-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1,
-    commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
 
 theorem settlement_entry_coverage :
     Taken settleState settleReport ∧ C5Frames.DistinctTasks settleState ∧

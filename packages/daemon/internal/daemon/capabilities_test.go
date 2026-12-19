@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // reserved is a pod's CPU and memory reservation, both set, each request equal to its limit.
@@ -28,8 +29,8 @@ var bursting = config.Reservation{CPU: "1", CPURequest: "1000m", Memory: "32Gi",
 // against 1Gi): a string compare would read it Burstable, a quantity compare reads it Guaranteed.
 var spelledApart = config.Reservation{CPU: "1", CPURequest: "1000m", Memory: "1Gi", MemoryRequest: "1024Mi"}
 
-// Deployment reads the configuration alone: the decisions, the runtime, whether a broker is
-// configured, the pods that reserve no CPU and memory — a pod lacking either quantity counts, the
+// Deployment reads the configuration alone: the decisions, the runtime, the pods that reserve no
+// CPU and memory — a pod lacking either quantity counts, the
 // issue pod first, and the controller's pod only under controller: daemon (a Kubernetes block the
 // loader settled holds both, so only a value built by hand names one) — and the pods that request
 // less than their limit, the controller's pod among them only under controller: daemon. A tmux
@@ -56,7 +57,7 @@ func TestDeploymentReadsTheConfigurationAlone(t *testing.T) {
 			capabilities.Deployment{Runtime: "kubernetes", Decided: decided, UnreservedPods: []capabilities.Pod{capabilities.PodIssue}}},
 		{"the issue pod reserved, a broker configured", kubernetes(config.PodResources{Issue: reserved},
 			&config.AgentSecretsConfig{URL: "https://secrets.internal.example"}, config.ControllerLaunchOperator),
-			capabilities.Deployment{Runtime: "kubernetes", Decided: decided, AgentSecrets: true}},
+			capabilities.Deployment{Runtime: "kubernetes", Decided: decided}},
 		{"the issue pod missing one quantity, and the controller under controller: daemon", kubernetes(config.PodResources{Issue: config.Reservation{CPU: "2"}}, nil, config.ControllerLaunchDaemon),
 			capabilities.Deployment{Runtime: "kubernetes", Decided: decided, UnreservedPods: []capabilities.Pod{capabilities.PodIssue, capabilities.PodController}}},
 		{"both pods requesting less than their limits", kubernetes(config.PodResources{Issue: bursting, Controller: bursting}, nil, config.ControllerLaunchDaemon),
@@ -81,8 +82,9 @@ func TestReportCapabilitiesLogsAtBootAndOnChangeAlone(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
 	s := &supervision{
-		cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}},
-		log: slog.New(slog.NewTextHandler(&logged, nil)),
+		cfg:         config.Config{Runtime: config.Runtime{Name: "tmux"}},
+		log:         slog.New(slog.NewTextHandler(&logged, nil)),
+		refreshGate: supervise.NewRefreshGate(0),
 	}
 	warnings := func() int { return strings.Count(logged.String(), "level=WARN") }
 
@@ -131,7 +133,8 @@ func TestReportCapabilitiesCarriesTheProbesCapacityWaits(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)), probed: true,
-		imageReport: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: reason}}
+		imageReport: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: reason},
+		refreshGate: supervise.NewRefreshGate(0)}
 
 	if got, want := s.reportCapabilities(), []string{"pool-capacity"}; !slices.Equal(got, want) {
 		t.Fatalf("reportCapabilities = %v, want %v", got, want)
@@ -178,7 +181,7 @@ func TestTheCapabilityReportReadsTheCachesHealth(t *testing.T) {
 	var statuses []sandbox.CacheStatus
 	var logged bytes.Buffer
 	s := &supervision{cfg: cfg, log: slog.New(slog.NewTextHandler(&logged, nil)), probed: true,
-		imageReport:   bootprobe.ImageReport{ModelFallback: "on"},
+		imageReport: bootprobe.ImageReport{ModelFallback: "on"}, refreshGate: supervise.NewRefreshGate(0),
 		cacheStatuses: func() []sandbox.CacheStatus { return statuses }}
 	const opened = "capability repository-cache-room is open: "
 

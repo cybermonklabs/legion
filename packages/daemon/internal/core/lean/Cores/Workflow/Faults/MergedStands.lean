@@ -9,15 +9,17 @@ LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose ow
 to close it. Two moves of the copy at `origin/infra-6532/s2-on-cutover` 324e7d84 broke it (MergedNeverBack's sites):
 
 - Site 1: the settle of the attestations rejoined a task that implements nothing, passed, whose join went stale, also
-  where its own pull request had merged to main (`settleOld`, the copy's loop at 324e7d84). `settle_moves`' chain
-  (`SettleChain`, which fixes the stepping a settle leaves, `chain_determines`) refuses it: the copy leaves the merged
-  task as it was.
+  where its own pull request had merged to main (`settleOld`, the copy's loop at 324e7d84). LEGION's decision of
+  2026-12-18 20:16Z made that rejoin the rule, as main's engine has it (`workflow/attestation.go:672-677` at 689380f4):
+  it runs the attesting step again and sends none of the task's merged work back (`OnMainRejoin.lean`,
+  `MergedNeverBack.lean`). Site 1 is now a control of that rule: the copy's settle and `settleOld` agree at the merged
+  task (`site1_control`); `Faults/OnMainStaleJoinSkips.lean` plants the skip the decision removed.
 - Site 5: the task's own pull request event moved a passed task that stands before its line's end, its own pull request
   merged, into its retro hold, so it lost its pass (`movesMerged`: today's answer, the copy's answer with the task's own
   pull request not yet marked merged). `pull_request_event_rule` (`PullRequestEventRule`) refuses it: the rule gives
   the recorded pull request and no effect.
 
-`controls` shows the copy leaves each task as it was, and still rejoins or moves it where its own pull request is open.
+`controls` shows the copy rejoins the merged task `i` as it does the open one, and leaves merged `b` as it was.
 -/
 
 namespace Workflow.Faults.MergedStands
@@ -26,12 +28,14 @@ open Workflow SettleAttest
 
 /-! ## Site 1 -/
 
-/-- The copy's settle loop body at 324e7d84: no task's own pull request read. -/
+/-- The copy's settle loop body at 324e7d84: no task's own pull request read. It carries the first-start guard
+(`t.«at» != 0`, LEGION's decision with CHECK of 2026-12-18 15:28Z) as the copy does, so it differs from the copy only in
+the own pull request's reading. -/
 def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t then
+      !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -119,11 +123,10 @@ def movesMerged (s : State) (e : Event) : State × List Effect :=
 
 /-! ## The controls and the refutations -/
 
-/-- The copy leaves the merged task `i` as it was and rejoins it where its own pull request is open; today's settle
-rejoins the merged one. The copy's pull request event leaves merged `b` passed with no effect; today's moved it with
-three. -/
+/-- The copy rejoins the task `i` whose join went stale, its own pull request merged or open, as `settleOld` does. The
+copy's pull request event leaves merged `b` passed with no effect; today's moved it with three. -/
 theorem controls :
-    ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 1] ∧
+    ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleOld (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleAttestations (staleJoin PullRequestOpen)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     (step (passedBefore PullRequestMerged) prEvent).2 = [] ∧
@@ -131,16 +134,12 @@ theorem controls :
     todayOut.2.length = 3 ∧ (todayOut.1.tasks.map (·.state)) = [TaskHeldForChildren] := by
   decide +kernel
 
-/-- Site 1: `settle_moves`' chain fixes the settle, and today's differs at the merged task. -/
-theorem refutes_settle :
-    ¬ ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
-      SettleChain st (settleOld st) := by
-  intro h
-  have he := chain_determines (h (staleJoin PullRequestMerged) (by decide) rfl rfl)
-    (settle_chain (staleJoin PullRequestMerged) (by decide) rfl rfl)
-  have h2 := congrArg (fun x : Stepping => x.s.tasks.map (·.joinAttempt)) he
-  rw [controls.1, controls.2.1] at h2
-  exact absurd h2 (by decide)
+/-- Site 1, a control of LEGION's 2026-12-18 20:16Z rule: at the merged task whose join went stale, the copy's settle
+and `settleOld` leave the same state and the same effects. -/
+theorem site1_control :
+    (settleOld (staleJoin PullRequestMerged)).s = (settleAttestations (staleJoin PullRequestMerged)).s ∧
+      (settleOld (staleJoin PullRequestMerged)).effects = (settleAttestations (staleJoin PullRequestMerged)).effects := by
+  decide +kernel
 
 /-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave three. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
@@ -156,8 +155,8 @@ theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.MergedStands.refutes_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_settle
+/-- info: 'Workflow.Faults.MergedStands.site1_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms site1_control
 /-- info: 'Workflow.Faults.MergedStands.refutes_pull_request' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_pull_request
 

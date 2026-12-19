@@ -49,7 +49,7 @@ theorem waitingInv : AgentInv waiting := by
 /-- CLOSED: `StepKeepsOneLiveStart` (G2, `step_keeps_one_live_start`) refuses the plant. -/
 theorem refutes : ¬ StepKeepsOneLiveStart step := by
   intro h
-  have hk := h waiting retryB waitingInv (fun hk => absurd hk (by decide))
+  have hk := h waiting retryB waitingInv
   revert hk
   decide +kernel
 

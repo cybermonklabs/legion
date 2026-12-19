@@ -27,7 +27,7 @@ func TestAReloadsMintedIsNeverBelowTheHighestCommittedId(t *testing.T) {
 	if highest == 0 {
 		t.Fatal("no committed effect id was found: the case's premise")
 	}
-	minted := r.load(workflow.NewRestart(0)).LastEffect
+	minted := r.load(workflow.Event{}).LastEffect
 	if minted < highest {
 		t.Fatalf("a reload's minted = %d, below the highest committed id %d", minted, highest)
 	}

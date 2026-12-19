@@ -15,11 +15,21 @@ does: the library's own GoInfo with the copied files in place of its own, agains
 its dependencies that the graph already holds, so a run compiles the mutated package alone, not the
 binary the driver links.
 
-control_inventory_test: every patch under the control directories has one control test, or a
-reason it has none.
+ts_control_test: one TypeScript control, its patch applied in a bun_script_test's copy of the tree
+and the mutant type-checked.
+
+control_inventory_test: every patch under the control directories has one control test that
+applies it, or a reason it has none. A test counts for the patch its apply step reads, which each
+control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold.
 """
 
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+
+ControlPatchInfo = provider(
+    doc = "The control patch a control test applies: the one file its apply step reads.",
+    fields = {"patch": "The patch File."},
+)
 
 _APPLY = """\
 set -euo pipefail
@@ -105,7 +115,7 @@ def _go_control_test_impl(ctx):
         is_executable = True,
     )
     runfiles = ctx.runfiles(files = [archive.data.file, ctx.file.patch] + ctx.files.driver + ctx.files.data)
-    return [DefaultInfo(executable = script, runfiles = runfiles)]
+    return [DefaultInfo(executable = script, runfiles = runfiles), ControlPatchInfo(patch = ctx.file.patch)]
 
 _go_control_test = go_rule(
     _go_control_test_impl,
@@ -147,21 +157,67 @@ def go_control_test(name, library, patch, driver, **kwargs):
         **kwargs
     )
 
+def _control_patch_impl(ctx):
+    return [DefaultInfo(files = depset([ctx.file.patch])), ControlPatchInfo(patch = ctx.file.patch)]
+
+_control_patch = rule(
+    _control_patch_impl,
+    attrs = {
+        "patch": attr.label(mandatory = True, allow_single_file = [".patch"], doc = "The patch the test's apply step reads."),
+        "test": attr.label(mandatory = True, doc = "The ts_control_test whose apply step reads it."),
+    },
+    doc = "The control patch a ts_control_test applies, for the inventory, which reads no test's script.",
+)
+
+def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
+    """A TypeScript control: its patch applied to a bun_script_test's copy, and the mutant checked.
+
+    The test's copy holds contracts' generated API modules (API_GENERATED, its overlay), and its
+    `before` script applies the patch with `patch --batch --forward --fuzz=0 -p1`, failing with the
+    control's name where it does not apply.
+    The apply line and the `name`_patch target, which the inventory reads, are both written from
+    the one `patch` here, so a test cannot carry a patch the inventory counts and apply another.
+
+    Args:
+      name: the test's name; `name`_patch names the patch its apply step reads.
+      patch: the control's patch, a file of this package named by its path from the package.
+      driver: the script that applies the patch, which the test does not read: a change to it
+        selects the test.
+      command: the last check, run in `directory`, as bun_script_test's command.
+      data: the files the checks read.
+      checks: more of the `before` script, run after the apply.
+      **kwargs: the rest of bun_script_test's attributes, `directory` among them.
+    """
+    if patch.startswith("//") or patch.startswith(":") or ":" in patch:
+        fail("ts_control_test %s: patch %s must be a file of this package, named by its path from it" % (name, patch))
+    bun_script_test(
+        name = name,
+        before = """patch --batch --forward --fuzz=0 -p1 < {path} ||
+  {{ echo 'control {control}: the patch does not apply' >&2; exit 1; }}
+""".format(path = native.package_name() + "/" + patch, control = patch.split("/")[-1].removesuffix(".patch")) + checks,
+        overlay = API_GENERATED,
+        command = command,
+        data = [driver, patch] + data,
+        **kwargs
+    )
+    _control_patch(
+        name = name + "_patch",
+        patch = patch,
+        test = ":" + name,
+        testonly = True,
+        visibility = ["//scripts:__pkg__"],
+    )
+
 def _control_inventory_test_impl(ctx):
     roots = ctx.attr.roots
     held = sorted([f.short_path for f in ctx.files.patches])
     covered = {}
     problems = []
     for control in ctx.attr.controls:
-        patches = sorted([
-            f.short_path
-            for f in control[DefaultInfo].default_runfiles.files.to_list()
-            if f.extension == "patch" and [root for root in roots if f.short_path.startswith(root)]
-        ])
-        if len(patches) != 1:
-            problems.append("%s holds %d control patches (%s); a control test holds its own alone" % (control.label, len(patches), ", ".join(patches) or "none"))
-        for path in patches:
-            covered.setdefault(path, []).append(str(control.label))
+        if ControlPatchInfo not in control:
+            problems.append("%s names no patch its apply step reads: list a go_control_test, or the _patch target of a ts_control_test" % control.label)
+            continue
+        covered.setdefault(control[ControlPatchInfo].patch.short_path, []).append(str(control.label))
     for path, controls in sorted(covered.items()):
         if len(controls) > 1:
             problems.append("%s: %d control tests apply it (%s); one does" % (path, len(controls), ", ".join(controls)))
@@ -192,7 +248,7 @@ def _quote(text):
 control_inventory_test = rule(
     _control_inventory_test_impl,
     attrs = {
-        "controls": attr.label_list(doc = "Every control test: each holds its one patch under roots in its runfiles."),
+        "controls": attr.label_list(doc = "Every control: each go_control_test, and the _patch target of each ts_control_test, which name the patch their apply step reads (ControlPatchInfo)."),
         "patches": attr.label_list(allow_files = [".patch"], doc = "Every patch under roots."),
         "roots": attr.string_list(mandatory = True, doc = "The directories, from the repository root and ending in /, that hold control patches."),
         "excluded": attr.string_dict(doc = "Each patch under roots that no control test applies: its path, to the reason."),

@@ -24,9 +24,13 @@ type CoreEvents interface {
 	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
-	// attestations, its own runs that are over, its own retro held for its children, its own carried
-	// join waits, and the agents the fact freed.
+	// attestations, its own runs that are over, its own retro held for its children, and its own
+	// carried join waits.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
+	// starts the settle of the fact's turn made are given): the earliest start held for an agent
+	// that no running step holds starts.
+	AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// SettleStart has the core end issue's own runs that are over before a start of task's step at
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
 	// entry and role are the entry and role of the run the start runs again (startAgainAt), 0 and ""
@@ -48,6 +52,14 @@ type CoreEvents interface {
 	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
 	// nothing, and otherwise what it moved is carried as every core move is.
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
+	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
+	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
+	// own obligation: a start whose role or model the deployment defines or lists now starts, once,
+	// and any other stays refused, telling nothing again.
+	HandBack(ctx context.Context, tx pgx.Tx, issue string) error
+	// Refused says whether the start of task's step at place of issue is one the engine refused
+	// (refuseLostStart) that the core still owes: no release started it.
+	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

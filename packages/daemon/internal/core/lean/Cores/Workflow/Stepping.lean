@@ -72,12 +72,6 @@ def taskIndex (tasks : List Task) (id : String) : Nat × Bool := Id.run do
     i := i + 1
   return (0, false)
 
-def appliedOf (applied : List Applied) (key : String) : Applied × Bool := Id.run do
-  for a in applied do
-    if a.key == key then
-      return (a, true)
-  return (default, false)
-
 def rowOf (rows : List Row) (task : String) (place : Int64) (role : String) : Row × Bool := Id.run do
   for row in rows do
     if row.task == task && row.place == place && row.role == role then

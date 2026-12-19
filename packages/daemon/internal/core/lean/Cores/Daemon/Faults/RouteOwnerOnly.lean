@@ -2,8 +2,8 @@ import Cores.Daemon.WorkflowProofs
 
 /-!
 Planted fault (acceptance D3, `Cores/Acceptance/Daemon/RouteEffectsUnconstrained.lean`): the route
-answers no table effect but the owner notice, so it asks the runner for no point, tells no
-controller and joins no outage item. `workflow_obligation_created` refutes it: the planner's pass
+answers no table effect but the owner notice, so it asks the runner for no point, alerts no
+issue and joins no outage item. `workflow_obligation_created` refutes it: the planner's pass
 makes the implementer's obligation and the step asks for none of its points.
 -/
 
