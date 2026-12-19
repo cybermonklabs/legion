@@ -13,7 +13,7 @@
 // (SkillScenariosAskState), and answers the position a single comment read gives its anchor's
 // block through that read's own step (SkillScenariosAnchorPosition).
 //
-// Seven steps a commit's api package declares in more than one way are each a glue of its own,
+// Eight steps a commit's api package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
 // (dispatch-blocks-glue.ts).
 // The role-name glue holds the refusal of a file or an image under a role document's name:
@@ -40,7 +40,12 @@
 // dispatch-blocks-api-with-document-text.go (documentTextRefusal) or
 // dispatch-blocks-api-without-document-text.go (none, for a commit whose handler refuses such text
 // by no function of its own); each defines skillScenariosDocumentText, which
-// SkillScenariosReadUpload calls.
+// SkillScenariosReadUpload calls. The admitted-caller glue carries the caller of a request this
+// file hands a handler as the route's layers carry it before the handler runs:
+// dispatch-blocks-api-with-admitted-caller.go (on resolvedCallerKey and on admittedCallerKey, the
+// caller gate's own key) or dispatch-blocks-api-without-admitted-caller.go (on resolvedCallerKey
+// alone, for a commit that declares no admittedCallerKey); each defines skillScenariosCarryCaller,
+// which SkillScenariosRoundTrip and SkillScenariosReadUpload call.
 
 package api
 
@@ -95,11 +100,11 @@ type skillScenariosFileRoundTrip interface {
 
 // SkillScenariosRoundTrip is the status, the headers and the body route, one of Dispatch's two
 // round trips named by its method and pattern, answers body with: its own handler
-// (postMarkdownRoundTrip, postFileRoundTrip) given body as a JSON request whose caller the keyed
-// layer resolved (keyedWrites, resolvedCallerKey), as every write route's is before its handler
-// runs, so the handler decodes body within its route's limit, makes each refusal its route makes
-// of the text, and answers what the store would hold. A zero status means the route has no handler
-// in this commit; the program then asks the router's fallback. Its error names an unknown route.
+// (postMarkdownRoundTrip, postFileRoundTrip) given body as a JSON request that carries its caller
+// as every write route's request carries it before its handler runs (skillScenariosCarryCaller),
+// so the handler decodes body within its route's limit, makes each refusal its route makes of the
+// text, and answers what the store would hold. A zero status means the route has no handler in
+// this commit; the program then asks the router's fallback. Its error names an unknown route.
 func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byte, error) {
 	var handler http.HandlerFunc
 	switch route {
@@ -120,7 +125,7 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	_, pattern, _ := strings.Cut(route, " ")
 	request := httptest.NewRequest(http.MethodPost, pattern, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{}))
+	request = request.WithContext(skillScenariosCarryCaller(request.Context(), resolvedCaller{}))
 	answer := httptest.NewRecorder()
 	handler(answer, request)
 	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
@@ -255,10 +260,10 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 			refused = refusal
 			if inHandler {
 				// This condition guarantees the handler refuses before it reaches a store. Its
-				// caller is already resolved, as it is behind the route's keyed layer.
+				// caller is the one the route's layers carry to it (skillScenariosCarryCaller).
 				retry := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 				retry.Header.Set("Content-Type", contentType)
-				retry = retry.WithContext(context.WithValue(retry.Context(), resolvedCallerKey{}, resolvedCaller{human: true}))
+				retry = retry.WithContext(skillScenariosCarryCaller(retry.Context(), resolvedCaller{human: true}))
 				answer := httptest.NewRecorder()
 				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
 				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}
