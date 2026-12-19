@@ -239,7 +239,7 @@ func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dis
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -336,7 +336,7 @@ func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.
 	return nil
 }
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
