@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -118,9 +117,10 @@ var (
 
 // readInboxCountRows accepts a count-specific statement over the shared Inbox projection.
 // An empty project includes every project; login must already be canonical. It reads the asks of
-// the projects the request's viewer sees.
-func (s *server) readInboxCountRows(ctx context.Context, statement, project, login string) ([]inboxCountRow, error) {
-	viewer, err := s.requestViewer(ctx)
+// the projects the request's credential sees (callerViewer).
+func (s *server) readInboxCountRows(r *http.Request, statement, project, login string) ([]inboxCountRow, error) {
+	ctx := r.Context()
+	viewer, err := s.callerViewer(r)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func (s *server) getProjectAsksWaitingCount(w http.ResponseWriter, r *http.Reque
 
 func (s *server) answerAsksWaitingCount(w http.ResponseWriter, r *http.Request, caller model.Actor, project string) {
 	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.readInboxCountRows(r.Context(), inboxCountRowsOfCaller, project, login)
+	asks, err := s.readInboxCountRows(r, inboxCountRowsOfCaller, project, login)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -190,7 +190,7 @@ func (s *server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.readInboxCountRows(r.Context(), inboxCountRowsOfSessions, "", login)
+	asks, err := s.readInboxCountRows(r, inboxCountRowsOfSessions, "", login)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

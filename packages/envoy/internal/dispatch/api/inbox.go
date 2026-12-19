@@ -111,7 +111,12 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin)
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reads, err := s.readInboxAsks(r.Context(), caller, viewer, project, assigneeMode, assigneeLogin)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -176,7 +181,7 @@ func shapeInboxAsks(reads []inboxAskRead, roster *routeRoster, reader *displayTr
 // readInboxAsks is listInbox's read half: the asks the Inbox lists for project (every project
 // where it is empty) under the assignee filter inboxAssigneeFilter read, in the Inbox's order, each
 // with its details, its approval gate and its card thread's parts.
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, viewer model.Viewer, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
 	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
 	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
@@ -211,7 +216,8 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it. The request's viewer
-	// is bound last: an ask of a project it does not see is in no answer (inboxsql.InboxListedAsks).
+	// (callerViewer, which the handler reads) is bound last: an ask of a project it does not see is
+	// in no answer (inboxsql.InboxListedAsks).
 	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -219,10 +225,6 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		args = append(args, model.CanonicalLogin(caller.ID))
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
-	}
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		return nil, err
 	}
 	args = append(args, access.VisibilityArgument(viewer))
 	listed := inboxsql.InboxListedAsks("$1", "$"+strconv.Itoa(len(args)))
