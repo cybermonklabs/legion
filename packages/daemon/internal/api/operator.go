@@ -361,6 +361,10 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // Kubernetes waits minutes on a pod, and a route that waited for all of it held its caller past the
 // caller's own timeout: the controller's fresh_session timed out 45 times of 138 calls on
 // 2026-11-12, after 142 to 356 s (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
+// Before ev is posted, a claim that runs nothing and still names a tree its issue has left is
+// re-pointed to the tree the issue's record stands in, where that tree runs (followIssueTree), so
+// the start launches there and the grants its agent mints carry that tree; a failure of that read
+// or that re-point is the answer, and nothing is posted.
 //
 // underWay is whether this decision wrote the claim launching and the store took that write
 // (supervise.Machine.HandleStart), with no error answered before the route answers: the
@@ -389,6 +393,10 @@ func (s *server) startUnderWay(r *http.Request, m *supervise.Machine, token clai
 	if stopping := s.stopRefusal(request); stopping != "" {
 		decided()
 		return false, stopping, nil
+	}
+	if err := s.followIssueTree(ctx, r, m); err != nil {
+		decided()
+		return false, "", err
 	}
 	launched, done := m.HandleStart(pg.Worker(ctx, pg.ClassAPI), ev)
 	select {

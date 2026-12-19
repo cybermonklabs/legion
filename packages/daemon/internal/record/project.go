@@ -2293,15 +2293,16 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // lifecycle stands open under the workflow's own authority, the root does not linger after its
 // close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
 //
-// It is the one statement of "the tree runs", and the three readers that must agree all call it:
+// It is the one statement of "the tree runs", and the four readers that must agree all call it:
 // the claims nothing will wake (workflow.Stranded), the boot's resume of a suspended phase
-// worker (workflow's booted) and the question whether a session's status write lands on a
-// running tree (workflow's sessionStatusWrite). Each of them acts on the tree as it stands
+// worker (workflow's booted), the question whether a session's status write lands on a
+// running tree (workflow's sessionStatusWrite) and the re-point of a claim that runs nothing into
+// the tree its issue moved to (IssueTreeRuns). Each of them acts on the tree as it stands
 // now, and a root waiting in the line runs nothing yet: its architect's first task comes with
-// its promotion, so a claim of it is not stranded, a suspended worker of it is not resumed, and
-// a status write on it is a person's move. The last clause is what a re-admission inside a
-// linger needs: readmit clears the linger while the lifecycle of the run that ended still
-// stands open, so the lifecycle alone would call such a root running.
+// its promotion, so a claim of it is not stranded, a suspended worker of it is not resumed, a
+// status write on it is a person's move, and no claim is re-pointed into it. The last clause is
+// what a re-admission inside a linger needs: readmit clears the linger while the lifecycle of the
+// run that ended still stands open, so the lifecycle alone would call such a root running.
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
 }
@@ -2318,6 +2319,27 @@ func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps 
 		return false, err
 	}
 	return TreeRuns(root, lifecycle, gate), nil
+}
+
+// IssueTreeRuns says whether the tree issue stands in runs: TreeRunning over that tree's root,
+// read here, or over issue itself where it is its tree's root. It is the one rule for re-pointing
+// a claim of issue that runs nothing and still names a tree issue has left: the old tree's stop of
+// such a claim (the daemon outbox's stopInLeftTree) and every API request that starts one (api's
+// followIssueTree) re-point it to issue's tree only where that tree runs. Running, not live
+// (TreeLive): a launch binds the open lifecycle of the tree its claim names (store.Store.AdmitClaim,
+// treelifecycle.BindWork), and a live tree whose root still waits in the line for its promotion, a
+// child handed over as a root of its own among them, has no open lifecycle yet, so a claim
+// re-pointed there could not launch. That promotion's own start re-points it (the daemon outbox's
+// start). A tree whose root is not recorded runs nothing.
+func IssueTreeRuns(ctx context.Context, store Store, tx pgx.Tx, issue Issue, steps []DesignStep) (bool, error) {
+	root := &issue
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		var err error
+		if root, err = store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
+			return false, err
+		}
+	}
+	return TreeRunning(ctx, store, tx, *root, steps)
 }
 
 // OperatorHoldsTree says whether the operator opened the lifetime of the issue's tree (an

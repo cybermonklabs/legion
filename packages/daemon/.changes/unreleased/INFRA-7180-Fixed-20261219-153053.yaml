@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A member that `release_children` adopts out of a parked tree no longer keeps its claims in the
+  old tree until its first phase starts. The old tree's suspend the adoption queues stops each
+  claim, keeping its session, and re-points it to the tree that took the member. Every request
+  that starts a claim that runs nothing (the controller's `resume_agent`, `retry` and
+  `fresh_session`, and the operator's `legion claims resume`, `retry` and `retry --fresh-session`)
+  first re-points a claim that still names a tree its issue has left. So the member's architect
+  comes back in the new tree with its session, its grants carry that tree, and `release_children`
+  and `sign_off` of the issues beneath it no longer answer `403 ISSUE_OUTSIDE_TREE` (contract entry
+  20261219152945, claim-follows-issue-tree). A claim is re-pointed only once it runs nothing, and
+  only into a tree that runs; a root still waiting for its promotion re-points it at that start, as
+  before. To repair a claim still in the old tree, suspend it and resume it.
+time: 2026-12-19T15:30:53Z
+custom:
+  Issue: INFRA-7180

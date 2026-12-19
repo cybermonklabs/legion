@@ -259,8 +259,9 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 // Read after the tree's cleanup reservation committed, it is the tree's complete runnable
 // population: no later claim can bind to the reserved epoch, and a claim that won before the
 // reservation is already stored, whether or not its process launched yet. A claim whose issue has
-// since moved to another tree and runs nothing is not this tree's: its next start re-points it, and
-// waiting on it would hold this tree's cleanup for as long as the new tree leaves it idle. "Runs
+// since moved to another tree and runs nothing is not this tree's: the old tree's stop re-points it
+// where the new tree runs, and its next start does otherwise, and waiting on it would hold this
+// tree's cleanup for as long as the new tree leaves it idle. "Runs
 // nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
 // still runs is waited on, since it still runs in this tree's resources.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {

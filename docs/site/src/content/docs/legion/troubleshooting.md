@@ -798,6 +798,29 @@ the decision only questions the work. When the controller was down, its next sta
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
 each `tick`, and its `todo` on the controller's own hold comes with a comment that cites the mark.
 
+## An adopted issue's architect is refused its new tree
+
+An architect's `release_children` or `sign_off` answers `403 ISSUE_OUTSIDE_TREE: <issue> is outside
+the architect tree <tree>`, where `<tree>` is the tree the architect's own issue left: a release
+adopted that issue out of a parked or a closed tree, and the claim the architect runs on still
+names the old one. A grant carries the tree its claim names, and those routes scope by it, while
+`register_plan` and `rerun_child` read the issue's record and take the call.
+
+The daemon moves such a claim itself. The old tree's suspend that the adoption queues stops the
+claim, keeping its session, and re-points it to the tree that took the issue. Every start of a
+claim that runs nothing (the controller's `resume_agent`, `retry` and `fresh_session`, and the
+operator's `legion claims resume`, `retry` and `retry --fresh-session`) re-points it first too, so
+the agent comes back in the new tree with its session. A claim is re-pointed only while it runs
+nothing, and only into a tree that runs: one in a tree whose root still waits for its promotion
+moves at that tree's own start. A claim a daemon before contract entry 20261219152945 brought back
+in the old tree still runs there. `legion claims list` shows its `tree`. Suspend it and resume it,
+which keeps its session:
+
+```sh
+legion claims suspend --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-55-architect
+legion claims resume --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-55-architect
+```
+
 ## An issue is held
 
 **A provider's failure almost never holds the issue.** A turn that ends in an error the model's
