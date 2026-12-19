@@ -477,8 +477,8 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 // listing (remoteListing.Format), as git reports its own (`git rev-parse --show-object-format`).
 // One in another format is removed as a cache clone Fetch did not write is (removeForeignCache),
 // for Fetch to fill afresh in the listing's: a fetch into it would stop at git's refusal. A listing
-// of no format, an empty repository's, keeps the cache, which then fails its fetch as it did
-// before it read one.
+// of no format, an empty repository's, keeps the cache: the fill then fails at fetchDefaultBranch,
+// since such a listing names no default branch.
 func cacheInListedFormat(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing) (bool, error) {
 	format, ok := listing.Format()
 	if !ok {
