@@ -28,9 +28,10 @@ body: |-
   screens of the widest layout, and at most 40, through the reply a link names or the first
   unread one it opens at and as much text past it; before the first paint it draws more while the
   place of the replies still to draw would be in view, then 40 more in each frame after, below
-  the replies already drawn. A key that moves the view, finds or selects, a press, wheel or touch
-  in the thread's scroller, a scroll that nears the replies still to draw, the fold's control and
-  any new answer of the thread draw every reply at once, before the browser acts.
+  the replies already drawn. A key that moves the view, finds or selects in the thread's scroller,
+  a key with Control, Meta or Alt held, a press, wheel or touch in the thread's scroller, a scroll
+  that nears the replies still to draw, the fold's control and any new answer of the thread draw
+  every reply at once, before the browser acts.
   A press or key that opens an Inbox thread row sends that thread's own read at once, before the
   page draws the selection, where the page holds none of the thread yet and no read of it is out;
   before, the read was sent only once that draw was done. The read is the one the thread's pane would
@@ -52,11 +53,6 @@ body: |-
   window, or `ambiguous_scroll` with its limit for a scroll that cannot be told from the
   browser's scroll anchoring. An act made before that paint, which cannot have brought the
   element in, keeps its time marked `before_paint: true` as no cause.
-  While a selected thread opens, what it first draws after a body still formatting or a Mermaid
-  diagram still drawing stays laid out but unpainted until that block settles, fails or reaches
-  its bound, the opening ends, the reader scrolls, resizes or presses, or 15 seconds from the
-  selection pass; an open is not complete while such content lies in view (`held_back`). Before,
-  it painted at once and moved up into view when the block settled shorter.
   A return of focus to a pressed control (a menu, a picker, a copy button, the approval chip), the
   composer, an answer form and Enter in the Inbox list bring their target into view through the
   page's own scroll. A target out of view lands at the nearest edge of the view rather than
