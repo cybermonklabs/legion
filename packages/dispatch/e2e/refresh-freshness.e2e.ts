@@ -1,3 +1,4 @@
+/** @stack real writes after load must reach the open page within 2 s */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -17,6 +18,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -109,12 +111,10 @@ test("reference: a title written while the reference's read is in flight shows a
     await page.clock.install();
     await openLive(page, `/issues/${holder.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    // INFRA-869's R4: "A `dispatch://` reference reads as its target's title ... an issue as
-    // its key and title", so the link reads the key and the title where it read the title
-    // alone before. What this test holds - a title written while the read is in flight shows
-    // once the page is left and returned to - is unchanged.
+    // An issue reference draws its status mark and its key, its title in its accessible name, so
+    // the title a read brings is read through that name.
     await expect(
-      turns.getByRole("link", { exact: true, name: `${target.key} Target v1` })
+      turns.getByRole("link", { exact: true, name: issueReferenceName(target) })
     ).toBeVisible();
     // Past the first read's `MIN_REFETCH_INTERVAL_MS`, so the refresh v2 owes is fetched at once.
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 200);
@@ -137,7 +137,10 @@ test("reference: a title written while the reference's read is in flight shows a
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/issues/${holder.key}/conversation`));
     await expect(
-      turns.getByRole("link", { exact: true, name: `${target.key} Target v3` })
+      turns.getByRole("link", {
+        exact: true,
+        name: issueReferenceName({ ...target, title: "Target v3" }),
+      })
     ).toBeVisible(live);
   } finally {
     await alice.close();
@@ -214,8 +217,7 @@ test("architecture: an attached issue's new title shows in its component's open 
   }
 });
 
-// @pr: A two-context race: alice's snooze in her other tab moves the row to Later here within 2 s.
-test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s @pr", async ({
+test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -249,7 +251,8 @@ test("replies: an issue's new title shows on the open Inbox's Reply row within 2
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Replies page is the Inbox narrowed to its Reply rows now (`/replies` lands here).
+    // A saved address naming `type=reply` opens the Inbox narrowed to Comment and Message, where
+    // this comment thread's row is.
     await openLive(page, "/?type=reply");
     const row = page.locator(`[data-inbox-row="reply:${root.id}"]`);
     await expect(row).toContainText("Release train");
@@ -313,7 +316,7 @@ test("document panel: an edit of a comment on a project document shows its new t
   }
 });
 
-test("budget: a document in another project citing 25 documents reads no issue detail, Inbox or ask list for an open issue page", async ({
+test("budget: a document in another project citing 25 documents reads no issue detail, Inbox count or ask list for an open issue page", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -362,6 +365,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
+    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
     gets.length = 0;
 
     // One document in another project whose one paragraph cites 25 documents.
@@ -378,7 +382,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v1/inbox" ||
+        path === "/api/v1/me/asks/waiting-count" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);

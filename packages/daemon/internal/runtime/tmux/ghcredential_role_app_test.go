@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -19,19 +20,20 @@ import (
 // which App a directory's lease was minted as.
 type appLeaseTokens struct{ leaseTokens }
 
-func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(app) + "-write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
 // A pane whose role names no App — the checker, which the deployment no longer defines — is passed
 // over by the refresher without a word, and its gh files keep what they hold until it expires:
-// the pane launched as the checker keeps the lease its launch wrote, and a pane the runtime
-// adopted, whose role is its claim token's slot (claim.Token.Slot), gets no gh directory. In the same
+// the pane launched as the checker keeps the lease its launch wrote, and an adopted pane whose
+// stored role is checker gets no gh directory. In the same
 // tick the pane of the critic, a role the deployment defines as the review App's, is refreshed
 // with the review App's lease, its root made again. The runtime's one bundle source is built as the
 // daemon builds it (appauth.GitHubBundles), over a deployment that defines the critic alone. The
 // fault: the refusal logged for each checker pane at every tick for the pane's life.
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const checker, critic claim.Role = "checker", "critic"
 	var logs strings.Builder
@@ -39,11 +41,15 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	r := &Runtime{
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(repo), ghrepo.Renames{}, nil, nil,
-			appauth.DeploymentApps{critic: appauth.Review}, slog.Default()),
+			appauth.RoleApps{Deployed: appauth.DeploymentApps{critic: appauth.Review}}, nil,
+			slog.Default()),
+
 		controllerCredential: staticControllerCredential,
 		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },
+		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return checker, nil },
 		log:                  slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		tracked:              map[string]*trackedProcess{},
+		writeBundle:          ghconfig.WriteBundle,
 	}
 	token := func(issue string, role claim.Role) claim.Token {
 		t.Helper()
@@ -57,7 +63,8 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	for i, pane := range []struct {
 		token claim.Token
 		issue string
-	}{{launched, "LEGION-50"}, {adopted, ""}, {refreshed, "LEGION-52"}} {
+		role  claim.Role
+	}{{launched, "LEGION-50", checker}, {adopted, "", ""}, {refreshed, "LEGION-52", critic}} {
 		var at ghrepo.Repository
 		if pane.issue != "" {
 			at = repo
@@ -65,13 +72,13 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 		r.track(runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: pane.token, Incarnation: "4242:" + string(rune('1'+i)),
 			Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%" + string(rune('1'+i))},
-		}, pane.issue, at, "sjawhar")
+		}, pane.issue, at, "sjawhar", pane.role)
 	}
 	root := func(token claim.Token) string { return runtime.GHConfigDir(r.stateDir, token) }
 	written := ghconfig.Bundle{Default: "sjawhar", Dirs: map[string]ghconfig.Rendered{
 		"sjawhar": ghconfig.Render("ghs_checker_launch_lease", string(appauth.Implement), staticCredentialExpiry),
 	}}
-	if _, err := ghconfig.WriteBundle(root(launched), written); err != nil {
+	if _, err := ghconfig.WriteBundle(root(launched), written, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // patient is a wait no test reaches: a test that wants a waiter to stay queued gives it this, so
@@ -1542,7 +1543,7 @@ func TestAUnitGivenBackForAWaitOnTheNetworkIsTakenBackWithinItsClassesWait(t *te
 	l := newLimiter(1, 1, wait)
 	ticket := admit(t, l, Read, 1)
 	defer ticket.Release()
-	ctx := store.WithTransactionTracking(WithTicket(context.Background(), ticket))
+	ctx := poolguard.WithTransactionTracking(WithTicket(context.Background(), ticket))
 
 	away := GiveBack(ctx)
 	if stats := classStats(l, Read); stats.InFlight != 0 {

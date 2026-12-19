@@ -117,7 +117,7 @@ func TestAnOpenEventFeedReceivesACommitWhileTheRequestPoolIsFullyAcquired(t *tes
 	if err := rig.served.deps.Docs.Quiesce(context.Background()); err != nil {
 		t.Fatalf("wait out the create's document settlement: %v", err)
 	}
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	subscribeEvents(t, client, "events", nil)
 
 	// A frame is sent only after the subscription's catch-up has read its last page, so once this
@@ -273,7 +273,7 @@ func TestAnArchitectureSyncRouteAnswersWhileTheBackgroundPoolIsFullyAcquired(t *
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync the source with the background pool held: status=%d body=%s, want 200", synced.Code, synced.Body.String())
 	}
-	if got, want := decodeStrict[architectureSourceResponse](t, synced).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
+	if got, want := decodeStrict[architectureSourceWrite](t, synced).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
 		t.Fatalf("the sync with the background pool held answered %s, want %s", got, want)
 	}
 
@@ -286,10 +286,31 @@ func TestAnArchitectureSyncRouteAnswersWhileTheBackgroundPoolIsFullyAcquired(t *
 
 // poolAcquires is how many connections the pools named have handed out since each opened, every
 // pool the store has opened when none is named, whether they are still held or have come back: a
-// pool it has never opened has handed out none.
+// pool it has never opened has handed out none. It reads each pool's own counts (pgxpool.Stat),
+// the request pool's and those of the separate pools the store hands to its callers.
 func poolAcquires(database *store.Store, names ...string) int64 {
-	use := database.Pool.Use(names...)
-	return int64(use.InUse) + use.Returned
+	pools := map[string]func() (*store.Pool, error){
+		store.RequestsPool:    func() (*store.Pool, error) { return database.Pool, nil },
+		store.BackgroundPool:  database.Pool.Background,
+		store.LivePool:        database.Pool.Live,
+		store.SettlementsPool: database.Pool.Settlements,
+	}
+	if len(names) == 0 {
+		names = []string{store.RequestsPool, store.BackgroundPool, store.LivePool, store.SettlementsPool}
+	}
+	var acquires int64
+	for _, name := range names {
+		open, ok := pools[name]
+		if !ok {
+			panic("poolAcquires: no pool named " + name)
+		}
+		pool, err := open()
+		if err != nil {
+			panic("poolAcquires: open the " + name + " pool: " + err.Error())
+		}
+		acquires += pool.Stat().AcquireCount()
+	}
+	return acquires
 }
 
 // settledAcquires is poolAcquires once the pool has stood still for 300 ms, so a measurement
@@ -364,7 +385,7 @@ func TestAHubWarnsOfARunWithNoProductionJobWhileTheRequestPoolIsFullyAcquired(t 
 	}); err != nil {
 		t.Fatalf("seed the deploy run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, "acme/widgets", runID, []delivery.DeliveryRunJob{
+	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, "acme/widgets", runID, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: runID, Name: "prod-release / prod-release", StartedAt: &ran, CompletedAt: new(ran.Add(10 * time.Minute)), Conclusion: &jobSuccess},
 	}, true); err != nil {
 		t.Fatalf("seed the deploy run's job: %v", err)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -46,14 +47,14 @@ func TestAStalledIdentityLookupIsAnsweredAsEveryOtherStallIs(t *testing.T) {
 			stalled := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 				config.ConnConfig.DialFunc = socket.Dial
 			})
-			generation, err := store.NewPgSessionStore(database.Pool).EnsureSession(t.Context(), email)
+			generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(t.Context(), email)
 			if err != nil {
 				t.Fatalf("record the person's session generation: %v", err)
 			}
 			request := cookieRequestOn(t, test.method, email, generation)
 
 			socket.StallAfter(email)
-			_, err = CookieIdentity{SigningKey: testSigningKey, Sessions: store.NewPgSessionStore(stalled.Pool)}.Login(request)
+			_, err = CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(stalled.Pool)}.Login(request)
 			if err == nil {
 				t.Fatal("the session generation was read, so the socket stalled nothing")
 			}

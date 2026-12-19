@@ -16,9 +16,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -28,11 +30,15 @@ import (
 // writers on the owner's row: each takes the row `for no key update` first and holds it to its
 // commit. This tree (store.OwnerLockProtocol) serialises them on the owner's advisory lock, which
 // such a build never takes, and takes the row too while a process of such a build is live
-// (store.LockOwner). The previous build is either kind: dispatch-two-builds pairs this tree with
-// the newest release, a build before the owner lock until a release carries it, and
-// dispatch-two-builds-same pairs this tree with its own build. Each row below reads which kind from
-// the protocol the previous build registers (ownerLockPairingOf), never from a job's name, a
-// variable or the build's commit, and runs the case it states for that pairing.
+// (store.LockOwner). The previous build is either kind. dispatch_twobuild_previous_test pairs this
+// tree with the newest release, which registers owner lock protocol 1, this tree's, and
+// dispatch_twobuild_same_test pairs it with its own build, at the same protocol;
+// dispatch_twobuild_first_rollout_gate_test pairs
+// TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept alone with the first-rollout
+// build, which dispatch-build-pins.txt pins by its commit, a build before the owner lock (protocol
+// 0). Each row below reads which kind from the protocol the previous build registers
+// (ownerLockPairingOf), never from a target's name, a variable or the build's commit, and runs the
+// case it states for that pairing.
 //
 // The first row runs a process of each build on one database and puts one write of each on one
 // issue at once, the previous build's first: the test holds, on its own connection, the lock the
@@ -116,10 +122,11 @@ func skipGateRowBeside(t *testing.T, build previousBuild) {
 // registers, and from nothing else: a report of 0 is a build before the owner lock, and the gate
 // rows run; a report of this tree's protocol is a build at it, and the gate rows skip, naming the
 // row that covers that pairing; any other report fails the row that read it. A decision that
-// skipped the gate rows at 0 would leave dispatch-two-builds, the job that pairs this tree with a
-// build before the owner lock, passing with the gate untested. The row runs the decision alone,
-// with no build and no database.
+// skipped the gate rows at 0 would leave dispatch_twobuild_first_rollout_gate_test, the target that
+// pairs this tree with a build before the owner lock, passing with the gate untested. The row runs
+// the decision alone, with no build and no database.
 func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T) {
+	t.Parallel()
 	for _, report := range []struct {
 		protocol int
 		pairing  ownerLockPairing
@@ -158,15 +165,31 @@ const (
 )
 
 // buildConnection is the SQL condition that name, an expression of a backend's application_name,
-// is a connection of the build whose connection string names application, an SQL expression of
-// that name. A build carries it in one of two forms: alone, as a build before store's pool names
-// does on every connection it does not name itself, or before a slash and each pool's own name,
-// <application>/dispatch-<pool>, as this tree does (store's applicationName). The previous build is
-// either kind: dispatch-two-builds pairs this tree with the newest release, and
-// dispatch-two-builds-same with its own build.
-func buildConnection(name, application string) string {
-	return fmt.Sprintf("(%[1]s = %[2]s or starts_with(%[1]s, %[2]s::text || '/'))", name, application)
+// is a connection of a build whose connection string names one of applications, each written as
+// an SQL literal. A build carries its name in one of two forms: alone, as a build
+// before store's pool names does on every connection it does not name itself, or before a slash
+// and each pool's own name, <application>/dispatch-<pool>, as this tree does (store's
+// applicationName). The previous build is either kind: dispatch-two-builds pairs this tree with
+// the newest release, and dispatch-two-builds-same with its own build. A transaction-local name
+// (api.IssuePatchApplicationName) replaces the whole name, so it matches alone.
+// It holds no subquery, so a trigger's WHEN clause takes it as a query does.
+func buildConnection(name string, applications []string) string {
+	conditions := make([]string, 0, len(applications))
+	for _, application := range applications {
+		literal := store.QuoteLiterals([]string{application})
+		conditions = append(conditions, fmt.Sprintf("%[1]s = %[2]s or starts_with(%[1]s, %[2]s || '/')", name, literal))
+	}
+	return "(" + strings.Join(conditions, " or ") + ")"
 }
+
+// previousWriters and currentWriters are the application_names a write of each build shows:
+// its connections' startup name or, inside an issue write's transaction under the test hooks,
+// api.IssuePatchApplicationName. Both builds' writes share that transaction-local name, so
+// raceAcrossBuilds tells them apart by send order and by excluding the first write's pid.
+var (
+	previousWriters = []string{previousApplication, api.IssuePatchApplicationName}
+	currentWriters  = []string{currentApplication, api.IssuePatchApplicationName}
+)
 
 // previousRowLock is the statement the previous build's PATCH takes an issue's row with, first,
 // before it reads the issue (its api.lockIssueRows).
@@ -193,28 +216,28 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	options := b.options(nil)
 	url := b.databaseURL(t) + "&application_name=" + application
 	if previous {
-		options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
-		b.a = startDispatchProcessWith(t, url, options)
-		b.a.waitHealthy(t)
+		options.WebDist = b.build.path("web")
+		b.a = b.build.executable().start(t, url, options)
+		waitTwoBuildHealthy(t, b.a)
 		return b.a
 	}
-	options.Binary = b.binary
-	b.b = startDispatchProcessWith(t, url, options)
-	b.b.waitHealthy(t)
+	b.b = b.executable.start(t, url, options)
+	waitTwoBuildHealthy(t, b.b)
 	return b.b
 }
 
-// queuedBackend waits up to within for a backend of the build whose connections carry application
-// (buildConnection), and whose current statement matches statement, to queue behind a lock holder
-// holds (storetest.QueuedBehind), and answers its process id and statement.
-func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, application string, statement *regexp.Regexp, within time.Duration) (uint32, string) {
+// queuedBackend waits up to within for a backend of a build whose connections carry one of
+// applications (buildConnection), whose PID is not in except and whose current statement matches
+// statement, to queue behind a lock holder holds (storetest.QueuedBehind), and answers its process
+// id and statement.
+func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(within)
 	for {
 		rows, err := database.Pool.Query(ctx, `
 			select pid, query from pg_stat_activity
-			where datname = current_database() and `+buildConnection("application_name", "$1")+` and `+lockwaittest.Waiting, application)
+			where datname = current_database() and `+buildConnection("application_name", applications)+` and `+lockwaittest.Waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +250,7 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			t.Fatal(err)
 		}
 		for _, candidate := range backends {
-			if !statement.MatchString(candidate.Query) {
+			if slices.Contains(except, candidate.PID) || !statement.MatchString(candidate.Query) {
 				continue
 			}
 			if queued, err := storetest.QueuedBehind(ctx, holder, candidate.PID); err != nil {
@@ -237,8 +260,8 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no backend of %s running a statement matching %s queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
-				application, statement, within, backends)
+			t.Fatalf("no backend of %v running a statement matching %s, excluding PIDs %v, queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
+				applications, statement, except, within, backends)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -252,7 +275,7 @@ type crossBuildWrite struct {
 }
 
 // send sends w on another goroutine and delivers its answer. Nothing bounds the request
-// (trySend), so a row receives the answer with answerWithin.
+// (trySend), so a row receives the answer with awaitAnswer.
 func (w crossBuildWrite) send() <-chan httpAnswer {
 	answered := make(chan httpAnswer, 1)
 	go func() {
@@ -265,23 +288,14 @@ func (w crossBuildWrite) send() <-chan httpAnswer {
 	return answered
 }
 
-// answerBound is how long a row waits for a write's answer: far longer than any write takes once
-// nothing the test holds keeps it waiting, and far shorter than the suite's -timeout of 30
-// minutes, so a write that never answers fails its row rather than hanging the test binary.
+// answerBound is how long watchHeartbeat's stop waits for its read in flight to return.
 const answerBound = 60 * time.Second
 
-// answerWithin waits up to within for the answer on answered, and fails the test naming what, the
-// write that never answered, when within passes first. The failure ends the test, so its deferred
-// rollbacks let go of what the test holds and its cleanups stop each process.
-func answerWithin(t *testing.T, answered <-chan httpAnswer, within time.Duration, what string) httpAnswer {
+// awaitAnswer waits for the answer on answered and fails the test naming the write that never
+// answered. The failure ends the test, so its deferred rollbacks let go of what the test holds.
+func awaitAnswer(t *testing.T, answered <-chan httpAnswer, what string) httpAnswer {
 	t.Helper()
-	select {
-	case answer := <-answered:
-		return answer
-	case <-time.After(within):
-		t.Fatalf("%s never answered within %s", what, within)
-		return httpAnswer{}
-	}
+	return testwait.Receive(t, what+" to answer", answered)
 }
 
 // awaitedLockType is the type of the lock the backend pid waits on (pg_locks.locktype): advisory
@@ -321,9 +335,12 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 		t.Fatalf("hold the issue's row: %v", err)
 	}
 	firstAnswered := first.send()
-	firstPID, _ := queuedBackend(t, builds.database, holder, previousApplication, firstStatement, 20*time.Second)
+	firstPID, _ := queuedBackend(t, builds.database, holder, previousWriters, firstStatement, 20*time.Second)
 	secondAnswered := second.send()
-	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentApplication, secondStatement, 20*time.Second)
+	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentWriters, secondStatement, 20*time.Second, firstPID)
+	if secondPID == firstPID {
+		t.Fatalf("both writes queued on backend %d, want different backends", firstPID)
+	}
 	if pairing == sameProtocolPairing {
 		for _, queued := range []struct {
 			pid  uint32
@@ -338,8 +355,8 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return answerWithin(t, firstAnswered, answerBound, "the "+builds.previousName()+"'s write of the race, once the lock on the issue was let go,"),
-		answerWithin(t, secondAnswered, answerBound, "this build's write of the race, once the lock on the issue was let go,"),
+	return awaitAnswer(t, firstAnswered, "the "+builds.previousName()+"'s write of the race, once the lock on the issue was let go,"),
+		awaitAnswer(t, secondAnswered, "this build's write of the race, once the lock on the issue was let go,"),
 		waitingOn
 }
 
@@ -353,18 +370,22 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 //
 // The row runs in both pairings, and reads which one from the protocol the previous build's process
 // registers once it serves, before this build's process starts, while its row is the registry's
-// only one. Beside a build before the owner lock, which dispatch-two-builds runs until a release
-// carries the owner lock, the test holds the issue's row, which that build's PATCH takes first;
-// this build's process takes the row in its read phase while that build's process is live, and
-// logs that its owner locks now do. Beside a build at this tree's protocol, which
-// dispatch-two-builds-same runs, both builds' PATCHes take the issue's owner lock first, so the
+// only one. Beside a build before the owner lock (protocol 0), the test holds the issue's row,
+// which that build's PATCH takes first; this build's process takes the row in its read phase while
+// that build's process is live, and logs that its owner locks now do. The first-rollout build is
+// such a build, and dispatch_twobuild_first_rollout_gate_test runs it beside the boot row alone
+// (TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept), not beside this row. Beside a
+// build at this tree's protocol, 1, both builds' PATCHes take the issue's owner lock first, so the
 // test holds that lock instead: each PATCH waits on it, an advisory lock, and neither on a row
 // lock, and neither process logs that its owner locks take the row, since no earlier build is in
-// the fleet.
+// the fleet. The newest release, which dispatch_twobuild_previous_test runs, and this tree's own
+// build, which dispatch_twobuild_same_test runs, are such builds.
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startNamed(t, true, previousApplication)
-	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName(), 30*time.Second))
+	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,12 +481,13 @@ func gateWaiter(t *testing.T, database *store.Store, blocker uint32) (uint32, st
 	return pid, query
 }
 
-// pauseLabelWrites holds each write of an issue's labels by a backend of the build whose
-// connections carry application (buildConnection) as that statement opens, before it reaches a
-// row, until the transaction it returns ends: a trigger has each UPDATE naming issues.labels on
-// such a backend take a shared hold on a key the returned transaction holds. A writer of the
-// issue's row on a backend of the other build, or of the test, passes through.
-func pauseLabelWrites(t *testing.T, database *store.Store, application string) pgx.Tx {
+// pauseLabelWrites holds each write of an issue's labels by a backend of a build whose connections
+// carry one of applications (buildConnection) as that statement opens, before it reaches a row,
+// until the transaction it returns ends: a trigger has each UPDATE naming issues.labels on such a
+// backend take a shared hold on a key the returned transaction holds. The trigger reads
+// current_setting('application_name'), so a transaction-local name counts. Writers with other
+// application names, including the test's, pass through.
+func pauseLabelWrites(t *testing.T, database *store.Store, applications []string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
 	const holdLabels = int64(4815162346)
@@ -477,10 +499,10 @@ func pauseLabelWrites(t *testing.T, database *store.Store, application string) p
 		end;
 		$$`,
 		fmt.Sprintf(`create trigger dispatch_test_hold_labels before update of labels on issues for each statement
-			when %s execute function dispatch_test_hold_labels('%d')`, buildConnection("current_setting('application_name')", "'"+application+"'"), holdLabels),
+			when %s execute function dispatch_test_hold_labels('%d')`, buildConnection("current_setting('application_name')", applications), holdLabels),
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("hold the label writes of %s: %v", application, err)
+			t.Fatalf("hold the label writes of %v: %v", applications, err)
 		}
 	}
 	pause, err := database.Pool.Begin(ctx)
@@ -509,13 +531,16 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 // Without the gate the previous build boots at once, its label is written while the PATCH waits,
 // and the PATCH then writes the labels it read over it.
 //
-// The row runs beside a build before the owner lock alone, which dispatch-two-builds pairs this
-// tree with until a release carries the owner lock. It reads the pairing before the previous build
-// boots on the row's database, from a boot of that build alone on a database of its own
-// (previousBuildOwnerLockProtocol), since a boot on the row's database would be the arrival the row
-// tests. Beside a build at this tree's protocol, which dispatch-two-builds-same pairs this tree
-// with, it skips (gateRowSkip): that build takes the owner lock as this build does, so its arrival
-// never takes the gate, and TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
+// The row runs beside a build before the owner lock alone, which
+// dispatch_twobuild_first_rollout_gate_test pairs it with: the first-rollout build, which that
+// target names as DISPATCH_PREVIOUS_BUILD.
+// It reads the pairing before the previous build boots on the row's database, from a boot of that
+// build alone on a database of its own (previousBuildOwnerLockProtocol), since a boot on the row's
+// database would be the arrival the row tests. It skips beside a build at this tree's protocol
+// (gateRowSkip): the newest release, which dispatch_twobuild_previous_test pairs this tree with,
+// and this tree's own build, which dispatch_twobuild_same_test pairs it with. Such a build takes
+// the owner lock as this build does, so its arrival never takes the gate, and
+// TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing.T) {
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)
@@ -526,37 +551,40 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 	issue, _ := current.createIssueIn(t, project, "Labelled across a boot", "A spec.\n")
 	ctx := context.Background()
 
-	pause := pauseLabelWrites(t, builds.database, currentApplication)
+	pause := pauseLabelWrites(t, builds.database, currentWriters)
 	defer pause.Rollback(ctx)
 	patched := crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
 		body: `{"labels_add":["current-build"]}`}.send()
-	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentApplication, currentLabelWrite, 20*time.Second)
+	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentWriters, currentLabelWrite, 20*time.Second)
 	t.Logf("this build's PATCH waits in %q", waitingOn)
 
 	options := builds.options(nil)
-	options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
+	options.WebDist = builds.build.path("web")
 	started := time.Now()
-	builds.a = startDispatchProcessWith(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
+	builds.a = builds.build.executable().start(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
 	previous := builds.a
 
-	var gatePID uint32
 	var gateQuery string
 	booted := false
-	for deadline := time.Now().Add(60 * time.Second); gatePID == 0 && !booted; {
-		if gatePID, gateQuery = gateWaiter(t, builds.database, patchPID); gatePID != 0 {
-			break
+	// Each reading joins pg_stat_activity with pg_locks for the gate's waiter, too costly to ask a
+	// hundred times a second, so it is asked every 250 ms.
+	testwait.UntilPolling(t, 250*time.Millisecond, "the previous build to serve or its backend to queue behind the PATCH at the owner lock gate", func() (withOutput[string], bool) {
+		select {
+		case <-previous.Exited:
+			t.Fatalf("the %s exited before serving or waiting for the owner lock gate:\n%s", builds.previousName(), previous.Output.String())
+		default:
 		}
-		booted = previous.healthyWithin(50*time.Millisecond) == nil
-		if !booted && time.Now().After(deadline) {
-			t.Fatalf("the %s neither served nor waited for the owner lock gate within 60s:\n%s", builds.previousName(), previous.Output.String())
-		}
-	}
+		gatePID, query := gateWaiter(t, builds.database, patchPID)
+		gateQuery = query
+		booted = gatePID == 0 && strings.Contains(previous.Output.String(), previous.listeningLine())
+		return readWith(gateQuery, previous.Output), gatePID != 0 || booted
+	})
 	labelPrevious := crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
 		body: `{"labels_add":["previous-build"]}`}
 	if booted {
 		t.Errorf("the %s served %s after it started while this build's PATCH, which read no earlier build in the fleet, was between its owner lock and its write; want its boot to wait at its dashboard publish for that PATCH (the owner lock gate)",
 			builds.previousName(), time.Since(started).Round(time.Millisecond))
-		if answer := answerWithin(t, labelPrevious.send(), answerBound, "the "+builds.previousName()+"'s PATCH, sent while this build's PATCH was still paused,"); answer.status != http.StatusOK {
+		if answer := awaitAnswer(t, labelPrevious.send(), "the "+builds.previousName()+"'s PATCH, sent while this build's PATCH was still paused,"); answer.status != http.StatusOK {
 			t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)
 		}
 		if err := pause.Rollback(ctx); err != nil {
@@ -568,25 +596,26 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 		if !strings.Contains(gateQuery, "insert into dashboard_builds") {
 			t.Errorf("the %s waits for the gate in %q, want its dashboard publish's insert", builds.previousName(), gateQuery)
 		}
-		const held = 3 * time.Second
-		if previous.healthyWithin(held) == nil {
-			t.Fatalf("the %s served while this build's PATCH it waits for was still under way", builds.previousName())
-		}
-		if pid, _ := gateWaiter(t, builds.database, patchPID); pid != gatePID {
-			t.Fatalf("after %s the %s's backend waiting for the gate is %d, want %d still waiting", held, builds.previousName(), pid, gatePID)
-		}
-		released := time.Now()
+		// slog's text handler writes each line's time to the millisecond.
+		released := time.Now().Truncate(time.Millisecond)
 		if err := pause.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 		previous.waitHealthy(t)
+		// By the process's own clock: a boot that left the gate, and so served, while this build's
+		// PATCH it waits for was still under way writes its listening line before the release.
+		if served := previous.loggedAt(t, previous.listeningLine()); served.Before(released) {
+			t.Fatalf("the %s served at %s, before this build's PATCH it waits for was let go at %s", builds.previousName(),
+				served.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano))
+		}
 		t.Logf("the %s served %s after this build's PATCH was let go, %s after it started", builds.previousName(),
 			time.Since(released).Round(time.Millisecond), time.Since(started).Round(time.Millisecond))
-		if answer := answerWithin(t, labelPrevious.send(), answerBound, "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
+		if answer := awaitAnswer(t, labelPrevious.send(), "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
 			t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)
 		}
 	}
-	if answer := answerWithin(t, patched, answerBound, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
+	recordTwoBuildServer(t, previous)
+	if answer := awaitAnswer(t, patched, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
 		t.Fatalf("this build's PATCH answered %s", answer)
 	}
 	var labels []string
@@ -597,8 +626,8 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 		t.Errorf("the issue's labels are %v; want this build's and the %s's both: the label the %s added once it served was lost under this build's PATCH, which read the labels before it",
 			labels, builds.previousName(), builds.previousName())
 	}
-	if answer := answerWithin(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
-		body: `{"labels_add":["current-build-again"]}`}.send(), answerBound, "this build's second PATCH"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
+		body: `{"labels_add":["current-build-again"]}`}.send(), "this build's second PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("this build's second PATCH answered %s", answer)
 	}
 	current.WaitForOutput(t, rowModeLine)
@@ -713,19 +742,19 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		t.Fatalf("read this build's registration: %v", err)
 	}
 
-	pause := pauseLabelWrites(t, builds.database, currentApplication)
+	pause := pauseLabelWrites(t, builds.database, currentWriters)
 	defer pause.Rollback(ctx)
 	patched := crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
 		body: `{"labels_add":["current-build"]}`}.send()
-	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentApplication, currentLabelWrite, 20*time.Second)
+	patchPID, waitingOn := queuedBackend(t, builds.database, pause, currentWriters, currentLabelWrite, 20*time.Second)
 	t.Logf("this build's PATCH waits in %q", waitingOn)
 	stopWatch := watchHeartbeat(t, builds.database, instance)
 
 	noDashboard := t.TempDir()
 	startPrevious := func() *dispatchProcess {
 		options := builds.options(nil)
-		options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), noDashboard
-		builds.a = startDispatchProcessWith(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
+		options.WebDist = noDashboard
+		builds.a = builds.build.executable().start(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
 		return builds.a
 	}
 	started := time.Now()
@@ -773,7 +802,7 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 	if err := pause.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if answer := answerWithin(t, patched, answerBound, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, patched, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
 		t.Fatalf("this build's PATCH answered %s", answer)
 	}
 	watch := stopWatch()
@@ -796,9 +825,9 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		}
 		previous = startPrevious()
 	}
-	previous.waitHealthy(t)
-	if answer := answerWithin(t, crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
-		body: `{"labels_add":["previous-build"]}`}.send(), answerBound, "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
+	waitTwoBuildHealthy(t, previous)
+	if answer := awaitAnswer(t, crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
+		body: `{"labels_add":["previous-build"]}`}.send(), "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)
 	}
 	var labels []string
@@ -808,8 +837,8 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 	if !slices.Contains(labels, "previous-build") || !slices.Contains(labels, "current-build") {
 		t.Errorf("the issue's labels are %v; want this build's and the %s's both", labels, builds.previousName())
 	}
-	if answer := answerWithin(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
-		body: `{"labels_add":["current-build-again"]}`}.send(), answerBound, "this build's second PATCH"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
+		body: `{"labels_add":["current-build-again"]}`}.send(), "this build's second PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("this build's second PATCH answered %s", answer)
 	}
 	current.WaitForOutput(t, rowModeLine)

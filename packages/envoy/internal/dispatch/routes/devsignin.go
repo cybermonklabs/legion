@@ -102,7 +102,7 @@ func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 		writeUnservedOr500(w, req, err, true, slog.LevelError, "dispatch: dev sign-in could not record the person", "record person", codeSigninRecordFailed, "email", email)
 		return
 	}
-	if !r.issueSession(w, req, email, "") {
+	if !r.issueSession(w, req, email, "", "") {
 		return
 	}
 	slog.Warn("dispatch: dev sign-in minted a session cookie", "email", email, "remote_addr", req.RemoteAddr)

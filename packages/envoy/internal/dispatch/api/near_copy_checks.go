@@ -36,6 +36,9 @@ const (
 	nearCopyNotMade = "not_made"
 )
 
+// NearCopyOutcomes are the outcomes recorded by the near-copy gate.
+var NearCopyOutcomes = []string{nearCopyRefused, nearCopyForced, nearCopyNudged, nearCopyPassed, nearCopyNotMade}
+
 // The reasons near_copy_checks.reason gives for a check not made: why the gate's read did not
 // answer (duplicateGateResult.NotMade), or that it found a near copy whose refusal could not be
 // recorded (nearCopyOutcome.unrecorded).
@@ -44,6 +47,9 @@ const (
 	nearCopyNotMadeFailed     = "failed"
 	nearCopyNotMadeUnrecorded = "unrecorded"
 )
+
+// NearCopyNotMadeReasons describe why a near-copy check has no result.
+var NearCopyNotMadeReasons = []string{nearCopyNotMadeBound, nearCopyNotMadeFailed, nearCopyNotMadeUnrecorded}
 
 // The steps of the gate's read (readDuplicateCandidates), as near_copy_checks.read_stage records
 // the one a read was in when it ended (duplicateGateResult.ReadStage): taking a pool connection and
@@ -56,6 +62,9 @@ const (
 	nearCopyStageKeys    = "keys"
 	nearCopyStageScore   = "score"
 )
+
+// NearCopyReadStages are the stages at which a near-copy read can end.
+var NearCopyReadStages = []string{nearCopyStageConnect, nearCopyStageTerms, nearCopyStageKeys, nearCopyStageScore}
 
 // nearCopyRecordTimeout bounds the first attempt of each write recordNearCopyRefusal and
 // recordNearCopyCheck make: a refusal's row, and the row of a create after its commit. Such a row
@@ -157,10 +166,11 @@ func (s *server) newNearCopyRowID() string {
 }
 
 // writeNearCopyCheck writes the row of check, the gate's answer, for the create row through q, the
-// pool or the create's transaction, and errs unless the row is known to have landed. An insert
-// that answers no row found another row under its id (nearCopyCheckInsert): it landed when that
-// row is this very answer, an earlier attempt of this write that landed unseen (retryRecord says
-// how one can), and any other answer under the id is an error.
+// create's transaction or a transaction of the row's own (writeNearCopyCheckApart), and errs unless
+// the row is known to have landed. An insert that answers no row found another row under its id
+// (nearCopyCheckInsert): it landed when that row is this very answer, an earlier attempt of this
+// write that landed unseen (retryRecord says how one can), and any other answer under the id is an
+// error.
 func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopyCheckRow, check *nearCopyCheck) error {
 	if row.encodeErr != nil {
 		return row.encodeErr
@@ -193,15 +203,38 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 	return nil
 }
 
-// recordNearCopyRefusal writes the row of a refusal, check, on a bounded context of its own, and
-// reports whether it is known to have landed. createIssueFrom, the create both versions make,
-// answers a refusal only when it has, so every refusal has its row; otherwise it lets the create in
-// as unrecorded and writes that create's row in its own transaction (writeNearCopyCheck), which
-// replaces the refused row if the refusal's insert landed after all.
+// writeNearCopyCheckApart writes the row of check for row in a transaction of its own on pool,
+// outside every transaction of the create: a refusal's row, before the 409 it answers
+// (recordNearCopyRefusal), and the row of a create that went in, after the create's commit
+// (recordNearCopyCheck). The row is the gate's record of a create and no part of the create, so its
+// transaction takes no commit step a keyed request's context carries (store.WithoutBeforeCommit),
+// as a related-item check's rows do (insertRelatedChecks). Were a refusal's row to mark the
+// request's Idempotency-Key committed, a repeat after a crash before the 409 was kept would be
+// answered 409 KEY_COMMITTED, a create that landed and lost its answer, for a create that was
+// refused and made nothing; unmarked, the repeat runs the gate again and is answered as the gate
+// answers then. A create's row follows the create's own commit, which has marked the key already.
+func (s *server) writeNearCopyCheckApart(ctx context.Context, pool *store.Pool, row nearCopyCheckRow, check *nearCopyCheck) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := s.writeNearCopyCheck(ctx, tx, row, check); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// recordNearCopyRefusal writes the row of a refusal, check, in a transaction of its own
+// (writeNearCopyCheckApart) on a bounded context of its own, and reports whether it is known to have
+// landed. createIssueFrom, the create both versions make, answers a refusal only when it has, so
+// every refusal has its row; otherwise it lets the create in as unrecorded and writes that create's
+// row in the create's transaction (writeNearCopyCheck), which replaces the refused row if the
+// refusal's insert landed after all.
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
 	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	defer cancel()
-	if err := s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check); err != nil {
+	if err := s.writeNearCopyCheckApart(ctx, s.deps.Store.Pool, row, check); err != nil {
 		slog.Warn("dispatch: the near-copy refusal's record was not written, so the create goes in unrecorded",
 			"project", row.project, "id", row.id, "error", err)
 		return false
@@ -209,18 +242,20 @@ func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow
 	return true
 }
 
-// recordNearCopyCheck writes the row of a create that went in, after its commit, on a bounded
-// context of its own; a create the gate never ran for (check nil) has no row. The create is
-// written by then and its answer waits for this write, which runs on the request pool as one of
-// the request's own statements. A first attempt that cannot land in nearCopyRecordTimeout for a
-// reason a retry can cure, such as a migration's lock on a table its foreign keys name, is tried
-// once more in the background, on the background pool (retryRecord), and a row that still cannot
-// be written is only logged.
+// recordNearCopyCheck writes the row of a create that went in, after its commit, in a transaction of
+// its own (writeNearCopyCheckApart) on a bounded context of its own; a create the gate never ran for
+// (check nil) has no row. The create is written by then and its answer waits for this write, which
+// runs on the request pool as one of the request's own statements. A first attempt that cannot
+// land in nearCopyRecordTimeout for a reason a retry can cure, such as a migration's lock on a
+// table its foreign keys name, is tried once more in the background, on the background pool
+// (retryRecord), and a row that still cannot be written is only logged.
 func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) {
 	if check == nil {
 		return
 	}
-	write := func(ctx context.Context, pool *store.Pool) error { return s.writeNearCopyCheck(ctx, pool, row, check) }
+	write := func(ctx context.Context, pool *store.Pool) error {
+		return s.writeNearCopyCheckApart(ctx, pool, row, check)
+	}
 	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	err := write(first, s.deps.Store.Pool)
 	cancel()

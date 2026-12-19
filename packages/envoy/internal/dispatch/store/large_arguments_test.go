@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // largeArgumentRows is each way a store write passes a large argument, as a statement that takes
@@ -39,6 +40,7 @@ var largeArgumentRows = []struct {
 // connection rather than drop the arguments by destroying it, and a copy that lost the shared
 // pool's tracer fails here.
 func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
+	// Not parallel: it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
 	for _, row := range largeArgumentRows {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -46,7 +48,7 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open the health probe's pool: %v", err)
 			}
-			pool := health.Pool
+			pool := health
 			if size := pool.Config().MaxConns; size != 1 {
 				t.Fatalf("the health probe's pool holds %d connections, want the one this test reads", size)
 			}
@@ -87,7 +89,7 @@ var largeArgumentCallers = []struct {
 }{
 	{"the request pool, a statement of its own", requestPoolOf,
 		func(ctx context.Context, _ *testing.T, pool *Pool) (context.Context, statementRunner, func()) {
-			return WithTransactionTracking(ctx), pool, func() {}
+			return poolguard.WithTransactionTracking(ctx), pool, func() {}
 		}},
 	{"the request pool, a write's transaction", requestPoolOf, inTransaction},
 	{"the request pool, a pinned read", requestPoolOf,
@@ -98,7 +100,7 @@ var largeArgumentCallers = []struct {
 	{"the request pool, a pinned read's concurrent read", requestPoolOf,
 		func(ctx context.Context, t *testing.T, pool *Pool) (context.Context, statementRunner, func()) {
 			pinned, end := PinConnection(ctx)
-			read, err := ForConcurrentRead(pinned)
+			read, err := poolguard.ForConcurrentRead(pinned)
 			if err != nil {
 				t.Fatalf("split a concurrent read off the pinned read: %v", err)
 			}
@@ -106,7 +108,7 @@ var largeArgumentCallers = []struct {
 		}},
 	{"the background pool, a statement of its own", backgroundPoolOf,
 		func(ctx context.Context, _ *testing.T, pool *Pool) (context.Context, statementRunner, func()) {
-			return WithTransactionTracking(ctx), pool, func() {}
+			return poolguard.WithTransactionTracking(ctx), pool, func() {}
 		}},
 	{"the background pool, a transaction", backgroundPoolOf, inTransaction},
 }
@@ -126,7 +128,7 @@ func backgroundPoolOf(t *testing.T, database *Store) *Pool {
 
 // inTransaction starts a transaction on pool, which its end commits.
 func inTransaction(ctx context.Context, t *testing.T, pool *Pool) (context.Context, statementRunner, func()) {
-	tracked := WithTransactionTracking(ctx)
+	tracked := poolguard.WithTransactionTracking(ctx)
 	tx, err := pool.Begin(tracked)
 	if err != nil {
 		t.Fatalf("begin a transaction: %v", err)
@@ -147,6 +149,7 @@ func inTransaction(ctx context.Context, t *testing.T, pool *Pool) (context.Conte
 // its code calls (largeArgumentCallers) and hands its connection back before the heap is read, and
 // the pool must keep that connection rather than drop the arguments by destroying it.
 func TestTheRequestAndBackgroundPoolsKeepNoLargeArguments(t *testing.T) {
+	// Not parallel: it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
 	database := openTestStore(t)
 	for _, caller := range largeArgumentCallers {
 		for _, row := range largeArgumentRows {

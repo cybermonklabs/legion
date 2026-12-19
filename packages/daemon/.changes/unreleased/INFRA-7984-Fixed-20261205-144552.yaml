@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    A boot whose orphan reconciliation spends the whole of supervision's start budget, as a boot that replaces every repository cache's pod after an image change does, now still reads the catch-ups the previous daemon left held and serves; before, that read ran on the spent budget and the boot exited with `read held catch-ups: context deadline exceeded`. The read now has a budget of its own, as the terminal replay after it has, and still ends at the stop signal.
+time: 2026-12-05T14:45:52Z
+custom:
+    Issue: INFRA-7984

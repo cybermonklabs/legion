@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pgdsn",
+    srcs = ["pgdsn.go"],
+    importpath = "github.com/sjawhar/envoy/pgdsn",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_jackc_pgx_v5//pgconn"],
+)
+
+go_test(
+    name = "pgdsn_test",
+    srcs = ["pgdsn_test.go"],
+    data = [
+        "//packages/envoy/scripts:fixtures/pg-url.json",  # keep
+    ],
+    embed = [":pgdsn"],
+    deps = [
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+    ],
+)

@@ -38,9 +38,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings the gh bundle of every tracked pane to the current render of its
 // role's GitHub credential, so the pane's gh (the `legion gh` wrapper's real gh) and the clone's
 // `legion git-credential` helper read the tokens the daemon holds now. It walks a snapshot of the
-// watch (trackedProcesses), takes each pane's role from its claim token's slot (claim.Token.Slot),
-// skipping a token that has no slot, and renders a tree pane's credential for the pane's own
-// repository: the one its launch built the gh bundle for, whose directory (ghconfig.RouteDir) is
+// watch (trackedProcesses) and takes each pane's role from its launch or stored claim (paneRole).
+// It skips a pane whose role it cannot determine. It renders a tree pane's credential for its
+// own repository: the one its launch built the gh bundle for, whose directory (ghconfig.RouteDir) is
 // the bundle's default, recorded on the tracked entry. For a tree pane adopted after a restart,
 // whose launch the runtime never saw, the repository is the one the claim's issue works, read
 // from the daemon's own state (Options.ClaimRepository).
@@ -54,8 +54,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 //
 // Nothing under the pane's gh directory, which the pane's own user can write, decides a repository
 // or an owner, and a bundle's default owner, the directory GH_CONFIG_DIR names, is never minting
-// authority. It rewrites only the directories whose hosts.yml differs
-// (ghconfig.WriteBundle), recreating a root that is gone. A repository that cannot be read, a
+// authority. It rewrites only the directories whose hosts.yml differs (ghconfig.WriteBundle),
+// and only if the pane is still watched when it takes the launch lock (writeWatchedBundle).
+// A repository that cannot be read, a
 // render that fails, or a render whose default is not the directory the pane's own repository
 // routes to by the bundle's pairs (ghconfig.RouteDir, which the bundle's default is chosen by:
 // the repository's owner, or the owner a configured pair moved it to) is logged and the pane
@@ -66,17 +67,23 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubBundles nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
 // has nothing to refresh.
 //
-// A pane whose role names no App — a role nothing defines (appauth.ErrRoleNotDefined), of a claim
-// whose pane still runs — is passed over without a word too, and its lease expires without another
-// mint; logged, the refusal would recur at every tick for the pane's life.
+// A pane whose role names no App on its claim's issue — a role that neither Legion, the deployment
+// nor that issue's plan defines (appauth.ErrRoleNotDefined), of a claim whose pane still runs — is
+// passed over without a word too, and its lease expires without another mint; logged, the refusal
+// would recur at every tick for the pane's life. A pane of a role that issue's plan defines names
+// the App of its type there.
 //
 // The walk builds each bundle once: it takes one memo from the daemon's source
-// (Options.GitHubBundles), which answers from the App role the pane's claim role runs as
-// (appauth.AppRoleFor) and the pane's repository alone, and each build opens with a live read of
-// every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so the panes
-// of one issue running as one App cost the tick one read rather than one apiece. The memo is the
-// walk's and is dropped at its end, so every tick reads GitHub for what its bundles hold
-// (INFRA-2543 R2).
+// (Options.GitHubBundles), which answers from the App role the pane's claim role runs as on its
+// issue (appauth.RoleApps.Of) and the pane's repository alone, and each build opens with a live
+// read of every page of its App's installations under a fresh JWT (appauth.GitHubBundles' mint), so
+// the panes of one issue running as one App cost the tick one read rather than one apiece. The
+// memo is the walk's and is dropped at its end, so every tick reads GitHub for what its bundles
+// hold (INFRA-2543 R2).
+//
+// A pane's bundle is asked for on its claim's issue, whose plan can define the pane's role and
+// then decides its App: the issue the launch recorded, or, for a pane this runtime adopted, the
+// issue key its claim's token names (claim.Token.IssueKey), which is exact.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	if r.newGitHubBundles == nil {
 		return
@@ -84,13 +91,16 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	bundles := r.newGitHubBundles()
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim
-		slot, ok := token.Slot()
-		role := claim.Role(slot)
-		if !ok {
-			continue
-		}
+		role, err := r.paneRole(ctx, entry)
 		refreshFailed := func(err error) {
 			r.log.Warn("tmux runtime: github credential refresh failed", "claim", token, "role", role, "err", err)
+		}
+		if err != nil {
+			refreshFailed(err)
+			continue
+		}
+		if role == "" {
+			continue
 		}
 		repo := entry.ghRepo
 		if entry.issue == "" && role != claim.RoleController {
@@ -102,11 +112,14 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			repo = recorded
 		}
 		var bundle ghconfig.Bundle
-		var err error
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
 		} else {
-			bundle, err = bundles.Bundle(ctx, role, repo)
+			issue := entry.issue
+			if issue == "" {
+				issue, _ = token.IssueKey()
+			}
+			bundle, err = bundles.Bundle(ctx, issue, role, repo)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue
@@ -125,7 +138,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			}
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
-		changed, err := ghconfig.WriteBundle(root, bundle)
+		changed, err := r.writeWatchedBundle(entry, root, bundle)
 		if err != nil {
 			refreshFailed(fmt.Errorf("write the github credential: %w", err))
 			continue
@@ -136,4 +149,40 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 				"expiresAt", written.ExpiresAt, "dirs", changed)
 		}
 	}
+}
+
+// writeWatchedBundle checks the pane under the launch lock and keeps that lock through the
+// refresh write. It does not write if the pane is no longer watched, so a relaunch that
+// already replaced the pane keeps its files. A relaunch that starts after the check waits
+// for the refresh, then writes its own files last.
+func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle ghconfig.Bundle) ([]string, error) {
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	r.trackedMu.Lock()
+	watched, ok := r.tracked[entry.locator.Incarnation]
+	r.trackedMu.Unlock()
+	if !ok || watched.locator.Claim != entry.locator.Claim {
+		return nil, nil
+	}
+	return r.writeBundle(root, bundle, r.pane.Modes())
+}
+
+// paneRole uses the role the pane was launched as. If this runtime only adopted the pane,
+// it asks for the stored role instead. The controller's token already identifies its role.
+func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Role, error) {
+	token := entry.locator.Claim
+	if token.IsController() {
+		return claim.RoleController, nil
+	}
+	if entry.role != "" {
+		return entry.role, nil
+	}
+	if _, _, named := token.Cut(); !named {
+		return "", nil
+	}
+	role, err := r.claimRole(ctx, token)
+	if err != nil {
+		return "", fmt.Errorf("the claim's role: %w", err)
+	}
+	return role, nil
 }

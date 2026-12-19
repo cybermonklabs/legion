@@ -1,7 +1,5 @@
 package claim
 
-//ci:reads packages/contracts/fixtures/project-tokens.json TestProjectTokenIsTheShippedSpelling
-
 import (
 	"encoding/json"
 	"errors"
@@ -464,6 +462,27 @@ func TestATokenEndsInItsAgent(t *testing.T) {
 	}
 }
 
+// A claim's token names the Dispatch key of its issue whole, whatever its agent's name: the key's
+// project, which the token lowercases, reads back upper-cased, and the token of an agent of any key
+// gives that key again. The controller's token names no issue.
+func TestATokenNamesTheKeyOfItsIssue(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"INFRA-12", "LEGION-208", "A2B-1"} {
+		for _, agent := range []Agent{"implementer", "implementer-2", "security-reviewer"} {
+			token, err := AgentToken("legion", key, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := token.IssueKey(); !ok || got != key {
+				t.Errorf("IssueKey of %s = %q, %v; want %s", token, got, ok, key)
+			}
+		}
+	}
+	if key, ok := ControllerToken("legion").IssueKey(); ok {
+		t.Errorf("IssueKey of the controller's token = %q, want none: it names no issue", key)
+	}
+}
+
 // A claim token gives back the project token it was built from, so the token of another claim of
 // its issue can be built with NewToken's checks, and a token that names no agent of an issue gives
 // none.
@@ -480,6 +499,33 @@ func TestATokenGivesItsProject(t *testing.T) {
 	for _, token := range []Token{ControllerToken("legion"), "legion-acme-acme-1-controller", "legion-acme-acme-1", ""} {
 		if project, ok := token.Project(); ok {
 			t.Errorf("%s.Project() = %q, want none: it names no agent of an issue", token, project)
+		}
+	}
+}
+
+// A claim token gives back the key of its issue, the key AgentToken built it from, and a token that
+// names no agent of an issue gives none.
+func TestATokenGivesItsIssue(t *testing.T) {
+	t.Parallel()
+	for token, want := range map[Token]string{
+		"legion-legion-infra-12-implementer-2": "INFRA-12",
+		"legion-acme-acme-1-checker":           "ACME-1",
+		"legion-infra-infra-204-reviewer":      "INFRA-204",
+	} {
+		issue, ok := token.Issue()
+		if !ok || issue != want {
+			t.Errorf("%s.Issue() = %q, %t; want %q", token, issue, ok, want)
+			continue
+		}
+		project, _ := token.Project()
+		_, agent, _ := token.Cut()
+		if built, err := AgentToken(project, issue, agent); err != nil || built != token {
+			t.Errorf("AgentToken(%q, %q, %q) = %q, %v; want %s back", project, issue, agent, built, err, token)
+		}
+	}
+	for _, token := range []Token{ControllerToken("legion"), "legion-acme-acme-1-controller", "legion-acme-acme-1", ""} {
+		if issue, ok := token.Issue(); ok {
+			t.Errorf("%s.Issue() = %q, want none: it names no agent of an issue", token, issue)
 		}
 	}
 }
@@ -506,10 +552,8 @@ func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 
 // NewToken is the token of a role's agent, and it still refuses a name that is no role: its callers
 // read that refusal as "no claim of this key". A deployment's role can be any name of the role
-// grammar, an agent's name such as `implementer-2` among them, so the controller's name and the
-// sub-owner's are the names of the grammar that are no role (IsRole). AgentToken takes any name of
-// the agent grammar but those two, which no agent of an issue has.
-// The controller's token is told apart from an issue's by IsController, which reads no role.
+// grammar, an agent's name such as `implementer-2` among them. Both builders refuse reserved
+// names. IsController recognises the controller's token without reading a role.
 func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
 	t.Parallel()
 	if token, err := NewToken("legion", "INFRA-12", RoleController); err == nil || err.Error() != `claim token: "controller" is not a role` {
@@ -558,5 +602,19 @@ func TestAgentTokenRefusesANameOutsideTheAgentGrammar(t *testing.T) {
 	}
 	if token, err := AgentToken("legion", "INFRA-12", Agent("a"+strings.Repeat("b", 31))); err != nil {
 		t.Errorf("AgentToken of a name of 32 bytes = %q, %v; want it taken", token, err)
+	}
+}
+
+func TestIssueAgentTokensRefuseEveryNameReservedForThePod(t *testing.T) {
+	t.Parallel()
+	for _, name := range PodNames {
+		t.Run(string(name), func(t *testing.T) {
+			if token, err := AgentToken("legion", "INFRA-12", Agent(name)); err == nil {
+				t.Errorf("AgentToken(%q) = %q, want a refusal", name, token)
+			}
+			if _, agent, ok := Token("legion-legion-infra-12-" + name).Cut(); ok {
+				t.Errorf("Cut of a token ending in %q names %q, want no agent", name, agent)
+			}
+		})
 	}
 }

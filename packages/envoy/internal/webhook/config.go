@@ -16,6 +16,12 @@ import (
 // BodyBudgetEnvVar sets the listener's webhook body budget (WebhookConfig.BodyBudget).
 const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
 
+// MergeWindowAppEnvVar names the merge window's App (GitHubWebhook.MergeWindowAppID).
+const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
+
+// CILaneEnvVar turns the GitHub route's CI lane on (GitHubWebhook.CILane).
+const CILaneEnvVar = "ENVOY_CI_LANE"
+
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
@@ -37,12 +43,27 @@ type GitHubWebhook struct {
 	// check suites are left out of the CI record. It is never empty: the github provider refuses a
 	// start that sets neither.
 	VerdictAppID string
+	// MergeWindowAppID is the merge window's App id, trimmed, from ENVOY_MERGE_WINDOW_APP_ID: the
+	// App that posts the `merge-window` check run, Dispatch's own App. Such a run of that App, when
+	// the listener writes it first, is marked the merge window's own in the CI record
+	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
+	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
+	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
+	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
+	// A value that is not a GitHub App id refuses the start.
+	MergeWindowAppID string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository
 	// under the former name, so a session that subscribed before the rename keeps hearing about
 	// it. The pair is one-way — a current name is published under its former name, never the
 	// other way round — and the zero value configures none.
 	RepositoryRenames ghrename.Renames
+	// CILane is CILaneEnvVar set to "on": the listener creates the CI events stream and each
+	// consumer its row declares when the hub lacks them, and the route stores each workflow_job and
+	// workflow_run delivery there, after the GitHub lane's publish (WithCILane). Unset or blank, the
+	// route takes workflow_job as any other event it does not record and publishes workflow_run on
+	// the GitHub lane alone; any other value refuses the start.
+	CILane bool
 }
 
 // SlackWebhook holds Slack-specific webhook configuration.
@@ -133,11 +154,27 @@ func loadGitHub(cfg *WebhookConfig) error {
 		}
 		log.Printf("WARN %s %q is not a GitHub App id: it matches no App, so the listener records no verdict check run and leaves no App's check suites out; set ENVOY_VERDICT_APP_ID to the verdict App's id", name, verdictAppID)
 	}
+	// The merge window's App id. A value that is not a GitHub App's id would match no App, so
+	// every merge-window run would take a waiting claim away without a word: it refuses the start.
+	mergeWindowAppID := strings.TrimSpace(os.Getenv(MergeWindowAppEnvVar))
+	if mergeWindowAppID != "" && !contracts.IsGithubAppID(mergeWindowAppID) {
+		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeWindowAppEnvVar, mergeWindowAppID)
+	}
+	var ciLane bool
+	switch value := strings.TrimSpace(os.Getenv(CILaneEnvVar)); value {
+	case "":
+	case "on":
+		ciLane = true
+	default:
+		return fmt.Errorf("%s %q is neither on nor unset", CILaneEnvVar, value)
+	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
 		VerdictAppID:      verdictAppID,
+		MergeWindowAppID:  mergeWindowAppID,
 		RepositoryRenames: renames,
+		CILane:            ciLane,
 	}
 	return nil
 }

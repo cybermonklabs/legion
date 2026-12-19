@@ -207,10 +207,12 @@ func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *te
 	r.wantMarkedAndAsked(h, bound+time.Minute.Milliseconds())
 }
 
+const fixtureActionsAppID = "15368"
+
 // forkSuiteWaiting is GitHub Actions' suite of a workflow run waiting for a person to approve it,
 // on a fork's pull request: completed, action_required, no run, and no pull request listed on it.
 func forkSuiteWaiting(h head, id string) contracts.CIObservation {
-	suite := suiteObservation(h, id, githubActionsAppID, "completed", "action_required", "2026-11-30T05:32:05Z")
+	suite := suiteObservation(h, id, fixtureActionsAppID, "completed", "action_required", "2026-11-30T05:32:05Z")
 	suite.SuiteListsNoPullRequest = true
 	return suite
 }
@@ -244,7 +246,7 @@ func TestAForkHeadWaitingForApprovalOfAWorkflowRunIsHeldAndAsksForARead(t *testi
 		t.Fatalf("a head waiting for approval asked no read at the bound:\n%s", r.logs.String())
 	}
 	line := r.wantHeldLines(1, "at the bound")[0]
-	if suites, _ := line["suites"].([]any); len(suites) != 1 || suites[0] != "125398687191 app="+githubActionsAppID+" status=waiting conclusion=action_required" {
+	if suites, _ := line["suites"].([]any); len(suites) != 1 || suites[0] != "125398687191 app="+fixtureActionsAppID+" status=waiting conclusion=action_required" {
 		t.Fatalf("the held line names the suites %v, want the suite waiting for approval with its conclusion", line["suites"])
 	}
 }
@@ -275,12 +277,12 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	const suiteID, lastEventAt = "900", int64(1764480780000)
 	raw := `{"owner":"` + h.owner + `","repo":"` + h.repo + `","number":"` + h.number + `","sha":"` + h.sha + `",` +
 		`"checks":{"lint":{"name":"lint","check_run_id":9611,"url":"https://example-host/runs/9611","status":"completed","conclusion":"success","observed_at":"2026-11-30T05:33:00Z"}},` +
-		`"suites":{"` + suiteID + `":{"id":"` + suiteID + `","app_id":"` + githubActionsAppID + `","status":"completed","conclusion":"action_required","observed_at":"2026-11-30T05:32:05Z"}},` +
+		`"suites":{"` + suiteID + `":{"id":"` + suiteID + `","app_id":"` + fixtureActionsAppID + `","status":"completed","conclusion":"action_required","observed_at":"2026-11-30T05:32:05Z"}},` +
 		`"last_event_at":` + strconv.FormatInt(lastEventAt, 10) + `,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`
 	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), []byte(raw)); err != nil {
 		t.Fatalf("store the record a writer of the release before left: %v", err)
 	}
-	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !settlementReady(st) {
+	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !SettlementReady(st) {
 		t.Fatalf("the record a writer of the release before left is not ready, want it ready as the older rule reads it: %+v", st)
 	}
 
@@ -295,20 +297,20 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	if st.LastEventAt == lastEventAt {
 		t.Fatalf("the write of the suite waiting for approval left the record's last event at %d, want it moved", lastEventAt)
 	}
-	if older := asTheOlderListenerReads(t, s, h); settlementReady(older) {
+	if older := asTheOlderListenerReads(t, s, h); SettlementReady(older) {
 		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
 	}
 
 	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
 		t.Fatalf("the same observation again changed the record %t (%v), want no change", changed, err)
 	}
-	running := suiteObservation(h, suiteID, githubActionsAppID, "in_progress", "", waiting.ObservedAt)
+	running := suiteObservation(h, suiteID, fixtureActionsAppID, "in_progress", "", waiting.ObservedAt)
 	running.SuiteListsNoPullRequest = true
 	if changed, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
 		t.Fatalf("GitHub's report of the suite in progress at the same updated_at changed the record %t (%v), want no change", changed, err)
 	}
 
-	approved := suiteObservation(h, suiteID, githubActionsAppID, "completed", "failure", "2026-11-30T06:10:00Z")
+	approved := suiteObservation(h, suiteID, fixtureActionsAppID, "completed", "failure", "2026-11-30T06:10:00Z")
 	approved.SuiteListsNoPullRequest = true
 	if changed, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
 		t.Fatalf("GitHub's approved suite changed the record %t (%v), want a change", changed, err)
@@ -342,8 +344,8 @@ func TestAnActionRequiredSuiteThatListsItsPullRequestOrIsAnotherAppsHoldsNothing
 	r := newHeldRig(t)
 	own := head{"example-org", "example-repo", "4209", "7f035bfa41000000000000000000000000000000"}
 	r.record(own.check("lint", 9581, "completed", "success", "2026-11-30T05:32:00Z"))
-	r.record(suiteObservation(own, "125398687400", githubActionsAppID, "completed", "action_required", "2026-11-30T05:32:05Z"))
-	if st := cachedAsStored(t, r.store, own); !settlementReady(st) {
+	r.record(suiteObservation(own, "125398687400", fixtureActionsAppID, "completed", "action_required", "2026-11-30T05:32:05Z"))
+	if st := cachedAsStored(t, r.store, own); !SettlementReady(st) {
 		t.Fatal("GitHub Actions' action_required suite that lists its pull request held the head: a bot's review wait nobody approves would hold it for good")
 	}
 
@@ -352,7 +354,7 @@ func TestAnActionRequiredSuiteThatListsItsPullRequestOrIsAnotherAppsHoldsNothing
 	theirs := suiteObservation(other, "125398687300", "777", "completed", "action_required", "2026-11-30T05:32:05Z")
 	theirs.SuiteListsNoPullRequest = true
 	r.record(theirs)
-	if st := cachedAsStored(t, r.store, other); !settlementReady(st) {
+	if st := cachedAsStored(t, r.store, other); !SettlementReady(st) {
 		t.Fatal("another App's action_required suite held its head: its run concluding so already counts as failing")
 	}
 }
@@ -372,7 +374,7 @@ func TestASuiteWrittenAgainWithOnlyItsPullRequestListingChangedSettlesNothingAga
 		t.Fatalf("record the run: %v", err)
 	}
 	const suiteID = "125398687600"
-	suite := suiteObservation(h, suiteID, githubActionsAppID, "completed", "success", "2026-11-30T05:33:05Z")
+	suite := suiteObservation(h, suiteID, fixtureActionsAppID, "completed", "success", "2026-11-30T05:33:05Z")
 	if err := record(s, suite); err != nil {
 		t.Fatalf("record the suite: %v", err)
 	}
@@ -442,7 +444,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 // DoneReading deletes it at, and a delete at another revision leaves it. A Dispatch of the release
 // before read requests lists the verify requests alone (VerifyRequests) and so never sees it, and a
 // listener of that release decodes it as a record stored under another key than its own and keeps
-// none of it (decodeState); this listener's copy keeps no entry of it either (isRequestKey).
+// none of it (DecodeState); this listener's copy keeps no entry of it either (isRequestKey).
 func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -472,7 +474,7 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if !held || entry.Revision() != reads[0].Revision {
 		t.Fatalf("the listing names revision %d, the bucket holds %v", reads[0].Revision, entry)
 	}
-	if _, keep, err := decodeState(kvwatch.Entry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}); keep || err != nil {
+	if _, keep, err := DecodeState(kvwatch.Entry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}); keep || err != nil {
 		t.Fatalf("an earlier listener's decode keeps the read request (%t, %v), want nothing kept", keep, err)
 	}
 	// The watcher delivers the bucket in order, so once the copy holds a record written after the

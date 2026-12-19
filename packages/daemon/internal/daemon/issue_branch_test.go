@@ -29,7 +29,8 @@ import (
 
 const branchBaseCommit = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// branchCreated, branchExists and branchRefused are GitHub's answers to a create of a ref.
+// branchCreated, branchExists, branchRefused and branchFailed are GitHub's answers to a create of a
+// ref: a create, a ref GitHub has, a refusal a retry meets again, and GitHub's own trouble.
 var (
 	branchCreated = func() (int, string) {
 		return http.StatusCreated, `{"ref":"refs/heads/legion/LEGION-208","object":{"sha":"` + branchBaseCommit + `"}}`
@@ -39,6 +40,9 @@ var (
 	}
 	branchRefused = func() (int, string) {
 		return http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`
+	}
+	branchFailed = func() (int, string) {
+		return http.StatusBadGateway, `{"message":"Server Error"}`
 	}
 )
 
@@ -128,11 +132,11 @@ func (g *branchGitHub) answerWith(answer func() (int, string)) {
 // roleTokens mints a token named for the App it is minted as, so a request shows which App made it.
 type roleTokens struct{}
 
-func (roleTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (roleTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-app-token-for-" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t roleTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t roleTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-app-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
@@ -163,18 +167,16 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 		githubAPI: github.url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
-		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			if request.DefaultBranch != "release/v7.1" {
 				t.Errorf("the workspace of %s was provisioned at %q, want the recorded default branch release/v7.1", request.Issue, request.DefaultBranch)
 			}
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "todo", intake.DispatchIssue{
+	applyFact(t, pool, "dispatch", "todo", intake.DispatchIssue{
 		Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo", Title: "Workflow", Rank: "U", HandedOver: true,
-	}, engine, admission); err != nil {
-		t.Fatalf("admit LEGION-208: %v", err)
-	}
+	}, engine, admission)
 	clock = time.Now().Add(time.Minute)
 	return &branchAdmission{runner: runner, rt: rt, clock: &clock, logs: &logs}, github
 }
@@ -226,12 +228,13 @@ func TestAdmissionCreatesTheRootsBranchAtTheDefaultBranchBeforeItsArchitectStart
 	}
 }
 
-// A create GitHub refuses leaves the root's architect unstarted: the branch's row retries on the
-// outbox's backoff, each attempt logged with the repository, the ref, GitHub's status and its body,
-// and the start behind it waits. Once a create passes, the architect starts.
+// A create GitHub fails with its own trouble leaves the root's architect unstarted: the branch's row
+// retries on the outbox's backoff, each attempt logged with the repository, the ref, GitHub's
+// status and its body, and the start behind it waits. Once a create passes, the architect starts.
+// A refusal a retry meets again ends the row instead (issue_branch_refusal_test.go).
 func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.T) {
 	t.Parallel()
-	admitted, github := newBranchAdmission(t, branchRefused)
+	admitted, github := newBranchAdmission(t, branchFailed)
 
 	for range 3 {
 		admitted.run(t)
@@ -244,7 +247,7 @@ func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.
 		t.Fatalf("GitHub saw %d creates, want one per run", got)
 	}
 	want := "create the branch of LEGION-208, which its roles' starts wait for: create refs/heads/legion/LEGION-208 on acme/widgets at " +
-		branchBaseCommit + `: GitHub answered POST /git/refs with 403: {"message":"Resource not accessible by integration","status":"403"}`
+		branchBaseCommit + `: GitHub answered POST /git/refs with 502: {"message":"Server Error"}`
 	var lastError string
 	var attempts int
 	if err := admitted.runner.pool.QueryRow(context.Background(), "select last_error, attempts from outbox where kind = 'issue_branch'").Scan(&lastError, &attempts); err != nil {
@@ -311,11 +314,11 @@ func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 // refusingOwnerTokens refuses every mint, naming nothing, so a test reads what the caller names.
 type refusingOwnerTokens struct{}
 
-func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("GitHub is down")
 }
 
-func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("GitHub is down")
 }
 

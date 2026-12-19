@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Before a start into a kept pod, the daemon writes the slot's GitHub credential to its Secret.
+  It tells a launcher that supports the wait which credential to expect and how long to wait.
+  The daemon records the slot's launch role and pauses writes by the refresher until the start returns.
+  The refresher skips slots whose roles have no GitHub App.
+  The tmux refresher renders each pane's GitHub credential for the role it was launched as.
+  After a daemon restart, it uses the claim's stored role for an adopted pane.
+  It leaves the credential files alone if a relaunch has already replaced the pane.
+time: 2026-12-03T01:36:25Z
+custom:
+    Issue: INFRA-4112

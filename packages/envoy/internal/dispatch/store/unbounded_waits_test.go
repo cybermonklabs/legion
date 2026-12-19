@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // lockHeldPastEveryBound is how long the two lock rows below hold the lock their waiter waits on,
@@ -40,20 +42,14 @@ func everyPoolsSession(t *testing.T, database *Store) map[string]sessionRow {
 		}
 		sessions[name] = opened.QueryRow
 	}
-	for name, open := range map[string]func() (*RawPool, error){
+	for name, open := range map[string]func() (*pgxpool.Pool, error){
 		RoomsPool:       pool.Rooms,
 		RoomAppendsPool: pool.RoomAppends,
 		CompactionPool:  pool.Compaction,
 		HorizonPool:     pool.Horizon,
 		HealthPool:      pool.healthPool,
-		LeasesPool:      func() (*RawPool, error) { return reservedLeases(t, pool), nil },
-		RegistryPool: func() (*RawPool, error) {
-			registry, err := pool.OpenRegistry(ctx)
-			if err == nil {
-				t.Cleanup(registry.Close)
-			}
-			return registry, err
-		},
+		LeasesPool:      func() (*pgxpool.Pool, error) { return reservedLeases(t, pool).pool, nil },
+		RegistryPool:    func() (*pgxpool.Pool, error) { return openRegistryPool(t, ctx, pool), nil },
 	} {
 		opened, err := open()
 		if err != nil {
@@ -92,6 +88,7 @@ func awaitLockWait(t *testing.T, ctx context.Context, database *Store, prefix st
 // an owner lock taken on the request pool (LockOwner), each wait for as long as the lock's holder
 // holds it - here lockHeldPastEveryBound - and then go on and commit.
 func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
+	t.Parallel()
 	// The first two rows only read, so they share one store, with every one of its pools opened
 	// before either row runs.
 	database := openEmptyTestStore(t)
@@ -104,15 +101,19 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 				t.Errorf("defaultAcquireBound(%q) = %v, want no bound", name, bound)
 			}
 		}
-		opened := database.Pool.opened()
+		// The store opens every pool but the registry's, which processes.Register opens from a copy
+		// of the request pool's configuration that NameRegistryPool names, as this one is.
+		opened := openedPools(database.Pool)
+		opened[RequestsPool] = database.Pool.pool
+		opened[RegistryPool] = openRegistryPool(t, context.Background(), database.Pool)
 		if len(opened) != len(poolNames) {
 			t.Fatalf("the store opened %d pools, want every one of %d (%v)", len(opened), len(poolNames), poolNames)
 		}
-		for _, pool := range opened {
-			if pool.acquire == nil {
-				t.Errorf("the %s pool opened without its acquire tracer", pool.name)
-			} else if pool.acquire.bound != 0 {
-				t.Errorf("the %s pool bounds each acquire at %v, want no bound", pool.name, pool.acquire.bound)
+		for name, pool := range opened {
+			if acquire := acquireTracerOf(pool.Config().ConnConfig.Tracer); acquire == nil {
+				t.Errorf("the %s pool opened without its acquire tracer", name)
+			} else if acquire.bound != 0 {
+				t.Errorf("the %s pool bounds each acquire at %v, want no bound", name, acquire.bound)
 			}
 		}
 	})
@@ -145,7 +146,7 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 			insert into unbounded_row_lock values (1, 0)`); err != nil {
 			t.Fatalf("create the locked row: %v", err)
 		}
-		holding := WithTransactionTracking(ctx)
+		holding := poolguard.WithTransactionTracking(ctx)
 		holder, err := database.Pool.Begin(holding)
 		if err != nil {
 			t.Fatalf("begin the holder's transaction: %v", err)
@@ -156,7 +157,7 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 		}
 
 		const waiting = "update unbounded_row_lock set value = value + 10"
-		writing := WithTransactionTracking(ctx)
+		writing := poolguard.WithTransactionTracking(ctx)
 		waiter, err := database.Pool.Begin(writing)
 		if err != nil {
 			t.Fatalf("begin the waiter's transaction: %v", err)
@@ -189,7 +190,7 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
 		database, owners := openFleetStore(t)
-		holding := WithTransactionTracking(ctx)
+		holding := poolguard.WithTransactionTracking(ctx)
 		holder, err := database.Pool.Begin(holding)
 		if err != nil {
 			t.Fatalf("begin the holder's transaction: %v", err)
@@ -199,7 +200,7 @@ func TestNoPoolBoundsAWaitForAConnectionALockOrAnIdleTransaction(t *testing.T) {
 			t.Fatalf("the holder takes the owner lock: %v", err)
 		}
 
-		writing := WithTransactionTracking(ctx)
+		writing := poolguard.WithTransactionTracking(ctx)
 		waiter, err := database.Pool.Begin(writing)
 		if err != nil {
 			t.Fatalf("begin the waiter's transaction: %v", err)

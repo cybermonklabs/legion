@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -43,7 +43,7 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	done := make(chan struct{}, 2)
 	for _, runner := range []struct {
 		service *Service
-		leases  *store.RawPool
+		leases  duty.Leases
 	}{{first, firstLeases}, {other, secondLeases}} {
 		go func() {
 			defer func() { done <- struct{}{} }()

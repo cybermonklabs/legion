@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // sentStatements records the SQL of every statement a pool sends on its own (pgx.QueryTracer), so
@@ -53,6 +54,7 @@ func (s *sentStatements) count() int {
 // is sent (RefusedAtCutError), since a connection handed out sends what nothing binds and a copy
 // writes. The statement reads issues, a shadowed table, so Bind changes it.
 func TestUnderACutEachWrappedPoolBindsEveryStatementAndRefusesAConnectionOrACopy(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	sent := &sentStatements{}
 	// A copy of the migrated template, so the shadowed tables are there, on a request pool of the
@@ -80,7 +82,7 @@ func TestUnderACutEachWrappedPoolBindsEveryStatementAndRefusesAConnectionOrACopy
 		name string
 		pool *Pool
 	}{{RequestsPool, database.Pool}, {BackgroundPool, background}} {
-		atCut := asof.WithCut(WithTransactionTracking(ctx), cut)
+		atCut := asof.WithCut(poolguard.WithTransactionTracking(ctx), cut)
 		for _, call := range []struct {
 			name string
 			run  func(ctx context.Context, sql string) error
@@ -159,7 +161,7 @@ func TestUnderACutEachWrappedPoolBindsEveryStatementAndRefusesAConnectionOrACopy
 		if statements := sent.since(mark); len(statements) != 0 {
 			t.Errorf("the %s pool's refused Acquire and CopyFrom sent %q, want nothing", pool.name, statements)
 		}
-		if ConnectionHeld(atCut) {
+		if poolguard.ConnectionHeld(atCut) {
 			t.Errorf("the %s pool's calls at a cut left the caller holding a connection", pool.name)
 		}
 	}

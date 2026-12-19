@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // compactionSweepLease names the lease a sweep pass runs under, and compactionSweepPeriod the
@@ -44,7 +45,7 @@ func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 // a write deleted out of doc_updates and its backups, and it needs nothing but the database.
 // leases is required, as it is of every leased loop.
 func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 
@@ -111,7 +112,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 // gave a row after their first that no compaction has folded since (appendUpdatesStatement,
 // through appendWrites; writeCompaction). It reads that table alone, so the pass reads no row of a
 // document with nothing to fold, and it drains the list before it returns.
-func compactionCandidates(ctx context.Context, pool *store.RawPool) ([]string, error) {
+func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select artifact_id::text from doc_compaction_owed`)
 	if err != nil {
 		return nil, fmt.Errorf("list the documents to compact: %w", err)
@@ -130,7 +131,7 @@ const warnCompactionForget = "dispatch: take a document with nothing to fold off
 // (lockDocumentRoom), which every append that names a document takes too, so an append committing
 // meanwhile either committed before the delete reads the rows, which then keeps the entry, or
 // names the document again after it.
-func forgetCompactionCandidate(ctx context.Context, pool *store.RawPool, room string) (bool, error) {
+func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin forget the document's compaction entry: %w", err)

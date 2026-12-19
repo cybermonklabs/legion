@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Under a cut, the database itself holds each statement of the pool to reading. Bind refuses a
@@ -85,12 +86,10 @@ func (p *Pool) queryAtCut(ctx context.Context, on connection, done func(), cut a
 		finished(done)
 		return nil, p.busy(ctx, err, commitsNothing)
 	}
-	release := hold(ctx)
+	release := poolguard.Hold(ctx)
 	return &trackedRows{Rows: rows, release: func() {
 		endRead(ctx, tx)
-		if release != nil {
-			release()
-		}
+		release()
 		finished(done)
 	}}, nil
 }
@@ -191,7 +190,8 @@ func (r cutRow) Scan(dest ...any) error {
 // whatever context the statement's call names, and so does each savepoint that it opens. The pool
 // opens it read-only (Pool.begin), so its savepoints are read-only too. It refuses each way to
 // send SQL that it cannot bind (RefusedAtCutError). Commit and Rollback are the transaction's
-// own, so the trackedTx inside it still clears its hold mark and names its commit's error.
+// own, so a trackedTx inside it (Pool.begin) still clears its hold mark and names its commit's
+// error.
 type cutTx struct {
 	pgx.Tx
 	cut asof.Cut

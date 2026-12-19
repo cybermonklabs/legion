@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // PinConnection returns a context on which every call to the request pool runs on one connection:
@@ -22,19 +24,19 @@ import (
 // neither is a write: a conditional edit waits between its statements for its turn at its
 // document's conditional-edit gate (docs.Service.AcquireConditionalEdit), behind an edit that may
 // be waiting for a connection itself, which a caller holding a connection must never do
-// (ConnectionHeld).
+// (poolguard.ConnectionHeld).
 //
 // The nested-acquire guard holds on the pinned connection as on any other. A pinned connection
 // runs one call at a time: a call that arrives while another is still running on it - a statement
 // under the request's own open cursor or transaction, or one from a goroutine sharing the
-// request's context while another statement runs - is refused with ErrNestedAcquire, as a
+// request's context while another statement runs - is refused with poolguard.ErrNestedAcquire, as a
 // second connection would be, rather than waiting on its own connection or interleaving two
 // statements on it. A read that must run its statements side by side gives each its own context
-// with ForConcurrentRead before the first one runs; each of those takes a connection of its own.
+// with poolguard.ForConcurrentRead before the first one runs; each of those takes a connection of its own.
 //
 // Only the request pool pins, and it is the only pool a pinned request may take a connection of
 // while it holds its own: a call on any other guarded pool (Background, Live, Settlements,
-// Outbox, TextTrees) under a held pin is refused with ErrNestedAcquire, since it would be a second
+// Outbox, TextTrees) under a held pin is refused with poolguard.ErrNestedAcquire, since it would be a second
 // connection of these pools held at once. A call after end, and one made before the pin's first
 // call, takes a connection for itself as without a pin, and a context already holding a
 // connection is returned as it is.
@@ -44,11 +46,11 @@ import (
 // of seconds is one the pool cannot hand to another request meanwhile. The read's next statement
 // takes a connection again.
 func PinConnection(ctx context.Context) (context.Context, func()) {
-	if ConnectionHeld(ctx) {
+	if poolguard.ConnectionHeld(ctx) {
 		return ctx, func() {}
 	}
 	pin := &pinnedConnection{}
-	return context.WithValue(ctx, holdingKey{}, &holding{pin: pin}), pin.end
+	return poolguard.WithPin(ctx, pin), pin.end
 }
 
 // LetGoOfPinnedConnection gives the connection ctx's pin holds back to the pool, for a wait of
@@ -57,11 +59,9 @@ func PinConnection(ctx context.Context) (context.Context, func()) {
 // no connection, where the pin holds none, and where a call is running on it, which a request
 // waiting on the network between its statements has not.
 func LetGoOfPinnedConnection(ctx context.Context) {
-	state, _ := ctx.Value(holdingKey{}).(*holding)
-	if state == nil || state.pin == nil {
-		return
+	if pin, ok := poolguard.PinOf(ctx).(*pinnedConnection); ok {
+		pin.letGo()
 	}
-	state.pin.letGo()
 }
 
 // pinnedConnection is the connection a pinned context's calls run on (PinConnection).
@@ -79,19 +79,20 @@ type pinnedConnection struct {
 	ended bool
 }
 
-// pinned is the pinned connection of state, a context's hold mark, when p is the request pool and
-// the context pins one, else nil.
-func (p *Pool) pinned(state *holding) *pinnedConnection {
-	if p.name != RequestsPool || state == nil {
+// pinned is the pinned connection of ctx's hold mark when p is the request pool and the context
+// pins one, else nil.
+func (p *Pool) pinned(ctx context.Context) *pinnedConnection {
+	if p.name != RequestsPool {
 		return nil
 	}
-	return state.pin
+	pin, _ := poolguard.PinOf(ctx).(*pinnedConnection)
+	return pin
 }
 
 // take hands the pinned connection to one call on pool, taking it from the pool first when the
 // request holds none yet or the one it holds has closed - a statement cancelled by its context
 // closes its connection - and returns the done that gives it back once the call is over. It
-// answers ErrNestedAcquire while another call runs on it, an acquire error as ErrPoolBusy where it
+// answers poolguard.ErrNestedAcquire while another call runs on it, an acquire error as ErrPoolBusy where it
 // is one (Pool.busy), and a nil connection when the pin does not serve pool - it has ended, or
 // it pinned another pool - so the call takes a connection for itself.
 func (c *pinnedConnection) take(ctx context.Context, pool *Pool) (*pgxpool.Conn, func(), error) {
@@ -102,7 +103,7 @@ func (c *pinnedConnection) take(ctx context.Context, pool *Pool) (*pgxpool.Conn,
 	}
 	if c.inUse {
 		c.mu.Unlock()
-		return nil, nil, ErrNestedAcquire
+		return nil, nil, poolguard.ErrNestedAcquire
 	}
 	c.inUse = true
 	conn := c.conn
@@ -142,7 +143,7 @@ func (c *pinnedConnection) giveBack() {
 
 // handOver gives the pinned connection to Acquire's caller, who releases it to the pool; the
 // request's next call takes another. It answers nil when the request holds none (or holds a closed
-// one, which it releases), and ErrNestedAcquire while a call runs on it.
+// one, which it releases), and poolguard.ErrNestedAcquire while a call runs on it.
 func (c *pinnedConnection) handOver(pool *Pool) (*pgxpool.Conn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -150,7 +151,7 @@ func (c *pinnedConnection) handOver(pool *Pool) (*pgxpool.Conn, error) {
 		return nil, nil
 	}
 	if c.inUse {
-		return nil, ErrNestedAcquire
+		return nil, poolguard.ErrNestedAcquire
 	}
 	conn := c.conn
 	c.conn = nil
@@ -189,9 +190,9 @@ func (c *pinnedConnection) releaseLocked() {
 	}
 }
 
-// held reports whether the request holds its pinned connection, idle or running a call. A nil
+// Held reports whether the request holds its pinned connection, idle or running a call. A nil
 // pin holds none.
-func (c *pinnedConnection) held() bool {
+func (c *pinnedConnection) Held() bool {
 	if c == nil {
 		return false
 	}

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // scope is the one scope these tests strike. It is the webhook redelivery sweep's own name,
 // since that is the only caller Strike has.
@@ -205,19 +205,24 @@ func TestAStoreOnTheBackgroundPoolReadsAndWritesThereAndNowhereElse(t *testing.T
 		t.Errorf("the read and the write took no background-pool connection, want their statements there")
 	}
 
-	refused := errors.New("test: the background pool cannot open")
-	database.Pool.SetOpenFailureForTest(dispatchstore.BackgroundPool, refused)
-	requests = database.Pool.Stat().AcquireCount()
-	if _, _, err := limits.Wait(t.Context(), scope); !errors.Is(err, refused) {
+	// A pool whose background pool cannot open: a separate pool handed to its callers opens none of
+	// its own (store.ErrNotRootPool). Its own connections stand here for the request pool's.
+	unopenable, err := database.Pool.Outbox()
+	if err != nil {
+		t.Fatalf("open the outbox pool: %v", err)
+	}
+	refusedLimits := OnBackground(unopenable)
+	requests = unopenable.Stat().AcquireCount()
+	if _, _, err := refusedLimits.Wait(t.Context(), scope); !errors.Is(err, dispatchstore.ErrNotRootPool) {
 		t.Errorf("a read with the background pool refused: %v, want the open's error", err)
 	}
-	if err := limits.Record(t.Context(), scope, time.Minute); !errors.Is(err, refused) {
+	if err := refusedLimits.Record(t.Context(), scope, time.Minute); !errors.Is(err, dispatchstore.ErrNotRootPool) {
 		t.Errorf("a write with the background pool refused: %v, want the open's error", err)
 	}
-	if _, err := limits.Strike(t.Context(), scope, 0); !errors.Is(err, refused) {
+	if _, err := refusedLimits.Strike(t.Context(), scope, 0); !errors.Is(err, dispatchstore.ErrNotRootPool) {
 		t.Errorf("a strike with the background pool refused: %v, want the open's error", err)
 	}
-	if got := database.Pool.Stat().AcquireCount() - requests; got != 0 {
-		t.Errorf("with the background pool refused the reads and writes took %d request-pool connections, want none", got)
+	if got := unopenable.Stat().AcquireCount() - requests; got != 0 {
+		t.Errorf("with the background pool refused the reads and writes took %d connections of the pool they were handed, want none", got)
 	}
 }

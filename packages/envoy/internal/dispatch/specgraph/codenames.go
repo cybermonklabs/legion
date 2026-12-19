@@ -99,10 +99,9 @@ func quoteOrBracket(r rune) bool {
 
 var nameRun = regexp.MustCompile(`[\p{L}\p{N}_]+`)
 
-// goTestName reports whether name has the form of the name of a top-level Go test, the one form of
-// a test's name that the checker knows, since go is the one runner whose selector it reads
-// (ParseSelector): Test, then a capital letter, a digit or an underscore, then letters, digits and
-// underscores. The word Test alone is a plain word, and so are Tests and Testament.
+// goTestName reports whether name has the form of a top-level Go test's name: Test, then a capital
+// letter, a digit or an underscore, then letters, digits and underscores. The word Test alone is a
+// plain word, and so are Tests and Testament.
 func goTestName(name string) bool {
 	return name != "Test" && topLevelTestName.MatchString(name)
 }

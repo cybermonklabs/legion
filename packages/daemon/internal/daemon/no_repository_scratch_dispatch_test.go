@@ -23,8 +23,8 @@ import (
 func TestADaemonBootsAndServesForAProjectWithNoRepository(t *testing.T) {
 	t.Parallel()
 	t.Run("the real Dispatch, a project with no repository", func(t *testing.T) {
-		// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-		// reconciles ENVOY_NOTIFICATIONS on it on its first connection.
+		// testnats.URL empties the server of streams. The scratch fixture provisions
+		// ENVOY_NOTIFICATIONS before Dispatch starts.
 		natsURL := testnats.URL(t)
 		baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 		cfg := workflowConfig(t, natsURL)

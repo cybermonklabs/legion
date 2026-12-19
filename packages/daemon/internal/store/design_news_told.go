@@ -35,7 +35,11 @@ import (
 // the machine's next write of the same delivery finishes or undoes. Once the turn's result says the
 // turn ran (supervise.Delivery.Ran), the write that records it folds the copy, and each copy bound
 // to it, into the told rows (settleDesignNews), so the credit is final and outlives the delivery's
-// row.
+// row. The machine records that result (pending_task_deliveries.carried_ran) at every clean result
+// of a task, news or none, by the mark's own write, fenced on the delivery's id
+// (Store.MarkDeliveryRan), since a machine built from the store reads it as the result that backs
+// the delivery's confirmation; the column keeps the name of the news it was first written for, and
+// only a delivery with a copy has anything for that write to fold.
 //
 // The confirmation is the machine's, and a turn the agent started by itself confirms a task that
 // carries news only where a prompt of that task was acknowledged (supervise.Delivery.Carried):
@@ -60,14 +64,20 @@ import (
 // openings through design_news_opening_told, the delivery's settlement of the owed opening.
 
 // settleDesignNews folds a delivery's final credit into the told rows: on a write of a confirmed
-// delivery whose turn's result said the turn ran (supervise.Delivery.Ran), what its copy carried
-// (carried, the write's own, whose rendering holds mark, deliveryMarks) is folded
-// (foldDesignNews), and so is each copy of that credit a fresh agent's record inherited, bound to
-// the same confirmation, at the same mark (foldInheritedNews). Every other write folds nothing,
-// since a standing credit is the delivery's own row and is read from it (design_news_told_in), and
-// an inherited copy is read beside it while the confirmation it is bound to stands. Folding the
-// same copy again changes nothing, so a final delivery written again — the repair of a write that
-// failed, or any later write of it before its retirement — needs no reading of the row it replaces.
+// delivery whose turn's result said the turn ran (supervise.Delivery.Ran) — the mark's own write
+// (Store.MarkDeliveryRan), with the row's confirmation and copy, or a write of the whole delivery
+// (putDelivery) — what its copy carried (carried, the write's own, whose rendering holds mark,
+// deliveryMarks) is folded (foldDesignNews), and so is each copy of that credit a fresh agent's
+// record inherited, bound to the same confirmation, at the same mark (foldInheritedNews). Every
+// other write folds nothing, since a standing credit is the delivery's own row and is read from it
+// (design_news_told_in), and an inherited copy is read beside it while the confirmation it is
+// bound to stands. So does a write of a delivery whose turn ran but that holds no copy, which the
+// machine makes for a task that carried no news, or whose news no acknowledged prompt carried: no
+// credit stands on it, and no inherited copy is bound to its confirmation, since a record inherits
+// only a standing credit, which needs a copy (design_news_standing), and every confirmation is
+// written at a time of its own. Folding the same copy again changes nothing, so a final delivery
+// written again — the repair of a write that failed, a mark made twice, or any later write of it
+// before its retirement — needs no reading of the row it replaces.
 func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil

@@ -31,9 +31,10 @@ import (
 // argumentReleaser runs at a release runs on a context of its own and is counted nowhere.
 //
 // Open installs it on the request pool's configuration (withRequestTime), and every pool opened
-// from a copy of that configuration has it too (Pool.newSeparate, which Pool.OpenRegistry opens the
-// registry's pool through too, and whose configurePool composes each pool's acquire tracer with
-// it). A test pool that storetest.Traced opens replaces the tracer, so its requests' lines count
+// from a copy of that configuration has it too (Pool.newSeparate, whose configurePool composes
+// each pool's acquire tracer with it, and the registry's pool, which processes.Register opens from
+// a copy NameRegistryPool names). A test pool that storetest.Traced opens replaces the tracer, so
+// its requests' lines count
 // nothing.
 type requestTimer struct{}
 

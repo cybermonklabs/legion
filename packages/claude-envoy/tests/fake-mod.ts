@@ -17,23 +17,18 @@ import {
   type ModResultValue,
 } from "../hooks/mod-protocol"
 
-/** One call the server asked the mod to make. */
 export interface ModCall {
   readonly call: ModCallName
   readonly args: ModCallArguments[ModCallName]
 }
 
-/** What this mod answers each call with; a call with no answer here gets the default below. */
 export type ModAnswers = {
   [N in ModCallName]?: (args: ModCallArguments[N]) => ModCallResults[N] | Promise<ModCallResults[N]>
 }
 
 export interface FakeMod {
-  /** Every call the server made, in order. */
   readonly calls: readonly ModCall[]
-  /** The calls of one name, in order. */
   madeOf<N extends ModCallName>(call: N): readonly ModCallArguments[N][]
-  /** Sends one event, as the mod's hooks do. */
   send(event: ModEvent): Promise<void>
   /** Stops polling; the server's link stays up. */
   stop(): Promise<void>
@@ -141,7 +136,35 @@ export async function startFakeMod(
         const own = answers["command.list"]
         return own === undefined ? [] : await own(request.args)
       }
-      default: {
+      case "session.state":
+        return (
+          (await answers["session.state"]?.(request.args)) ?? {
+            interactive: false,
+            idle: true,
+            unread: [],
+          }
+        )
+      case "session.withdraw":
+        return (await answers["session.withdraw"]?.(request.args)) ?? { armed: false }
+      case "session.withdraw-cancel":
+        return (await answers["session.withdraw-cancel"]?.(request.args)) ?? { cancelled: false }
+      case "composer.prepare":
+        return (await answers["composer.prepare"]?.(request.args)) ?? { deny: "not interactive" }
+      case "composer.ready":
+        return (await answers["composer.ready"]?.(request.args)) ?? { ready: false }
+      case "composer.finish":
+        return (
+          (await answers["composer.finish"]?.(request.args)) ?? {
+            kind: "refused",
+            reason: "not interactive",
+          }
+        )
+      case "composer.run": {
+        const own = answers["composer.run"]
+        if (own === undefined) throw new Error("not interactive")
+        return await own(request.args)
+      }
+      case "set-effort": {
         const own = answers["set-effort"]
         return own === undefined ? { effort: request.args.effort } : await own(request.args)
       }

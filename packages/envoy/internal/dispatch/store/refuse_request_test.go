@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A request refused (RefuseRequest) runs no statement more, and takes no connection for one: a
@@ -12,9 +14,10 @@ import (
 // given, while the request's context goes on. The first refusal stands. A request with none runs
 // its statements as before, and a context the pool cannot see is refused nothing.
 func TestARefusedRequestRunsNoStatementMore(t *testing.T) {
+	t.Parallel()
 	pool := smallRequestPool(t, 2, testAcquireBound)
-	ctx := WithTransactionTracking(context.Background())
-	split, err := ForConcurrentRead(ctx)
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	split, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		t.Fatalf("split a read off the request: %v", err)
 	}
@@ -22,8 +25,8 @@ func TestARefusedRequestRunsNoStatementMore(t *testing.T) {
 		t.Fatalf("a statement before the refusal: %v", err)
 	}
 	refusal := errors.New("the units the request asked back were refused")
-	RefuseRequest(ctx, refusal)
-	RefuseRequest(ctx, errors.New("a later refusal"))
+	poolguard.RefuseRequest(ctx, refusal)
+	poolguard.RefuseRequest(ctx, errors.New("a later refusal"))
 	acquired := pool.Stat().AcquireCount()
 
 	if _, err := pool.Exec(ctx, "select 1"); !errors.Is(err, refusal) {
@@ -49,11 +52,11 @@ func TestARefusedRequestRunsNoStatementMore(t *testing.T) {
 	}
 
 	untracked := context.Background()
-	RefuseRequest(untracked, refusal)
+	poolguard.RefuseRequest(untracked, refusal)
 	if _, err := pool.Exec(untracked, "select 1"); err != nil {
 		t.Errorf("a statement on a context the pool cannot see: %v, want it run", err)
 	}
-	if err := CommitRefusal(WithTransactionTracking(context.Background())); err != nil {
+	if err := CommitRefusal(poolguard.WithTransactionTracking(context.Background())); err != nil {
 		t.Errorf("the commit of a request with no refusal: %v, want none", err)
 	}
 }

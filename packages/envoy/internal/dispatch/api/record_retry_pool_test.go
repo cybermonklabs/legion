@@ -125,7 +125,7 @@ func TestARecordRetryTakesNoRequestPoolConnection(t *testing.T) {
 			if err := lockTx.Rollback(context.Background()); err != nil {
 				t.Fatalf("release %s: %v", record.table, err)
 			}
-			served.detached.wait()
+			served.detached.Wait()
 			tookRequests := poolAcquires(database, store.RequestsPool) - requests
 			tookBackground := poolAcquires(database, store.BackgroundPool) - background
 

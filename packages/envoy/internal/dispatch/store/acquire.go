@@ -45,12 +45,13 @@ const (
 	HorizonPool = "horizon"
 	// TextTreesPool is where the background display tree fill reads and writes (Pool.TextTrees).
 	TextTreesPool = "text-trees"
-	// RegistryPool is the server process registry's one connection (Pool.OpenRegistry).
+	// RegistryPool is the server process registry's own pool, which processes.Register opens
+	// (NameRegistryPool).
 	RegistryPool = "registry"
 )
 
-// poolNames is every pool name, in the order Stats reports them. The registry's pool is in Stats
-// once processes.Register has opened it (Pool.OpenRegistry).
+// poolNames is every pool name. The registry's pool is opened by processes.Register
+// (NameRegistryPool).
 var poolNames = [...]string{
 	RequestsPool, RoomsPool, RoomAppendsPool, HealthPool, ListenPool, LeasesPool, OutboxPool,
 	CompactionPool, BackgroundPool, LivePool, SettlementsPool, TextTreesPool, HorizonPool,
@@ -106,8 +107,9 @@ func defaultAcquireBound(string) time.Duration {
 // committed. Four calls produce it:
 //
 //   - an acquire that ran out its pool's acquire bound while the caller was still waiting,
-//     every connection of that pool having stayed taken for the whole bound (poolBusy); no pool
-//     has an acquire bound yet (defaultAcquireBound), so only a pool a test bounded answers this;
+//     every connection of that pool having stayed taken for the whole bound (boundedAcquire); no
+//     pool has an acquire bound yet (defaultAcquireBound), so only a pool a test bounded answers
+//     this;
 //   - a call the database stopped answering on before the call reached it at all
 //     (pgconn.SafeToRetry), which is no call at all (poolBusy, commitTimedOut);
 //   - a call the database stopped answering on that commits nothing wherever it got to - an
@@ -120,12 +122,13 @@ func defaultAcquireBound(string) time.Duration {
 // error wraps context.DeadlineExceeded too, so errors.Is finds both, and IsPoolBusy tells any
 // of them from a deadline of the caller's own.
 //
-// Every pool answers a bound it ran out with it, the wrapped pools (Pool) and the raw ones
-// (RawPool: rooms, room-appends, compaction, horizon, leases, listen, registry, health) alike, so
-// a caller tells a pool that could not serve it from its own deadline by IsPoolBusy rather than by
-// guessing from a bare context.DeadlineExceeded - a guess that would read a commit the database
-// never answered (ErrCommitTimeout), whose outcome is unknown, as a pool that refused before
-// anything ran.
+// Every pool answers a bound it ran out with it, the wrapped pools (Pool) and the raw ones (the
+// pgx pools it hands out whole: rooms, room-appends, compaction, horizon, leases, listen,
+// registry, health) alike, since the acquire tracer every one of them carries answers it itself
+// (boundedAcquire). So a caller tells a pool that could not serve it from its own deadline by
+// IsPoolBusy rather than by guessing from a bare context.DeadlineExceeded - a guess that would
+// read a commit the database never answered (ErrCommitTimeout), whose outcome is unknown, as a
+// pool that refused before anything ran.
 var ErrPoolBusy = errors.New("a bound of this server's ended the call before the database answered it")
 
 // IsPoolBusy reports whether err is a call one of this server's bounds ended before the database
@@ -381,9 +384,9 @@ type PoolStats struct {
 // context it returns, and every way the pool hands out a connection - Query, QueryRow, Exec,
 // BeginTx, SendBatch, CopyFrom, AcquireFunc - goes through Acquire. So the bound, where the pool
 // has one, covers every caller of the pool, the store.Pool wrappers and the raw pgxpool users
-// alike, while the statement still runs on the caller's own context. It counts the connections
-// handed back open too (TraceRelease), which pgxpool reports to a configuration's Tracer the same
-// way.
+// alike, and so does its refusal, ErrPoolBusy (boundedAcquire), while the statement still runs on
+// the caller's own context. It counts the connections handed back open too (TraceRelease), which
+// pgxpool reports to a configuration's Tracer the same way.
 type acquireTracer struct {
 	// name and client make the application_name (applicationName): client is the connection
 	// string's own, kept here because a pool opened from this pool's configuration finds this
@@ -406,7 +409,8 @@ type acquireTracer struct {
 }
 
 // errAcquireBound is the cause of an acquire context the bound ended, which is how
-// TraceAcquireEnd tells a bound run out from the caller's own deadline or cancellation.
+// TraceAcquireEnd and boundedAcquire tell a bound run out from the caller's own deadline or
+// cancellation.
 var errAcquireBound = errors.New("acquire bound reached")
 
 type acquireKey struct{}
@@ -417,6 +421,27 @@ type acquireSpan struct {
 	cancel  context.CancelFunc
 }
 
+// boundedAcquire is the context a bounded acquire waits on: the acquire's own context, ended by
+// the pool's acquire bound (errAcquireBound) or by the caller's context, whichever ends first.
+// pgxpool and puddle answer an acquire whose context ended with that context's Err, and a pgx pool
+// handed out whole has no wrapper of this package's to name the answer, so its Err names it: once
+// the bound ended it, ErrPoolBusy wrapping context.DeadlineExceeded, which errors.Is finds as it
+// finds the plain deadline; once the caller's context ended it, the caller's own error. Only a pool
+// with a bound waits on one (TraceAcquireStart), so a production pool, which has none
+// (defaultAcquireBound), never does.
+type boundedAcquire struct {
+	context.Context
+	pool string
+}
+
+func (c boundedAcquire) Err() error {
+	err := c.Context.Err()
+	if err == nil || !errors.Is(context.Cause(c.Context), errAcquireBound) {
+		return err
+	}
+	return fmt.Errorf("%s pool: %w: no connection came free within the pool's acquire bound: %w", c.pool, ErrPoolBusy, err)
+}
+
 func (t *acquireTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	t.waiting.Add(1)
 	span := &acquireSpan{started: time.Now()}
@@ -425,6 +450,7 @@ func (t *acquireTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, 
 		// error and never with ErrPoolBusy.
 		if deadline, ok := ctx.Deadline(); !ok || deadline.Sub(span.started) > t.bound {
 			ctx, span.cancel = context.WithTimeoutCause(ctx, t.bound, errAcquireBound)
+			ctx = boundedAcquire{Context: ctx, pool: t.name}
 		}
 	}
 	return context.WithValue(ctx, acquireKey{}, span)
@@ -548,6 +574,15 @@ func BoundAcquires(config *pgxpool.Config, bound time.Duration) {
 		name = configured.name
 	}
 	configurePool(config, name, bound)
+}
+
+// NameRegistryPool re-configures config, a copy of an open pool's configuration (Pool.Config), as
+// the server process registry's own pool (RegistryPool), which processes.Register opens and its
+// Deregister closes: its connections named dispatch-registry in application_name, after the
+// connection string's own name where it names one (applicationName), and its acquires traced
+// under that name with the registry's acquire bound (defaultAcquireBound).
+func NameRegistryPool(config *pgxpool.Config) {
+	configurePool(config, RegistryPool, defaultAcquireBound(RegistryPool))
 }
 
 // TraceStatements re-configures config, a copy of an open pool's configuration (Pool.Config), so a

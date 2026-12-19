@@ -318,7 +318,9 @@ func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 // ErrDamaged. A record whose chunks do not join into what its manifest names is ErrDamaged too. A
 // damaged record's layout is not returned: the chunks it names were never proved to be its, so the
 // write that replaces it deletes none of them, and the store's collection removes the ones the
-// bucket holds. Any other error is a read that did not answer. Each read waits no longer than ctx.
+// bucket holds. Any other error is a read that did not answer. Each read waits no longer than ctx
+// and ends at the loss of the connection it went out on (bus.BoundedOn), as the read of the key it
+// follows does: a store decides its write or its delete on what this answers.
 //
 // The read again of the record's key is a leader read too, so a rewrite that made the record a
 // whole value of more than three quarters of the max payload answers it base64-encoded past that
@@ -326,6 +328,9 @@ func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 // max payload on what it forwards, would not. The hubs envoy-infra renders configure no leafnode
 // (infra/gcp's clustered hub turns its leafnode port off).
 func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) ([]byte, Layout, uint64, error) {
+	fromLeader := func(key string) (nats.KeyValueEntry, bool, error) {
+		return bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+	}
 	for attempt := 1; ; attempt++ {
 		layout, err := ReadLayout(value)
 		if err != nil {
@@ -335,11 +340,13 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 			return value, layout, revision, nil
 		}
 		record, err := layout.join(func(chunk string) ([]byte, error) {
-			read, err := kv.GetFromLeader(ctx, chunk)
-			if errors.Is(err, nats.ErrKeyNotFound) {
+			read, answered, err := fromLeader(chunk)
+			switch {
+			case !answered:
+				return nil, fmt.Errorf("read %s from the stream's leader: %w", chunk, err)
+			case errors.Is(err, nats.ErrKeyNotFound):
 				return nil, fmt.Errorf("%w: the bucket holds no %s", errMissing, chunk)
-			}
-			if err != nil {
+			case err != nil:
 				return nil, err
 			}
 			return read.Value(), nil
@@ -350,8 +357,10 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 		if !errors.Is(err, errMissing) {
 			return record, layout, revision, err
 		}
-		latest, readErr := kv.GetFromLeader(ctx, key)
+		latest, answered, readErr := fromLeader(key)
 		switch {
+		case !answered:
+			return nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
 		case errors.Is(readErr, nats.ErrKeyNotFound):
 			return nil, Layout{}, 0, readErr
 		case readErr != nil:
@@ -374,11 +383,38 @@ type Written struct {
 	Stored   bool
 }
 
+// Sent counts a bucket write when its path sends it: Write, Delete and Collect count each call
+// they make inside its bus.BoundedOn closure, the moment it is sent, before its answer and whether
+// or not one comes. A call whose key the handle refuses before sending anything - its own
+// preflight, bus.KeyValue.RefusesWrite for a create or an update and bus.KeyValue.RefusesDelete
+// for a delete - sends nothing and takes no count; the call is still made, and answers that
+// refusal. A nil Sent counts nothing and asks no preflight, and a nil *metrics.Counter counts
+// nothing.
+type Sent interface {
+	Inc(labels ...[2]string)
+}
+
+// sentWrite counts on sent the create or update of key that is about to go out through kv, unless
+// kv refuses the key before sending anything (bus.KeyValue.RefusesWrite).
+func sentWrite(sent Sent, kv bus.KeyValue, key string) {
+	if sent != nil && kv.RefusesWrite(key) == nil {
+		sent.Inc()
+	}
+}
+
+// SentDelete counts on sent the delete of key that is about to go out through kv, unless kv
+// refuses the key before sending anything (bus.KeyValue.RefusesDelete).
+func SentDelete(sent Sent, kv bus.KeyValue, key string) {
+	if sent != nil && kv.RefusesDelete(key) == nil {
+		sent.Inc()
+	}
+}
+
 // Write writes record under key through kv, laid out for the max payload the connection reads now:
 // its chunks first, each created, then its head - the record itself, or the manifest naming the
 // chunks - through head, the write the store makes of a whole record (a compare-and-swap, or a
-// put). replaced is the layout of the record head replaces. A write that stops at any step leaves
-// the record it would have replaced as it was.
+// put), which Write hands its ctx. replaced is the layout of the record head replaces. A write
+// that stops at any step leaves the record it would have replaced as it was.
 //
 // What the write leaves unnamed it deletes once the bucket has answered for it (Delete): the
 // chunks of replaced once head landed, and its own chunks once the bucket refused head - a
@@ -389,14 +425,22 @@ type Written struct {
 // an error, and once the write passed WriteBound before sending head. A call that did not answer,
 // or failed in any other way, deletes nothing, since what it sent can still land, and leaves its
 // chunks to the store's collection, as a crash does. head's other errors are returned as they are.
-// Each call waits no longer than ctx (bus.Bounded), and waits within it for kv's connection while
-// nats.go reconnects it, so a call ctx ends in that wait was never sent. The read of the server's
-// max payload that lays the record out is one of those calls: it takes nats.go's connection lock
+// Each call waits no longer than ctx and ends at the loss of the connection it went out on
+// (bus.BoundedOn); a call lost with its connection is one that did not answer, since the server
+// may have taken it before its answer was lost. Each write is sent under ctx too, the chunks'
+// creates (bus.KeyValue.CreateWithin) and deletes (Delete), and head is handed ctx to send the
+// head's write under (bus.KeyValue's CreateWithin, UpdateWithin or PutWithin), so no part of a
+// write ctx gave up on is sent once ctx has ended, while the lag of a deadline's timer stays under
+// 100 ms. Each call also waits within ctx for kv's connection while nats.go reconnects it, so a
+// call ctx ends in that wait was never sent. The read of the server's max payload that lays the
+// record out is one of those calls (bus.Bounded): it takes nats.go's connection lock
 // (bus.KeyValue.MaxPayload), which nats.go holds through a reconnect's handshake, so a write begun
 // during a handshake that ctx ends first sends nothing and answers the error Bounded gives, which
 // names the reconnect. now is the store's clock, and WriteBound is read off its wall time, so a
-// host that slept between the chunks and the head counts the sleep.
-// what names the record in the line a chunk left behind logs (Delete).
+// host that slept between the chunks and the head counts the sleep. what names the record in the
+// line a chunk left behind logs (Delete). sent counts each write it sends (Sent): each chunk's
+// create, the head, and each delete of a chunk it leaves unnamed, the deletes after a refused head
+// included; nil counts none.
 //
 // view is the store's view of the record for a reader that does not join chunks - an earlier
 // build - which the manifest carries beside its layout (layOut): called only for a record past one
@@ -404,7 +448,7 @@ type Written struct {
 // that an earlier build reads as the same session, or a bus.ErrTooLarge that refuses the write
 // before anything is sent. nil carries no view.
 func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view func(room int) ([]byte, error), replaced Layout,
-	head func(value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string) (Written, error) {
+	head func(ctx context.Context, value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string, sent Sent) (Written, error) {
 	if IsChunkKey(key) {
 		return Written{}, ReservedKey(key)
 	}
@@ -419,45 +463,55 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 	started := now().Round(0)
 	keys := layout.Keys()
 	for index, chunk := range chunks {
-		_, answered, err := bus.Bounded(ctx, kv.Conn(), func() (uint64, error) { return kv.Create(keys[index], chunk) })
+		_, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+			sentWrite(sent, kv, keys[index])
+			return kv.CreateWithin(ctx, keys[index], chunk)
+		})
 		if !answered || err != nil {
 			if answered {
-				Delete(ctx, kv, keys[:index], log, what, key)
+				Delete(ctx, kv, keys[:index], log, what, key, sent)
 			}
 			return Written{}, fmt.Errorf("write chunk %d of %d of the %s %s: %w", index+1, len(chunks), what, key, err)
 		}
 	}
 	if took := now().Round(0).Sub(started); took > WriteBound {
-		Delete(ctx, kv, keys, log, what, key)
+		Delete(ctx, kv, keys, log, what, key, sent)
 		return Written{}, fmt.Errorf("write the %s %s: its %d chunks took %s, past the %s a write may take before its manifest",
 			what, key, len(chunks), took, WriteBound)
 	}
-	revision, answered, err := bus.Bounded(ctx, kv.Conn(), func() (uint64, error) { return head(value) })
+	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+		sentWrite(sent, kv, key)
+		return head(ctx, value)
+	})
 	if !answered {
 		return Written{}, fmt.Errorf("write the %s %s: %w", what, key, err)
 	}
 	if bus.IsCASConflict(err) {
-		Delete(ctx, kv, keys, log, what, key)
+		Delete(ctx, kv, keys, log, what, key, sent)
 		return Written{}, nil
 	}
 	if err != nil {
 		var refused *nats.APIError
 		if errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) {
-			Delete(ctx, kv, keys, log, what, key)
+			Delete(ctx, kv, keys, log, what, key, sent)
 		}
 		return Written{}, err
 	}
-	Delete(ctx, kv, replaced.Keys(), log, what, key)
+	Delete(ctx, kv, replaced.Keys(), log, what, key, sent)
 	return Written{Revision: revision, Layout: layout, Stored: true}, nil
 }
 
 // Delete deletes chunks, chunks of the record under key that no record names any more, each within
-// ctx. A chunk it could not delete is logged at WARN, naming what and key, and left to the store's
-// collection: the write or delete that unnamed it has already landed, and a chunk no record names
-// is read by nothing.
-func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string) {
+// ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
+// (bus.KeyValue.DeleteWithin), and counts each delete it sends on sent (Sent). A chunk it could
+// not delete is logged at WARN, naming what and key, and left to the store's collection: the write
+// or delete that unnamed it has already landed, and a chunk no record names is read by nothing.
+func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {
 	for _, chunk := range chunks {
-		_, answered, err := bus.Bounded(ctx, kv.Conn(), func() (struct{}, error) { return struct{}{}, kv.Delete(chunk) })
+		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+			SentDelete(sent, kv, chunk)
+			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+		})
 		if !answered || err != nil {
 			log.Warn("chunks of a record are left to the store's collection",
 				slog.String("record", what), slog.String("key", key), slog.String("chunk", chunk), slog.String("error", fmt.Sprint(err)))
@@ -467,10 +521,15 @@ func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Log
 }
 
 // Collect deletes chunks, the keys a store's collection found no record names (Chunks.Unnamed),
-// each within ctx, and reports how many it deleted. A delete that failed ends it with that error.
-func Collect(ctx context.Context, kv bus.KeyValue, chunks []string) (int, error) {
+// each within ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
+// (bus.KeyValue.DeleteWithin), counts each delete it sends on sent (Sent), and reports how many it
+// deleted. A delete that failed ends it with that error.
+func Collect(ctx context.Context, kv bus.KeyValue, chunks []string, sent Sent) (int, error) {
 	for collected, chunk := range chunks {
-		if _, answered, err := bus.Bounded(ctx, kv.Conn(), func() (struct{}, error) { return struct{}{}, kv.Delete(chunk) }); !answered || err != nil {
+		if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+			SentDelete(sent, kv, chunk)
+			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+		}); !answered || err != nil {
 			return collected, fmt.Errorf("collect chunk %s: %w", chunk, err)
 		}
 	}

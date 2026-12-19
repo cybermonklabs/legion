@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The pool refuses a second connection to a caller that already holds one of its transactions:
@@ -26,12 +26,10 @@ import (
 // on a lock. A caller that needs a connection of its own opens it elsewhere - the document
 // rooms pool - and a caller that only needs to read does it through its transaction.
 func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
+	t.Parallel()
+	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
-	// The health probe reads the applied schema version, so the database must have one.
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -43,19 +41,19 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatalf("read through the transaction: %v", err)
 	}
-	if _, err := database.Pool.Query(ctx, "select 1"); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Query(ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool query inside a transaction: %v, want ErrNestedAcquire", err)
 	}
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool row read inside a transaction: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool statement inside a transaction: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Begin(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
 	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
@@ -63,12 +61,12 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.Healthy(ctx); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
-	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("connection acquired inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 	if err := database.Pool.AcquireFunc(ctx, func(*pgxpool.Conn) error {
 		return nil
-	}); !errors.Is(err, ErrNestedAcquire) {
+	}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("connection acquired for a function inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 	if conns := database.Pool.AcquireAllIdle(ctx); conns != nil {
@@ -78,12 +76,12 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 		t.Fatal("idle connections taken inside a transaction, want none")
 	}
 	if _, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"schema_migrations"}, []string{"version"},
-		pgx.CopyFromRows(nil)); !errors.Is(err, ErrNestedAcquire) {
+		pgx.CopyFromRows(nil)); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("copy inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 	batch := &pgx.Batch{}
 	batch.Queue("select 1")
-	if err := database.Pool.SendBatch(ctx, batch).Close(); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.SendBatch(ctx, batch).Close(); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("batch inside a transaction: %v, want ErrNestedAcquire", err)
 	}
 
@@ -98,8 +96,9 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 // An open cursor is a held connection too: pgx hands it back when the rows close, so work
 // inside the loop competes with the caller's own cursor for the pool.
 func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	rows, err := database.Pool.Query(ctx, "select generate_series(1, 3)")
 	if err != nil {
@@ -112,13 +111,13 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 		t.Fatalf("read the first row: %v", rows.Err())
 	}
 	var one int
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read inside an open cursor: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Exec(ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool statement inside an open cursor: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := database.Pool.Begin(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("transaction inside an open cursor: %v, want ErrNestedAcquire", err)
 	}
 
@@ -162,8 +161,9 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 // of whatever holds a connection by then - here a transaction opened after the drain, which
 // would otherwise be free to take a second connection and wedge the pool.
 func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	rows, err := database.Pool.Query(ctx, "select generate_series(1, 2)")
 	if err != nil {
@@ -180,11 +180,11 @@ func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
 	defer tx.Rollback(ctx)
 
 	var one int
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read inside the transaction: %v, want ErrNestedAcquire", err)
 	}
 	rows.Close()
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read after the drained cursor closed: %v, want ErrNestedAcquire", err)
 	}
 }
@@ -193,11 +193,12 @@ func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
 // pool's, and takes the room's advisory lock on it. A second connection under that is the same
 // deadlock, so the same refusal covers it.
 func TestPoolRefusesASecondConnectionWhileOneIsHeld(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
-	ctx, release := HoldsConnection(context.Background())
+	ctx, release := poolguard.HoldsConnection(context.Background())
 
 	var one int
-	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("pool read while a connection is held: %v, want ErrNestedAcquire", err)
 	}
 
@@ -211,14 +212,15 @@ func TestPoolRefusesASecondConnectionWhileOneIsHeld(t *testing.T) {
 // mark of its own, so one read's open cursor does not refuse the other, while each is still
 // refused a second connection of its own, and a caller already holding one is refused them all.
 func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
-	first, err := ForConcurrentRead(ctx)
+	first, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		t.Fatalf("first read's context: %v", err)
 	}
-	second, err := ForConcurrentRead(ctx)
+	second, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		t.Fatalf("second read's context: %v", err)
 	}
@@ -234,7 +236,7 @@ func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 	if err := database.Pool.QueryRow(second, "select 1").Scan(&one); err != nil {
 		t.Fatalf("second read beside the first's open cursor: %v, want it served", err)
 	}
-	if err := database.Pool.QueryRow(first, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(first, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a second connection under the first read's cursor: %v, want ErrNestedAcquire", err)
 	}
 	if err := database.Pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
@@ -247,7 +249,7 @@ func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := ForConcurrentRead(ctx); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := poolguard.ForConcurrentRead(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("concurrent reads under an open transaction: %v, want ErrNestedAcquire", err)
 	}
 }
@@ -258,12 +260,13 @@ func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 // read, and one whose failed read left its sibling running would hold the request until the
 // sibling's own end.
 func TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads(t *testing.T) {
+	t.Parallel()
 	failed := errors.New("the first read failed")
-	ctx := WithTransactionTracking(testwait.Context(t))
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	sibling := make(chan error, 1)
 	answered := make(chan error, 1)
 	go func() {
-		answered <- ReadSideBySide(ctx,
+		answered <- poolguard.ReadSideBySide(ctx,
 			func(context.Context) error { return failed },
 			func(ctx context.Context) error {
 				<-ctx.Done()
@@ -300,8 +303,8 @@ func readTree(ctx context.Context) (peak, ran int32, err error) {
 		done.Add(1)
 		return nil
 	}
-	nested := func(ctx context.Context) error { return ReadSideBySide(ctx, leaf, leaf, leaf) }
-	err = ReadSideBySide(ctx, leaf, nested, leaf, nested)
+	nested := func(ctx context.Context) error { return poolguard.ReadSideBySide(ctx, leaf, leaf, leaf) }
+	err = poolguard.ReadSideBySide(ctx, leaf, nested, leaf, nested)
 	return highest.Load(), done.Load(), err
 }
 
@@ -314,7 +317,7 @@ func readTree(ctx context.Context) (peak, ran int32, err error) {
 func TestAReadLimitHoldsEveryGroupOfACallTreeToItsPlaces(t *testing.T) {
 	t.Parallel()
 	for _, places := range []int{1, 2, 3} {
-		ctx := WithReadLimit(WithTransactionTracking(testwait.Context(t)), places)
+		ctx := poolguard.WithReadLimit(poolguard.WithTransactionTracking(testwait.Context(t)), places)
 		peak, ran, err := readTree(ctx)
 		if err != nil {
 			t.Fatalf("%d places: the call tree's reads failed: %v", places, err)
@@ -335,7 +338,7 @@ func TestAReadLimitHoldsEveryGroupOfACallTreeToItsPlaces(t *testing.T) {
 // them to, so the row above measures the limit and not a tree too narrow to overlap.
 func TestACallTreeUnderNoReadLimitOverlapsPastTwoLeaves(t *testing.T) {
 	t.Parallel()
-	peak, ran, err := readTree(WithTransactionTracking(testwait.Context(t)))
+	peak, ran, err := readTree(poolguard.WithTransactionTracking(testwait.Context(t)))
 	if err != nil || ran != 8 {
 		t.Fatalf("the unlimited call tree: ran %d leaves, error %v, want all 8 and none", ran, err)
 	}
@@ -349,8 +352,8 @@ func TestACallTreeUnderNoReadLimitOverlapsPastTwoLeaves(t *testing.T) {
 // for the call tree and a function that sets it is safe to call under another that did.
 func TestAReadLimitIsSetOnceForACallTree(t *testing.T) {
 	t.Parallel()
-	ctx := WithReadLimit(WithTransactionTracking(testwait.Context(t)), 1)
-	peak, ran, err := readTree(WithReadLimit(ctx, 8))
+	ctx := poolguard.WithReadLimit(poolguard.WithTransactionTracking(testwait.Context(t)), 1)
+	peak, ran, err := readTree(poolguard.WithReadLimit(ctx, 8))
 	if err != nil || ran != 8 || peak != 1 {
 		t.Fatalf("a limit of 8 asked under a limit of 1: ran %d leaves, at most %d at once, error %v, want 8, 1 and none", ran, peak, err)
 	}
@@ -360,7 +363,7 @@ func TestAReadLimitIsSetOnceForACallTree(t *testing.T) {
 // answers the cause rather than hold the caller for a place that never comes.
 func TestAReadWaitingForAPlaceEndsWithItsContext(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancelCause(WithReadLimit(WithTransactionTracking(testwait.Context(t)), 1))
+	ctx, cancel := context.WithCancelCause(poolguard.WithReadLimit(poolguard.WithTransactionTracking(testwait.Context(t)), 1))
 	var once sync.Once
 	released, started := make(chan struct{}), make(chan struct{})
 	holder := func(context.Context) error {
@@ -369,7 +372,7 @@ func TestAReadWaitingForAPlaceEndsWithItsContext(t *testing.T) {
 		return nil
 	}
 	answered := make(chan error, 1)
-	go func() { answered <- ReadSideBySide(ctx, holder, holder) }()
+	go func() { answered <- poolguard.ReadSideBySide(ctx, holder, holder) }()
 	testwait.Receive(t, "a read holding the only place", started)
 	cancel(errors.New("the request ended"))
 	close(released)
@@ -381,8 +384,9 @@ func TestAReadWaitingForAPlaceEndsWithItsContext(t *testing.T) {
 // ReadSideBySide refuses a caller that already holds a connection before any read starts, as
 // ForConcurrentRead refuses it.
 func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -390,7 +394,7 @@ func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.
 	defer tx.Rollback(ctx)
 	var started atomic.Int32
 	read := func(context.Context) error { started.Add(1); return nil }
-	if err := ReadSideBySide(ctx, read, read); !errors.Is(err, ErrNestedAcquire) {
+	if err := poolguard.ReadSideBySide(ctx, read, read); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("ReadSideBySide under an open transaction = %v, want ErrNestedAcquire", err)
 	}
 	if n := started.Load(); n != 0 {
@@ -401,10 +405,11 @@ func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.
 // Each read ReadSideBySide runs holds a mark of its own: one read's open cursor refuses the other
 // read no connection, where reads that shared the caller's mark would refuse it ErrNestedAcquire.
 func TestReadSideBySideGivesEachReadAMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
-	ctx := WithTransactionTracking(testwait.Context(t))
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	opened, served := make(chan struct{}), make(chan struct{})
-	err := ReadSideBySide(ctx,
+	err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error {
 			rows, err := database.Pool.Query(ctx, "select generate_series(1, 2)")
 			if err != nil {
@@ -442,10 +447,11 @@ func TestReadSideBySideGivesEachReadAMarkOfItsOwn(t *testing.T) {
 // transaction the starter opens later, on the mark the goroutine would otherwise have shared,
 // must not refuse that goroutine a connection.
 func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
-	starter := WithTransactionTracking(context.Background())
+	starter := poolguard.WithTransactionTracking(context.Background())
 
-	worker := ForConcurrentWorker(starter)
+	worker := poolguard.ForConcurrentWorker(starter)
 	tx, err := database.Pool.Begin(starter)
 	if err != nil {
 		t.Fatalf("the starter's transaction: %v", err)
@@ -455,7 +461,7 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	if err := database.Pool.QueryRow(worker, "select 1").Scan(&one); err != nil {
 		t.Fatalf("the worker's read beside its starter's transaction: %v, want it served", err)
 	}
-	if _, err := ForConcurrentRead(worker); err != nil {
+	if _, err := poolguard.ForConcurrentRead(worker); err != nil {
 		t.Fatalf("a read of the worker's own: %v, want it served", err)
 	}
 	workerTx, err := database.Pool.Begin(worker)
@@ -463,7 +469,7 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 		t.Fatalf("the worker's own transaction: %v", err)
 	}
 	defer workerTx.Rollback(context.Background())
-	if err := database.Pool.QueryRow(worker, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := database.Pool.QueryRow(worker, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a second connection under the worker's own transaction: %v, want ErrNestedAcquire", err)
 	}
 }
@@ -474,6 +480,7 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 // the property is the same at any size, and holding forty-eight server connections while the
 // other packages' tests share the server would push a default Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	config := openTestStore(t).Pool.Config().Copy()
 	config.MaxConns = 4
@@ -482,7 +489,9 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		t.Fatalf("open a four-connection shared pool: %v", err)
 	}
 	database := &Store{Pool: NewPool(shared)}
-	t.Cleanup(database.Pool.Close)
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the four-connection shared pool to come back, so the pool closes", database.Pool.Close)
+	})
 	// The release is deferred before the first take, so a take that fails gives back what the loop
 	// already holds and the pool's Close, a cleanup, does not wait on it.
 	held := make([]*pgxpool.Conn, 0, database.Pool.Config().MaxConns)
@@ -503,10 +512,9 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 
 	for round := range 2 {
-		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		waitCtx := testwait.Context(t)
 		listener, err := database.Pool.Listener(waitCtx)
 		if err != nil {
-			cancel()
 			t.Fatalf("round %d: Listener with the shared pool fully acquired: %v", round, err)
 		}
 		if _, err := listener.Exec(waitCtx, "listen pool_listener_test"); err != nil {
@@ -522,7 +530,6 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		if err := listener.Close(waitCtx); err != nil {
 			t.Fatalf("round %d: close: %v", round, err)
 		}
-		cancel()
 	}
 }
 
@@ -532,6 +539,7 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 // connection names itself dispatch-rooms, so pg_stat_activity tells a load from a room's append
 // and both from a request.
 func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
 	appends, err := database.Pool.RoomAppends()
@@ -541,8 +549,8 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 	if again, err := database.Pool.RoomAppends(); err != nil || again != appends {
 		t.Fatalf("a second RoomAppends = %p, %v; want the pool the first opened, %p", again, err, appends)
 	}
-	if got := appends.Config().MaxConns; got != roomAppendsPoolSize {
-		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, roomAppendsPoolSize)
+	if got, want := appends.Config().MaxConns, int32(roomAppendsPoolSize); got != want {
+		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, want)
 	}
 
 	sharedAcquires := database.Pool.Stat().AcquireCount()
@@ -594,12 +602,10 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 // it waits on will ever come back. Use keeps counting that connection, and once Close has returned
 // the health probe's pool has closed too.
 func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
+	t.Parallel()
+	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
 	ctx := context.Background()
-	// The health probe reads the applied schema version, so the database must have one.
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	held, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a shared connection: %v", err)
@@ -617,14 +623,10 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		database.Pool.Close()
 	}()
 	// Close refuses the other separate pools from the moment it begins.
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := database.Pool.Rooms(); errors.Is(err, ErrPoolClosed) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Close never began")
-		}
-	}
+	testwait.Until(t, "Close to begin, which Rooms shows by answering ErrPoolClosed", func() (error, bool) {
+		_, err := database.Pool.Rooms()
+		return err, errors.Is(err, ErrPoolClosed)
+	})
 	if _, err := database.Pool.Healthy(ctx); err != nil {
 		t.Fatalf("health probe while Close waits for a connection in use: %v, want an answer", err)
 	}
@@ -639,11 +641,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 
 	held.Release()
 	released = true
-	select {
-	case <-closed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Close did not return once the connection in use came back")
-	}
+	testwait.Receive(t, "Close to return once the connection in use came back", closed)
 	if _, err := database.Pool.Healthy(ctx); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("health probe after Close: %v, want ErrPoolClosed", err)
 	}
@@ -656,6 +654,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 // observation holds back every live reader of the event log for as long as the requests ahead of
 // it take.
 func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	config := openTestStore(t).Pool.Config().Copy()
 	config.MaxConns = 4
@@ -664,7 +663,9 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		t.Fatalf("open a four-connection shared pool: %v", err)
 	}
 	database := &Store{Pool: NewPool(shared)}
-	t.Cleanup(database.Pool.Close)
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the four-connection shared pool to come back, so the pool closes", database.Pool.Close)
+	})
 	holdEvery(t, database.Pool.Config().MaxConns, database.Pool.Acquire)
 	if stat := database.Pool.Stat(); stat.AcquiredConns() != stat.MaxConns() {
 		t.Fatalf("shared pool holds %d of %d connections, want all", stat.AcquiredConns(), stat.MaxConns())
@@ -675,7 +676,7 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		t.Fatalf("open the horizon pool: %v", err)
 	}
 	for round := range 2 {
-		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		waitCtx := testwait.Context(t)
 		batch := &pgx.Batch{}
 		batch.Queue(`begin`)
 		batch.Queue(`select pg_current_xact_id()::text`)
@@ -698,15 +699,12 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 			err = closeErr
 		}
 		if err != nil {
-			cancel()
 			t.Fatalf("round %d: observation with the shared pool fully acquired: %v", round, err)
 		}
 		var backends int
 		if err := horizon.QueryRow(waitCtx, "select count(*) from pg_stat_activity").Scan(&backends); err != nil {
-			cancel()
 			t.Fatalf("round %d: diagnosis read with the shared pool fully acquired: %v", round, err)
 		}
-		cancel()
 	}
 }
 
@@ -717,18 +715,19 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 // gives no inlined copy of Begin, a transaction opened through an interface (refs.Pool) among
 // them, then shares that single key and only the first of them ever logs a stack.
 func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
+	// Not parallel: it clears and reads the process's loggedSites and swaps the default logger (logtest.SetDefault) to count the refusal lines, both of which every refusal in the process writes.
 	database := openTestStore(t)
 	// The guard logs each call site once per process, so a repeat run has nothing left to log.
 	loggedSites.Clear()
-	ctx, release := HoldsConnection(context.Background())
+	ctx, release := poolguard.HoldsConnection(context.Background())
 	defer release()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	if _, err := beginFromOneSite(ctx, database.Pool); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := beginFromOneSite(ctx, database.Pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("transaction from the first call site: %v, want ErrNestedAcquire", err)
 	}
-	if _, err := beginFromAnotherSite(ctx, database.Pool); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := beginFromAnotherSite(ctx, database.Pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("transaction from the second call site: %v, want ErrNestedAcquire", err)
 	}
 
@@ -857,6 +856,7 @@ const servedBound = 3 * time.Second
 // on each of the background, live, settlements and lease pools is still answered, and with every
 // connection of the background pool held a request is still answered.
 func TestEachPoolIsServedWhileAnotherIsFullyAcquired(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := smallRequestPool(t, 4, servedBound)
 	for _, name := range []string{BackgroundPool, LivePool, SettlementsPool, LeasesPool} {
@@ -886,7 +886,7 @@ func TestEachPoolIsServedWhileAnotherIsFullyAcquired(t *testing.T) {
 	}
 	leases := reservedLeases(t, pool)
 	var one int
-	if err := leases.QueryRow(ctx, "select 1").Scan(&one); err != nil {
+	if err := leases.pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Errorf("a leases query with the request pool fully acquired: %v, want it answered", err)
 	}
 	releaseRequests()
@@ -978,6 +978,7 @@ func poolCalls(sql string) []poolCall {
 // errors to a row or a batch result included - and the pool's counters see each wait and each
 // refusal. A caller whose own deadline is sooner gets its own error, not ErrPoolBusy.
 func TestAFullPoolAnswersErrPoolBusyWithinItsBound(t *testing.T) {
+	// Not parallel: it holds each refusal to its pool's acquire bound (testAcquireBound) and busySlack on the machine's clock, which the package's tests beside it could stretch.
 	pool := smallRequestPool(t, 1, testAcquireBound)
 	releaseHeld := holdEvery(t, 1, pool.Acquire)
 
@@ -1012,9 +1013,9 @@ func TestAFullPoolAnswersErrPoolBusyWithinItsBound(t *testing.T) {
 	waiting := make(chan error, 1)
 	go func() { waiting <- poolCalls("select 1")[1].call(context.Background(), pool) }()
 	deadline := time.Now().Add(testAcquireBound)
-	for pool.Stats()[0].Acquire.Waiting != 1 {
+	for pool.acquire.waiting.Load() != 1 {
 		if time.Now().After(deadline) {
-			t.Fatalf("the waiting gauge never counted the acquire in progress: %+v", pool.Stats()[0].Acquire)
+			t.Fatalf("the waiting gauge never counted the acquire in progress: %+v", pool.acquire.stats())
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -1026,11 +1027,10 @@ func TestAFullPoolAnswersErrPoolBusyWithinItsBound(t *testing.T) {
 	if stat := pool.Stat(); stat.AcquiredConns() != 0 {
 		t.Errorf("%d connections still taken once the busy calls returned and the held one was released, want 0", stat.AcquiredConns())
 	}
-	stats := pool.Stats()
-	if len(stats) != 1 || stats[0].Name != RequestsPool {
-		t.Fatalf("stats = %+v, want the request pool alone", stats)
+	if names := openedPoolNames(pool); pool.name != RequestsPool || len(names) != 0 {
+		t.Fatalf("the pool is %s with %v opened beside it, want the request pool alone", pool.name, names)
 	}
-	acquire := stats[0].Acquire
+	acquire := pool.acquire.stats()
 	refused := uint64(len(calls) + 1)
 	if acquire.Waiting != 0 || acquire.Timeouts != refused {
 		t.Errorf("waiting %d and timeouts %d, want 0 waiting and %d timeouts (the caller's own deadline is not one)", acquire.Waiting, acquire.Timeouts, refused)
@@ -1045,6 +1045,7 @@ func TestAFullPoolAnswersErrPoolBusyWithinItsBound(t *testing.T) {
 // Every way the request pool hands out a connection gives it back however the call ends: on
 // success, on a statement that fails, and on an acquire that ran out the pool's bound.
 func TestEveryPoolMethodGivesItsConnectionBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := smallRequestPool(t, 1, testAcquireBound)
 	for _, outcome := range []struct {
@@ -1075,27 +1076,30 @@ func TestEveryPoolMethodGivesItsConnectionBack(t *testing.T) {
 	}
 }
 
-// A connection counts as finished (ConnectionUse.Finished) only when its caller hands it back open
+// A connection counts as finished (its acquire tracer's finished count, finishedOf) only when its caller hands it back open
 // and idle, on a pool whose configuration carried no tracer and on one that carried a tracer of its
 // own. One whose statement its context cut off is taken back and discarded: it counts in Returned,
 // as every connection taken back does, and finished nothing, so a discard never reads as work done.
 func TestOnlyAConnectionHandedBackOpenCountsAsFinished(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for name, pool := range map[string]*Pool{
 		"plain":  smallRequestPool(t, 1, testAcquireBound),
 		"traced": tracedRequestPool(t, 1, testAcquireBound, &countingTracer{}),
 	} {
 		before := pool.Use()
+		finishedBefore := finishedOf(pool)
 		var one int
 		if err := pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 			t.Fatalf("%s pool: query: %v", name, err)
 		}
-		if after := pool.Use(); after.Returned != before.Returned+1 || after.Finished != before.Finished+1 {
+		if after, finished := pool.Use(), finishedOf(pool); after.Returned != before.Returned+1 || finished != finishedBefore+1 {
 			t.Errorf("%s pool: a query that answered moved Returned %d->%d and Finished %d->%d, want each up by one",
-				name, before.Returned, after.Returned, before.Finished, after.Finished)
+				name, before.Returned, after.Returned, finishedBefore, finished)
 		}
 
 		before = pool.Use()
+		finishedBefore = finishedOf(pool)
 		cut, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		_, err := pool.Exec(cut, "select pg_sleep(10)")
 		cancel()
@@ -1108,9 +1112,9 @@ func TestOnlyAConnectionHandedBackOpenCountsAsFinished(t *testing.T) {
 			use := pool.Use()
 			return use, use.InUse == 0
 		})
-		if after.Returned != before.Returned+1 || after.Finished != before.Finished || after.InUse != 0 {
+		if finished := finishedOf(pool); after.Returned != before.Returned+1 || finished != finishedBefore || after.InUse != 0 {
 			t.Errorf("%s pool: a statement its context cut off moved Returned %d->%d, Finished %d->%d and left %d in use, want Returned up by one, Finished unchanged and none in use",
-				name, before.Returned, after.Returned, before.Finished, after.Finished, after.InUse)
+				name, before.Returned, after.Returned, finishedBefore, finished, after.InUse)
 		}
 	}
 }
@@ -1118,6 +1122,7 @@ func TestOnlyAConnectionHandedBackOpenCountsAsFinished(t *testing.T) {
 // The separate pools refuse a full pool's acquire with ErrPoolBusy too: a wrapped one through its
 // methods, the listener's through Listener.
 func TestSeparatePoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
+	// Not parallel: it holds each refusal to its pool's acquire bound (testAcquireBound) and busySlack on the machine's clock, which the package's tests beside it could stretch.
 	pool := smallRequestPool(t, 1, testAcquireBound)
 	pool.SetAcquireBoundForTest(BackgroundPool, testAcquireBound)
 	pool.SetAcquireBoundForTest(ListenPool, testAcquireBound)
@@ -1134,7 +1139,7 @@ func TestSeparatePoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
 		t.Errorf("a query on the full background pool: %v after %v, want ErrPoolBusy within %v", err, waited, testAcquireBound+busySlack)
 	}
 
-	listen, err := pool.separate(ListenPool, listenerPoolSize)
+	listen, err := pool.separate(&pool.listen, listenerPoolSize, ListenPool, "listener", nil)
 	if err != nil {
 		t.Fatalf("open the listener pool: %v", err)
 	}
@@ -1156,6 +1161,7 @@ func TestSeparatePoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
 // the guess reads a commit the database never answered, whose outcome is unknown, as a pool that
 // refused before anything ran.
 func TestTheRawPoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
+	// Not parallel: it holds each refusal to its pool's acquire bound (testAcquireBound) and busySlack on the machine's clock, which the package's tests beside it could stretch.
 	pool := smallRequestPool(t, 1, testAcquireBound)
 	pool.SetAcquireBoundForTest(RoomsPool, testAcquireBound)
 	pool.SetAcquireBoundForTest(LeasesPool, testAcquireBound)
@@ -1223,6 +1229,7 @@ func TestTheRawPoolsAnswerErrPoolBusyWhenFull(t *testing.T) {
 // A tracer the configuration already carried keeps every call it took, and the acquire bound
 // still applies beside it.
 func TestThePoolsAcquireTracerKeepsATracerAlreadyConfigured(t *testing.T) {
+	t.Parallel()
 	counting := &countingTracer{}
 	pool := tracedRequestPool(t, 1, testAcquireBound, counting)
 
@@ -1260,6 +1267,7 @@ func (*countingTracer) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.T
 // Each pool's connections carry dispatch-<pool> in application_name, so pg_stat_activity tells
 // the pools apart.
 func TestEachPoolNamesItsConnectionsInPgStatActivity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openEmptyTestStore(t).Pool
 
@@ -1271,10 +1279,8 @@ func TestEachPoolNamesItsConnectionsInPgStatActivity(t *testing.T) {
 		}
 		holdOne(t, opened.Acquire)
 	}
-	for _, open := range []func() (*RawPool, error){
-		pool.Rooms, pool.RoomAppends, pool.Horizon, pool.Compaction,
-		func() (*RawPool, error) { return reservedLeases(t, pool), nil },
-		pool.healthPool,
+	for _, open := range []func() (*pgxpool.Pool, error){
+		pool.Rooms, pool.RoomAppends, pool.Horizon, pool.Compaction, pool.healthPool,
 	} {
 		opened, err := open()
 		if err != nil {
@@ -1282,11 +1288,8 @@ func TestEachPoolNamesItsConnectionsInPgStatActivity(t *testing.T) {
 		}
 		holdOne(t, opened.Acquire)
 	}
-	registry, err := pool.OpenRegistry(ctx)
-	if err != nil {
-		t.Fatalf("open the registry's pool: %v", err)
-	}
-	t.Cleanup(registry.Close)
+	holdOne(t, reservedLeases(t, pool).Acquire)
+	registry := openRegistryPool(t, ctx, pool)
 	holdOne(t, registry.Acquire)
 	listener, err := pool.Listener(ctx)
 	if err != nil {
@@ -1318,6 +1321,7 @@ func TestEachPoolNamesItsConnectionsInPgStatActivity(t *testing.T) {
 // cut, after each byte of it outside printable ASCII became '?', and the pool's name is never what
 // is cut.
 func TestAConnectionStringsApplicationNameStaysBeforeEachPoolsName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	short := "pooltest_" + randomDatabaseSuffix(t)
 	long := short + "_ü_" + strings.Repeat("x", maxApplicationName)
@@ -1380,6 +1384,7 @@ func TestAConnectionStringsApplicationNameStaysBeforeEachPoolsName(t *testing.T)
 // pool opened from it would read the request pool's name as the connection string's own,
 // dispatch-requests/dispatch-<pool>.
 func TestATracedPoolKeepsItsNameAndItsAcquireTracer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	counting := &countingTracer{}
 	config := openTestStore(t).Pool.Config()
@@ -1411,7 +1416,7 @@ func TestATracedPoolKeepsItsNameAndItsAcquireTracer(t *testing.T) {
 		}
 	}
 
-	queries, before := counting.queries.Load(), traced.Use(RequestsPool)
+	queries, before := counting.queries.Load(), finishedOf(traced)
 	var one int
 	if err := traced.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatalf("query the traced pool: %v", err)
@@ -1419,9 +1424,9 @@ func TestATracedPoolKeepsItsNameAndItsAcquireTracer(t *testing.T) {
 	if counting.queries.Load() == queries {
 		t.Error("the tracer saw no statement of a query on the traced pool")
 	}
-	if after := traced.Use(RequestsPool); after.Finished != before.Finished+1 {
+	if after := finishedOf(traced); after != before+1 {
 		t.Errorf("a query on the traced pool moved its finished connections %d->%d, want up by one: the pool's acquire tracer counts each connection handed back",
-			before.Finished, after.Finished)
+			before, after)
 	}
 }
 
@@ -1438,7 +1443,7 @@ func holdOne(t *testing.T, acquire func(context.Context) (*pgxpool.Conn, error))
 
 // reservedLeases reserves one caller of pool's lease pool, named for the test, and returns the
 // pool its connection is taken from.
-func reservedLeases(t *testing.T, pool *Pool) *RawPool {
+func reservedLeases(t *testing.T, pool *Pool) *LeasePool {
 	t.Helper()
 	callers, err := pool.Leases()
 	if err != nil {
@@ -1458,6 +1463,7 @@ func reservedLeases(t *testing.T, pool *Pool) *RawPool {
 // the fold's failure failed the room and answered the write 503. A read-write transaction of
 // the same request still takes it.
 func TestAReadOnlyTransactionTakesNoCommitStep(t *testing.T) {
+	t.Parallel()
 	database := openEmptyTestStore(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `create table read_only_step_test (value int primary key)`); err != nil {
@@ -1476,7 +1482,7 @@ func TestAReadOnlyTransactionTakesNoCommitStep(t *testing.T) {
 			select exists (select 1 from marked)
 		`).Scan(&marked)
 	}
-	keyed := WithBeforeCommit(WithTransactionTracking(ctx), step)
+	keyed := WithBeforeCommit(poolguard.WithTransactionTracking(ctx), step)
 
 	reading, err := database.Pool.BeginTx(keyed, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -1516,6 +1522,7 @@ func TestAReadOnlyTransactionTakesNoCommitStep(t *testing.T) {
 // with ErrNotRootPool (TestTheBackgroundPoolsBackgroundPoolIsItself holds the background pool's
 // ask for itself), and the pool Open returned still opens each of them.
 func TestASeparatePoolOpensNoPoolOfItsOwn(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
 	background, err := database.Pool.Background()
 	if err != nil {
@@ -1535,7 +1542,6 @@ func TestASeparatePoolOpensNoPoolOfItsOwn(t *testing.T) {
 		{"Live", func(p *Pool) error { _, err := p.Live(); return err }},
 		{"Settlements", func(p *Pool) error { _, err := p.Settlements(); return err }},
 		{"Background", func(p *Pool) error { _, err := p.Background(); return err }},
-		{"OpenRegistry", func(p *Pool) error { _, err := p.OpenRegistry(context.Background()); return err }},
 		{"Healthy", func(p *Pool) error { _, err := p.HealthyWithin(context.Background(), time.Second); return err }},
 	}
 	for _, open := range opens {
@@ -1547,13 +1553,13 @@ func TestASeparatePoolOpensNoPoolOfItsOwn(t *testing.T) {
 			t.Errorf("%s on the background pool: %v, want ErrNotRootPool", open.name, err)
 		}
 	}
-	before := len(database.Pool.Stats())
-	for _, open := range opens[:len(opens)-2] {
+	before := len(openedPoolNames(database.Pool))
+	for _, open := range opens[:len(opens)-1] {
 		if err := open.open(database.Pool); err != nil {
 			t.Errorf("%s on the pool Open returned: %v", open.name, err)
 		}
 	}
-	if after := len(database.Pool.Stats()); after <= before {
+	if after := len(openedPoolNames(database.Pool)); after <= before {
 		t.Errorf("the pool Open returned reports %d pools after opening them, %d before", after, before)
 	}
 }
@@ -1566,12 +1572,13 @@ func TestASeparatePoolOpensNoPoolOfItsOwn(t *testing.T) {
 // the pool Open returned would list beside the first, and every other separate pool the
 // background pool is asked for, the live pool among them, is still refused.
 func TestTheBackgroundPoolsBackgroundPoolIsItself(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
 	background, err := database.Pool.Background()
 	if err != nil {
 		t.Fatalf("open the background pool: %v", err)
 	}
-	before := poolNamesOf(database.Pool.Stats())
+	before := openedPoolNames(database.Pool)
 	itself, err := background.Background()
 	if err != nil {
 		t.Fatalf("the background pool's background pool: %v, want the background pool itself", err)
@@ -1579,22 +1586,63 @@ func TestTheBackgroundPoolsBackgroundPoolIsItself(t *testing.T) {
 	if itself != background {
 		t.Fatalf("the background pool's background pool is another pool (%s), want the background pool itself", itself.name)
 	}
-	if after := poolNamesOf(database.Pool.Stats()); !slices.Equal(after, before) {
+	if after := openedPoolNames(database.Pool); !slices.Equal(after, before) {
 		t.Fatalf("the pool Open returned lists the pools %v after the background pool's own ask, %v before: the ask opened a pool", after, before)
 	}
-	if own := poolNamesOf(background.Stats()); !slices.Equal(own, []string{BackgroundPool}) {
-		t.Fatalf("the background pool lists the pools %v, want only itself: its ask for itself opened a pool", own)
+	if own := openedPoolNames(background); len(own) != 0 {
+		t.Fatalf("the background pool opened the pools %v of its own, want none: its ask for itself opened a pool", own)
 	}
 	if _, err := background.Live(); !errors.Is(err, ErrNotRootPool) {
 		t.Fatalf("the live pool asked of the background pool: %v, want ErrNotRootPool", err)
 	}
 }
 
-// poolNamesOf is the name of each pool stats reports, in its order.
-func poolNamesOf(stats []PoolStats) []string {
-	names := make([]string, len(stats))
-	for i, stat := range stats {
-		names[i] = stat.Name
+// openedPools is each separate pool p has opened, by name: the pools Close closes beside p's own.
+// A wrapper (wrap) opens none.
+func openedPools(p *Pool) map[string]*pgxpool.Pool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	opened := map[string]*pgxpool.Pool{}
+	for name, pool := range map[string]*pgxpool.Pool{
+		RoomsPool: p.rooms, RoomAppendsPool: p.roomAppends, HealthPool: p.health, ListenPool: p.listen,
+		LeasesPool: p.leases, OutboxPool: p.outbox, CompactionPool: p.compaction, TextTreesPool: p.textTrees,
+		HorizonPool: p.horizon, BackgroundPool: p.background, LivePool: p.live, SettlementsPool: p.settlements,
+	} {
+		if pool != nil {
+			opened[name] = pool
+		}
+	}
+	return opened
+}
+
+// openedPoolNames is the name of each separate pool p has opened (openedPools), in poolNames'
+// order.
+func openedPoolNames(p *Pool) []string {
+	opened := openedPools(p)
+	var names []string
+	for _, name := range poolNames {
+		if opened[name] != nil {
+			names = append(names, name)
+		}
 	}
 	return names
 }
+
+// openRegistryPool opens the server process registry's pool as processes.Register does, from
+// pool's configuration named by NameRegistryPool, and closes it when the test ends.
+func openRegistryPool(t *testing.T, ctx context.Context, pool *Pool) *pgxpool.Pool {
+	t.Helper()
+	config := pool.Config()
+	NameRegistryPool(config)
+	config.MaxConns = registryPoolSize
+	config.MinConns, config.MinIdleConns = 0, 0
+	registry, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the registry's pool: %v", err)
+	}
+	t.Cleanup(registry.Close)
+	return registry
+}
+
+// finishedOf is how many connections pool's acquire tracer has counted handed back open and idle.
+func finishedOf(pool *Pool) uint64 { return uint64(pool.acquire.finished.Load()) }

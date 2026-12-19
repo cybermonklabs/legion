@@ -103,10 +103,9 @@ const messageThreadQuery = (key: string, id: string | undefined) =>
  * moves the record off the pages leaves the lookup reading, not failed, until the page the record
  * joins answers, so the view keeps the record open (R14); if the pages answer without it, the
  * reset route is sent again. An id that is no uuid is refused before any read, whatever the pages
- * hold. Where the comment route answers a reply with a quote, which may begin a record (R8) and
- * whose read holds only the comments whose `reply_to` names it, its thread is read once more by
- * its `reply_to` (for a comment thread) or its `ask_id` (for an ask thread), whose records give
- * the reply's.
+ * hold. A comment read can hold replies below the comment, not the whole thread. If the
+ * comment is a reply with a quote that can begin a record (R8), read the whole thread again
+ * by its `reply_to` for a comment thread or its `ask_id` for an ask thread.
  */
 export function useThreadLookup(
   issueKey: string,

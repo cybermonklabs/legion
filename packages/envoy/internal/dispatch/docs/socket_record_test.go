@@ -2,6 +2,7 @@ package docs
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -157,14 +159,24 @@ func newRecordingServer(t *testing.T, service *Service) *recordingServer {
 // dialUnreadPage is dialPage on a connection that asks for receiveBuffer as its SO_RCVBUF before
 // it connects (receiveBufferControl), which bounds what the page's kernel takes off the wire while
 // the page reads nothing, so the server's write of a document bigger than its buffers stops part
-// way. It returns the page's socket, which must be accepted and closes when the test ends, and
-// the server's end of it, which records what the server writes to that page.
-func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query url.Values, receiveBuffer int) (*gws.Conn, *serverSocket) {
+// way. It returns the page's socket, which must be accepted and closes when the test ends, the
+// page's end of that connection, which counts what the page writes, and the server's end of it,
+// which records what the server writes to that page.
+func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query url.Values, receiveBuffer int) (*gws.Conn, *pageSocket, *serverSocket) {
 	t.Helper()
 	// documentDialer bounds the handshake by the test binary's deadline; only the connection's
-	// receive buffer differs.
+	// receive buffer differs, and the page's end of it counts what the page writes.
 	dialer := *documentDialer(t)
-	dialer.NetDialContext = (&net.Dialer{Control: receiveBufferControl(receiveBuffer)}).DialContext
+	netDialer := &net.Dialer{Control: receiveBufferControl(receiveBuffer)}
+	var pageEnd *pageSocket
+	dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		connection, err := netDialer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		pageEnd = &pageSocket{Conn: connection}
+		return pageEnd, nil
+	}
 	address := "ws" + strings.TrimPrefix(s.URL, "http") + "/ws/doc/" + artifactID + "?" + query.Encode()
 	connection, response, err := dialer.Dial(address, http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
@@ -183,7 +195,20 @@ func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query 
 	if socket == nil {
 		t.Fatalf("no accepted connection has the page's local address %s, so nothing records what the server writes to it", connection.LocalAddr())
 	}
-	return connection, socket
+	return connection, pageEnd, socket
+}
+
+// pageSocket is a page's end of one connection. It counts the bytes the page has written to it,
+// so a test can wait until the server has read every one of them (waitForTheServerToReadThePage).
+type pageSocket struct {
+	net.Conn
+	written atomic.Int64
+}
+
+func (s *pageSocket) Write(payload []byte) (int, error) {
+	n, err := s.Conn.Write(payload)
+	s.written.Add(int64(n))
+	return n, err
 }
 
 // recordingListener hands every accepted connection out as a serverSocket, so a test can find
@@ -226,31 +251,41 @@ func (l *recordingListener) find(remote string) *serverSocket {
 	return nil
 }
 
-// socketWrite is one Write to a server socket: when it began, the bytes it asked to send, when it
-// returned (zero while it has not), and the bytes the connection accepted of it - the n it
-// returned - which are the bytes that went on the wire.
+// socketWrite is one Write to a server socket: when it began, whether it began once the server
+// had closed the socket, the bytes it asked to send, when it returned (zero while it has not), and
+// the bytes the connection accepted of it - the n it returned - which are the bytes that went on
+// the wire.
 type socketWrite struct {
 	startedAt  time.Time
+	afterClose bool
 	asked      []byte
 	returnedAt time.Time
 	bytes      []byte
 }
 
-// serverSocket is the server's end of one accepted connection, recording every write and when
-// the server first closed it. The writes are recorded in the order they began, which is the order
-// their bytes went out in: ygo writes to a peer from one goroutine of its own, and gorilla
-// serialises that writer against the WriteControl a revoke's close frame goes out on.
+// serverSocket is the server's end of one accepted connection, recording every write, how many
+// bytes the server has read, and when the server first closed it. The writes are recorded in the
+// order they began, which is the order their bytes went out in: ygo writes to a peer from one
+// goroutine of its own, and gorilla serialises that writer against the WriteControl a revoke's
+// close frame goes out on.
 type serverSocket struct {
 	net.Conn
+	read     atomic.Int64
 	mu       sync.Mutex
 	writes   []socketWrite
 	closedAt time.Time
 }
 
+func (s *serverSocket) Read(buffer []byte) (int, error) {
+	n, err := s.Conn.Read(buffer)
+	s.read.Add(int64(n))
+	return n, err
+}
+
 func (s *serverSocket) Write(payload []byte) (int, error) {
 	s.mu.Lock()
 	at := len(s.writes)
-	s.writes = append(s.writes, socketWrite{startedAt: time.Now(), asked: append([]byte(nil), payload...)})
+	s.writes = append(s.writes, socketWrite{startedAt: time.Now(), afterClose: !s.closedAt.IsZero(), asked: append([]byte(nil), payload...)})
 	s.mu.Unlock()
 	n, err := s.Conn.Write(payload)
 	returnedAt := time.Now()

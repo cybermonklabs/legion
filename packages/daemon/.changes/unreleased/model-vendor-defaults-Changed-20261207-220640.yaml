@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The example operator route in `deploy/kubernetes/operator-route/` runs the cross-check roles on
+  GPT and keeps the roles that write on Claude: `overlay.yml` sets `review` and `oracle` to
+  `openai/gpt-6.1-sol:high`, so plan-reviewer, fresh-reader, goal-red-team, the thermonuclear
+  reviewers, spec-reviewer, design-outsider, plan-gap-analyst and oracle read work on another
+  vendor's model than the `default`, `plan` and `deep` roles that wrote it, and it no longer
+  disables `openai`. `models.yml` adds an `openai` provider (`openai-responses`) through the same
+  gateway, keyed by the same token, which Oh My Pi sends to it as a bearer token, at a second
+  placeholder, `${OPENAI_MODEL_BASE_URL}`, the gateway's OpenAI Responses endpoint with its `/v1`;
+  `apply.sh` refuses it unfilled as it refuses `${MODEL_BASE_URL}`. `models-key-file.yml` adds
+  OpenAI's own endpoint, keyed by an `OPENAI_API_KEY` entry of `provider_keys`. This is the
+  example's default, not a rule: Legion refuses no review by the writer's vendor. An operator whose
+  one provider is Anthropic follows the README's "One provider" to keep Claude and remove OpenAI.
+time: 2026-12-07T22:06:40Z
+custom:
+    Issue: model-vendor-defaults

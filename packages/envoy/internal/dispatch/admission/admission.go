@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Class is the kind of request a Limiter counts separately: reads and writes each have a limit
@@ -795,7 +796,7 @@ func GiveBack(ctx context.Context) Away {
 // nothing resumes it again, and TakeBack answers the *Refusal. The layer that admitted the
 // request answers the recorded refusal 429 OVERLOADED with Retry-After: 1 and runs nothing more of
 // the request, whatever the layers between do with the error. The refusal also goes on the
-// request's store mark (store.RefuseRequest), so no statement or commit of the request runs after
+// request's hold mark (poolguard.RefuseRequest), so no statement or commit of the request runs after
 // it either. A refusal after the issuer answered drops that answer, as a write a
 // busy pool refused would. A request whose context ends while it waits is answered that context's
 // error, holding nothing.
@@ -814,7 +815,7 @@ func (a Away) TakeBack(ctx context.Context) error {
 		if errors.As(err, &refusal) {
 			a.ticket.takeBackRefusal.Store(refusal)
 			a.ticket.Release()
-			store.RefuseRequest(ctx, refusal)
+			poolguard.RefuseRequest(ctx, refusal)
 		}
 		return err
 	}

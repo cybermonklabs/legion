@@ -76,7 +76,7 @@ const largeArgumentsKey = "dispatch.store.largeArguments"
 // too, since configurePool composes each pool's own acquire tracer with the same tracer
 // (acquireTracer.inner): the background, live, settlements, rooms, room-appends, health, leases,
 // outbox, compaction, text-trees and horizon pools and the server process registry's (newSeparate,
-// Pool.OpenRegistry). The listen pool's connections are hijacked and never released, so no
+// NameRegistryPool). The listen pool's connections are hijacked and never released, so no
 // overwrite runs on them. A test pool that storetest.Traced opens replaces the tracer, so it has no
 // overwrite.
 //

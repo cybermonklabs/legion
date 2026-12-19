@@ -8,6 +8,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestLoggerOutputsValidJSON(t *testing.T) {
@@ -58,7 +60,7 @@ func TestLoggerOutputsValidJSON(t *testing.T) {
 }
 
 func TestNewWithWriterWritesToTheGivenWriter(t *testing.T) {
-	var buf bytes.Buffer
+	var buf byteLog
 	logger := NewWithWriter("test-machine", &buf)
 	logger.DeliveryLog(slog.LevelWarn, "captured", "ses_1", "notifications.role.x", "evt_1", "receipt_timeout")
 
@@ -142,13 +144,36 @@ func TestLoggerErrorLevel(t *testing.T) {
 	}
 }
 
+// Both ways a line leaves a Logger, its own calls and the *slog.Logger it hands other packages,
+// carry the instance beside the machine id, so a query can tell two processes of one machine apart.
+func TestLoggerWithInstanceStampsEveryLine(t *testing.T) {
+	var buf byteLog
+	logger := NewWithWriter("box-a", &buf, WithInstance("pod-1"))
+	logger.Info("from the wrapper")
+	logger.Slog().Info("from slog", slog.String("key", "value"))
+
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("want 2 lines, got %d:\n%s", len(lines), buf.String())
+	}
+	for i, want := range []string{"from the wrapper", "from slog"} {
+		var logEntry map[string]any
+		if err := json.Unmarshal(lines[i], &logEntry); err != nil {
+			t.Fatalf("line %d is not valid JSON: %v\n%s", i, err, lines[i])
+		}
+		if logEntry["msg"] != want || logEntry["machine_id"] != "box-a" || logEntry["instance"] != "pod-1" {
+			t.Errorf("line %d: want msg=%q machine_id=box-a instance=pod-1, got %s", i, want, lines[i])
+		}
+	}
+}
+
 // cloudEntry hands one record to NewCloudHandler and answers what it wrote, read as JSON, failing t
 // unless the handler wrote exactly one line holding one JSON object. It calls Handle, not a
 // Logger: a Logger asks Enabled first and drops a record below INFO before the handler sees it,
 // and what a row here reads is what the handler writes for the record it is given.
 func cloudEntry(t *testing.T, record slog.Record) map[string]any {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf byteLog
 	if err := NewCloudHandler(&buf).Handle(context.Background(), record); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
@@ -192,7 +217,7 @@ func TestTheCloudHandlerWritesEachLevelAsItsSeverity(t *testing.T) {
 
 // TestTheCloudHandlerIsAtInfo: the handler writes INFO and above, as the listener's does.
 func TestTheCloudHandlerIsAtInfo(t *testing.T) {
-	handler := NewCloudHandler(&bytes.Buffer{})
+	handler := NewCloudHandler(&logtest.Buffer{})
 	if handler.Enabled(context.Background(), slog.LevelDebug) || !handler.Enabled(context.Background(), slog.LevelInfo) {
 		t.Fatalf("Enabled(DEBUG) = %t, Enabled(INFO) = %t; want false and true",
 			handler.Enabled(context.Background(), slog.LevelDebug), handler.Enabled(context.Background(), slog.LevelInfo))

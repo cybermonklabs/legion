@@ -7,7 +7,7 @@
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
-#     [--editors 0] [--editor-rate 2] [--editor-docs 10]
+#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>]
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
@@ -212,6 +212,7 @@ trap finish EXIT
 args=()
 have_events=false have_sessions=false have_requests=false
 manifest="" gomaxprocs="" dispatch_rev=""
+before_window=""
 while [ $# -gt 0 ]; do
   flag=$1
   if [ "$flag" = --replay ]; then
@@ -230,6 +231,11 @@ while [ $# -gt 0 ]; do
   if [ "$flag" = --out ]; then
     # Read above, before the flags were checked.
     [ -n "$value" ] || die "--out needs a directory, not ''"
+    continue
+  fi
+  if [ "$flag" = --before-window ]; then
+    before_window=$(abs_file --before-window "$value")
+    [ -x "$before_window" ] || die "--before-window names $before_window, which is not executable"
     continue
   fi
   if $replay; then
@@ -354,6 +360,15 @@ if $replay; then
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
   "$stack" reset "$out/dispatch.log"
+fi
+if [ -n "$before_window" ]; then
+  bw_rc=0
+  "$before_window" "$out" || bw_rc=$?
+  if ((bw_rc != 0)); then
+    "$stack" stop dispatch envoy_proxy
+    not_run_dispatch_up=false
+    die "step $name refused before its window: --before-window script $before_window exited $bw_rc"
+  fi
 fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?

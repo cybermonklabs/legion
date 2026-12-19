@@ -16,7 +16,7 @@ import (
 )
 
 // heldSessionLock takes a connection of leases and the session-level advisory lock key on it.
-func heldSessionLock(t *testing.T, leases *store.RawPool, key int64) *pgxpool.Conn {
+func heldSessionLock(t *testing.T, leases duty.Leases, key int64) *pgxpool.Conn {
 	t.Helper()
 	conn, err := leases.Acquire(context.Background())
 	if err != nil {

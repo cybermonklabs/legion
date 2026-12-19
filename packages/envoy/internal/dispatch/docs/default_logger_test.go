@@ -35,13 +35,14 @@ func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T)
 		logtest.SetDefault(t, logger.Handler())
 		return logs
 	}
-	// failed is the line failRoom writes for the document's room; unhashed is the warning of a
-	// review of a version the document never stored (unstored), whose content hash the review
-	// insert's trigger leaves null (migration 20261105084017), since no artifact_versions row
-	// holds the version's text.
+	// failed is the line failRoom writes for the document's room, which names the cause, an error
+	// the classifier cannot identify, by its class alone (roomFailureClass); unhashed is the
+	// warning of a review of a version the document never stored (unstored), whose content hash
+	// the review insert's trigger leaves null (migration 20261105084017), since no
+	// artifact_versions row holds the version's text.
 	const unstored = 9
 	failed := func(artifactID string) string {
-		return `level=WARN msg="dispatch: a document room failed" room=` + artifactID + ` error="a cause the log must name"`
+		return `level=WARN msg="dispatch: a document room failed" room=` + artifactID + ` error=unclassified`
 	}
 	unhashed := func(t *testing.T, artifactID string, review model.ArtifactReview) string {
 		t.Helper()
@@ -58,7 +59,7 @@ func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T)
 			t.Fatalf("load live document: %v", err)
 		}
 		defaults := setDefault(t)
-		service.failRoom(artifactID, errors.New("a cause the log must name"))
+		service.failRoom(artifactID, errors.New("a cause the log names by its class"))
 		logtest.AwaitLogged(t, defaults, "the room's failure in the default set after New", failed(artifactID))
 	})
 
@@ -68,12 +69,12 @@ func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T)
 		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 			t.Fatalf("load live document: %v", err)
 		}
-		artifact, err := reviewedArtifact(ctx, service.store.Pool, artifactID)
+		artifact, _, err := reviewedArtifact(ctx, service.store.Pool, artifactID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defaults := setDefault(t)
-		service.failRoom(artifactID, errors.New("a cause the log must name"))
+		service.failRoom(artifactID, errors.New("a cause the log names by its class"))
 		var review model.ArtifactReview
 		joined(t, service, func(ctx context.Context, _ pgx.Tx) error {
 			ledger := ledgerFrom(ctx)

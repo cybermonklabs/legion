@@ -1,25 +1,30 @@
 /**
- * The addresses of the dashboard's pages as the shell reads them: the router's path patterns,
- * the parse and the build of an issue's and a project's path, the Inbox's path, and the tests
- * the shell and the rail make on a pathname.
+ * Helpers to parse and build dashboard page addresses and test a pathname for the shell and rail.
+ * Shared router patterns live in `app-route-paths.ts`. The Inbox's address grammar lives in
+ * `features/inbox/inbox-route.ts`.
  *
- * WHY A MODULE OF ITS OWN. The shell reads these addresses before it draws anything: the router,
- * the rail, the margin's column and the recent items. The grammar of `dispatch://` references and
- * the other addresses are in `routes.ts`, which imports this module, so a module that reads a
- * page's address imports these alone. This module reads three types from `routes.ts`
- * (`DocumentItem`, `InboxGroupBy`, `InboxSort`), as types only, so it imports no code of
- * `routes.ts`.
+ * The shell, rail, margin and recent items use these helpers before the dashboard draws.
+ * `routes.ts` adds `dispatch://` references and imports these helpers. This module imports only
+ * the `DocumentItem` type from `routes.ts`, so it does not load that module.
  */
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
+import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { matchPath } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import {
+  // biome-ignore lint/style/noRestrictedImports: This module owns live-route parsing and building.
+  AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
+  CREDENTIALS_PATH,
+  INBOX_PATH,
+  MACHINE_LOGIN_PATH,
+} from "../../app-route-paths";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
-import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
 import type { BlockTarget } from "./block-reference";
-import type { DocumentItem, InboxGroupBy, InboxSort } from "./routes";
+import type { DocumentItem } from "./routes";
 
 export type IssueRoute =
   | { key: string; kind: "issue" }
@@ -69,36 +74,6 @@ export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 export const INBOX_FILTER_FIELDS = ["priority", "urgency", "type", "project"] as const;
 export type InboxFilterField = (typeof INBOX_FILTER_FIELDS)[number];
 
-/** The Inbox at `/`, optionally narrowed to one agent's asks (`?agent=<session id>`); with
- *  `section=needs-you` only the asks waiting on the viewer are shown. Every field below is
- *  absent while it holds its default, so a plain `/` is the Inbox as it opens. */
-export interface InboxRoute {
-  agent?: string;
-  /** The row the Inbox has selected, the one its reading pane shows: an ask's id, or a thread's
-   *  `reply:<thread id>` / `agent:<message id>` (`rowId`, `features/inbox/list-row.ts`). The
-   *  address is the whole memory of that selection, so a link carries the reader's place. */
-  item?: string;
-  section?: "needs-you";
-  /** The text the Inbox's search box narrows the list by, as typed. It is a field of the route
-   *  rather than a search parameter of its own because `buildInboxPath` rebuilds the whole query
-   *  string from this type and `usePaneSelection` navigates with it on every selection change, so
-   *  a parameter outside the type would be dropped by the next `j`. */
-  q?: string;
-  /** Who the listed asks are for. Absent is the page's default, the reader's own work; an empty
-   *  array is the cleared filter, every question; a value is a person's lowercase email or the
-   *  literal `unassigned`. */
-  assignees?: readonly string[];
-  /** `?show=dismissed`, the View menu's **Show** switch on **Dismissed**: what the reader has
-   *  dismissed out of their Inbox, newest dismissal first. Absent is the Inbox itself, every
-   *  undismissed row, read or not. */
-  show?: "dismissed";
-  sort?: InboxSort;
-  group?: InboxGroupBy;
-  /** The chosen values of each filter field, one comma list per field in the address. A field
-   *  with nothing chosen is absent, never an empty array. */
-  filters?: Partial<Record<InboxFilterField, readonly string[]>>;
-}
-
 /** Every tab of the issue page, each the path segment that opens it (`/issues/<KEY>/<tab>`). The
  *  dashboard's pages file (`dashboard-pages-file.ts`) is generated from this list, so a tab added
  *  here reaches the server's and the agent client's readers of a dashboard address, unless its
@@ -123,19 +98,23 @@ export type IssueTab = (typeof ISSUE_TABS)[number];
  *  as the same page. */
 export const ISSUE_DOCUMENT_SEGMENTS = ["artifacts", "artifact"] as const;
 
-/** An issue tab whose whole route is the tab itself (`@legion/contracts`'s `PLAIN_ISSUE_TABS`,
- *  which the server reads the same way): no block, no slug, no id. Each one is parsed from the
- *  segment of its own name, built as `<issue>/<kind>`, shown as `<KEY> <kind>` and is the tab of
- *  its own name, so the chains here and in `routes.ts` hold the seven in one arm rather than one
- *  apiece and an eighth tab is that list. The spec, the conversation and the decisions stay out
- *  of it: a spec route carries a block, the conversation is written `log` in a reference and
- *  `conversation` in a path, and the Decisions tab is a view of the issue's `decisions.md`,
- *  which a reference names as that document. */
-type PlainIssueTab = (typeof PLAIN_ISSUE_TABS)[number];
+/** An issue tab whose whole route is the tab itself: each tab of `@legion/contracts`'s
+ *  `PLAIN_ISSUE_TABS`, which the server reads the same way, and the Decisions tab. No block, no
+ *  slug, no id. Each one is parsed from the segment of its own name, built as `<issue>/<kind>`,
+ *  shown as `<KEY> <kind>` and is the tab of its own name, so the chains here and in `routes.ts`
+ *  hold the eight in one arm rather than one apiece and a ninth tab is that list. The spec and the
+ *  conversation stay out of it: a spec route carries a block, and the conversation is written
+ *  `log` in a reference and `conversation` in a path. The Decisions tab reads the issue's decision
+ *  nodes, so its page and its reference `dispatch://<KEY>/decisions` name the issue, as the
+ *  server's `text` reads both, and its reference is written as the issue, as every tab's is
+ *  (`buildDispatchReference`). */
+const ISSUE_TAB_ROUTES = [...PLAIN_ISSUE_TABS, "decisions"] as const;
+
+type PlainIssueTab = (typeof ISSUE_TAB_ROUTES)[number];
 
 /** The plain tab a path segment names, or `undefined` for anything else. */
 export function plainIssueTab(value: string): PlainIssueTab | undefined {
-  return PLAIN_ISSUE_TABS.find((tab) => tab === value);
+  return ISSUE_TAB_ROUTES.find((tab) => tab === value);
 }
 
 type PlainIssueRoute = Extract<IssueRoute, { kind: PlainIssueTab }>;
@@ -143,7 +122,7 @@ type PlainIssueRoute = Extract<IssueRoute, { kind: PlainIssueTab }>;
 /** Whether the route is one of those tabs, narrowing it for the builders here and in
  *  `routes.ts` and leaving the rest of the union to the arms that follow. */
 export function isPlainIssueRoute(route: IssueRoute): route is PlainIssueRoute {
-  return PLAIN_ISSUE_TABS.some((tab) => tab === route.kind);
+  return ISSUE_TAB_ROUTES.some((tab) => tab === route.kind);
 }
 
 export const projectKeyPattern = "[A-Z][A-Z0-9]{1,9}";
@@ -154,9 +133,6 @@ const projectPathPattern = new RegExp(`^/projects/(${projectKeyPattern})(?:/(.*)
 const issueDocumentPathPattern = new RegExp(
   `^(?:${ISSUE_DOCUMENT_SEGMENTS.join("|")})/([^/?#\\s]+)$`
 );
-
-/** The page of an agent's artifact, the router's pattern for `AgentArtifactRoute`. */
-export const AGENT_ARTIFACT_PATH = "/agents/:sessionId/artifacts/:slug";
 
 export function isPrimaryDocumentArtifactRoute(
   route: IssueRoute,
@@ -174,9 +150,6 @@ export function issueTabForRoute(
   }
   if (route.kind === "conversation") {
     return "conversation";
-  }
-  if (route.kind === "decisions") {
-    return "decisions";
   }
   if (route.kind === "dashboard") {
     return "dashboard";
@@ -272,9 +245,6 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   }
   if (target === "conversation") {
     return { key, kind: "conversation" };
-  }
-  if (target === "decisions") {
-    return { key, kind: "decisions" };
   }
   // A handoff's page address. It opens that handoff's entry in the history on the new page and
   // its card on today's Conversation tab, and names nothing in text (`routes.ts`'s
@@ -420,9 +390,6 @@ export function buildIssuePath(route: IssueRoute): string {
   if (route.kind === "handoff") {
     return `${issue}/handoffs/${encodeURIComponent(route.handoffId)}`;
   }
-  if (route.kind === "decisions") {
-    return `${issue}/decisions`;
-  }
   if (route.kind === "dashboard") {
     return `${issue}/dashboard`;
   }
@@ -464,52 +431,6 @@ export function buildProjectPath(route: ProjectRoute): string {
   return addressPath(document, query);
 }
 
-/** The row an Inbox address's `?item=` names, trimmed, or `undefined` where it names none: the
- *  `item` `parseInboxSearch` (`routes.ts`) reads. It is here and not with the rest of that parse,
- *  so that a reader of the row alone reads it without the grammar of references. */
-export function inboxItemOf(params: URLSearchParams): string | undefined {
-  const item = params.get("item")?.trim() ?? "";
-  return item === "" ? undefined : item;
-}
-
-export function buildInboxPath(route: InboxRoute = {}): string {
-  const query = new URLSearchParams();
-  if (route.agent !== undefined) {
-    query.set("agent", route.agent);
-  }
-  if (route.item !== undefined) {
-    query.set("item", route.item);
-  }
-  if (route.section !== undefined) {
-    query.set("section", route.section);
-  }
-  if (route.q !== undefined) {
-    query.set("q", route.q);
-  }
-  if (route.assignees !== undefined) {
-    if (route.assignees.length === 0) {
-      query.append("assignee", EVERYONE_FILTER_VALUE);
-    }
-    for (const assignee of route.assignees) {
-      query.append("assignee", assignee);
-    }
-  }
-  if (route.show !== undefined) {
-    query.set("show", route.show);
-  }
-  if (route.sort !== undefined && route.sort !== "newest") {
-    query.set("sort", route.sort);
-  }
-  if (route.group !== undefined && route.group !== "priority") {
-    query.set("group", route.group);
-  }
-  for (const field of INBOX_FILTER_FIELDS) {
-    const chosen = route.filters?.[field];
-    if (chosen !== undefined && chosen.length > 0) query.set(field, chosen.join(","));
-  }
-  return addressPath("/", query);
-}
-
 /**
  * Whether this route has a margin at all: an issue, or a standalone project document. Nothing
  * else does, so the shell reserves no gutter for one and `features/margin/Margin.tsx` renders
@@ -534,25 +455,49 @@ export function routeHasMargin(pathname: string, search = ""): boolean {
  *  own, above that splat, as this does. */
 export function routeIsInbox(pathname: string): boolean {
   return (
-    pathname === "/" ||
-    (matchPath("/credentials/*", pathname) !== null &&
-      matchPath("/credentials/machine", pathname) === null)
+    pathname === INBOX_PATH ||
+    (matchPath(CREDENTIALS_PATH, pathname) !== null &&
+      matchPath(MACHINE_LOGIN_PATH, pathname) === null)
   );
 }
-
-/** The signed-in person's answers and ask replies (`AnswersPage`), linked from the Inbox page. */
-export const ANSWERS_PATH = "/answers";
-
-/** One person's page (`PersonPage`), linked from the signed-in login in the rail. */
-export const PERSON_PATH = "/people/:login";
 
 /** The page of the person this login names. */
 export function buildPersonPath(login: string): string {
   return `/people/${encodeURIComponent(login)}`;
 }
 
-/** The live agent view's route pattern, shared by the router and `routeFillsViewport`. */
-export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
+export interface AgentLiveRoute {
+  left: string | null;
+  right: string | null;
+}
+
+/** A bare live link opens one session. Workspace addresses also name the right pane. */
+export function buildAgentLivePath({ left, right }: AgentLiveRoute): string {
+  if (left === null) return AGENT_WORKSPACE_PATH;
+  const path = AGENT_LIVE_PATH.replace(":sessionId", () => encodeURIComponent(left));
+  return right === null || right === left || !isSessionId(right)
+    ? path
+    : `${path}?${new URLSearchParams({ beside: right })}`;
+}
+
+export function parseAgentLivePath(
+  pathname: string,
+  search = ""
+): AgentLiveRoute | { invalid: string; left: null; right: null } | undefined {
+  if (matchPath(AGENT_WORKSPACE_PATH, pathname) !== null) return { left: null, right: null };
+  const segment = matchPath(AGENT_LIVE_PATH, pathname)?.params.sessionId;
+  if (segment === undefined) return undefined;
+  const left = decodedSegment(segment);
+  // The existing live page receives the raw route segment when no valid session can be opened.
+  if (left === undefined || !isSessionId(left))
+    return { invalid: segment, left: null, right: null };
+  const values = new URLSearchParams(search).getAll("beside");
+  const beside = values.length === 1 ? values[0] : undefined;
+  return {
+    left,
+    right: beside !== undefined && beside !== left && isSessionId(beside) ? beside : null,
+  };
+}
 
 /**
  * Whether this route's page owns its scroller whatever the viewport, and so gets exactly the
@@ -562,12 +507,8 @@ export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
  * the sticky composers depend on.
  */
 export function routeFillsViewport(pathname: string): boolean {
-  return matchPath(AGENT_LIVE_PATH, pathname) !== null;
-}
-
-/** The session whose live view `pathname` names, and `undefined` on every other address. The
- *  address is read here, beside the pattern, because a surface outside this module holds no
- *  live route of its own: its link into a live view is `AgentName`'s (`biome.json`). */
-export function liveViewSessionOf(pathname: string): string | undefined {
-  return matchPath(AGENT_LIVE_PATH, pathname)?.params.sessionId;
+  return (
+    matchPath(AGENT_LIVE_PATH, pathname) !== null ||
+    matchPath(AGENT_WORKSPACE_PATH, pathname) !== null
+  );
 }

@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask_id": {
+      "type": "string"
+    },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/MovedApprovalDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ask_id",
+    "documents"
+  ],
+  "type": "object"
+}

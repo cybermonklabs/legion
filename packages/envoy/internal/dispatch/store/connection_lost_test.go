@@ -36,6 +36,7 @@ func terminated() *pgconn.PgError { return sessionEnded("FATAL", "57P01") }
 // not, since any other socket of a request fails the same way, and neither is a lost connection
 // already named an unknown outcome - an unanswered COMMIT, a statement outside a transaction.
 func TestAConnectionThatEndedIsReadInTheShapesOnlyPgxMakes(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		err  error
@@ -64,6 +65,7 @@ func TestAConnectionThatEndedIsReadInTheShapesOnlyPgxMakes(t *testing.T) {
 // sending anything, and a call that commits nothing, are left as they are for ConnectionLost to
 // refuse as busy.
 func TestAPoolCallWhoseConnectionEndedIsNamedByWhatItCanHaveLeft(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if err := poolBusy(ctx, RequestsPool, terminated(), commitsItself); !IsStatementOutcomeUnknown(err) || ConnectionLost(err) {
 		t.Errorf("a statement outside a transaction whose session ended: %v, want ErrStatementOutcomeUnknown", err)
@@ -82,6 +84,7 @@ func TestAPoolCallWhoseConnectionEndedIsNamedByWhatItCanHaveLeft(t *testing.T) {
 // transaction's, committed nothing and are left for ConnectionLost to refuse as busy. The commit
 // runs on its caller's live context, as every commit does.
 func TestACommitWhoseConnectionEndedIsAnOutcomeNobodyKnowsOnceSent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if err := commitTimedOut(ctx, false, terminated()); !IsCommitTimeout(err) || ConnectionLost(err) {
 		t.Errorf("a COMMIT whose session ended: %v, want ErrCommitTimeout", err)

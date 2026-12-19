@@ -10,67 +10,284 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestRetryableBoundsTheWaitTheEndpointNames: the one retry of a model call reads the wait the
-// endpoint names by the one rule every reader of a server's wait in this module keeps
-// (internal/serverwait). A Retry-After of 9999999999 seconds and an X-RateLimit-Reset of
+// endpoint names by the rule of internal/serverwait. A Retry-After of 9999999999 seconds and an
+// X-RateLimit-Reset of
 // math.MaxInt64 with no requests left are past what a Duration holds and read as one hour, which
 // a run bounded under an hour, such as the judge's 20 s modelBound, has no time for, so the call
-// is not made again (this test's run has two minutes): converted as it came, the count read as a
-// negative wait, which any run had time for, and the call was made again at once. A negative
-// Retry-After reads as no wait, an ordinary value of each header as itself, and an answer naming
-// none waits defaultRetryWait. The test counts the rows it drove and fails under the number the
-// table must hold.
+// is not made again (this test's run ends two minutes after the answer): converted as it came,
+// the count read as a negative wait, which any run had time for, and the call was made again at
+// once. A negative Retry-After reads as no wait, an ordinary value of each header as itself, and
+// an answer naming none waits defaultRetryWait. Every wait is read against the one moment the
+// rows' fake clock holds, a whole second, so each is exact. The test counts the rows it drove and
+// fails under the number the table must hold.
 func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	const rowsToDrive = 6
-	now := time.Now()
+	now := fakeStart
+	end := now.Add(2 * time.Minute)
+	c := clocktest.New(now)
 	exhausted := func(reset string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
 	}
 	rows := []struct {
-		name     string
-		status   int
-		header   http.Header
-		min, max time.Duration
+		name   string
+		status int
+		header http.Header
+		want   time.Duration
 		// again is whether a run with two minutes left waits the wait and makes the call again.
 		again bool
 	}{
-		{"a 429 asking 9999999999 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}, time.Hour, time.Hour, false},
-		{"a 429 whose X-RateLimit-Reset is math.MaxInt64 with no requests left", http.StatusTooManyRequests, exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour, time.Hour, false},
-		{"a 429 asking a negative wait", http.StatusTooManyRequests, http.Header{"Retry-After": {"-30"}}, 0, 0, true},
-		{"a 429 asking 30 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}}, 30 * time.Second, 30 * time.Second, true},
-		// The reset is whole seconds, and retryable reads it against its own clock a moment
-		// later, so the wait is up to two seconds short of the 90 it names.
-		{"a 503 whose X-RateLimit-Reset is 90 seconds out with no requests left", http.StatusServiceUnavailable, exhausted(strconv.FormatInt(now.Add(90*time.Second).Unix(), 10)), 88 * time.Second, 90 * time.Second, true},
-		{"a 503 naming no wait", http.StatusServiceUnavailable, http.Header{}, defaultRetryWait, defaultRetryWait, true},
+		{"a 429 asking 9999999999 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}, time.Hour, false},
+		{"a 429 whose X-RateLimit-Reset is math.MaxInt64 with no requests left", http.StatusTooManyRequests, exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour, false},
+		{"a 429 asking a negative wait", http.StatusTooManyRequests, http.Header{"Retry-After": {"-30"}}, 0, true},
+		{"a 429 asking 30 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}}, 30 * time.Second, true},
+		{"a 503 whose X-RateLimit-Reset is 90 seconds out with no requests left", http.StatusServiceUnavailable, exhausted(strconv.FormatInt(now.Add(90*time.Second).Unix(), 10)), 90 * time.Second, true},
+		{"a 503 naming no wait", http.StatusServiceUnavailable, http.Header{}, defaultRetryWait, true},
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
 	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			driven++
-			wait, retry := retryable(&http.Response{StatusCode: row.status, Header: row.header}, nil, clock.Real())
-			if !retry || wait < row.min || wait > row.max {
-				t.Errorf("retryable = %s (retry %t), want %s to %s and a retry", wait, retry, row.min, row.max)
+			wait, retry := retryable(&http.Response{StatusCode: row.status, Header: row.header}, nil, c)
+			if !retry || wait != row.want {
+				t.Errorf("retryable = %s (retry %t), want %s and a retry", wait, retry, row.want)
 			}
-			if again := waitable(ctx, wait, clock.Real(), time.Time{}); again != row.again {
+			if again := waitable(t.Context(), wait, c, end); again != row.again {
 				t.Errorf("a run with two minutes left makes the call again after %s: %t, want %t", wait, again, row.again)
 			}
 		})
 	}
 	if driven < rowsToDrive {
 		t.Fatalf("the table drove %d rows, want %d", driven, rowsToDrive)
+	}
+}
+
+// TestA429IsLoggedOnceForTheAttemptItAnswered: a 429 the model service answers is logged at WARN
+// for the attempt it answered, once, with the deployment the request names, the attempt, the wait
+// before the retry, here the Retry-After of 1 the service gave, and that the call is made again;
+// the retry's answer is the call's. The run's OnWait is told of the wait the transport makes: the
+// moment it ends, the run's clock's now plus the 1 s, as it begins, and the zero time once it
+// ended, each before the retry is sent. The pause runs on a fake clock, which the test moves past
+// the 1 s once the pause is armed. The test runs alone, not in parallel, so the default logger it
+// reads holds no other test's lines.
+func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	limited := reply{
+		status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "1"},
+		body: []byte(`{"error":{"code":"429","message":"Requests to the deployment have exceeded its rate limit."}}`),
+	}
+	s := newStandIn(t, limited, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
+	f := newFixture(t, s, OpenAIChat, 1)
+	f.req.Model.ID = "chat-deployment-standin"
+	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	f.req.Clock = fake
+	// told is one call of OnWait: the moment it was given, and how many attempts the stand-in had
+	// heard by then.
+	type told struct {
+		until time.Time
+		heard int
+	}
+	var mu sync.Mutex
+	var tolds []told
+	f.req.OnWait = func(until time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		tolds = append(tolds, told{until: until, heard: len(s.attempts())})
+	}
+	type ran struct {
+		result Result
+		err    error
+	}
+	done := make(chan ran, 1)
+	go func() {
+		result, err := Run(context.Background(), f.req)
+		done <- ran{result, err}
+	}()
+	fake.AwaitArmedAt(t, "the retry's pause after the 429", start.Add(time.Second))
+	fake.Advance(time.Second)
+	got := testwait.Receive(t, "the run to return", done)
+	if got.err != nil || got.result.Fault != "" || got.result.Text != "The note says plum." {
+		t.Fatalf("after a 429: result %+v, %v; want the retry's answer", got.result, got.err)
+	}
+	if n := len(s.attempts()); n != 2 {
+		t.Errorf("a 429 then an answer took %d requests, want 2", n)
+	}
+	var warned []map[string]any
+	for _, record := range logs.Records() {
+		if record.Level != slog.LevelWarn {
+			continue
+		}
+		attrs := map[string]any{"msg": record.Message}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value.Any()
+			return true
+		})
+		warned = append(warned, attrs)
+	}
+	want := []map[string]any{{
+		"msg":        "agentloop: the model service answered 429, its rate limit",
+		"deployment": "chat-deployment-standin", "attempt": int64(1), "wait": time.Second, "retry": true,
+	}}
+	if !reflect.DeepEqual(warned, want) {
+		t.Errorf("the run logged the warnings %v, want the one line of its 429 %v", warned, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []told{{until: start.Add(time.Second), heard: 1}, {heard: 1}}; !reflect.DeepEqual(tolds, want) {
+		t.Errorf("OnWait was told %+v, want the end of the 1 s wait as it began and the zero time once it ended, each before the retry: %+v", tolds, want)
+	}
+}
+
+// callsAt are the model calls this package makes, a run on each protocol the run fixture speaks
+// and a decision, each put to endpoint in place of its stand-in, which hears nothing: each returns
+// the fault the call ended on and its detail.
+func callsAt(endpoint string) map[string]func(*testing.T) (Fault, string) {
+	run := func(kind Kind) func(*testing.T) (Fault, string) {
+		return func(t *testing.T) (Fault, string) {
+			f := newFixture(t, newStandIn(t), kind, 1)
+			f.req.Model.Endpoint.BaseURL = endpoint
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Fault, result.Detail
+		}
+	}
+	return map[string]func(*testing.T) (Fault, string){
+		"a run on " + string(AnthropicMessages): run(AnthropicMessages),
+		"a run on " + string(OpenAIResponses):   run(OpenAIResponses),
+		"a run on " + string(OpenAIChat):        run(OpenAIChat),
+		"a decision": func(t *testing.T) (Fault, string) {
+			req := newDecideFixture(t, newStandIn(t))
+			req.Model.Endpoint.BaseURL = endpoint
+			result, err := Decide(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Fault, result.Detail
+		},
+	}
+}
+
+// An endpoint that carries a made-up token as its user name, with nothing listening: each model
+// call is a provider error whose detail is the failed call's class alone and holds no part of the
+// token, though net/http's error quotes the request URL with only a password masked. The same
+// endpoint in front of a server that refuses every call with a 400 holds no part of it either,
+// though Anthropic's SDK quotes the request URL whole in its words for the status: there the URL
+// prints as redact.NotPrinted, which the Anthropic row requires, so the row reads the SDK's own
+// words. Dispatch's boot refuses such a DISPATCH_CHAT_ENDPOINT or DISPATCH_AZURE_CHAT_ENDPOINT
+// (and the client one with a query); a model call prints none of it all the same.
+func TestAModelCallPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpChatToken0123"
+	for name, call := range callsAt("http://" + token + "@" + testport.Refused(t) + "/v1") {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fault, detail := call(t)
+			if fault != FaultProviderError || detail != "connection refused" {
+				t.Fatalf("fault %q with detail %q, want %q with the failed call's class alone", fault, detail, FaultProviderError)
+			}
+			if strings.Contains(detail, token[:10]) {
+				t.Errorf("the detail %q holds part of the token", detail)
+			}
+		})
+	}
+	// A stand-in with no reply answers every call 400 (noMoreReplies).
+	refusing := newStandIn(t)
+	for name, call := range callsAt("http://" + token + "@" + strings.TrimPrefix(refusing.server.URL, "http://") + "/v1") {
+		t.Run(name+", refused 400", func(t *testing.T) {
+			t.Parallel()
+			fault, detail := call(t)
+			if fault != FaultProviderError || !strings.Contains(detail, "400") {
+				t.Fatalf("fault %q with detail %q, want %q naming the status", fault, detail, FaultProviderError)
+			}
+			if strings.Contains(detail, token[:10]) {
+				t.Errorf("the detail %q holds part of the token", detail)
+			}
+			if name == "a run on "+string(AnthropicMessages) && !strings.Contains(detail, redact.NotPrinted) {
+				t.Errorf("the detail %q does not withhold the request URL Anthropic's SDK quotes", detail)
+			}
+		})
+	}
+}
+
+// A clean endpoint's failed model call prints the failure itself, without net/http's quote of the
+// URL: a refused dial names the address it dialled, and a TLS failure the certificate's fault,
+// which the operator reads to fix it, where the class alone said "TLS failed".
+func TestAModelCallPrintsTheFailureOfACleanEndpoint(t *testing.T) {
+	t.Parallel()
+	refused := testport.Refused(t)
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(tlsServer.Close)
+	for _, row := range []struct{ name, endpoint, want string }{
+		{"a refused dial", "http://" + refused + "/v1", "dial tcp " + refused + ": connect: connection refused"},
+		{"a TLS failure", tlsServer.URL + "/v1", "tls: failed to verify certificate: x509: "},
+	} {
+		for name, call := range callsAt(row.endpoint) {
+			t.Run(row.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				if fault, detail := call(t); fault != FaultProviderError || !strings.HasPrefix(detail, row.want) {
+					t.Errorf("fault %q with detail %q at %s, want %q starting %q", fault, detail, row.endpoint, FaultProviderError, row.want)
+				}
+			})
+		}
+	}
+}
+
+// TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait: waitable answers
+// whether a call waits out a retry's wait: not where its context is done, and otherwise only
+// where the deadline its context reports, if it reports one, is more than the wait off on the wall
+// clock, as a caller's own deadline is, and the run's end is more than the wait past now on the
+// run's clock. The earlier of the two decides. Each deadline a row's context reports is an input
+// waitable reads, and nothing waits on it.
+func TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait(t *testing.T) {
+	t.Parallel()
+	const wait = time.Hour
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	reporting := func(d time.Duration) context.Context {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(d))
+		t.Cleanup(cancel)
+		return ctx
+	}
+	for _, row := range []struct {
+		name string
+		ctx  context.Context
+		// end is how far the run's end is past now on the run's clock.
+		end  time.Duration
+		want bool
+	}{
+		{name: "a context already done", ctx: ended, end: 2 * time.Hour, want: false},
+		{name: "no deadline reported and the run's end two hours off", ctx: t.Context(), end: 2 * time.Hour, want: true},
+		{name: "a deadline ten minutes off and the run's end two hours off", ctx: reporting(10 * time.Minute), end: 2 * time.Hour, want: false},
+		{name: "a deadline two hours off and the run's end thirty minutes off", ctx: reporting(2 * time.Hour), end: 30 * time.Minute, want: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := waitable(row.ctx, wait, clocktest.New(fakeStart), fakeStart.Add(row.end)); got != row.want {
+				t.Errorf("waitable for a wait of %s = %t, want %t", wait, got, row.want)
+			}
+		})
 	}
 }
 
@@ -103,6 +320,43 @@ func TestWaitableReadsTheRunsEndOnItsClock(t *testing.T) {
 				t.Errorf("a run %s from its end waits out the %s the response names: %t, want %t", row.left, wait, again, row.again)
 			}
 		})
+	}
+}
+
+// TestARetryPastTheCallersDeadlineIsNotWaitedFor: a run whose call is answered with a 503 asking
+// an hour's wait, whose own bound leaves it two hours on its clock, and whose caller's context has
+// a deadline ten minutes off on the wall clock does not wait for the retry: the caller's earlier
+// deadline decides (waitable). The run returns the 503's fault with the endpoint called once, and
+// never arms the hour's wait on its clock; once it has returned, its clock holds neither that
+// wait nor its own bound. The caller's deadline is an input the transport reads, and the row
+// never waits on it.
+func TestARetryPastTheCallersDeadlineIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t, reply{
+		status: http.StatusServiceUnavailable, headers: map[string]string{"Retry-After": "3600"},
+		body: []byte(`{"type":"error","error":{"type":"overloaded_error","message":"not now"}}`),
+	})
+	f := newFixture(t, s, AnthropicMessages, 1)
+	fake := clocktest.New(fakeStart)
+	f.req.Clock, f.req.Bounds.Time = fake, 2*time.Hour
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(10*time.Minute))
+	defer cancel()
+	done := runApart(ctx, f.req)
+	retryAt := fakeStart.Add(time.Hour)
+	got, returned := returnedOrArmed(t, "the retry's wait", done, fake, retryAt)
+	if !returned {
+		t.Fatalf("the run armed the retry's wait for %s, an hour after the 503, though its caller's deadline is ten minutes off: want no retry",
+			retryAt.Format(time.RFC3339Nano))
+	}
+	result, err := got.result, got.err
+	if err != nil || result.Fault != FaultProviderError || !strings.Contains(result.Detail, "503") {
+		t.Errorf("result %+v, %v; want %q naming the 503", result, err, FaultProviderError)
+	}
+	if n := len(s.attempts()); n != 1 {
+		t.Errorf("the endpoint got %d requests, want 1: a wait past the caller's deadline is no retry", n)
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Errorf("once the run returned its clock holds timers due at %v, want none: neither its bound nor a retry's wait", armed)
 	}
 }
 
@@ -562,5 +816,82 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 				t.Errorf("the call logged %q, want %q", logged, wantLogged)
 			}
 		})
+	}
+}
+
+// TestA401IsSentOnceMoreWithTheTokenReadAgain: a 401 to a call's first send is sent again at
+// once, on every kind, with the endpoint's token read again, so the second send carries what the
+// token file holds by then, a file the endpoint rewrote as it answered the first send included. A
+// second 401 is the caller's after that one resend, and a 403 is never sent again. On
+// azure-anthropic the provider's credential middleware puts the first send's bearer on the call
+// above the transport, as the test does here, and the transport puts the resend's.
+func TestA401IsSentOnceMoreWithTheTokenReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		statuses []int
+		// rewrite is whether the endpoint rewrites the token file as it answers the first send.
+		rewrite bool
+		want    int
+		sent    []string
+	}{
+		{name: "401-then-200", statuses: []int{http.StatusUnauthorized, http.StatusOK},
+			want: http.StatusOK, sent: []string{"first-token", "first-token"}},
+		{name: "token-file-rewritten", statuses: []int{http.StatusUnauthorized, http.StatusOK}, rewrite: true,
+			want: http.StatusOK, sent: []string{"first-token", "second-token"}},
+		{name: "two-401s", statuses: []int{http.StatusUnauthorized, http.StatusUnauthorized, http.StatusOK},
+			want: http.StatusUnauthorized, sent: []string{"first-token", "first-token"}},
+		{name: "403-not-retried", statuses: []int{http.StatusForbidden, http.StatusOK},
+			want: http.StatusForbidden, sent: []string{"first-token"}},
+	} {
+		for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIResponses, OpenAIChat, SystemOne} {
+			t.Run(row.name+"/"+string(kind), func(t *testing.T) {
+				t.Parallel()
+				path := filepath.Join(t.TempDir(), "token")
+				writeToken(t, path, "first-token")
+				var mu sync.Mutex
+				var sent []string
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					credential := r.Header.Get("X-Api-Key")
+					if kind != AnthropicMessages {
+						credential = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					}
+					sent = append(sent, credential)
+					if row.rewrite && len(sent) == 1 {
+						if err := os.WriteFile(path, []byte("second-token\n"), 0o600); err != nil {
+							t.Errorf("rewriting the token file: %v", err)
+						}
+					}
+					w.WriteHeader(row.statuses[min(len(sent), len(row.statuses))-1])
+				}))
+				t.Cleanup(server.Close)
+				transport := newModelTransport(Endpoint{Kind: kind, BaseURL: server.URL, Token: fileToken(path)},
+					nil, nil, clock.Real(), time.Time{})
+				transport.base = fixtureBase(t)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader(`{"model":"m"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == AzureAnthropic {
+					req.Header.Set("Authorization", "Bearer first-token")
+				}
+				resp, err := transport.RoundTrip(req)
+				if err != nil {
+					t.Fatalf("the call: %v", err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != row.want {
+					t.Errorf("the call answered %d, want %d", resp.StatusCode, row.want)
+				}
+				mu.Lock()
+				got := slices.Clone(sent)
+				mu.Unlock()
+				if !slices.Equal(got, row.sent) {
+					t.Errorf("the sends carried %q, want %q", got, row.sent)
+				}
+			})
+		}
 	}
 }

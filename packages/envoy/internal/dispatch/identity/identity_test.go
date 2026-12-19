@@ -58,7 +58,7 @@ func (s *testSessionStore) generation(login string) int64 {
 }
 
 // testPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does. now
+// holds for the address ends the address's sessions in sessions, as peoplestore.PgPeopleStore does. now
 // stands in for the database's clock: it dates each sign-in and confirmation, and Membership
 // answers a confirmation's age by it; nil is time.Now.
 type testPeopleStore struct {
@@ -96,7 +96,7 @@ func (s *testPeopleStore) Record(_ context.Context, email string) error {
 	return nil
 }
 
-func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) error {
+func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
@@ -105,7 +105,7 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) 
 	return nil
 }
 
-func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]

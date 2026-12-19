@@ -15,11 +15,9 @@ import (
 // address a request is answered at is the router's. The zero value names none, so text read with it
 // reads only `dispatch://` references.
 type Origins struct {
-	// urls is each origin parsed, the canonical one first.
 	urls []*url.URL
 }
 
-// NewOrigins is the origins canonical and others name, in that order (parseOrigins).
 func NewOrigins(canonical string, others ...string) Origins {
 	return parseOrigins(append([]string{canonical}, others...))
 }
@@ -72,9 +70,6 @@ func (o Origins) base(page *url.URL) *url.URL {
 	return nil
 }
 
-// Canonical is the first origin of the list, the canonical one, written as a URL with its base
-// path, or empty for the zero value. A reader that resolves an address with no scheme resolves it
-// against this origin (specform).
 func (o Origins) Canonical() string {
 	if len(o.urls) == 0 {
 		return ""
@@ -82,7 +77,6 @@ func (o Origins) Canonical() string {
 	return o.urls[0].String()
 }
 
-// Hosts is each origin's host name in lower case, the canonical one first.
 func (o Origins) Hosts() []string {
 	hosts := make([]string, 0, len(o.urls))
 	for _, origin := range o.urls {

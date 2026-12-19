@@ -1,3 +1,5 @@
+/** @stack real the hand-off row is offered only while a live session holds the issue's claim, and
+ *  approving it is a message the fake Envoy records */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import { claimIssue, createIssue, createProject, mintAgentToken } from "./api";
 import { expect, type Locator, type Page, test } from "./test";

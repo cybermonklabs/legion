@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
-import { FakeNotifier, useScratchState } from "./channel-session-harness"
+import { FakeNotifier, openDelivery, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 // A peer's message whose JSON payload is nested past the depth the card's TOON encoder reaches
@@ -40,7 +40,7 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue): a message whose p
       payload: nested,
     })
 
-    expect(await delivery.enqueue({ subject: AGENT, raw })).toBe(true)
+    expect(await delivery.enqueue({ subject: AGENT, raw }, openDelivery)).toBe(true)
     expect(notifier.notifications.map(({ eventId }) => eventId)).toEqual(["evt-deep"])
     // TOON quotes the text as JSON quotes a string, so the card holds the sender's text whole.
     expect(notifier.notifications[0]?.content).toContain(`\n  message: ${JSON.stringify(nested)}`)
@@ -78,8 +78,8 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue, list): a copy of a
       payload: nested,
     })
 
-    expect(await delivery.enqueue({ subject: AGENT, raw })).toBe(true)
-    expect(await delivery.enqueue({ subject: AGENT, raw })).toBe(true)
+    expect(await delivery.enqueue({ subject: AGENT, raw }, openDelivery)).toBe(true)
+    expect(await delivery.enqueue({ subject: AGENT, raw }, openDelivery)).toBe(true)
     expect(written.filter((line) => line.includes("shown as its text"))).toEqual([
       "envoy-channel: message evt-again's payload is shown as its text; the card could not lay it out (its layout is larger than the 1048576 bytes a card holds)\n",
     ])

@@ -8,11 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // acquireCount is how many acquires pool's own tracer has counted.
 func acquireCount(pool *Pool) uint64 {
-	return pool.Stats()[0].Acquire.Count
+	return pool.acquire.count.Load()
 }
 
 // Every way the request pool hands out a connection runs on a pinned context's one connection:
@@ -20,13 +21,14 @@ func acquireCount(pool *Pool) uint64 {
 // copies, AcquireFunc - runs on it without another acquire. The request holds it between calls
 // and gives it back at its end, after which a call takes a connection for itself again.
 func TestAPinnedContextRunsEveryCallOnOneConnection(t *testing.T) {
+	t.Parallel()
 	pool := smallRequestPool(t, 2, testAcquireBound)
-	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	ctx, end := PinConnection(poolguard.WithTransactionTracking(context.Background()))
 	// Deferred as well as called below, so a failure before that call still gives the pinned
 	// connection back and the pool's Close at the test's end does not wait for it; a second end
 	// does nothing.
 	defer end()
-	if ConnectionHeld(ctx) {
+	if poolguard.ConnectionHeld(ctx) {
 		t.Fatal("a pinned context holds a connection before its first call")
 	}
 
@@ -62,7 +64,7 @@ func TestAPinnedContextRunsEveryCallOnOneConnection(t *testing.T) {
 	if acquires := acquireCount(pool) - before; acquires != 1 {
 		t.Fatalf("every call on a pinned context took %d acquires, want 1", acquires)
 	}
-	if !ConnectionHeld(ctx) {
+	if !poolguard.ConnectionHeld(ctx) {
 		t.Fatal("a pinned context between calls reports no connection held, want its pinned one")
 	}
 
@@ -72,7 +74,7 @@ func TestAPinnedContextRunsEveryCallOnOneConnection(t *testing.T) {
 	if acquired := pool.Stat().AcquiredConns(); acquired != 0 {
 		t.Fatalf("the pin's end left %d connections taken, want 0", acquired)
 	}
-	if ConnectionHeld(ctx) {
+	if poolguard.ConnectionHeld(ctx) {
 		t.Fatal("an ended pin still reports its connection held")
 	}
 	if err := pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
@@ -89,14 +91,15 @@ func TestAPinnedContextRunsEveryCallOnOneConnection(t *testing.T) {
 // exists to prevent; only the request pool serves a pin (PinConnection). Once the pin has ended
 // those pools serve the context as they serve any other caller.
 func TestAPinnedContextIsRefusedTheOtherPools(t *testing.T) {
+	t.Parallel()
 	pool := smallRequestPool(t, 2, testAcquireBound)
-	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	ctx, end := PinConnection(poolguard.WithTransactionTracking(context.Background()))
 	defer end()
 	var one int
 	if err := pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatalf("pin a connection: %v", err)
 	}
-	if !ConnectionHeld(ctx) {
+	if !poolguard.ConnectionHeld(ctx) {
 		t.Fatal("the pin holds no connection, so nothing here is tested")
 	}
 
@@ -114,7 +117,7 @@ func TestAPinnedContextIsRefusedTheOtherPools(t *testing.T) {
 		}
 		before := acquireCount(opened)
 		for _, call := range poolCalls("select 1") {
-			if err := call.call(ctx, opened); !errors.Is(err, ErrNestedAcquire) {
+			if err := call.call(ctx, opened); !errors.Is(err, poolguard.ErrNestedAcquire) {
 				t.Errorf("%s on the %s pool under a held pin: %v, want ErrNestedAcquire", call.name, separate.name, err)
 			}
 		}
@@ -138,8 +141,9 @@ func TestAPinnedContextIsRefusedTheOtherPools(t *testing.T) {
 // Acquire under a pin hands the pinned connection over instead of taking a second one; its caller
 // releases it to the pool, and the request's next call takes another.
 func TestAcquireHandsOverThePinnedConnection(t *testing.T) {
+	t.Parallel()
 	pool := smallRequestPool(t, 1, testAcquireBound)
-	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	ctx, end := PinConnection(poolguard.WithTransactionTracking(context.Background()))
 	defer end()
 
 	var one int
@@ -173,21 +177,22 @@ func TestAcquireHandsOverThePinnedConnection(t *testing.T) {
 // it. Once the call ends the next is served, on a fresh connection where the call's cancellation
 // closed the pinned one.
 func TestAPinnedConnectionRefusesACallWhileAnotherRunsOnIt(t *testing.T) {
+	t.Parallel()
 	pool := smallRequestPool(t, 2, testAcquireBound)
-	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	ctx, end := PinConnection(poolguard.WithTransactionTracking(context.Background()))
 	defer end()
 	var one int
 	refused := func(holder string) {
 		t.Helper()
 		for _, call := range poolCalls("select 1") {
-			if err := call.call(ctx, pool); !errors.Is(err, ErrNestedAcquire) {
+			if err := call.call(ctx, pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
 				t.Errorf("%s under %s: %v, want ErrNestedAcquire", call.name, holder, err)
 			}
 		}
-		if _, err := pool.CopyFrom(ctx, pgx.Identifier{"pinned_copy"}, []string{"value"}, pgx.CopyFromRows(nil)); !errors.Is(err, ErrNestedAcquire) {
+		if _, err := pool.CopyFrom(ctx, pgx.Identifier{"pinned_copy"}, []string{"value"}, pgx.CopyFromRows(nil)); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("CopyFrom under %s: %v, want ErrNestedAcquire", holder, err)
 		}
-		if _, err := ForConcurrentRead(ctx); !errors.Is(err, ErrNestedAcquire) {
+		if _, err := poolguard.ForConcurrentRead(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("concurrent reads under %s: %v, want ErrNestedAcquire", holder, err)
 		}
 	}
@@ -214,7 +219,7 @@ func TestAPinnedConnectionRefusesACallWhileAnotherRunsOnIt(t *testing.T) {
 	}
 
 	row := pool.QueryRow(ctx, "select 1")
-	if err := pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Errorf("a read under an unscanned row: %v, want ErrNestedAcquire", err)
 	}
 	if err := row.Scan(&one); err != nil {
@@ -229,7 +234,7 @@ func TestAPinnedConnectionRefusesACallWhileAnotherRunsOnIt(t *testing.T) {
 		slept <- err
 	}()
 	awaitActiveQuery(t, pool, "%pinned-sleep%", slept)
-	if err := pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Errorf("a read beside another goroutine's statement on the pinned connection: %v, want ErrNestedAcquire", err)
 	}
 	cancel()
@@ -275,8 +280,9 @@ func awaitActiveQuery(t *testing.T, pool *Pool, pattern string, ran <-chan error
 // A pin's end while a call still runs on its connection leaves the connection to that call, and
 // the connection goes back to the pool when the call ends rather than being released under it.
 func TestAPinEndedDuringACallGivesItsConnectionBackWhenTheCallEnds(t *testing.T) {
+	t.Parallel()
 	pool := smallRequestPool(t, 1, testAcquireBound)
-	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	ctx, end := PinConnection(poolguard.WithTransactionTracking(context.Background()))
 	// Deferred as well as called below, so a failure before that call still gives the pinned
 	// connection back and the pool's Close at the test's end does not wait for it; a second end
 	// does nothing.
@@ -310,18 +316,19 @@ func TestAPinEndedDuringACallGivesItsConnectionBackWhenTheCallEnds(t *testing.T)
 // a read or a store of a display tree (texttrees) - takes no second connection, because the
 // request pool runs that call on the pin. A transaction is a hold under both.
 func TestAPinnedRequestDoesNotHoldAPooledConnection(t *testing.T) {
+	t.Parallel()
 	pool := smallRequestPool(t, 2, testAcquireBound)
-	ctx, end := PinConnection(WithTransactionTracking(context.Background()))
+	ctx, end := PinConnection(poolguard.WithTransactionTracking(context.Background()))
 	defer end()
 	var one int
 	if err := pool.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatalf("pin a connection: %v", err)
 	}
 	before := acquireCount(pool)
-	if !ConnectionHeld(ctx) {
+	if !poolguard.ConnectionHeld(ctx) {
 		t.Fatal("the pin holds no connection, so nothing here is tested")
 	}
-	if HoldsPooledConnection(ctx) {
+	if poolguard.HoldsPooledConnection(ctx) {
 		t.Fatal("a pinned request reports a pooled connection held, so every pinned read would skip the stored trees")
 	}
 	// What the display trees' reader does under the pin: one more call, no second connection.
@@ -332,13 +339,13 @@ func TestAPinnedRequestDoesNotHoldAPooledConnection(t *testing.T) {
 		t.Fatalf("the read beside the pinned request took %d acquires and left %d connections taken, want 0 and the pinned one", acquires, acquired)
 	}
 
-	writing := WithTransactionTracking(context.Background())
+	writing := poolguard.WithTransactionTracking(context.Background())
 	tx, err := pool.Begin(writing)
 	if err != nil {
 		t.Fatalf("open a transaction: %v", err)
 	}
 	defer tx.Rollback(writing)
-	if !HoldsPooledConnection(writing) {
+	if !poolguard.HoldsPooledConnection(writing) {
 		t.Fatal("a caller inside a transaction reports no pooled connection held")
 	}
 }

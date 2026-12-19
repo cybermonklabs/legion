@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,7 +29,7 @@ const (
 )
 
 // sweepLeases is the pool a leased loop takes its lease on, the one cmd/dispatch gives it.
-func sweepLeases(t *testing.T, database *store.Store) *store.RawPool {
+func sweepLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }
@@ -80,7 +81,7 @@ func runSweep(t *testing.T, run func(ctx context.Context)) {
 		defer close(done)
 		run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "the suggestion outcome sweep's return once its context ended", done)
 	})

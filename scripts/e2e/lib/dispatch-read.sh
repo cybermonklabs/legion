@@ -7,20 +7,15 @@
 # read_require_dispatch calls no command a PATH may lack, so a script whose PATH holds no
 # `dispatch` still says so; read_dispatch also runs mktemp and rm. Sourced, never run.
 
-# read_unknown REASON prints `UNKNOWN: REASON` and exits 2: the script could read nothing to judge.
 read_unknown() {
   echo "UNKNOWN: $*"
   exit 2
 }
 
-# read_require_dispatch is read_unknown unless a `dispatch` command is on PATH, the operator's
-# command, which read_dispatch runs. A script calls it before anything else it reads.
 read_require_dispatch() {
   command -v dispatch >/dev/null || read_unknown "no dispatch command is on PATH, so nothing was read"
 }
 
-# read_dispatch ARGS... runs `dispatch ARGS...` once under the operator's credential, prints what
-# it printed and keeps its answer in read_out for the script's awk (read_dispatch_quiet, printed).
 read_dispatch() {
   read_dispatch_quiet "$@"
   printf '%s\n' "$read_out"
