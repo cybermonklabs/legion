@@ -270,13 +270,34 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
 		var timedOut *pgmigrate.LockTimeoutError
 		if errors.As(err, &timedOut) {
-			return fmt.Errorf("%w: %w", ErrIndexRetirementDeferred, err)
+			return deferredRetirementError(err)
 		}
 		return fmt.Errorf("drop the retired index %s: %w", qualified, err)
 	}
 	slog.Info(indexRetirementDroppedLine, "index", qualified, "took", time.Since(started).String())
 	return nil
 }
+
+// deferredRetirementError joins ErrIndexRetirementDeferred to the reason a drop timed out, the
+// runner's *pgmigrate.LockTimeoutError. It renders its message when it is read, not when it is
+// made, so the holders' diagnosis that DiagnoseLockTimeout fills on the *pgmigrate.LockTimeoutError
+// after the attempt returns (finishIndexBuildSession) reaches the message; a fmt.Errorf wrap would
+// write its message once, before that diagnosis exists, and leave it out (pgmigrate's
+// DiagnoseLockTimeout doc).
+func deferredRetirementError(err error) error {
+	return deferredRetirement{err}
+}
+
+// deferredRetirement is ErrIndexRetirementDeferred joined to the reason a drop was deferred, whose
+// message is built when it is read. Unwrap returns both, so errors.Is finds the sentinel and
+// errors.As finds the *pgmigrate.LockTimeoutError.
+type deferredRetirement struct{ reason error }
+
+func (d deferredRetirement) Error() string {
+	return ErrIndexRetirementDeferred.Error() + ": " + d.reason.Error()
+}
+
+func (d deferredRetirement) Unwrap() []error { return []error{ErrIndexRetirementDeferred, d.reason} }
 
 // The two lines RetireIndexes writes for each index it drops: the drop's start and its end.
 const (

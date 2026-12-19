@@ -485,3 +485,35 @@ func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the build was cancelled")
 }
+
+// A drop that timed out answers ErrIndexRetirementDeferred joined to the runner's
+// *pgmigrate.LockTimeoutError, which holds its holders' diagnosis pending until the attempt returns
+// and finishIndexBuildSession runs DiagnoseLockTimeout. The joined error must render its message
+// when it is read, so that diagnosis, filled after the join, reaches the WARN: a fmt.Errorf wrap
+// would freeze the message before the diagnosis exists and leave it out (pgmigrate's
+// DiagnoseLockTimeout doc). The error still answers to errors.Is for the sentinel and errors.As for
+// the *pgmigrate.LockTimeoutError.
+func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testing.T) {
+	t.Parallel()
+	timedOut := &pgmigrate.LockTimeoutError{
+		Migration:        "index retirement public.embeddings_cosine",
+		NonTransactional: true,
+		Drop:             true,
+		CallerRetries:    true,
+		Timeout:          pgmigrate.IndexBuildLockTimeout,
+		Err:              &pgconn.PgError{Code: "55P03"},
+	}
+	deferred := deferredRetirementError(timedOut)
+	// DiagnoseLockTimeout fills Diagnoses after the attempt returns, which is after the join.
+	timedOut.Diagnoses = []string{"pid 4242 is idle in transaction for 9m0s, query: lock table embeddings"}
+	if !errors.Is(deferred, ErrIndexRetirementDeferred) {
+		t.Errorf("deferredRetirementError does not answer to errors.Is for ErrIndexRetirementDeferred: %v", deferred)
+	}
+	var as *pgmigrate.LockTimeoutError
+	if !errors.As(deferred, &as) || as != timedOut {
+		t.Errorf("deferredRetirementError does not carry the *pgmigrate.LockTimeoutError for errors.As: %v", deferred)
+	}
+	if !strings.Contains(deferred.Error(), "pid 4242 is idle in transaction") {
+		t.Errorf("the deferred retirement froze its message before the holders' diagnosis was filled:\n%s", deferred.Error())
+	}
+}
