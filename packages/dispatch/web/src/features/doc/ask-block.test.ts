@@ -604,7 +604,7 @@ test("a plan role's header names the role, its block's id, beside the block's ty
     "span",
     "dl",
   ]);
-  expect(header?.children[0]?.textContent).toBe("plan_role");
+  expect(header?.children[0]?.textContent).toBe("plan role");
   expect(header?.children[1]?.textContent).toBe("prober");
   expect(header?.children[1]?.hasAttribute("data-proof-block-title")).toBe(true);
   expect(header?.querySelector('dd[data-proof-block-attribute="type"]')?.textContent).toBe(
