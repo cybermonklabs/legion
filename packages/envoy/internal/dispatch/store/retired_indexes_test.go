@@ -815,6 +815,45 @@ func TestRetireIndexesChecksForBuildsOnTheDropsSessionJustBeforeTheDrop(t *testi
 	}
 }
 
+// An index the loop's read owed a drop, and that the drop's last check finds no longer owed, is
+// skipped and the loop reads again, rather than holding the whole attempt back: with the graph and
+// a leftover embeddings_cosine_ccnew standing, where, once the leftover's drop has set up its
+// session (beforeRetiredIndexCheck), the leftover is replaced by a valid index of its name, as a
+// rebuild that finished would leave it, RetireIndexes drops the graph alone, answers success and
+// leaves the valid index standing. Control: answer the refusal as a deferral, and the call
+// answers ErrIndexRetirementDeferred.
+func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	requireRetiredGraphStands(t, store, "before the retirement")
+	const graph = "using hnsw (embedding vector_cosine_ops) where embedding is not null"
+	failUnderLockTimeout(t, store, "lock table embeddings in row exclusive mode", "create index concurrently embeddings_cosine_ccnew on embeddings "+graph)
+	finished := false
+	store.beforeRetiredIndexCheck = func(ctx context.Context, index string) {
+		if index != "public.embeddings_cosine_ccnew" || finished {
+			return
+		}
+		finished = true
+		if _, err := store.Pool.Exec(ctx, "drop index embeddings_cosine_ccnew"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Pool.Exec(ctx, "create index embeddings_cosine_ccnew on embeddings "+graph); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropped, err := store.RetireIndexes(ctx)
+	if !finished {
+		t.Fatalf("RetireIndexes answered %q, %v without reaching the leftover's last check", dropped, err)
+	}
+	if err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
+		t.Fatalf("RetireIndexes with the leftover finished before its drop answered %q, %v; want [%s] and no error", dropped, err, retiredGraph)
+	}
+	if rebuilt, found := embeddingsIndexes(t, store)["embeddings_cosine_ccnew"]; !found || !rebuilt.valid {
+		t.Fatalf("after the retirement embeddings_cosine_ccnew is %+v (found %t); want the valid index standing", rebuilt, found)
+	}
+}
+
 // A drop that timed out answers ErrIndexRetirementDeferred joined to the runner's
 // *pgmigrate.LockTimeoutError, which holds its holders' diagnosis pending until the attempt returns
 // and finishIndexBuildSession runs DiagnoseLockTimeout. The joined error must render its message
