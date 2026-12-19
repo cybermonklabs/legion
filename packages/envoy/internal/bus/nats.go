@@ -1567,7 +1567,6 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 		}
 	}
 	c.keepSubjects(started, subjects)
-	c.holdAddressedLanesLogged(ctx, js)
 	return nil
 }
 
