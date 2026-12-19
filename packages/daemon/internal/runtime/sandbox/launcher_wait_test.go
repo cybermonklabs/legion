@@ -55,11 +55,14 @@ func notReadyToStart(reported time.Time) func(*corev1.Pod) {
 }
 
 // pendingPod waits, as long as a loaded machine needs, for the pod named name that the launch
-// under test makes, and sets its status with status.
-func (g *rig) pendingPod(name string, status func(*corev1.Pod)) {
+// under test makes, sets its status with status, and returns when it first saw the pod: the wait
+// for the pod's launcher begins once the runtime's store holds it, so no earlier.
+func (g *rig) pendingPod(name string, status func(*corev1.Pod)) time.Time {
 	g.t.Helper()
 	testwait.Eventually(g.t, "the new Pending pod", func() bool { return g.pod(name) != nil })
+	appeared := time.Now()
 	g.update(g.pod(name), status)
+	return appeared
 }
 
 // A pod's role launchers start only once workspace-init has finished. Its fill, with retries of a
@@ -114,7 +117,7 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 	g := newRig(t, nil, withTestBootTimeout())
 	g.autoStart.Store(false)
 	fc := clocktest.New(rigNow)
-	l := g.launchOnFakeClock(fc, workerSpec(t), g.r.bootTimeout)
+	l := g.timedLaunchOnFakeClock(fc, workerSpec(t), g.r.bootTimeout)
 	g.provisions(l.name)
 	g.stepTo(fc, l.began.Add(g.r.bootTimeout+time.Second), l.ended)
 	if l.ended() {
@@ -471,13 +474,11 @@ func TestALaunchCountsItsProvisioningBoundFromTheFirstInitContainer(t *testing.T
 
 // fakeClockLaunch is a launch started on a goroutine of its own on a rig whose runtime waits on fc,
 // its pod pulling its image: began is the moment its wait for its role launcher began, and result
-// receives what the launch returns. endedAt is fc's moment as the launch returned, written before
-// result receives, so it is read only once result has been.
+// receives what the launch returns.
 type fakeClockLaunch struct {
-	name    string
-	began   time.Time
-	result  chan error
-	endedAt time.Time
+	name   string
+	began  time.Time
+	result chan error
 }
 
 // ended reports whether the launch has returned.
@@ -490,6 +491,25 @@ func (g *rig) launchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, star
 	g.t.Helper()
 	g.r.clock = fc
 	l := &fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}
+	go func() { _, err := g.r.Spawn(g.ctx, spec); l.result <- err }()
+	g.pendingPod(l.name, pulling)
+	l.began = g.launcherWaitBegun(fc, start)
+	return l
+}
+
+// timedFakeClockLaunch is a fakeClockLaunch that also keeps endedAt, fc's moment as the launch
+// returned, written before result receives, so it is read only once result has been.
+type timedFakeClockLaunch struct {
+	fakeClockLaunch
+	endedAt time.Time
+}
+
+// timedLaunchOnFakeClock is launchOnFakeClock for a test that reads when, on fc, the launch
+// returned: its goroutine notes fc's moment as Spawn returns (endedAt), before result receives.
+func (g *rig) timedLaunchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, start time.Duration) *timedFakeClockLaunch {
+	g.t.Helper()
+	g.r.clock = fc
+	l := &timedFakeClockLaunch{fakeClockLaunch: fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}}
 	go func() {
 		_, err := g.r.Spawn(g.ctx, spec)
 		l.endedAt = fc.Now()
