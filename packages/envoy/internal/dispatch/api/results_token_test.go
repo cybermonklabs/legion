@@ -85,7 +85,7 @@ func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token strin
 // project a probe's {key} names, which the seed creates, so the listed row's project check
 // (withinProjectScope) finds the project the token names. The results write answers the mounted
 // walk's probe body, which names actor, 400 RESULT_INPUT: the handler's own answer. The OpenAPI
-// document answers 200.
+// document answers 200, and so does the capability check, whose probe asks about a missing issue.
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:    "a results token",
@@ -95,6 +95,7 @@ func resultsLimitedToken() limitedToken {
 		listAnswers: map[string]limitedAnswer{
 			"POST /api/v1/projects/{key}/results": {http.StatusBadRequest, "RESULT_INPUT"},
 			"GET /api/v2/openapi":                 {http.StatusOK, ""},
+			"POST /api/v2/me/capability-checks":   {http.StatusOK, ""},
 		},
 		seed: func(t *testing.T, rig *brokerTokenRig) {
 			t.Helper()

@@ -17,6 +17,11 @@ type serverRouteState struct {
 	routeIndex   []routeIndexEntry
 	routeIndexV2 []routeIndexV2Entry
 	openAPI      servedOpenAPI
+	// capabilityRoutes are the /api/v2 rows the server mounts, which a capability check plans a
+	// call's steps from (planCapabilitySteps): the row a going binding takes and each row's
+	// command bindings. They are kept apart from openAPI.routes, which load drops once it has
+	// rendered the document.
+	capabilityRoutes []apiRoute
 	// going is the action catalogue GET /api/v1/going/catalogue serves, and goingV2 the one GET
 	// /api/v2/going-actions serves: the dispatch tools that write, each held to the rows of its
 	// own version of the table this server mounts (going_catalogue.go).

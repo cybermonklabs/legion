@@ -71,7 +71,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	// (poolguard.ErrNestedAcquire), so it cannot run under the transaction below - the reason
 	// rewordAsk resolves its acting person before it begins. A caller naming nobody who has
 	// signed in is therefore told so before the ask is read.
-	askedOf, err := s.allowedLogin(r.Context(), named)
+	askedOf, err := allowedLogin(r.Context(), s.deps.Store.Pool, named)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

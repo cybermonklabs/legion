@@ -174,4 +174,8 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// postCalls holds, and no /api/v1 row there answers for it: it is called with the empty body,
 	// as every row that can create no such row is (noObject).
 	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	// A capability check writes nothing: it judges a call on a read-only transaction, so it makes
+	// no row of a project-owned kind. It is a row of /api/v2 alone, so no /api/v1 row answers for
+	// it: it is called with the empty body, as every row that can create no such row is (noObject).
+	"POST /api/v2/me/capability-checks": {postCall: noObject},
 }

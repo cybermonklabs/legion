@@ -1012,11 +1012,32 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	if !chosen {
 		return nil, GoingArgumentError{Action: action, Reason: goingNoRouteReason(entry)}
 	}
+	encoded, err := json.Marshal(goingRequestBody(entry, route, arguments, c.Catalogue.version))
+	if err != nil {
+		return nil, fmt.Errorf("encode %s: %w", action, err)
+	}
+	request, err := http.NewRequestWithContext(ctx, route.Method, c.BaseURL+path, bytes.NewReader(encoded))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if c.Run != "" {
+		request.Header.Set(contracts.GoingRunHeader, c.Run)
+	}
+	return c.Doer.Do(request)
+}
+
+// goingRequestBody is the JSON body a call of entry with arguments sends to route, the row it
+// chose (chooseGoingRoute), at version: every argument the row's path does not take, and on the
+// /api/v2 catalogue no argument that picks among the action's rows (WhenArgument), beside the
+// row's fixed body part. GoingCaller.Do sends it, and a capability check judges the step the call
+// takes on it, so the two cannot build different requests.
+func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]any, version apiVersion) map[string]any {
 	unsent := make(map[string]bool, len(route.path))
 	for _, argument := range route.path {
 		unsent[argument] = true
 	}
-	if c.Catalogue.version == apiV2 {
+	if version == apiV2 {
 		for _, row := range entry.Routes {
 			if row.whenArgument != "" {
 				unsent[row.whenArgument] = true
@@ -1033,19 +1054,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	for member, value := range route.body {
 		body[member] = value
 	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("encode %s: %w", action, err)
-	}
-	request, err := http.NewRequestWithContext(ctx, route.Method, c.BaseURL+path, bytes.NewReader(encoded))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if c.Run != "" {
-		request.Header.Set(contracts.GoingRunHeader, c.Run)
-	}
-	return c.Doer.Do(request)
+	return body
 }
 
 // goingOneOfArguments names, for a tool whose spec refuses a call that names more or fewer than

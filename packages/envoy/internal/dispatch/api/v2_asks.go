@@ -728,7 +728,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		read.where(askedOfPersonExpression + " = " + read.argument(person.ID))
 	default:
-		login, err := s.allowedLogin(r.Context(), waitingOn.Value)
+		login, err := allowedLogin(r.Context(), s.deps.Store.Pool, waitingOn.Value)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

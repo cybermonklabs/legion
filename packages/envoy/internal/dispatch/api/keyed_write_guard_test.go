@@ -18,11 +18,6 @@ import (
 	"testing"
 )
 
-// writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
-// a merge or a truncate, anywhere in the statement, a CTE's included.
-var writeStatement = regexp.MustCompile(
-	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
-
 // sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
 var sqlFunctionDefinition = regexp.MustCompile(
 	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)

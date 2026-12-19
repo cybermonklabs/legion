@@ -696,11 +696,13 @@ func addressesOneSession(route apiRoute) bool {
 // The test is on the project scope the broker answered, one of writingServiceScopes and nothing
 // else, so a scope this check does not know is refused as a machine's is.
 //
-// A read-only token may name a service and no person too, an account entry's narrowed to
-// reading among them. The limited-token gate refuses it with 403 READ_ONLY_TOKEN before this
-// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
-// POST the token can reach the write layers, and signInRefusal refuses nothing for it:
-// signing a person in does not change what a read-only credential can do.
+// A caller-introspection route (routeRow.CallerIntrospection) is passed through: POST
+// /api/v2/me/capability-checks writes nothing and judges the caller's own credential, so every
+// credential class gets its answer, and the check judges this rule for each step it plans
+// (judgeStep runs signInRefusal). A read-only token may name a service and no person too, an
+// account entry's narrowed to reading among them; the limited-token gate refuses it with 403
+// READ_ONLY_TOKEN before this check on every write but a caller-introspection POST
+// (refuseLimitedToken), which this check passes through.
 //
 // Every other credential is unaffected: a cookie, a personal token, a service-account token, the
 // shared token and a broker token that does name a person each reach the handler as before, at
@@ -709,7 +711,10 @@ func addressesOneSession(route apiRoute) bool {
 // The decision is signInRefusal's, which whoami and getMeV2 answer as sign_in_required
 // (signInRequired), so a client reads it from Dispatch rather than guessing it from the shape of
 // who it is.
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if route.CallerIntrospection {
+		return handler
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := signInRefusal(s.brokerCredentialActor(r)); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -732,10 +737,9 @@ func (s *server) signInRequired(r *http.Request) bool {
 // nobody has signed in on. Every other caller is refused nothing: a credential that is no broker
 // token, one that did not resolve (its refusal is written further in), one that names a person, a
 // job's token and an account entry's token naming no person, whose writes are recorded under
-// their service, and a read-only token, whatever it names. The limited-token gate answers
-// 403 READ_ONLY_TOKEN before the write layers on any write except a caller-introspection POST,
-// where a read-only token can reach those layers and this refuses it nothing. Whoami lists read
-// among the token's scopes rather than telling it a person must sign in.
+// their service, and a read-only token, whatever it names: the limited-token gate refuses such a
+// token every write before this rule is asked, and whoami lists read among its scopes rather than
+// telling it a person must sign in.
 func signInRefusal(actor model.Actor, broker bool) error {
 	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
 		return nil

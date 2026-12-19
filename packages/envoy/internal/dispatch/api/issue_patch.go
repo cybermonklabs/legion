@@ -216,10 +216,11 @@ type issueWriteFence struct {
 	own      map[int64]bool
 }
 
-// refuseForeignEvents is the fence of one step, which holds the named issue's owner lock: 409
-// ISSUE_CHANGED when an event on named after the fenced sequence is not one of the call's own.
-func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx, named string) error {
-	rows, err := tx.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
+// refuseForeignEvents is the fence of one step, read on q: 409 ISSUE_CHANGED when an event on
+// named after the fenced sequence is not one of the call's own. A step holds the named issue's
+// owner lock while it reads it.
+func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, q queryer, named string) error {
+	rows, err := q.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
 	if err != nil {
 		return err
 	}
@@ -239,6 +240,42 @@ func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx
 // issue's last event.
 func errIssueChanged() error {
 	return errorf(apicode.IssueChanged, "issue changed since the hand-over read")
+}
+
+// issueSequenceRefusal is the 409 ISSUE_CHANGED of a write whose expected_sequence is no longer
+// the last event of before, the issue as the write read it under its owner lock; a step of a
+// status change (step) answers in its fence's words.
+func issueSequenceRefusal(expected *int64, before model.Issue, step bool) error {
+	if expected == nil || *expected == int64(before.LastSeq) {
+		return nil
+	}
+	if !step {
+		return errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
+	}
+	return errIssueChanged()
+}
+
+// closedIssueWriteRefusal is the 409 ISSUE_CLOSED of a write of input, as readIssueWrite read it
+// (read), of before, a closed issue; gated is that the write names design gates. A closed issue
+// takes only its rank (board order), its component attachment (classified without reopening),
+// and an external_links write that adds no URL the issue does not already have (so a link can
+// move to the issue that replaced it; a same-set resend or a kept URL's retyped kind rewrites the
+// rows and emits issue.updated the same as any other accepted write here, it just adds nothing
+// new) — alone or beside a reopening status; every other field, its repository included, and
+// closing it again, waits for a reopen.
+func closedIssueWriteRefusal(input updateIssueInput, read issueWriteRead, before model.Issue, gated bool) error {
+	if before.ClosedAt == nil {
+		return nil
+	}
+	reopening := input.Status != nil && !read.closes
+	addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
+	others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || read.priorityProvided || input.Route != nil ||
+		addsLink || read.assigneeProvided || read.parentProvided || read.waits.provided || read.changesBlockers ||
+		input.Advances != nil || read.repoProvided || read.dueDateProvided
+	if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !read.componentsProvided && input.ExternalLinks == nil && !gated) {
+		return errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return nil
 }
 
 // issueWriteResult is what writeIssue wrote.
@@ -276,36 +313,57 @@ type issueWriteResult struct {
 	needsChange *issueNeedsChange
 }
 
-// writeIssueAttempt is one attempt of the PATCH's write core (writeIssue). It parses the call's
-// fields, takes the owner locks of the issue and of every issue the write names, decides the
-// write's refusals under them, and writes the issue's row and everything beside it, the call's
-// comment included, in a transaction of its own, which it commits. Then it publishes what it
-// appended. Each refusal is an error that writeHandlerError answers with the status, code and text
-// the PATCH answers.
-func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	input, actor := call.fields, call.writer.actor
+// issueWriteRead is what a write of an issue reads of its call before it takes any lock: the
+// call's fields parsed and checked, the keys it links the issue to, and whether it closes the
+// issue. readIssueWrite reads it for writeIssueAttempt, and for a capability check of a PATCH
+// (judgeIssuePatch), so the two parse and refuse one body alike.
+type issueWriteRead struct {
+	changesBlockers               bool
+	waits                         issueWaitsInput
+	blockerAdds, blockerRemoves   []string
+	advances                      []string
+	status                        string
+	labelsAdd                     []string
+	priority                      *int
+	priorityProvided              bool
+	assignee                      *string
+	assigneeProvided              bool
+	parent                        *string
+	parentProvided                bool
+	components                    *componentsInput
+	componentsProvided            bool
+	repo, dueDate                 *string
+	repoProvided, dueDateProvided bool
+	parentKey                     string
+	targets                       issueWaitsInput
+	closes                        bool
+	p0                            p0Write
+}
+
+// readIssueWrite parses and checks call's fields before any lock, reading on q the rows its
+// checks read: the issue's own repo: label for a labels replacement that names one, the people an
+// assignee must name, and, for a credential that names one project, the parent and each target
+// (foreignDependencyTargets). Each refusal is the one writeIssueAttempt answers.
+func readIssueWrite(ctx context.Context, q queryer, call issueWriteCall) (issueWriteRead, error) {
+	input := call.fields
+	var read issueWriteRead
 	// needs or blocked_by replaces the issue's whole list of blocked-by links, and needs_add and
 	// needs_remove change the links they name alone (mergeNeeds), so a write takes one kind or the
 	// other.
-	changesBlockers := input.NeedsAdd != nil || input.NeedsRemove != nil
-	if input.waits.provided && changesBlockers {
-		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
+	read.changesBlockers = input.NeedsAdd != nil || input.NeedsRemove != nil
+	if input.waits.provided && read.changesBlockers {
+		return issueWriteRead{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
 	}
-	waits, err := resolveIssueWaits(input.waits)
-	if err != nil {
-		return issueWriteResult{}, err
+	var err error
+	if read.waits, err = resolveIssueWaits(input.waits); err != nil {
+		return issueWriteRead{}, err
 	}
-	waitsProvided := waits.provided
-	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.blockerAdds, read.blockerRemoves, err = normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove); err != nil {
+		return issueWriteRead{}, err
 	}
-	var advances []string
 	if input.Advances != nil {
-		var err error
-		advances, err = normalizeIssueAdvances(*input.Advances)
-		if err != nil {
-			return issueWriteResult{}, err
+		if read.advances, err = normalizeIssueAdvances(*input.Advances); err != nil {
+			return issueWriteRead{}, err
 		}
 	}
 	if input.Title != nil {
@@ -313,78 +371,67 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		// a create stores the title.
 		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if *input.Title == "" {
-			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
+			return issueWriteRead{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
 		if length := itemblocks.Units16(*input.Title); length > contracts.IssueTitleMax {
-			return issueWriteResult{}, capExceededError("title", length, contracts.IssueTitleMax)
+			return issueWriteRead{}, capExceededError("title", length, contracts.IssueTitleMax)
 		}
 	}
-	status := ""
 	if input.Status != nil {
-		status = strings.TrimSpace(*input.Status)
-		if status == "" {
-			return issueWriteResult{}, errorf(apicode.InvalidIssue, "status must not be blank")
+		read.status = strings.TrimSpace(*input.Status)
+		if read.status == "" {
+			return issueWriteRead{}, errorf(apicode.InvalidIssue, "status must not be blank")
 		}
-		if !model.IsIssueStatus(status) {
-			return issueWriteResult{}, errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")
+		if !model.IsIssueStatus(read.status) {
+			return issueWriteRead{}, errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")
 		}
 	}
-	if input.RefuseOpenForeignChildren && status != "retro" && status != "done" {
-		return issueWriteResult{}, errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
+	if input.RefuseOpenForeignChildren && read.status != "retro" && read.status != "done" {
+		return issueWriteRead{}, errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
 	if input.Route != nil && *input.Route != "" {
 		if _, err := model.ParseRoute(*input.Route); err != nil {
-			return issueWriteResult{}, errorf(apicode.RouteInvalid, "invalid route")
+			return issueWriteRead{}, errorf(apicode.RouteInvalid, "invalid route")
 		}
 	}
-	var labels, labelsAdd []string
 	if input.Labels != nil && input.LabelsAdd != nil {
-		return issueWriteResult{}, errorf(apicode.LabelsInput, "labels and labels_add cannot both be set")
+		return issueWriteRead{}, errorf(apicode.LabelsInput, "labels and labels_add cannot both be set")
 	}
 	if input.Labels != nil {
 		own := ""
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
 			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
 		}) {
-			var err error
-			if own, err = heldOwnRepoLabel(ctx, s.deps.Store.Pool, call.key); err != nil {
-				return issueWriteResult{}, err
+			if own, err = heldOwnRepoLabel(ctx, q, call.key); err != nil {
+				return issueWriteRead{}, err
 			}
 		}
 		if _, err := normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
-			return issueWriteResult{}, err
+			return issueWriteRead{}, err
 		}
 	}
 	if input.LabelsAdd != nil {
-		var err error
-		labelsAdd, err = normalizeIssueLabels(*input.LabelsAdd)
-		if err != nil {
-			return issueWriteResult{}, err
+		if read.labelsAdd, err = normalizeIssueLabels(*input.LabelsAdd); err != nil {
+			return issueWriteRead{}, err
 		}
 	}
-	priority, priorityProvided, err := parseIssuePriority(input.Priority)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.priority, read.priorityProvided, err = parseIssuePriority(input.Priority); err != nil {
+		return issueWriteRead{}, err
 	}
-	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee); err != nil {
+		return issueWriteRead{}, err
 	}
-	parent, parentProvided, err := parseIssueParent(input.Parent)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
+		return issueWriteRead{}, err
 	}
-	components, componentsProvided, err := parseIssueComponents(input.Components)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.components, read.componentsProvided, err = parseIssueComponents(input.Components); err != nil {
+		return issueWriteRead{}, err
 	}
-	repo, repoProvided, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.repo, read.repoProvided, err = parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue); err != nil {
+		return issueWriteRead{}, err
 	}
-	dueDate, dueDateProvided, err := parseIssueDueDate(input.DueDate)
-	if err != nil {
-		return issueWriteResult{}, err
+	if read.dueDate, read.dueDateProvided, err = parseIssueDueDate(input.DueDate); err != nil {
+		return issueWriteRead{}, err
 	}
 	// Each link's kind, free text, is stored with line feeds alone (pmdoc.LineFeeds), as every
 	// free text a write stores is.
@@ -394,18 +441,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			link.Kind = pmdoc.LineFeeds(link.Kind)
 		}
 	}
-
-	key := call.key
-	parentKey := ""
-	if parent != nil {
-		parentKey = *parent
+	if read.parent != nil {
+		read.parentKey = *read.parent
 	}
 	// The keys the write links the issue to: the selected replacement list's whole list, or the
 	// keys needs_add names, never both. A key needs_remove names is none of them: dropping a link
 	// takes no lock of the key's project and no check of the caller's view of it.
-	targets := waits
+	read.targets = read.waits
 	if input.NeedsAdd != nil {
-		targets = needsAddWaits(blockerAdds)
+		read.targets = needsAddWaits(read.blockerAdds)
 	}
 	// A credential that names one project is asked about the parent and each target where their
 	// project is read, since this route's own address names neither (project_scope.go): a parent
@@ -418,19 +462,46 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// which keys the answer calls foreign, and this call does not use the answer. The lock step
 	// asks again before any lock, against the issue's project, and writeBlockedBy,
 	// writeNeedsChange or validateIssueParent under them. A status change asks the same about
-	// each issue a step of it writes, before its first step (planStatusChangeUnderLocks).
+	// each issue a step of it writes, before its first step (planStatusChangeOn).
 	callerProject := call.writer.callerProject
-	if callerProject != "" && (parentKey != "" || len(targets.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
-			return issueWriteResult{}, err
+	if callerProject != "" && (read.parentKey != "" || len(read.targets.targets) > 0) {
+		if _, err := foreignDependencyTargets(ctx, q, callerProject, callerProject, read.targets, read.parentKey); err != nil {
+			return issueWriteRead{}, err
 		}
 	}
 	// Whether the write closes the issue (closing) waits for the issue's owner lock; whether it
 	// asks to is known now.
-	closes := input.Status != nil && status == "done"
+	read.closes = input.Status != nil && read.status == "done"
 	// The two fields of the write that its p0 checks judge (p0_scope.go): the issue's own priority
 	// and its parent.
-	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
+	read.p0 = p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+	return read, nil
+}
+
+// writeIssueAttempt is one attempt of the PATCH's write core (writeIssue). It parses the call's
+// fields (readIssueWrite), takes the owner locks of the issue and of every issue the write names,
+// decides the write's refusals under them, and writes the issue's row and everything beside it,
+// the call's comment included, in a transaction of its own, which it commits. Then it publishes
+// what it appended. Each refusal is an error that writeHandlerError answers with the status, code
+// and text the PATCH answers.
+func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	input, actor := call.fields, call.writer.actor
+	pool, err := s.readyPool()
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	read, err := readIssueWrite(ctx, pool, call)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	waits, waitsProvided, changesBlockers := read.waits, read.waits.provided, read.changesBlockers
+	blockerAdds, blockerRemoves, advances, status, labelsAdd := read.blockerAdds, read.blockerRemoves, read.advances, read.status, read.labelsAdd
+	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
+	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
+	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
+	key, parentKey, targets, callerProject := call.key, read.parentKey, read.targets, call.writer.callerProject
+	closes, p0 := read.closes, read.p0
+	var labels []string
 	// A close that makes the issue's own priority 0, or that clears it or moves the issue so that
 	// the issue or an issue under it takes P0 from above, from a credential without p0, is refused
 	// here, on a read of the issue's priorities, before the settlement below writes the issue's
@@ -438,10 +509,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
 	// an earlier release serves is refused before them too (probeEqualMove).
 	if closes {
-		if err := s.probeEqualMove(ctx, call); err != nil {
+		if err := probeEqualMove(ctx, pool, call); err != nil {
 			return issueWriteResult{}, err
 		}
-		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
+		if err := refuseP0BeforeSettlement(ctx, pool, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
@@ -450,10 +521,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	// Use a fresh snapshot per statement. In particular, a controller check at the start
 	// of the write phase must see any change since the read phase.
-	pool, err := s.readyPool()
-	if err != nil {
-		return issueWriteResult{}, err
-	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
@@ -600,11 +667,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
-		if call.step == nil {
-			return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
-		}
-		return issueWriteResult{}, errIssueChanged()
+	if err := issueSequenceRefusal(input.ExpectedSeq, before, call.step != nil); err != nil {
+		return issueWriteResult{}, err
 	}
 	// A step of a status change decides here, from the issue as it reads it under its own lock,
 	// whether it writes at all. A step that leaves the issue as it stands rolls back.
@@ -647,19 +711,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	closing := closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
-	if before.ClosedAt != nil {
-		// A closed issue takes only its rank (board order), its component attachment
-		// (classified without reopening), and an external_links write that adds no URL the issue
-		// does not already have (so a link can move to the issue that replaced it; a same-set
-		// resend or a kept URL's retyped kind rewrites the rows and emits issue.updated the same
-		// as any other accepted write here, it just adds nothing new) — alone or beside a
-		// reopening status; every other field, its repository included, and closing it again,
-		// waits for a reopen.
-		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || waitsProvided || changesBlockers || input.Advances != nil || repoProvided || dueDateProvided
-		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
-			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
-		}
+	if err := closedIssueWriteRefusal(input, read, before, call.gates != nil); err != nil {
+		return issueWriteResult{}, err
 	}
 	// needs_add and needs_remove merge into the links the issue holds as this write read them
 	// (before), under the dependency locks and its owner lock. Every write of an issue's links
@@ -880,7 +933,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	// The write phase: the statements from here on run back to back.
-	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
+	p0Role, err := recheckPatchP0(ctx, tx, controllerP0Lock, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1509,7 +1562,7 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 // which would already hold it. key's own links are left out of the read, since the patch
 // replaces them. It is one statement of the patch's read phase, and none for a patch that clears
 // the links, so the write phase holds no read per link (writeExternalLinks).
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+func refuseTakenExternalLinks(ctx context.Context, q queryer, key string, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -1517,7 +1570,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	for index, link := range links {
 		urls[index] = link.URL
 	}
-	rows, err := tx.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
+	rows, err := q.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
 	if err != nil {
 		return err
 	}

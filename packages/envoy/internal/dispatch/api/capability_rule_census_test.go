@@ -55,7 +55,7 @@ var censusCodeWriters = map[string][2]int{
 
 // censusFixedWriters write one refusal of their own on every call, so the function that calls one
 // makes that refusal. handlerErrorWriters' writers that take no error join them (readErrorWriters).
-var censusFixedWriters = []string{"api.refuseMissingScope", "api.writeCredentialNeedsBrowser"}
+var censusFixedWriters = []string{"api.refuseMissingScope"}
 
 // censusAccessPredicates decide whether a caller reads a project; a write answers their false as
 // not found.
@@ -251,8 +251,11 @@ var capabilityCensusSiteStops = map[string]map[string]string{
 	"api.server.writeComment":               {"ROUTE_CHANGED": "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"},
 	"api.server.deliverMessageResuming":     {"MESSAGE_TARGET_CHANGED": "a bounded retry whose target another writer moved at every attempt (resolveThenLock), which no read can judge"},
 	"api.server.writeIssue":                 {"RANK_CONTENDED": "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"},
-	"api.markStatusChangeFinished":          {"KEY_IN_FLIGHT": censusKeyedReason},
-	"api.server.resumedStatusChange":        {"KEY_IN_FLIGHT": censusKeyedReason},
+	"api.writeExternalLinks": {
+		"EXTERNAL_LINK_TAKEN": "the unique index's own branch, the answer to a race after refuseTakenExternalLinks read the links' owners in the write's read phase",
+	},
+	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": censusKeyedReason},
+	"api.server.resumedStatusChange": {"KEY_IN_FLIGHT": censusKeyedReason},
 	"api.server.createIssueFrom": {
 		"access.CredentialCovers": "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable",
 	},
@@ -298,7 +301,7 @@ var capabilityCensusLiteralStops = []struct{ in, code, reason string }{
 // count on that route, each with its reason; a general route stop names the at-call its step ends
 // at, which the route's judge must name.
 var capabilityCensusRouteStops = map[string]map[string]routeStop{
-	"PATCH /api/v2/issues/{key}":           censusRunOnlyWrites,
+	"PATCH /api/v2/issues/{key}":           censusIssuePatchStops,
 	"PATCH /api/v2/asks/{id}":              censusRunOnlyWrites,
 	"PATCH /api/v2/comments/{id}":          censusRunOnlyWrites,
 	"DELETE /api/v2/comments/{id}":         censusRunOnlyWrites,
@@ -341,6 +344,37 @@ var censusRunOnlyWrites = map[string]routeStop{
 }
 
 const censusRunOnlyReason = "a run-only graph write graphstore.PlanChangedForRun plans, which writes nothing for a call made for no going run"
+
+// censusIssuePatchStops are the run-only graph writes of PATCH /api/v2/issues/{key}
+// (censusRunOnlyWrites), and the entries and rules of its close, its reopen and the marked status
+// write it shares a core with that no input of a step and no row a write of this server stores can
+// make refuse, or whose refusal is no answer of the call.
+var censusIssuePatchStops = func() map[string]routeStop {
+	stops := maps.Clone(censusRunOnlyWrites)
+	maps.Copy(stops, map[string]routeStop{
+		"docs.Service.SettleIssueDocuments": {reason: "the settlement a close runs before its transaction (settleIssueBeforeClose): one still short is logged and the close goes on, so no refusal of it is the call's answer"},
+		"docs.WriteAskResolution":           {reason: censusAskTransitionReason},
+		"docs.WriteRestoredAsks":            {reason: censusAskTransitionReason},
+		"asks.Settled.Queue":                {reason: censusAskTransitionReason},
+		"docs.Service.FollowClosedIssueVersions": {reason: "a reopen's follow of the versions a settlement wrote while the issue was closed (recordRestoredAsksTx), " +
+			"which moves each open approval request and carries an approval as a version's own write does: graph writes over nodes and words the server builds from stored versions"},
+		"docs.Ledger.Commit": {reason: "the ledger's commit refuses only the document writes it applies: on this route the close's and the reopen's ask-state writes, " +
+			"which the judge names at-call (docs.Service.WriteIssueAskStates), and the reopen's follow of stored versions; a write that queues none commits no document"},
+		"api.SpecForm.approvedSpecTexts": {reason: censusReopenSpecFormReason},
+		"api.specFormMarkdown":           {reason: censusReopenSpecFormReason},
+		"api.specFormResult.refusal":     {reason: censusReopenSpecFormReason},
+		"specform.ExtractDocument":       {reason: censusReopenSpecFormReason},
+		"api.writeIDTaken": {reason: "the unique index of event_write_ids, which only a marked status write (POST /api/v2/issues/{key}/status-writes) gives a write id: " +
+			"a PATCH carries none, so the index never refuses it"},
+	})
+	return stops
+}()
+
+// censusReopenSpecFormReason is why the census does not count the form of The Spec on the PATCH:
+// its reopen judges each withdrawn approval request it restores by that form (openRestoredRequests).
+const censusReopenSpecFormReason = "a reopen's judgment of each withdrawn approval request it restores by the form of The Spec: a breach leaves the request resolved, " +
+	"with the findings as its reason, and the reopen still answers 200, and the reads beneath it refuse only a version a request names that no row holds and " +
+	"stored text the parser refuses, stored state no write of this server produces"
 
 // censusCommentNodeWrites are the graph writes of a comment: its author node, and its own node,
 // whose visibility the going tool sets no input for (dispatch_comment and dispatch_suggest declare

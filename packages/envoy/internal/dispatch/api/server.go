@@ -1249,7 +1249,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(v2Routes)
-	s.openAPI.routes = v2Routes
+	s.openAPI.routes, s.capabilityRoutes = v2Routes, v2Routes
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
@@ -1407,11 +1407,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// has nothing to tell it: such a token is held to no one project (broker_token.go). A
 		// job's token names a service and no person too, under the project scope named or public,
 		// and an account entry's token naming no person does under named; each passes this check
-		// to the two inside it, recorded under its service. A read-only token, which may name a
-		// service and no person as well, never reaches here except on a caller-introspection
-		// route: the limited-token gate further out has answered it on every other write
+		// to the two inside it, recorded under its service. A caller-introspection route is no
+		// write, so every credential passes this check there, a read-only token among them, which
+		// the limited-token gate further out has answered on every other write
 		// (refuseLimitedToken).
-		handler = s.writeNeedsASignedInPerson(handler)
+		handler = s.writeNeedsASignedInPerson(route, handler)
 		handler = s.refuseChangedLogin(handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
@@ -2005,6 +2005,21 @@ func actScopes(credential *model.Credential) []string {
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
 // service-account token — keeps the rule above exactly.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOf(authenticated, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if !credentialProvesSession(authenticated) {
+		warnOfALoneCR(r, "actor.id", actor.ID)
+	}
+	accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
+	return actor, nil
+}
+
+// sessionActorOf is bearerSessionActor's decision, which a capability check of a write makes too
+// (issueWriterOf): the acting session of a bearer caller that authenticated as authenticated and
+// whose body's actor is supplied, or the refusal.
+func sessionActorOf(authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2047,14 +2062,11 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 				Scopes:        actScopes(authenticated.Credential),
 			}
 		}
-		accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
 		return actor, nil
 	}
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
-	warnOfALoneCR(r, "actor.id", supplied.ID)
-	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
 		Kind:    "session",
 		ID:      supplied.ID,

@@ -450,16 +450,8 @@ func (s *server) planStatusChange(
 }
 
 // planStatusChangeUnderLocks is one attempt of planStatusChange, which locks the owners the plan
-// over read needs. It answers the plan, or, when the second read needs a lock the attempt does not
-// hold, that read, for the next attempt to lock.
-//
-// An attempt that resumes a call from resumed, its recovery point, decides the fence by event ids
-// rather than by the PATCH's equality, which the earlier attempt's own events moved: an event on
-// the named issue after expected_sequence that the point does not hold is 409 ISSUE_CHANGED, as
-// the uninterrupted call would have answered at its next step. It plans every step of the call
-// whose entry the point does not hold, since a step counts as made only when the point holds its
-// entry, and runs no closed-issue gate on the named issue when the point holds its entry: the
-// call's own close closed it.
+// over read needs and plans the call under them (planStatusChangeOn). It answers the plan, or, when
+// the second read needs a lock the attempt does not hold, that read, for the next attempt to lock.
 func (s *server) planStatusChangeUnderLocks(
 	ctx context.Context, key string, change statusChange, writer issueWriter, read statusChangeRead, resumed *statusChangeRecovery,
 ) (statusChangePlan, *statusChangeRead, error) {
@@ -472,6 +464,24 @@ func (s *server) planStatusChangeUnderLocks(
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
+	return s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed)
+}
+
+// planStatusChangeOn is the plan of change on the issue key and its rules, read on q: the write's
+// planning transaction, which holds the owner locks held, or a capability check's read-only one,
+// which holds none and reads one snapshot, so its second read needs no lock its first did not
+// name. It answers the plan, or, when the second read needs a lock outside held, that read.
+//
+// An attempt that resumes a call from resumed, its recovery point, decides the fence by event ids
+// rather than by the PATCH's equality, which the earlier attempt's own events moved: an event on
+// the named issue after expected_sequence that the point does not hold is 409 ISSUE_CHANGED, as
+// the uninterrupted call would have answered at its next step. It plans every step of the call
+// whose entry the point does not hold, since a step counts as made only when the point holds its
+// entry, and runs no closed-issue gate on the named issue when the point holds its entry: the
+// call's own close closed it.
+func (s *server) planStatusChangeOn(
+	ctx context.Context, q queryer, key string, change statusChange, writer issueWriter, held []string, resumed *statusChangeRecovery,
+) (statusChangePlan, *statusChangeRead, error) {
 	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
 	// names before these locks, and that project can turn private after it. The fence, the
 	// closed-issue gate and a dry run's plan each tell something about the issue, so its scope is
@@ -482,7 +492,7 @@ func (s *server) planStatusChangeUnderLocks(
 	var credential access.Credential
 	if callerProject != "" {
 		credential = access.Credential{Listed: []string{callerProject}}
-		project, private, err := issueProject(ctx, tx, key)
+		project, private, err := issueProject(ctx, q, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}
@@ -490,13 +500,13 @@ func (s *server) planStatusChangeUnderLocks(
 			return statusChangePlan{}, nil, outsideProjectScopeError(callerProject)
 		}
 	}
-	named, err := s.loadIssue(ctx, tx, key)
+	named, err := s.loadIssue(ctx, q, key)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
 	if change.expectedSeq != nil {
 		if resumed != nil {
-			if err := resumed.fence(*change.expectedSeq).refuseForeignEvents(ctx, tx, key); err != nil {
+			if err := resumed.fence(*change.expectedSeq).refuseForeignEvents(ctx, q, key); err != nil {
 				return statusChangePlan{}, nil, err
 			}
 		} else if *change.expectedSeq != int64(named.LastSeq) {
@@ -506,7 +516,7 @@ func (s *server) planStatusChangeUnderLocks(
 	if named.ClosedAt != nil && change.status == "done" && !resumed.holds(key) {
 		return statusChangePlan{}, nil, errorf(apicode.IssueClosed, "issue is closed")
 	}
-	again, err := readStatusChange(ctx, tx, key, change)
+	again, err := readStatusChange(ctx, q, key, change)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -536,7 +546,7 @@ func (s *server) planStatusChangeUnderLocks(
 			keys = append(keys, step.key)
 		}
 	}
-	rows, err := readIssueWriteRows(ctx, tx, keys)
+	rows, err := readIssueWriteRows(ctx, q, keys)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -559,7 +569,7 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
+	conflict, err := parentStatusConflictOf(ctx, q, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}

@@ -954,7 +954,8 @@ var callerCodes = []apicode.Code{
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
-//   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
+//   - a write: the login check's LOGIN_CHANGED, the sign-in check's SIGN_IN_REQUIRED but on a
+//     caller-introspection route, which that check passes (writeNeedsASignedInPerson), the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
 //     by the row's class, and the drain's 413 for a body past the route's bound, a write that
@@ -1032,7 +1033,10 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if route.Method != http.MethodGet {
 		// The run layer answers a write whose Dispatch-Going-Run names a run that is not live,
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
-		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
+		if !route.CallerIntrospection {
+			codes = append(codes, apicode.SignInRequired)
+		}
 		switch route.Scope {
 		case scopeProject:
 			// The project layer's refusal for the class it mounts. A row that names its project in

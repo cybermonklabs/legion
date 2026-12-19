@@ -246,7 +246,7 @@ func (s *server) openAsk(
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
-		canonical, err := s.allowedLogin(r.Context(), *input.AskedOf)
+		canonical, err := allowedLogin(r.Context(), s.deps.Store.Pool, *input.AskedOf)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false

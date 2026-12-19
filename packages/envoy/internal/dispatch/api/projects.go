@@ -183,9 +183,9 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	var err error
 	switch {
 	case named != "":
-		projectDefault, err = s.allowedLogin(r.Context(), named)
+		projectDefault, err = allowedLogin(r.Context(), s.deps.Store.Pool, named)
 	case acts && person != "":
-		projectDefault, err = s.allowedActingPerson(r.Context(), person)
+		projectDefault, err = allowedActingPerson(r.Context(), s.deps.Store.Pool, person)
 	default:
 		writeError(w, r, apicode.InvalidProject,
 			"default_assignee is required: this credential acts for no person, so the call must name "+

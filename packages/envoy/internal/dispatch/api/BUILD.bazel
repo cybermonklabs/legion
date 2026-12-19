@@ -45,7 +45,10 @@ go_library(
         "body_drain.go",
         "broadcasts.go",
         "broker_token.go",
+        "capability_check.go",
         "capability_judge.go",
+        "capability_judges_issues.go",
+        "capability_steps.go",
         "check_states.go",
         "check_states_ci.go",
         "ci_reconcile_passes.go",
@@ -663,6 +666,7 @@ go_library(
         "route_api_v2_me_answers+get.go",
         "route_api_v2_me_asks_by-session+get.go",
         "route_api_v2_me_asks_waiting-count+get.go",
+        "route_api_v2_me_capability-checks+post.go",
         "route_api_v2_me_definitions+get.go",
         "route_api_v2_me_github-account+delete.go",
         "route_api_v2_me_github-account+get.go",
@@ -962,6 +966,28 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+# The capability check's tests (capability_check_test.go), each serving its requests from servers
+# on clones of one filled fixture, and judgeStep's (capability_judge_test.go): they run in
+# api_capability_test, a part of their own, so their time is measured apart from the rest of the
+# package's; api_test skips them.
+CAPABILITY = [
+    "TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict",
+    "TestACallWithoutItsProseIsJudged",
+    "TestAClientsOwnStepListChangesNoVerdict",
+    "TestACommandBindingOfARouteIsOneStepOfItsRoute",
+    "TestAMappingTheStepsDecoderRefusesIsNeverAllowed",
+    "TestAPrivateIssueAndAMissingKeyAnswerAlike",
+    "TestAReadOnlyTokenIsDeniedEachWriteStep",
+    "TestAnIdempotencyKeyOnACapabilityCheckStoresNothing",
+    "TestAnUnreadableTargetIsAtCallAndToldNothingMore",
+    "TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction",
+    "TestJudgeStepRunsTheChecksInTheCallsOrder",
+    "TestThePatchStillLocksTheControllerBindingItRechecks",
+    "TestThePriorityZeroRuleReadsTheStoredPriority",
+    "TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut",
+    "TestTheReasonOfAnIssueUpdateIsAnInputNoStepReads",
+]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares
 # (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
@@ -1138,6 +1164,7 @@ go_test(
         "browser_peer_test.go",
         "caller_introspection_test.go",
         "caller_kind_checks_test.go",
+        "capability_check_test.go",
         "capability_judge_source_test.go",
         "capability_judge_test.go",
         "capability_rule_census_test.go",
@@ -2036,10 +2063,11 @@ go_test(
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
     # repository walks, module-wide source guards, tests that need no database, the dispatch
-    # command's test and the access-plan check, each a part of its own below.
+    # command's test, the access-plan check and the capability check's tests, each a part of its
+    # own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CAPABILITY),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2365,6 +2393,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(ACCESS_PLAN),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    race = "on",
+    tags = _API_PART_TAGS,
+)
+
+# The capability check's tests (CAPABILITY) in the race build, on api_test's Postgres.
+# keep
+go_test_part(
+    name = "api_capability_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CAPABILITY),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,

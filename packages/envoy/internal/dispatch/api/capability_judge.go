@@ -101,6 +101,24 @@ func atCallStep(atCall *ruleAtCall) stepVerdict {
 // status. It is registered as a method expression, such as (*server).judgeIssuePatch.
 type capabilityJudge func(s *server, ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error)
 
+// capabilityJudges is the judge of each route a capability check judges, by "<METHOD> /api/v2
+// <pattern>" as the route is mounted, each declared once (declareCapabilityJudge). A step of a
+// route it holds no judge for is no step but a NO_DECLARATION gap (planCapabilitySteps).
+var capabilityJudges = map[string]capabilityJudge{}
+
+// declareCapabilityJudge declares judge the judge of route, "<METHOD> /api/v2<pattern>", in a
+// package-level var of the file that holds the judge, so no two families of judges edit one
+// registry. It answers true, for that var, and panics for a route declared twice. The capability
+// rule census reads each call from source, so route is written as a string and judge as
+// (*server).<judge>.
+func declareCapabilityJudge(route string, judge capabilityJudge) bool {
+	if _, declared := capabilityJudges[route]; declared {
+		panic("api: a second capability judge declared for " + route)
+	}
+	capabilityJudges[route] = judge
+	return true
+}
+
 // judgeStep judges planned for caller on q, the check's read-only transaction: the predicates of
 // the layers routeLayers wraps the route's handler in, in the order a request meets them and under
 // the same conditions on the route's fields, then the read of the path's targets, where the

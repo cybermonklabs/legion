@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "input": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "reason": {
+      "enum": [
+        "NO_DECLARATION",
+        "INPUT_NOT_DECLARED",
+        "ROUTE_NOT_CHOSEN"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason",
+    "message"
+  ],
+  "type": "object"
+}
