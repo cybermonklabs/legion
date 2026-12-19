@@ -675,16 +675,20 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 	return createArchitectClaim(t, sup, issue, supervise.StateSuspended, source)
 }
 
-// A notice for a tree root's architect its own exit suspended resumes
-// it, as a notice for a released one wakes it: the row's attempt resumes the claim by rule, waits
-// on its backoff, and is delivered once the woken session holds its role. A root the operator or
-// the controller suspended stays suspended, and its notice is held for it. While a project's pause
-// stands, the exit-suspended root is not resumed either, and its notice is held. Nor is an
-// exit-suspended root whose issue has left the workflow while its tree does not linger
-// (record.OutOfWorkflow): its claim is a close's to stop, not a wake's to bring back
-// (wakeableIssue), so it stays suspended by its exit, and its notice is held for it, since the claim
-// can hold its role again (architectEnded). With exitWake taken away, the notice of an
-// exit-suspended root is held and the claim stays suspended.
+// A notice for a tree root's architect its own exit suspended resumes it, as a notice for a released
+// one wakes it: the notice core reads such a claim as one Legion can start (roleHolder), so it
+// publishes the notice and asks Envoy to keep it for the root's next session, and its start resumes
+// the claim by rule (wakeForDelivery). The notice is the woken session's once Envoy's receipt says
+// that session took it.
+//
+// Restated for the notice core: before it, a root the operator or the controller suspended stayed
+// suspended and its notice was held for it, and so was the notice of an exit-suspended root in a
+// lingering tree or after its issue left the workflow. Under the core none of these can take the
+// notice now, so the core writes it on its issue at once with one alert (CHECK's issue-page rule),
+// and the claim stays suspended by its source. While a project's pause stands, the outbox holds the
+// notice's row itself for the resume (decision 9 of dispatch://INFRA-3759, record's pauseHolds), so
+// the core does not run it, nothing is published and the root is not resumed. With exitWake taken
+// away, the exit-suspended root stays suspended and its notice waits for its start.
 //
 // While a start that brings the architect back is queued, as the wake of a role message queues one
 // (workflow's listenerWakeExited), the attempt resumes nothing and the row waits 30 seconds for
@@ -698,7 +702,7 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 //
 // The operator's suspension can take the claim over after the attempt read its exit's suspension
 // and before the resume. The rule then resumes nothing, so the attempt logs no start of the role
-// and does not wait, and the notice holds as a notice to a suspended root holds. With exitWake's
+// and does not wait, and the notice goes as a notice to a suspended root goes. With exitWake's
 // read of the claim after the resume taken away, the attempt logs that the role is starting again
 // and waits for it.
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
@@ -735,7 +739,13 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.paused {
+				// A pause stands in the store, which the notice core reads, and in the supervisor's
+				// gate, which a resume reads, as a project's pause writes both.
 				sup.deps.Paused = func() (int64, bool) { return 7, true }
+				if _, err := pool.Exec(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
+					values ('LEGION', now(), 'operator', 'the operator pauses the project')`); err != nil {
+					t.Fatalf("record the project's pause: %v", err)
+				}
 			}
 			token := architectClaimSuspendedBy(t, sup, "LEGION-1", tc.source)
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
@@ -743,7 +753,8 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			publisher := &holderPublisher{}
 			publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-				project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+				dispatch: &noticeDispatch{}, project: "legion", now: func() time.Time { return clock }, alerts: noTopicAlerts(t, quietLogger()),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 
 			machine, found := sup.Machine(token)
 			if !found {
@@ -788,24 +799,36 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				t.Fatalf("after the notice's attempt the claim is %s by %q; want resumed %t, and a claim not resumed still suspended by %q",
 					held.State, held.SuspendedBy, tc.resumed, tc.source)
 			}
-			// A lingering tree's notice ends undelivered; every other row is held for the root.
-			wantRows := 1
-			if tc.lingers {
-				wantRows = 0
-			}
-			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != wantRows {
-				t.Fatalf("while the root holds no role: delivered %+v, %d rows; want none delivered and %d rows", delivered, outboxRows(t, pool), wantRows)
-			}
-			if !tc.resumed {
+			dispatch := runner.dispatch.(*noticeDispatch)
+			if tc.paused {
+				if _, delivered := publisher.snapshot(); len(delivered) != 0 || len(publisher.keptCopies()) != 0 ||
+					len(dispatch.postsOn("LEGION-2")) != 0 || outboxRows(t, pool) != 1 {
+					t.Fatalf("while the project's pause stands: delivered %+v, kept %+v, messages on LEGION-2 %q, %d rows; want the notice's row held for the resume and nothing published or written",
+						delivered, publisher.keptCopies(), dispatch.postsOn("LEGION-2"), outboxRows(t, pool))
+				}
 				return
 			}
-			publisher.setAbsent()
-			clock = clock.Add(2 * time.Minute)
-			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("run after the woken root holds its role: %v", err)
+			if !tc.resumed {
+				// The message on the issue is an outbox row of its own, which the next run posts.
+				if err := runner.RunOnce(context.Background()); err != nil {
+					t.Fatalf("run the message on the issue: %v", err)
+				}
+				posts := dispatch.postsOn("LEGION-2")
+				if _, delivered := publisher.snapshot(); len(delivered) != 0 || len(publisher.keptCopies()) != 0 || len(posts) != 1 ||
+					!strings.Contains(posts[0], "pull-request-missing: ") || outboxRows(t, pool) != 0 {
+					t.Fatalf("a root that cannot take the notice: delivered %+v, kept %+v, messages on LEGION-2 %q, %d rows; want nothing published, the notice written on its issue once and every row ended",
+						delivered, publisher.keptCopies(), posts, outboxRows(t, pool))
+				}
+				return
 			}
-			if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pull-request-missing to LEGION-1]" || outboxRows(t, pool) != 0 {
-				t.Fatalf("after the woken root holds its role: delivered %v, %d rows left; want the notice delivered once", deliveredKinds(t, delivered), outboxRows(t, pool))
+			if kept := publisher.keptCopies(); fmt.Sprint(deliveredKinds(t, kept)) != "[pull-request-missing to LEGION-1]" || outboxRows(t, pool) != 1 {
+				t.Fatalf("after the resume: kept %v, %d rows; want the notice kept for the root's next session and its row held", deliveredKinds(t, kept), outboxRows(t, pool))
+			}
+			// The woken session holds its role, and Envoy hands it the kept notice.
+			publisher.setAbsent()
+			sessionsTakeDelivered(t, runner, publisher.keptCopies(), clock)
+			if posts := dispatch.postsOn("LEGION-2"); len(posts) != 0 || outboxRows(t, pool) != 0 {
+				t.Fatalf("after the woken root took the notice: messages on LEGION-2 %q, %d rows left; want none and every row ended", posts, outboxRows(t, pool))
 			}
 		})
 	}

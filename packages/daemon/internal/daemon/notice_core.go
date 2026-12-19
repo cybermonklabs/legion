@@ -663,11 +663,13 @@ func (r *outbox) projectPaused(ctx context.Context) (bool, error) {
 
 // roleHolder is what the core is told of token's holder: its state as this daemon supervises the
 // claim, and whether its issue is eligible. A claim that runs a session is running; a released
-// claim, a claim whose launch is under way, and an ended or absent claim whose start that brings
-// it work is queued are startable; a suspended claim, or one a decision in flight is stopping, is
-// suspended; a failed or retired claim with no such start queued cannot be started; and a token
-// with no claim and no start queued has no holder. An issue is eligible while it is recorded and
-// in the workflow, its tree does not linger, and its project is not paused.
+// claim, a tree root's architect its own exit suspended (supervise.Claim.ExitSuspended, which a
+// delivery resumes by rule, claimWakeOf), a claim whose launch is under way, and an ended or absent
+// claim whose start that brings it work is queued are startable; any other suspended claim, or one
+// a decision in flight is stopping, is suspended; a failed or retired claim with no such start
+// queued cannot be started; and a token with no claim and no start queued has no holder. An issue
+// is eligible while it is recorded and in the workflow, its tree does not linger, and its project
+// is not paused.
 func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, paused bool) (notice.Holder, error) {
 	key, ok := token.IssueKey()
 	if !ok {
@@ -706,7 +708,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 		default:
 			state = notice.NotStartable
 		}
-	case held.Released():
+	case held.Released(), held.ExitSuspended():
 		state = notice.Startable
 	case held.Stopping, held.State == supervise.StateSuspended:
 		state = notice.Suspended
