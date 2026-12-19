@@ -214,8 +214,6 @@ func checkRulesetSettings(out *result, rules ruleset) {
 	}
 }
 
-// checkMainRules holds the rules GitHub applies to main to the cutover's: required checks only
-// from ruleset 12331919, and no merge_queue or workflows rule from any ruleset.
 func checkMainRules(out *result, rules *[]branchRule) {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
