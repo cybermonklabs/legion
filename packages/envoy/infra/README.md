@@ -5238,12 +5238,13 @@ Until a provisioning Job runs `apply`, the webhook listener creates the stream a
 at its start when the hub lacks them, exactly as the table declares them. Of a held stream it
 changes one thing: a byte limit above 0 and below the row's it raises to the row's, with one
 update that carries the hub's own configuration with `max_bytes` alone changed, and logs the raise
-(`internal/topology.RaiseByteLimit`). It never lowers a limit and never updates a durable. A raise
-the hub refuses, as a file store that cannot reserve the bytes refuses it, is logged at WARN with
-both values, and the lane runs at the held limit. A listener started under an older broker's
-grant, which holds neither `dispatch-ci`'s calls nor the stream's update, ends its start at the
-refused read of `dispatch-ci`; apply the broker release before the listener release. It logs each
-other way a held stream or durable differs from its row and uses it as the hub holds it.
+(`internal/topology.RaiseByteLimit`). It never sends a limit lower than the one it read and never
+updates a durable. A raise the hub refuses, as a file store that cannot reserve the bytes refuses
+it, is logged at WARN with both values, and the lane runs at the held limit. A listener started
+under an older broker's grant, which holds neither `dispatch-ci`'s calls nor the stream's update,
+ends its start at the refused read of `dispatch-ci`; apply the broker release before the listener
+release. It logs each other way a held stream or durable differs from its row and uses it as the
+hub holds it.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
@@ -6433,10 +6434,11 @@ service's grant names them. The listener's start reads the stream's info and cre
 when it is absent, reads and creates each declared durable, so the CI lane has a stream before the
 provisioning Job applies the table, and raises a held stream's byte limit to its row's. The update
 is that raise alone: the listener sends the hub's own configuration with `max_bytes` alone set, and
-never a lower limit (`internal/topology.RaiseByteLimit`). An update carries a whole configuration,
-so no grant can narrow it to one key; the listener's code narrows it, as it narrows the update of
-each listener bucket. The set holds no stored-message get, delete or purge of the stream. A
-durable's update goes on its create subject, so the set cannot refuse it; the listener sends none.
+never a limit lower than the one it read (`internal/topology.RaiseByteLimit`). An update carries a
+whole configuration, so no grant can narrow it to one key; the listener's code narrows it, as it
+narrows the update of each listener bucket. The set holds no stored-message get, delete or purge of
+the stream. A durable's update goes on its create subject, so the set cannot refuse it; the
+listener sends none.
 A CI publish that
 no stream answers ("no responders") reads `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, which this set
 adds, and `$JS.API.STREAM.NAMES`, which the base entries hold. It still denies Dispatch's lane. A

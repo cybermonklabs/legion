@@ -7,9 +7,10 @@ body: |-
   limit is 366,586 MiB a server, and `envoy-infra topology list --json` reports the larger
   `fileStore`. The webhook listener with `ENVOY_CI_LANE=on` now raises a held `ENVOY_CI_EVENTS`
   whose byte limit is below its row's to the row's at its start, with one update that changes no
-  other key, and logs the raise; it never lowers a limit. A raise the hub refuses, as a file store
-  that cannot reserve the bytes refuses it, is logged at WARN with both values and the lane runs at
-  the held limit. The webhook listener's grants gain `$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS`. The
+  other key, and logs the raise; it never sends a limit lower than the one it read. A raise the hub
+  refuses, as a file store that cannot reserve the bytes refuses it, is logged at WARN with both
+  values and the lane runs at the held limit. The webhook listener's grants gain
+  `$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS`. The
   row declares Dispatch's durable `dispatch-ci`, with six fixed filters (`check_run`,
   `check_suite`, `status`, `workflow_run`, `workflow_job`, `repair`), which the webhook listener
   creates when the hub lacks it and never changes, and the listener's grants gain its info and

@@ -82,15 +82,15 @@ func WebhookListenerHost(machineID string) Permissions {
 // before the provisioning Job applies the table, and raises a held stream's byte limit to its
 // row's. The update is that raise alone: the listener sends no other
 // (internal/topology.RaiseByteLimit sends the hub's own configuration with max_bytes alone set,
-// and never a lower limit). A grant cannot hold an update to one key, since an update carries a
-// whole configuration, so the update is the listener's code's to narrow, as the update of each
-// listener bucket is. The grant holds no stored-message get, delete or purge of the stream. A
-// durable's update goes on its create subject, so the grant cannot refuse it; the listener sends
-// none (internal/topology.CreateOnly). A create or an update carries a configuration of the
-// caller's choosing, so these calls reach what Topology's comment, "What its names do not hold
-// back", says the same calls reach. A CI publish that draws "no responders" reads
-// ENVOY_CI_EVENTS's info, which this grant adds, and the stream names ($JS.API.STREAM.NAMES), which
-// listenerGrant holds.
+// and never a limit lower than the one it read). A grant cannot hold an update to one key, since
+// an update carries a whole configuration, so the update is the listener's code's to narrow, as the
+// update of each listener bucket is. The grant holds no stored-message get, delete or purge of the
+// stream. A durable's update goes on its create subject, so the grant cannot refuse it; the
+// listener sends none (internal/topology.CreateOnly). A create or an update carries a configuration
+// of the caller's choosing, so these calls reach what Topology's comment, "What its names do not
+// hold back", says the same calls reach. A CI publish that draws "no responders" reads
+// ENVOY_CI_EVENTS's info, which this grant adds, and the stream names ($JS.API.STREAM.NAMES),
+// which listenerGrant holds.
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream,

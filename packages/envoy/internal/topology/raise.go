@@ -28,12 +28,15 @@ const (
 // and changes nothing else. It reads the raw configuration nats-server returns for the stream and
 // compares its max_bytes as Check does; where that differs and Apply would set it, it sends Apply's
 // update with max_bytes alone set: the raw configuration with every other key as the hub holds it,
-// so a key an operator set, such as a duplicate window, stays as it is. It never lowers a byte
-// limit, which would delete stored messages. The Change names the limit the hub held and the
-// row's, or for ByteLimitAtRow the limit the hub holds twice, and is empty for a stream the hub
-// lacks. A read or an update that fails returns its error, which names both values for the update;
-// the server's answer is an *APIError, as for a raise its file store cannot reserve. The read is
-// bounded by requestTimeout within ctx (readConfig), and the update by ctx alone, as Apply's are.
+// so a key an operator set, such as a duplicate window, stays as it is. It never sends a byte limit
+// lower than the one it read. nats-server has no compare-and-set on an update, so a raiser of a
+// lower row whose read comes before a higher raise and whose update comes after it lowers the limit
+// to its own row's, and the server deletes the oldest messages past it. The Change names the limit
+// the hub held and the row's, or for ByteLimitAtRow the limit the hub holds twice, and is empty for
+// a stream the hub lacks. A read or an update that fails returns its error, which names both values
+// for the update; the server's answer is an *APIError, as for a raise its file store cannot
+// reserve. The read is bounded by requestTimeout within ctx (readConfig), and the update by ctx
+// alone, as Apply's are.
 func RaiseByteLimit(ctx context.Context, conn Requester, store topology.Store) (Change, ByteLimitRaise, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)

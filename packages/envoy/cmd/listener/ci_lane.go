@@ -101,14 +101,14 @@ func untilAnswered(ctx context.Context, try func() error, retrying func(attempt 
 
 // raiseCIByteLimit raises the byte limit of row's stream, which the hub holds, to the row's where
 // differences, CreateOnly's, name the stream's max_bytes (internal/topology.RaiseByteLimit: one
-// update that sets max_bytes alone, and never a lower limit), and returns differences without that
-// one when it raised it, or when the hub already holds the row's limit by the raise's own read, as
-// after an earlier attempt's update the hub applied though its answer was lost or never came
-// (ciLaneRaiseAttempt). A raise the hub refuses, as a grant without the stream's update or a file
-// store that cannot reserve the bytes refuses it, is logged at WARN with the refusal and both
-// values, and the start goes on: the lane works at the held limit, and a raise never takes the
-// webhooks down. A failure that is no refusal is tried again until ctx, the start's hang guard,
-// ends, and is then logged the same way.
+// update that sets max_bytes alone, and never a limit lower than the one it read), and returns
+// differences without that one when it raised it, or when the hub already holds the row's limit by
+// the raise's own read, as after an earlier attempt's update the hub applied though its answer was
+// lost or never came (ciLaneRaiseAttempt). A raise the hub refuses, as a grant without the stream's
+// update or a file store that cannot reserve the bytes refuses it, is logged at WARN with the
+// refusal and both values, and the start goes on: the lane works at the held limit, and a raise
+// never takes the webhooks down. A failure that is no refusal is tried again until ctx, the start's
+// hang guard, ends, and is then logged the same way.
 func raiseCIByteLimit(ctx context.Context, conn reconcile.Requester, row topology.Store, differences []reconcile.Difference, logger *logging.Logger) []reconcile.Difference {
 	at := slices.IndexFunc(differences, func(difference reconcile.Difference) bool {
 		return difference.Consumer == "" && difference.Field == "max_bytes"
