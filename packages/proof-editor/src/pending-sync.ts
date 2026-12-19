@@ -1136,76 +1136,6 @@ export function startPendingSync({
     await report();
   };
 
-  // A refusal on a store that cannot be read: a connection the browser closed refuses its reads
-  // as well as its writes, and the browser may have deleted its rows with the site's data. The
-  // rows this page restored and still holds stand for the store's rows, since the page holds their
-  // bytes, and every edit this page recorded and every held update join the closure. Each edit
-  // that holds refused content or builds on it is kept in this tab's memory as a row that parks,
-  // whether or not the store holds it too, and the next writable admission in this tab parks such
-  // a stored copy rather than send it (`admit`). Where an edit the server has not answered holds
-  // no refused content, the recovery update is kept in memory too, for that admission: the row
-  // that holds the edit, if the store ever held one, may have gone with the site's data.
-  const refusedUnread = async (named: ReadonlyMap<number, number>): Promise<RefusalOutcome> => {
-    const restoredOrdinary = restoredRows.filter((row) => !row.recovery);
-    const held = derived;
-    const { recovery, tainted, touches } = planRefusal(doc, named, repairs, [
-      ...restoredOrdinary.map((row) => row.sent),
-      ...recorded.map((entry) => entry.update),
-      ...held.map((entry) => entry.update),
-    ]);
-    const droppedRestored = restoredOrdinary.filter((_, index) => tainted[index]);
-    const droppedRecorded = new Set(
-      recorded.filter((_, index) => tainted[restoredOrdinary.length + index])
-    );
-    const droppedHeld = new Set(
-      held.filter((_, index) => tainted[restoredOrdinary.length + recorded.length + index])
-    );
-    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.sent));
-    // An edit the store gave no seq has no key to keep it under, and goes with the document's copy
-    // of it. IndexedDB may hold a restored row, and an edit whose write committed.
-    const keptEdits = [
-      ...droppedRestored.map((row) => ({ key: row.key, mayBeStored: true, update: row.sent })),
-      ...[...droppedRecorded].flatMap((entry) =>
-        entry.seq === undefined
-          ? []
-          : [
-              {
-                key: newFormKey(artifactId, doc.clientID, entry.seq),
-                mayBeStored: entry.stored === true,
-                update: entry.update,
-              },
-            ]
-      ),
-    ];
-    const kept = [
-      ...keptEdits,
-      ...recoveryParks.map((row) => ({
-        key: row.key,
-        kind: "recovery" as const,
-        mayBeStored: true,
-        update: row.sent,
-      })),
-    ];
-    if (kept.length > 0) {
-      await keepInMemory(artifactId, kept, deleteCount, writer);
-    }
-    const gone = new Set([...droppedRestored, ...recoveryParks].map((row) => keyText(row.key)));
-    if (
-      restoredRows.some((row) => !gone.has(keyText(row.key))) ||
-      recorded.some((entry) => !droppedRecorded.has(entry))
-    ) {
-      keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
-    }
-    await forgetRefused((entry) => droppedRecorded.has(entry), droppedHeld, gone);
-    const dropped = droppedRestored.length + droppedRecorded.size;
-    return {
-      changed: dropped > 0 || droppedHeld.size > 0 || recoveryParks.length > 0,
-      dropped,
-      kept: keptEdits.length,
-      keptInTab: keptEdits.length,
-    };
-  };
-
   return {
     socketOpened() {
       if (!destroyed) {
@@ -1348,18 +1278,26 @@ export function startPendingSync({
         if (destroyed) {
           return NOTHING_DROPPED;
         }
-        if (rows === undefined) {
-          return await refusedUnread(named);
-        }
-        const stored = rows.filter((row) => row.kind !== "recovery");
-        // From here to the creation of the store's transaction nothing waits, so the rows and
-        // the document read here are what that transaction replaces.
+        // A store that cannot be read takes no transaction either: a connection the browser
+        // closed refuses its reads as well as its writes, and the browser may have deleted its
+        // rows with the site's data. The rows this page restored and still holds stand for its
+        // ordinary rows then, since the page holds the bytes they were stored as, and every edit
+        // this page recorded is unstored. From here to the creation of the store's transaction
+        // nothing waits, so the rows and the document read here are what that transaction
+        // replaces.
+        const read = rows !== undefined;
+        const stored: { key: PendingKey; update: Uint8Array }[] = read
+          ? rows.filter((row) => row.kind !== "recovery")
+          : restoredRows
+              .filter((row) => !row.recovery)
+              .map((row) => ({ key: row.key, update: row.stored }));
         const storedSeqs = new Set(
           stored.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );
-        // An edit whose write the store refused, or whose row the store no longer holds, is
-        // unanswered all the same. It participates in the same closure as the stored rows, so the
-        // recovery row cannot bring its refused content back, and the notice counts it too.
+        // An edit whose write the store refused, or whose row the store no longer holds or could
+        // not show, is unanswered all the same. It participates in the same closure as the stored
+        // rows, so the recovery row cannot bring its refused content back, and the notice counts
+        // it too.
         const unstored = recorded.filter(
           (entry) => entry.stored !== true || entry.seq === undefined || !storedSeqs.has(entry.seq)
         );
@@ -1370,9 +1308,9 @@ export function startPendingSync({
           ...held.map((entry) => entry.update),
         ]);
         // The person's rows that hold refused content or build on it park: no page sends them
-        // again, and the person can read and discard them. Such an edit whose write the store
-        // refused parks in this tab's memory instead, and a held update goes with the document's
-        // copy of it.
+        // again, and the person can read and discard them. Such an edit the store does not hold
+        // parks in this tab's memory instead, and a held update goes with the document's copy of
+        // it.
         const parkedRows = stored.filter((_, index) => tainted[index]);
         const droppedUnstored = new Set(
           unstored.filter((_, index) => tainted[stored.length + index])
@@ -1380,69 +1318,76 @@ export function startPendingSync({
         const droppedHeld = new Set(
           held.filter((_, index) => tainted[stored.length + unstored.length + index])
         );
-        // A recovery row this document applied parks with the refused rows where it holds refused
-        // content, the refused update among it. Any other stays as it is, though the new one holds
-        // all it holds: like every row, it goes at an acknowledgement or at the person's Discard.
-        const storedRecovery = new Map(
-          rows.filter((row) => row.kind === "recovery").map((row) => [keyText(row.key), row.update])
-        );
-        const recoveryParks = restoredRows.filter(
-          (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
-        );
+        // A recovery row this document applied parks with the refused rows where the bytes it was
+        // stored as hold refused content, the refused update among it. Any other stays as it is,
+        // though the new one holds all it holds: like every row, it goes at an acknowledgement or
+        // at the person's Discard.
+        const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
         const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
-        // Such an edit whose write failed is kept under the seq its store gave it: the store's
-        // counter gives no seq twice, so no row of the store, the new recovery row among them,
-        // holds that key. An edit the store gave no seq goes with the document's copy of it.
-        const unwritten = [...droppedUnstored].flatMap((entry) =>
-          entry.stored === false && entry.seq !== undefined
+        const gone = new Set(park.map(keyText));
+        // Such an edit is kept in this tab's memory under the seq its store gave it. On a store
+        // that can be read, that is an edit whose write failed, whose key no row of the store
+        // holds, since the store's counter gives no seq twice, the new recovery row's among them:
+        // an edit whose row committed is a stored row, or, where the store no longer holds it, one
+        // another writer acknowledged or the person discarded. On a store that cannot be read, it
+        // is every such edit, since its row, which the store may still hold, may have gone with the
+        // site's data. An edit the store gave no seq goes with the document's copy of it.
+        const keptEdits = [...droppedUnstored].flatMap((entry) =>
+          entry.seq !== undefined && (!read || entry.stored === false)
             ? [
                 {
                   key: newFormKey(artifactId, doc.clientID, entry.seq),
-                  mayBeStored: false,
+                  mayBeStored: entry.stored === true,
                   update: entry.update,
                 },
               ]
             : []
         );
-        let replaced = true;
-        try {
-          await edits.replace({ add: [{ kind: "recovery", update: recovery }], park });
-        } catch (error) {
-          replaced = false;
-          console.error("Could not keep the browser's refused document edits apart", error);
+        let replaced = false;
+        if (read) {
+          try {
+            await edits.replace({ add: [{ kind: "recovery", update: recovery }], park });
+            replaced = true;
+          } catch (error) {
+            console.error("Could not keep the browser's refused document edits apart", error);
+          }
         }
         // A store that refused an edit's write is likely to refuse this transaction too, and the
         // edit would then be lost: it is kept in memory whether or not the transaction committed.
-        if (unwritten.length > 0) {
-          await keepInMemory(artifactId, unwritten, deleteCount, writer);
+        if (keptEdits.length > 0) {
+          await keepInMemory(artifactId, keptEdits, deleteCount, writer);
         }
         if (!replaced) {
-          // The store parked nothing, so the refused rows it holds are kept in this tab's memory
-          // as rows that park too: the next admission in this tab parks their stored copies and
-          // does not send them (`admit`). An edit that holds no refused content and whose write
-          // failed is in no row, and the recovery row that held it did not commit: the recovery
-          // update is kept in memory for that admission, which sends what it adds.
+          // The store parked nothing, so the refused rows it may hold are kept in this tab's
+          // memory as rows that park too: the next admission in this tab parks their stored copies
+          // and does not send them (`admit`).
           const keptRows = [
             ...parkedRows.map((row) => ({ key: row.key, mayBeStored: true, update: row.update })),
             ...recoveryParks.map((row) => ({
               key: row.key,
               kind: "recovery" as const,
               mayBeStored: true,
-              update: storedRecovery.get(keyText(row.key)) ?? row.sent,
+              update: row.stored,
             })),
           ];
           if (keptRows.length > 0) {
             await keepInMemory(artifactId, keptRows, deleteCount, writer);
           }
-          if (
-            unstored.some(
-              (entry, index) => entry.stored === false && !tainted[stored.length + index]
-            )
-          ) {
+          // Where an edit the server has not answered holds no refused content and may be in no
+          // row, no stored recovery row holds it either: the recovery update is kept in memory for
+          // that admission, which sends what it adds. On a store that can be read, that is an edit
+          // whose write failed; on one that cannot be read, any such edit or restored row, whose
+          // row may have gone with the site's data.
+          const unanswered = read
+            ? unstored.some(
+                (entry, index) => entry.stored === false && !tainted[stored.length + index]
+              )
+            : restoredRows.some((row) => !gone.has(keyText(row.key))) ||
+              unstored.some((entry) => !droppedUnstored.has(entry));
+          if (unanswered) {
             keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
           }
         }
-        const gone = new Set(park.map(keyText));
         const parkedSeqs = new Set(
           parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );
@@ -1455,8 +1400,8 @@ export function startPendingSync({
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
-          kept: parkedRows.length + unwritten.length,
-          keptInTab: unwritten.length + (durable && replaced ? 0 : parkedRows.length),
+          kept: parkedRows.length + keptEdits.length,
+          keptInTab: keptEdits.length + (durable && replaced ? 0 : parkedRows.length),
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);

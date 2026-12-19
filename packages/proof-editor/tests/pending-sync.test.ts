@@ -2566,6 +2566,55 @@ test("a refused restored row of an earlier page on a store that cannot be read i
   }
 });
 
+// A recovery row this page restored is sent as the diff its application made, which leaves out
+// what the document already held. A refusal of its content on a store that cannot be read keeps it
+// in this tab's memory as the bytes it was stored as, as a refusal on a store that can be read
+// does: where the stored row has gone with the site's data, the copy still holds the whole row.
+test("a refused restored recovery row on a store that cannot be read is kept in this tab with the bytes it was stored as", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const recovered = browserDoc(8301, server);
+    typeInto(recovered, " recovered");
+    const recovery = Y.encodeStateAsUpdate(recovered);
+    const key = await storedRecovery(artifact, 8301, recovery);
+    const { close, page } = await closablePage(artifact, 9721, server);
+    expect(shown(page.doc)).toContain("shared recovered");
+    close();
+    await deleteStoredRowsOf(artifact);
+
+    expect(await refuse(page.sync, [[8301, 0]])).toEqual(outcome(0, true, 0, 0));
+
+    const kept = (await readKeptRows(artifact, keptWriter.login)).rows;
+    expect(kept.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+    expect(kept[0]?.update).toEqual(recovery);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// An update the editor derived, held unanswered and never stored, here a heading's id, joins the
+// closure of a refusal on a store that cannot be read, as it joins one on a store that can: the
+// refusal of it takes it off what the page holds unanswered, which changes what the page sends.
+test("a held update in the closure of a refusal on a store that cannot be read goes with the refusal", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWithHeading(100);
+    const client = 9731;
+    const { close, page } = await closablePage(artifact, client, server);
+    close();
+    const stampedAt = Y.getState(page.doc.store, client);
+    stampHeadingId(page.doc);
+    expect(await rowsOf(artifact)).toEqual([]);
+
+    expect(await refuse(page.sync, [[client, stampedAt]])).toEqual(outcome(0, true, 0, 0));
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 // An earlier page's row that this page restored holds no refused content, and travels in the
 // refused SyncStep2 beside the refused edit, so the server never took it; its stored row then goes
 // with the site's data. The recovery update kept in this tab's memory carries it to the next
