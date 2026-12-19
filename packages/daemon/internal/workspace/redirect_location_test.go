@@ -41,7 +41,7 @@ func TestACacheLocationThatDoesNotParseNamesNoRunOfTheCacheToken(t *testing.T) {
 	})
 	t.Run("tar-unparsed", func(t *testing.T) {
 		request := CacheStream{Repo: repo, URL: redirectstest.Echo(t, "Authorization", redirectstest.Unparsed), Token: token, Clock: clock.Real()}
-		_, err := unpackCacheInto(context.Background(), initOnly{}, request, filepath.Join(t.TempDir(), "widgets.git"))
+		_, _, err := unpackCacheInto(context.Background(), initOnly{}, request, filepath.Join(t.TempDir(), "widgets.git"))
 		if err == nil {
 			t.Fatal("unpackCacheInto answered no error")
 		}

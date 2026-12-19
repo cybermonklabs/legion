@@ -100,7 +100,7 @@ func TestACacheAnswerNamesItsStatusAndRepositoryAsTheRuleReadsThem(t *testing.T)
 // unpackedError is unpackCacheInto's error for the tar.
 func unpackedError(t *testing.T, request CacheStream) string {
 	t.Helper()
-	_, err := unpackCacheInto(context.Background(), initOnly{}, request, filepath.Join(t.TempDir(), "widgets.git"))
+	_, _, err := unpackCacheInto(context.Background(), initOnly{}, request, filepath.Join(t.TempDir(), "widgets.git"))
 	if err == nil {
 		t.Fatal("unpackCacheInto answered no error")
 	}
