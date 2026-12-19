@@ -3555,7 +3555,7 @@ export const dispatchToolSpecs = [
     description:
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
       "Use it before creating an issue or a design document, and to find where a word was written. " +
-      'Websearch syntax: "quoted phrase", -excluded, OR. Use two or three words: the subject and what is wrong. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
+      'Websearch syntax: "quoted phrase", -excluded, OR. Only OR in capitals is an operator: an or in any other case is an ordinary word. Use two or three words: the subject and what is wrong. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
       "Any plain word of the query may match by keyword. BM25 ranks keyword matches higher for more query words, especially rare ones. " +
       "A quoted phrase, an excluded word or OR applies Postgres's websearch_to_tsquery rules to keyword matches. " +
       "Each OR branch is an alternative. Within each branch, unquoted words are required together, quoted phrases require word order, and -word excludes a word. " +
@@ -3595,7 +3595,7 @@ export const dispatchToolSpecs = [
           maxHint: SEARCH_QUERY_HINT,
         })
         .describe(
-          `Keyword, phrase, or websearch expression; 2 to ${SEARCH_QUERY_MAX} characters. Use two or three words: the subject and what is wrong. OR searches alternatives.`
+          `Keyword, phrase, or websearch expression; 2 to ${SEARCH_QUERY_MAX} characters. Use two or three words: the subject and what is wrong. OR in capitals searches alternatives; an or in any other case is an ordinary word.`
         ),
       project: z.string().describe("Optional project key to search within.").optional(),
       kind: z
