@@ -739,6 +739,54 @@ if (mode === "timing") {
     console.log(
       `burst: ${size} direct messages at once to ${sessionA}; answers ${[...states].map(([state, count]) => `${state} x${count}`).join(", ")}; the server's own time of each create: p50 ${percentileOf(burstTimes, 0.5)}ms p95 ${percentileOf(burstTimes, 0.95)}ms p99 ${percentileOf(burstTimes, 0.99)}ms (max ${burstTimes[burstTimes.length - 1]}ms)`
     );
+    // STEPS PROBE (scratch, not for merge): each create's steps, in ms from the burst's first
+    // message row (its transaction's start): the request's start and end (the access line's time
+    // less its elapsed_ms), the intent row, the event's publish record, the relay's first try and
+    // its settle (each a transaction's start, now()).
+    {
+      const zero = Number(
+        psql(
+          `select round(extract(epoch from min(created_at)) * 1000) from messages where body like '${markerFor(`burst${size}-`)}%'`,
+          "read the burst's zero"
+        )
+      );
+      for (const line of readFileSync(dispatchLogFile).subarray(from).toString("utf8").split("\n")) {
+        if (!line.includes(requestLine) || !line.includes(`route=${agentMessageRoute}`)) continue;
+        const at = /\btime=(\S+)/.exec(line)?.[1] ?? "";
+        const elapsed = Number(/\belapsed_ms=(\d+)\b/.exec(line)?.[1] ?? "NaN");
+        const end = Date.parse(at);
+        console.log(`steps ${size}: request start ${end - elapsed - zero} end ${end - zero} (${elapsed}ms)`);
+      }
+      const hasIntents = psql(`select to_regclass('public.delivery_intents') is not null`, "read the schema") === "t";
+      if (hasIntents) {
+        console.log(
+          psql(
+            `select string_agg(format('steps ${size}: %s message %s intent %s first-tried %s settled %s event-published %s tries %s', ` +
+              `substring(m.body from 'burst[0-9]+-([0-9]+)'), ` +
+              `round(extract(epoch from m.created_at) * 1000) - ${zero}, ` +
+              `round(extract(epoch from i.created_at) * 1000) - ${zero}, ` +
+              `coalesce((round(extract(epoch from i.first_tried_at) * 1000) - ${zero})::text, '-'), ` +
+              `coalesce((round(extract(epoch from i.settled_at) * 1000) - ${zero})::text, '-'), ` +
+              `coalesce((round(extract(epoch from e.published_at) * 1000) - ${zero})::text, '-'), ` +
+              `i.attempt_count), E'\\n' order by m.created_at) ` +
+              `from messages m join delivery_intents i on i.post_kind <> 'comment' and i.post_id = m.id ` +
+              `left join events e on e.id = i.event_id where m.body like '${markerFor(`burst${size}-`)}%'`,
+            "read the burst's steps"
+          )
+        );
+      } else {
+        console.log(
+          psql(
+            `select string_agg(format('steps ${size}: %s message %s attempt %s state %s', ` +
+              `substring(m.body from 'burst[0-9]+-([0-9]+)'), ` +
+              `round(extract(epoch from m.created_at) * 1000) - ${zero}, ` +
+              `round(extract(epoch from d.created_at) * 1000) - ${zero}, d.state), E'\\n' order by m.created_at) ` +
+              `from messages m join message_deliveries d on d.message_id = m.id where m.body like '${markerFor(`burst${size}-`)}%'`,
+            "read the burst's steps"
+          )
+        );
+      }
+    }
     if (burstTimes.length !== size) {
       burstFaults.push(`the burst of ${size} left ${burstTimes.length} access lines, not ${size}`);
     }
