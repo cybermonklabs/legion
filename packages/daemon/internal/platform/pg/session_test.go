@@ -271,8 +271,8 @@ func TestAnEndedSessionOpensNoTransaction(t *testing.T) {
 // session's: the watcher reads after Release, or after Close, learns that the transaction
 // committed, and runs its hook once.
 //
-// Control: let sessionBegin read the session's connection on each begin (the head before this
-// test): the watcher's begin reads the connection pgxpool took back, and the test binary panics.
+// Control: let sessionBegin read the session's connection on each begin: the watcher's begin reads
+// the connection pgxpool took back, and the test binary panics.
 func TestASessionsLostCommitIsWatchedOnThePoolAfterItEnds(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*Session){

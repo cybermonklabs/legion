@@ -249,6 +249,38 @@ func TestASecondTakeOfAProjectIsRefusedNamingItsHolder(t *testing.T) {
 	}
 }
 
+// A take that another holder refuses closes the session it dialled: once TakeProject answers
+// ErrProjectHeld, class hold counts only the holder's session, and the refused take's backend ends
+// within letGoBound, well before the idle bound its session carries from the pool's configuration
+// would end a session the take left open.
+//
+// Control: skip the close on the refused path of ProjectLock.take: hold counts two sessions, the
+// refused take's backend stays, and the test fails on both.
+func TestARefusedTakeOfAProjectClosesItsSession(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	observer := otherSession(t, st, "legion store test observer")
+	takeHeld(t, st, "LEGION", holderOptions())
+	ctx, cancel := context.WithTimeout(context.Background(), checkBound)
+	defer cancel()
+	refused := ProjectLockOptions{IdleBound: time.Minute, pid: 5151, host: "refused.example"}
+	if _, err := st.TakeProject(ctx, "LEGION", refused); !errors.Is(err, ErrProjectHeld) {
+		t.Fatalf("the second take answered %v, want ErrProjectHeld", err)
+	}
+	if inUse := st.PG().ClassCounts()[pg.ClassHold].InUse; inUse != 1 {
+		t.Errorf("class hold counts %d sessions after the refused take, want the holder's one", inUse)
+	}
+	name := "legion LEGION boot - pid 5151 host refused.example"
+	testwait.WithinPolling(t, letGoBound, testwait.Poll, "the refused take's backend to end", func() bool {
+		var left int
+		if err := observer.QueryRow(context.Background(),
+			"select count(*) from pg_stat_activity where application_name = $1", name).Scan(&left); err != nil {
+			t.Fatalf("count the refused take's backends: %v", err)
+		}
+		return left == 0
+	})
+}
+
 func TestATakeOfAnotherProjectOnTheSameDatabaseIsNotRefused(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

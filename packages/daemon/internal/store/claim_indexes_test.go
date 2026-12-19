@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -813,6 +814,66 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 			if after := relation(); after != before {
 				t.Errorf("the relations named claims_architect read %q after the call, want %q as before it", after, before)
 			}
+		})
+	}
+}
+
+// A build that ends in an error closes the connection it dialled, whichever error: the key that
+// another session holds (ErrClaimIndexBuildHeld), and a relation of the index's name
+// (ErrClaimIndexNameTaken). Once BuildClaimIndexes answers, class hold counts no connection, and
+// within letGoBound, well before the idle bound its session carries from the pool's configuration,
+// the server holds no backend on the database that was not there before the call.
+//
+// Control: close the build's connection only where BuildClaimIndexes answers nil: hold counts one
+// connection and the build's backend stays, and both rows fail. (Dropping the close outright fails
+// earlier, at the template's own build, which every clone waits on.)
+func TestAClaimIndexBuildThatFailsClosesItsConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, dsn string, st *Store)
+		want  error
+	}{
+		{"the key is held", func(t *testing.T, dsn string, _ *Store) {
+			holder := holdingSession(t, dsn, "legion test: holds the claim index build's key")
+			if _, err := holder.Exec(context.Background(), "select pg_advisory_lock($1)", claimIndexBuildLock); err != nil {
+				t.Fatalf("take the build's key: %v", err)
+			}
+		}, ErrClaimIndexBuildHeld},
+		{"a table holds the index's name", func(t *testing.T, _ string, st *Store) {
+			if _, err := st.pool.Exec(context.Background(), "create table claims_architect (tree text)"); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrClaimIndexNameTaken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			dsn, st := claimIndexClone(t)
+			tc.setup(t, dsn, st)
+			observer := holdingSession(t, dsn, "legion test: counts the database's backends")
+			backends := func() []int32 {
+				rows, err := observer.Query(ctx, `select pid from pg_stat_activity
+					where datname = current_database() and backend_type = 'client backend' order by pid`)
+				if err != nil {
+					t.Fatalf("list the database's backends: %v", err)
+				}
+				pids, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+				if err != nil {
+					t.Fatalf("list the database's backends: %v", err)
+				}
+				return pids
+			}
+			before := backends()
+			if err := st.BuildClaimIndexes(ctx); !errors.Is(err, tc.want) {
+				t.Fatalf("BuildClaimIndexes answered %v, want %v", err, tc.want)
+			}
+			if inUse := st.PG().ClassCounts()[pg.ClassHold].InUse; inUse != 0 {
+				t.Errorf("class hold counts %d connections after the failed build, want none", inUse)
+			}
+			testwait.WithinPolling(t, letGoBound, testwait.Poll, "the failed build's backend to end", func() bool {
+				return slices.Equal(backends(), before)
+			})
 		})
 	}
 }
