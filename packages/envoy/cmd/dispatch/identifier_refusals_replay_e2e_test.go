@@ -91,6 +91,10 @@ type famReplayCase struct {
 	Tokens       []identifierSideTokenPair
 	SlotValues   []string
 	SeedErr      string
+	// WReplay is W's repeat of the key, sent once W stored the refusal and before any build migrated
+	// the database (famReplayRig.replay), which B's repeat is compared with (famReplayCompareWToB);
+	// nil where the seed failed before it.
+	WReplay *identifierObservedAnswer
 }
 
 type famReplayExchange struct {
@@ -375,7 +379,7 @@ func (r *famReplayRig) liveRun() string {
 	return run.ID
 }
 
-func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchange, opts famReplayOpts, runHeader string) {
+func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchange, opts famReplayOpts, runHeader string) famReplayCase {
 	r.t.Helper()
 	r.counter++
 	key := fmt.Sprintf("fam-replay-%s-%d", strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(name)), r.counter)
@@ -410,7 +414,7 @@ func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchan
 			c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key, true)
 		}
 	}
-	r.record(c)
+	return c
 }
 
 // keyed stores one template refusal under a key, in a subtest named along the family's own path
@@ -418,7 +422,8 @@ func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchan
 // also seeds it, and one failed seed fails only its own case. A request whose own value the head
 // refuses (opts.early) is stored a second time under a going run that then ends, so its repeat
 // reaches the stored answer through withinGoingRun's refused-run path, which runs before the
-// head's pre-claim rule, rather than meeting the rule.
+// head's pre-claim rule, rather than meeting the rule. W repeats each key once its run has ended,
+// as every later repeat meets it.
 func (r *famReplayRig) keyed(template, variant, wantCode string, build func() (famReplayExchange, famReplayOpts)) {
 	name := template + "/" + variant
 	parent := r.t
@@ -429,13 +434,36 @@ func (r *famReplayRig) keyed(template, variant, wantCode string, build func() (f
 		if opts.stored {
 			return
 		}
-		r.store(name, template, wantCode, ex, opts, "")
+		cases := []famReplayCase{r.store(name, template, wantCode, ex, opts, "")}
 		if opts.early != nil && ex.credential == "person" {
 			run := r.liveRun()
-			r.store(name+"/going-run-refused", template, wantCode, ex, opts, run)
+			cases = append(cases, r.store(name+"/going-run-refused", template, wantCode, ex, opts, run))
 			r.exec(`UPDATE going_requests SET ends_at = now() - interval '1 second' WHERE id = $1::uuid`, run)
 		}
+		for _, c := range cases {
+			r.replay(&c)
+			r.record(c)
+		}
 	})
+}
+
+// replay repeats c's request on W under its key, in a request capture of its own, as B's repeat of
+// the key after the migration sends it (famReplaySend), and keeps W's answer on c. A repeat W does
+// not mark as replayed, or that leaves an effect, fails the seed as the fixture's, never as a
+// W-to-B difference.
+func (r *famReplayRig) replay(c *famReplayCase) {
+	r.t.Helper()
+	if c.SeedErr != "" {
+		return
+	}
+	ans, obs, _ := famReplaySend(r.t, r.stack, *c, r.stack.nextUserAgent("fam-replay-w-"+c.Template), r.inv)
+	if rep := ans.header.Get(contracts.IdempotencyReplayedHeader); rep != "?1" {
+		r.t.Errorf("%s: W answered its own key's repeat %d with %s=%q, want ?1", c.Name, ans.status, contracts.IdempotencyReplayedHeader, rep)
+	}
+	if famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, c.Key, true) != c.RowDigest {
+		r.t.Errorf("%s: W's repeat modified the held request_keys row", c.Name)
+	}
+	c.WReplay = &obs
 }
 
 func famReplayRecord(c famReplayCase) {
@@ -1182,6 +1210,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 				c.Login = famKeyedKeyLogin(r.t, r.stack.Pool, key)
 				c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key, true)
 			}
+			r.replay(&c)
 			r.record(c)
 			return famReplayExchange{}, famReplayOpts{stored: true}
 		})
@@ -1212,6 +1241,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 				c.Login = famKeyedKeyLogin(r.t, r.stack.Pool, key)
 				c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key, true)
 			}
+			r.replay(&c)
 			r.record(c)
 			return famReplayExchange{}, famReplayOpts{stored: true}
 		})
