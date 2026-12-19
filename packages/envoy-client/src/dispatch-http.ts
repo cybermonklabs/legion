@@ -53,6 +53,7 @@ import type {
   EditArtifactInput,
   EditArtifactResponse,
   EditAskInput,
+  EditPrecondition,
   FileRoundTripInput,
   GraphEdgeKind,
   GraphReferences,
@@ -3768,6 +3769,24 @@ export class DispatchClient {
       ["api", "v1", "comments", id, "reject"],
       WRITE_ROWS.rejectSuggestion,
       { actor }
+    );
+  }
+
+  /** `POST /api/v2/comments/{id}/rejections`: rejects a suggestion as `actor`, held to
+   *  `precondition` - the document's token, or the blocks the suggestion spans at their tokens -
+   *  which Dispatch refuses `409 PRECONDITION_FAILED`, writing nothing, where the document changed
+   *  there since, and writes the document's next version in the same request, refusing kept text
+   *  a concurrent change removed first `409 EDIT_LOST_TO_CONCURRENT_CHANGE`. */
+  async rejectSuggestionHeld(
+    id: string,
+    actor: Actor,
+    precondition: EditPrecondition
+  ): Promise<WithWriteRecipients<Comment>> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "comments", id, "rejections"],
+      WRITE_ROWS.rejectSuggestionHeld,
+      { actor, precondition }
     );
   }
 

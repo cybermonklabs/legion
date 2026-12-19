@@ -5,10 +5,10 @@
     },
     "precondition": {
       "$ref": "#/components/schemas/EditPrecondition"
-    },
-    "state": {
-      "type": "string"
     }
   },
+  "required": [
+    "precondition"
+  ],
   "type": "object"
 }

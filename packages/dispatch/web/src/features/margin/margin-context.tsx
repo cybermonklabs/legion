@@ -380,20 +380,31 @@ function giveWay(
 const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 
 /** Whether `held` and `next` hold the same placements in the same order: the same ids, each at
- *  the same `pos` and `top`. */
-function samePlacements(
+ *  the same `pos` and `top` and naming the same blocks (`MarkPlacement.blocks`), which a reject
+ *  of the suggestion is held to, so a split under a mark that moves nothing reaches the margin. */
+export function samePlacements(
   held: ReadonlyMap<string, MarkPlacement>,
   next: ReadonlyMap<string, MarkPlacement>
 ): boolean {
   if (held.size !== next.size) return false;
   const nextEntries = next.entries();
-  for (const [id, { pos, top }] of held) {
+  for (const [id, { blocks, pos, top }] of held) {
     const entry = nextEntries.next();
     if (entry.done) return false;
     const [nextId, placement] = entry.value;
     if (nextId !== id || placement.pos !== pos || placement.top !== top) return false;
+    if (!sameBlocks(blocks, placement.blocks)) return false;
   }
   return true;
+}
+
+/** Whether two placements name the same blocks, in the same order. */
+function sameBlocks(
+  held: readonly string[] | undefined,
+  next: readonly string[] | undefined
+): boolean {
+  if (held === undefined || next === undefined) return held === next;
+  return held.length === next.length && held.every((block, index) => block === next[index]);
 }
 
 export function MarginProvider({ children }: { children: ReactNode }): ReactNode {

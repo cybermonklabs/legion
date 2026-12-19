@@ -2418,7 +2418,7 @@ export const dispatchToolSpecs = [
       "while the delete is being written is 409 DELETE_CONTENDED, with nothing written: run the " +
       "same command again. A delete whose reject of a pending insert suggestion rewrote kept " +
       "text that a concurrent change removed before version capture answers 409 " +
-      "EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing.",
+      "EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing: run the same command again.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),

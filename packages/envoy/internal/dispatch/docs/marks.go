@@ -383,6 +383,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if !ok {
 			return ErrAnchorOrphaned
 		}
+		if precondition != nil {
+			if err := requireRejectCoverage(valid, range_, *precondition); err != nil {
+				return err
+			}
+		}
 		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
 			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)

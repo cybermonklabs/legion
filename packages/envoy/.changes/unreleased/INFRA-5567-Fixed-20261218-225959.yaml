@@ -1,14 +1,16 @@
 kind: Fixed
 body: |-
-  A reject of a suggestion, `POST /api/v1/comments/{id}/reject` and
-  `PUT /api/v2/comments/{id}/state` with `{state: rejected}`, takes an optional `precondition`, as a
-  document edit does: the blocks the suggestion spans, each at the token the caller read. A reject
-  whose blocks changed since that read is refused `409 PRECONDITION_FAILED`, with the current
-  tokens, and writes nothing, so it no longer undoes a change the person rejecting never saw. A
-  reject that sends a precondition also writes the document's next version in its own request, so
-  kept text the reject wrote again that a concurrent change removed first is refused
-  `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and nothing is written. A reject with no precondition works
-  as before.
+  A new route, `POST /api/v2/comments/{id}/rejections`, rejects a suggestion held to what the
+  caller read: a required `precondition`, as a document edit takes, naming every block the
+  suggestion spans at the token the caller read, or the whole document's token. A reject whose
+  blocks changed since that read is refused `409 PRECONDITION_FAILED`, with the current tokens, and
+  writes nothing, so it no longer undoes a change the person rejecting never saw. A guard that
+  leaves out a block the suggestion spans, and a missing or malformed precondition, are refused
+  `400 INVALID_PRECONDITION` before anything is written. The reject writes the document's next
+  version in its own request, so kept text it wrote again that a concurrent change removed first is
+  refused `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and nothing is written. The two reject routes that
+  take no precondition, `POST /api/v1/comments/{id}/reject` and `PUT /api/v2/comments/{id}/state`
+  with `{state: rejected}`, work as before.
 time: 2026-12-18T22:59:59Z
 custom:
   Issue: INFRA-5567

@@ -8,6 +8,10 @@ const recordMarkTypes = ["proofComment", "proofSuggestion", "dispatchAsk"] as co
 
 type SelectionBarKind = "comment" | "suggest" | "ask";
 
+/** Where each record mark the editor measured stands: its first text's position and offset, and
+ *  the ids of the top-level blocks its text stands in, in document order, where each of them
+ *  carries one. A mark across a top-level block with no id names no blocks (`blocks` undefined),
+ *  since a list of them would leave that block out. */
 export function markPlacements(
   doc: ProseMirrorNode,
   offsets: ReadonlyMap<string, number>
@@ -15,24 +19,38 @@ export function markPlacements(
   const placements = new Map<string, MarkPlacement>();
   // A mark is placed only where an offset was measured for it, so none measured places none.
   if (offsets.size === 0) return placements;
+  const spans = new Map<string, string[] | null>();
   doc.descendants((node, pos) => {
     if (!node.isText) {
       return true;
     }
     for (const mark of node.marks) {
+      const id = mark.attrs.id;
       if (
-        recordMarkTypes.includes(mark.type.name as (typeof recordMarkTypes)[number]) &&
-        typeof mark.attrs.id === "string" &&
-        !placements.has(mark.attrs.id)
+        !recordMarkTypes.includes(mark.type.name as (typeof recordMarkTypes)[number]) ||
+        typeof id !== "string"
       ) {
-        const top = offsets.get(mark.attrs.id);
-        if (top !== undefined) {
-          placements.set(mark.attrs.id, { pos, top });
-        }
+        continue;
+      }
+      const top = offsets.get(id);
+      if (top === undefined) continue;
+      if (!placements.has(id)) placements.set(id, { pos, top });
+      const block = doc.resolve(pos).node(1).attrs.blockId;
+      const named = spans.has(id) ? spans.get(id) : [];
+      if (named === null || named === undefined) continue;
+      if (typeof block !== "string") {
+        spans.set(id, null);
+      } else {
+        if (!named.includes(block)) named.push(block);
+        spans.set(id, named);
       }
     }
     return true;
   });
+  for (const [id, named] of spans) {
+    const placed = placements.get(id);
+    if (placed !== undefined && named !== null) placements.set(id, { ...placed, blocks: named });
+  }
   return placements;
 }
 

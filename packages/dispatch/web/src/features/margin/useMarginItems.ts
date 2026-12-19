@@ -2,21 +2,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api, isPreconditionFailed } from "../../api/client";
+import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { artifactBlocksQuery, userStateQuery } from "../../api/queries";
+import { userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
   Artifact,
-  ArtifactBlock,
   Ask,
   Comment,
   CommentWithTrees,
   DecisionEntry,
   DispatchEvent,
   DisplayTree,
-  EditPrecondition,
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -112,6 +110,9 @@ export type MarginItem =
 export interface MarkPlacement {
   pos: number;
   top: number;
+  /** The ids of the document-level blocks the mark's text stands in, where the editor names each
+   *  of them (`markPlacements`): what a reject of a suggestion is held to (`heldPrecondition`). */
+  blocks?: readonly string[];
 }
 
 /**
@@ -365,21 +366,6 @@ function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): 
     if (moved !== 0) return moved;
     return left.id === right.id ? 0 : left.id < right.id ? 1 : -1;
   });
-}
-
-/** What a reject of `comment` holds its suggestion to: the block its anchor names, at the token
- *  the document's blocks read (`artifactBlocksQuery`, the read the document's own view keeps)
- *  gives it, the nearest this view comes to the text the reader was shown. Undefined, and the
- *  reject held to nothing, where the anchor names no block - a suggestion across top-level
- *  blocks - or that read holds no token for it. */
-function rejectPrecondition(
-  comment: Comment | undefined,
-  blocks: readonly ArtifactBlock[] | undefined
-): EditPrecondition | undefined {
-  const blockId = comment?.anchor?.block_id;
-  if (blockId === null || blockId === undefined) return undefined;
-  const token = blocks?.find((block) => block.id === blockId)?.token;
-  return token === undefined || token === "" ? undefined : { blocks: [{ id: blockId, token }] };
 }
 
 const NO_THREADS: ReadonlySet<string> = new Set();
@@ -680,17 +666,9 @@ export function useMarginItems(
     // hold ends on the event rather than wait out an answer that is late.
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
     issue: issueKey,
-    onError: (error, input, context) => {
+    onError: (_error, _input, context) => {
       queryClient.setQueryData(commentsQueryKey, context?.previous);
       void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
-      // A reject refused for a block that changed after the view read it: the reader's next
-      // press reads the blocks again, not the tokens Dispatch has just refused.
-      if (!isPreconditionFailed(error) || input.precondition === undefined) return;
-      const anchor = context?.previous?.find((comment) => comment.id === input.id)?.anchor;
-      if (anchor === null || anchor === undefined) return;
-      void queryClient.invalidateQueries({
-        queryKey: artifactBlocksQuery(anchor.artifact_id).queryKey,
-      });
     },
     onMutate: async ({ id, kind }) => {
       await queryClient.cancelQueries({ queryKey: commentsQueryKey });
@@ -726,21 +704,19 @@ export function useMarginItems(
       }
     },
   });
-  /** A press of `input`. A reject is held to the token the document's blocks read gives the block
-   *  its suggestion stands in (`rejectPrecondition`), read at the press. */
+  /** A press of `input`. A reject carries its suggestion's anchor, and the document-level blocks
+   *  the editor names from its mark (`MarkPlacement.blocks`), which the queue holds it to. */
   const mutateItem = (input: CommentActionInput) => {
     if (input.kind !== "reject") {
       pressAction(input);
       return;
     }
-    const comment = comments.data?.find((candidate) => candidate.id === input.id);
-    const artifactId = comment?.anchor?.artifact_id;
+    const anchor = comments.data?.find((candidate) => candidate.id === input.id)?.anchor;
     const blocks =
-      artifactId === undefined
+      anchor === null || anchor === undefined
         ? undefined
-        : queryClient.getQueryData(artifactBlocksQuery(artifactId).queryKey);
-    const precondition = rejectPrecondition(comment, blocks);
-    pressAction(precondition === undefined ? input : { ...input, precondition });
+        : markPlacements.get(anchor.mark_id)?.blocks;
+    pressAction({ ...input, anchor, blocks });
   };
 
   const answeredAskError = answeredAsks.error;

@@ -331,6 +331,12 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.rejectSuggestion("comment-1", actor),
   },
   {
+    method: "rejectSuggestionHeld",
+    route: "POST /api/v2/comments/{id}/rejections",
+    call: (client) =>
+      client.rejectSuggestionHeld("comment-1", actor, { document: "sha256:document" }),
+  },
+  {
     method: "editComment",
     route: "PATCH /api/v1/comments/{id}",
     call: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),

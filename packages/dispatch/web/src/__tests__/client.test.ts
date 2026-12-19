@@ -1831,20 +1831,23 @@ test("API client reaches every remaining documented endpoint", async () => {
   ]);
 });
 
-// A reject sends the block tokens the reader's view read as its precondition, and a reject with
-// none sends the empty body it always sent. Control: rejectComment sending `{}` whatever it is
-// given fails the first expectation, which reads no precondition in the body.
-test("a reject carries the precondition it is given in its body, and none where it is given none", async () => {
+// A held reject goes to the route of its own with the precondition it is given in its body, and
+// the reject the queue holds to nothing - an unanchored suggestion's - sends the empty body it
+// always sent to the route it always used. Control: commentRejectionRequest building its path
+// with `/api/v1/comments/{id}/reject` fails at the toEqual's first entry.
+test("a held reject posts its precondition to the held route, and an unheld one the empty body as before", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
   const precondition = { blocks: [{ id: "block-1", token: "sha256:shown" }] };
 
-  await api.rejectComment("comment-1", keyed("reject-1"), precondition);
+  await api.rejectCommentHeld("comment-1", precondition, keyed("reject-1"));
   await api.rejectComment("comment-2", keyed("reject-2"));
 
-  expect(stub.requests.map(({ body, path }) => [path, JSON.parse(String(body))])).toEqual([
-    ["/api/v1/comments/comment-1/reject", { precondition }],
-    ["/api/v1/comments/comment-2/reject", {}],
+  expect(
+    stub.requests.map(({ body, init, path }) => [init?.method, path, JSON.parse(String(body))])
+  ).toEqual([
+    ["POST", "/api/v2/comments/comment-1/rejections", { precondition }],
+    ["POST", "/api/v1/comments/comment-2/reject", {}],
   ]);
 });
 

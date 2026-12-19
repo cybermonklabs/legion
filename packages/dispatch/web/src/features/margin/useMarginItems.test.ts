@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { AcceptSuggestionResponse } from "@legion/contracts";
-import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
@@ -12,7 +12,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { artifactBlocksQuery } from "../../api/queries";
+import { artifactBlocksQuery, liveTextQueryOptions } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
@@ -34,6 +34,7 @@ import {
   anchoredThreadComments,
   fetchPinnedEvents,
   type MarginOwner,
+  type MarkPlacement,
   marginItemId,
   useMarginItems,
 } from "./useMarginItems";
@@ -929,15 +930,15 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
   }
 });
 
-/** The issue's margin with a Reject on each of two pending suggestions of the spec: S, whose
- *  anchor names the block `block-1`, and F, whose anchor names no block (a suggestion across
- *  top-level blocks). */
-function RejectButtons() {
+/** The issue's margin with a Reject on each of three pending suggestions of the spec: S and Q,
+ *  whose anchors name the block `block-1`, and F, whose anchor names no block (a suggestion
+ *  across two blocks). `placements` is where the editor drew their marks (`markPlacements`). */
+function RejectButtons({ placements }: { placements: ReadonlyMap<string, MarkPlacement> }) {
   const { actionFailure, mutateItem } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
     artifact,
-    new Map(),
+    placements,
     new Map(),
     undefined
   );
@@ -953,7 +954,7 @@ function RejectButtons() {
           : { message: actionFailure.message, retryable: actionFailure.retryable }
       )
     ),
-    ...["S", "F"].map((id) =>
+    ...["S", "Q", "F"].map((id) =>
       createElement(
         "button",
         { key: id, onClick: () => mutateItem({ id, kind: "reject" }), type: "button" },
@@ -973,39 +974,41 @@ function pendingSuggestion(id: string, blockId: string | null): Comment {
   };
 }
 
-/** The spec's blocks as the document's own view read them: `block-1` at the token it showed. */
-const shownBlocks: ArtifactBlock[] = [
-  {
+/** A block of the spec as its blocks read answers it, at `token`. */
+function specBlock(id: string, token: string): ArtifactBlock {
+  return {
     from: 0,
-    id: "block-1",
-    references: { asks: 1, comments: 2 },
+    id,
+    references: { asks: 0, comments: 1 },
     to: 20,
-    token: "sha256:shown",
+    token,
     type: "paragraph",
-  },
-];
-
-/** The spec's blocks read, watched as the document's own view watches it (`ProofDocument`), so a
- *  read marked stale is read again. */
-function BlocksWatched() {
-  useQuery(artifactBlocksQuery(artifact.id));
-  return null;
+  };
 }
 
-function renderRejectButtons({
-  blocks = shownBlocks,
-  watchBlocks = false,
-}: {
-  blocks?: ArtifactBlock[];
-  watchBlocks?: boolean;
-} = {}) {
+/** The spec's blocks as the document's own view read them, each at the token it showed. */
+const shownBlocks = [specBlock("block-1", "sha256:shown"), specBlock("block-2", "sha256:second")];
+
+/** The whole spec's token, as its text read gave it. */
+const shownDocument = "sha256:document";
+
+/** The editor's placements where it draws F's mark across both blocks of the spec. */
+const acrossBothBlocks: ReadonlyMap<string, MarkPlacement> = new Map([
+  ["mark-F", { blocks: ["block-1", "block-2"], pos: 1, top: 0 }],
+]);
+
+function renderRejectButtons(placements: ReadonlyMap<string, MarkPlacement> = new Map()) {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const comments = [pendingSuggestion("S", "block-1"), pendingSuggestion("F", null)];
+  const comments = [
+    pendingSuggestion("S", "block-1"),
+    pendingSuggestion("Q", "block-1"),
+    pendingSuggestion("F", null),
+  ];
   queryClient.setQueryData(["issue", "CORE-1"], {
     artifacts: [artifact],
     primary_artifact_id: artifact.id,
@@ -1013,7 +1016,10 @@ function renderRejectButtons({
   queryClient.setQueryData(["asks", "CORE-1"], []);
   queryClient.setQueryData(["comments", "CORE-1"], comments);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(artifactBlocksQuery(artifact.id).queryKey, blocks);
+  queryClient.setQueryData(artifactBlocksQuery(artifact.id).queryKey, shownBlocks);
+  queryClient.setQueryData(liveTextQueryOptions(artifact.id).queryKey, {
+    token: shownDocument,
+  } as never);
   const listComments = spyOn(api, "listComments").mockResolvedValue(comments);
   const view = render(
     createElement(
@@ -1022,37 +1028,77 @@ function renderRejectButtons({
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(RejectButtons),
-        watchBlocks ? createElement(BlocksWatched) : null
+        createElement(RejectButtons, { placements })
       )
     )
   );
   return { listComments, queryClient, unmount: view.unmount };
 }
 
-// A reject from the margin is held to the block its suggestion stands in, at the token the
-// document's blocks read gave it, which is the read the document's own view keeps; a suggestion
-// whose anchor names no block is rejected held to nothing, as before. Control: useMarginItems
-// handing the queue each press as it came (its `mutateItem` returning the queue's own, with no
-// `rejectPrecondition`) fails at the first call's precondition expectation, which reads undefined.
-test("a reject from the margin carries the token its view read of the block its suggestion stands in, and none where the anchor names no block", async () => {
+// A reject from the margin of a suggestion inside one block is held to that block, at the token
+// the document's blocks read gave it, which is the read the document's own view keeps, and goes
+// to the held reject's route. Control: useMarginItems handing the queue each press as it came
+// (its `mutateItem` returning the queue's own, with no anchor) sends the reject unheld to
+// `rejectComment`, and the row fails at its wait for `rejectCommentHeld`'s one call.
+test("a reject from the margin of a suggestion in one block carries the token its view read of that block", async () => {
   const user = userEvent.setup();
-  const rejectComment = spyOn(api, "rejectComment").mockResolvedValue({} as never);
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
   const { listComments, unmount } = renderRejectButtons();
   try {
     await user.click(screen.getByRole("button", { name: "Reject S" }));
-    await waitFor(() => expect(rejectComment).toHaveBeenCalledTimes(1));
-    const [id, bounds, precondition] = rejectComment.mock.calls[0] ?? [];
-    expect([id, bounds]).toEqual(["S", keyedAttempt]);
-    expect(precondition).toEqual({ blocks: [{ id: "block-1", token: "sha256:shown" }] });
-
-    await user.click(screen.getByRole("button", { name: "Reject F" }));
-    await waitFor(() => expect(rejectComment).toHaveBeenCalledTimes(2));
-    expect(rejectComment.mock.calls[1]?.[0]).toBe("F");
-    expect(rejectComment.mock.calls[1]?.[2]).toBeUndefined();
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]).toEqual([
+      "S",
+      { blocks: [{ id: "block-1", token: "sha256:shown" }] },
+      keyedAttempt,
+    ]);
   } finally {
     unmount();
-    rejectComment.mockRestore();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+// A suggestion across two blocks, whose anchor names neither, is held to both where the editor
+// names them from its mark (`MarkPlacement.blocks`), each at its blocks-read token. Control:
+// useMarginItems passing the anchor without the placement's blocks leaves the queue no block to
+// name, so it holds the reject to the document's token, and the row fails at its toEqual.
+test("a reject from the margin of a suggestion across blocks the editor names carries every block's token", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
+  const { listComments, unmount } = renderRejectButtons(acrossBothBlocks);
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject F" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]?.[1]).toEqual({
+      blocks: [
+        { id: "block-1", token: "sha256:shown" },
+        { id: "block-2", token: "sha256:second" },
+      ],
+    });
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+// A suggestion across blocks that no editor names - its mark not drawn - is held to the whole
+// document's token from the text read, never sent unheld. Control: the queue holding only a
+// reject whose anchor names a block (`heldAnchor` answering undefined for an anchor with no
+// `block_id`) sends it to `rejectComment`, and the row fails at its wait for
+// `rejectCommentHeld`'s one call.
+test("a reject from the margin of a suggestion across blocks no editor names carries the document's token", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject F" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]?.[1]).toEqual({ document: shownDocument });
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
     listComments.mockRestore();
   }
 });
@@ -1064,7 +1110,7 @@ test("a reject from the margin carries the token its view read of the block its 
 test("a reject refused for a block that changed since shows its reason with no Retry", async () => {
   const user = userEvent.setup();
   const refusal = 'document edit precondition failed: block "block-1" changed';
-  const rejectComment = spyOn(api, "rejectComment").mockRejectedValue(
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockRejectedValue(
     new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal })
   );
   const { listComments, unmount } = renderRejectButtons();
@@ -1075,43 +1121,110 @@ test("a reject refused for a block that changed since shows its reason with no R
     );
   } finally {
     unmount();
-    rejectComment.mockRestore();
+    rejectCommentHeld.mockRestore();
     listComments.mockRestore();
   }
 });
 
-// After a reject Dispatch refused because the block it was held to changed, the margin reads the
-// document's blocks again, so the reader's next press is held to the token the block carries now
-// and not to the one just refused. The harness watches the blocks read as the document's own view
-// does (`BlocksWatched`). Control: the margin's onError without its blocks invalidation fails at
-// the wait for the blocks to be read again, since nothing reads them and the next press would
-// send the refused token.
+// After a reject Dispatch refused because the block it was held to changed, the queue fetches the
+// document's blocks again though no view watches the read, so the reader's next press is held to
+// the token the block carries now and not to the one just refused. Control: the queue's onError
+// without its `readHeldAgain` fails at the wait for the blocks to be read again, since nothing
+// reads them and the next press would send the refused token.
 test("after a reject refused for a block that changed, the next press is held to the token the block carries now", async () => {
   const user = userEvent.setup();
   const refusal = 'document edit precondition failed: block "block-1" changed';
-  const rejectComment = spyOn(api, "rejectComment")
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld")
     .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal }))
     .mockResolvedValueOnce({} as never);
-  const [shown] = shownBlocks;
-  const read = shown === undefined ? [] : [{ ...shown, token: "sha256:read" }];
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(
-    shown === undefined ? [] : [{ ...shown, token: "sha256:now" }]
-  );
-  const { listComments, unmount } = renderRejectButtons({ blocks: read, watchBlocks: true });
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([
+    specBlock("block-1", "sha256:now"),
+  ]);
+  const { listComments, unmount } = renderRejectButtons();
   try {
     await user.click(screen.getByRole("button", { name: "Reject S" }));
     await waitFor(() => expect(actionFailureShown()?.message).toBe(refusal));
     await waitFor(() => expect(getArtifactBlocks).toHaveBeenCalledTimes(1));
     await user.click(screen.getByRole("button", { name: "Reject S" }));
-    await waitFor(() => expect(rejectComment).toHaveBeenCalledTimes(2));
-    expect(rejectComment.mock.calls[1]?.[2]).toEqual({
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejectCommentHeld.mock.calls[1]?.[1]).toEqual({
       blocks: [{ id: "block-1", token: "sha256:now" }],
     });
   } finally {
     unmount();
     getArtifactBlocks.mockRestore();
-    rejectComment.mockRestore();
+    rejectCommentHeld.mockRestore();
     listComments.mockRestore();
+  }
+});
+
+/** Presses Reject on S and then on Q, both in `block-1`, while S's reject is still out, and lets
+ *  S's land: Q's waits behind it. The blocks read made after S lands answers `block-1` at
+ *  `sha256:after-first`, the token S's reject left it at. `second` is how Dispatch answers Q's. */
+async function twoRejectsInOneBlock(second: () => Promise<never>) {
+  const user = userEvent.setup();
+  const first = Promise.withResolvers<never>();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld")
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(second);
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([
+    specBlock("block-1", "sha256:after-first"),
+  ]);
+  const rendered = renderRejectButtons();
+  await user.click(screen.getByRole("button", { name: "Reject S" }));
+  await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("button", { name: "Reject Q" }));
+  await act(async () => {
+    first.resolve({} as never);
+    await first.promise;
+  });
+  return {
+    rejectCommentHeld,
+    restore: () => {
+      rendered.unmount();
+      getArtifactBlocks.mockRestore();
+      rejectCommentHeld.mockRestore();
+      rendered.listComments.mockRestore();
+    },
+  };
+}
+
+// Two of the reader's own rejects in one block both land: S's reject changes the block's token,
+// so Q's, which waited behind it, is held to the token read after S's landed, not to the one the
+// view held when Q was pressed. Control: the queue starting a queued reject from the reads the
+// view keeps (`start(queuedInput, Number.POSITIVE_INFINITY)` in `settle`) sends `sha256:shown`,
+// which Dispatch would refuse, and the row fails at its toEqual.
+test("two of the reader's own rejects in one block both land, the second held to the token read after the first", async () => {
+  const rejects = await twoRejectsInOneBlock(async () => ({}) as never);
+  try {
+    await waitFor(() => expect(rejects.rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejects.rejectCommentHeld.mock.calls[1]?.[0]).toBe("Q");
+    expect(rejects.rejectCommentHeld.mock.calls[1]?.[1]).toEqual({
+      blocks: [{ id: "block-1", token: "sha256:after-first" }],
+    });
+    expect(actionFailureShown()).toBeNull();
+  } finally {
+    rejects.restore();
+  }
+});
+
+// The queued reject is still held: where another person changed the block between S's landing
+// and Q's reject, Dispatch refuses Q's 409 PRECONDITION_FAILED and the reader reads why, with no
+// Retry. Control: the queue starting a queued input as it was pressed, with no precondition read
+// (`action.mutate(queuedInput)` in `settle`), sends Q's reject unheld to `rejectComment`, and the
+// row fails at its wait for `rejectCommentHeld`'s second call.
+test("a queued reject is refused where another person changed its block after the first landed", async () => {
+  const refusal = 'document edit precondition failed: block "block-1" changed';
+  const rejects = await twoRejectsInOneBlock(async () => {
+    throw new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal });
+  });
+  try {
+    await waitFor(() => expect(rejects.rejectCommentHeld).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: refusal, retryable: false })
+    );
+  } finally {
+    rejects.restore();
   }
 });
 

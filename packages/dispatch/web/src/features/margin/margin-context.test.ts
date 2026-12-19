@@ -3,7 +3,12 @@ import { beforeAll, expect, test } from "bun:test";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { RemarkRefusal } from "../doc/editor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { DOCUMENT_CLOSED_REFUSAL, REANCHOR_IN_PROGRESS, REANCHOR_REFUSALS } from "./margin-context";
+import {
+  DOCUMENT_CLOSED_REFUSAL,
+  REANCHOR_IN_PROGRESS,
+  REANCHOR_REFUSALS,
+  samePlacements,
+} from "./margin-context";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -20,6 +25,18 @@ const REASONS: readonly RemarkRefusal["refused"][] = [
   "unremembered",
   "unsurrounded",
 ];
+
+// The margin keeps the placements it holds where a report repeats them, and takes one whose mark
+// names other blocks though it moved nowhere - a split under the mark - since a reject of its
+// suggestion is held to those blocks. Control: samePlacements comparing only `pos` and `top`
+// answers true for the split, and the row fails at its second expectation.
+test("placements that differ only in the blocks a mark names are not the same", () => {
+  const held = new Map([["m-1", { blocks: ["block-1"], pos: 1, top: 40 }]]);
+  const repeated = new Map([["m-1", { blocks: ["block-1"], pos: 1, top: 40 }]]);
+  const split = new Map([["m-1", { blocks: ["block-1", "block-2"], pos: 1, top: 40 }]]);
+  expect(samePlacements(held, repeated)).toBe(true);
+  expect(samePlacements(held, split)).toBe(false);
+});
 
 /** The sentence a comment whose words are gone has always read, which the document rows measure
  *  (`packages/dispatch/e2e/compose-wait.e2e.ts`): every other refusal is built around it. */

@@ -12,7 +12,12 @@ import {
 import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
-import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  type MutationKey,
+  type QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -45,7 +50,12 @@ import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { askThreadQuery, userStateQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  askThreadQuery,
+  liveTextQueryOptions,
+  userStateQuery,
+} from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -1534,6 +1544,108 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
     view.unmount();
     resolveComment.mockRestore();
     stub.restore();
+  }
+});
+
+/** A pending suggestion of the spec, `spec-1`, whose anchor names `blockId`: none for one whose
+ *  marked text runs across blocks. */
+function suggestionIn(id: string, blockId: string | null): Comment {
+  return comment(id, {
+    anchor: {
+      artifact_id: "spec-1",
+      block_id: blockId,
+      mark_id: `mark-${id}`,
+      orphaned: false,
+      quote: "The words it would change.",
+      version: 1,
+    },
+    body: `Suggestion ${id}`,
+    suggestion: { accepted: null, replace_with: "Other words." },
+  });
+}
+
+/** A query client holding the spec's reads as the document's view keeps them: its block `b-1` at
+ *  `sha256:b-1`, and the whole spec at `sha256:spec`. */
+function readSpecClient(): QueryClient {
+  const queryClient = newQueryClient();
+  queryClient.setQueryData(artifactBlocksQuery("spec-1").queryKey, [
+    {
+      from: 0,
+      id: "b-1",
+      references: { asks: 0, comments: 1 },
+      to: 30,
+      token: "sha256:b-1",
+      type: "paragraph",
+    },
+  ]);
+  queryClient.setQueryData(liveTextQueryOptions("spec-1").queryKey, {
+    token: "sha256:spec",
+  } as never);
+  return queryClient;
+}
+
+// The Conversation's Reject of a suggestion in one block is held to that block, at the token the
+// document's blocks read gives it, and goes to the held reject's route. Control: the list's
+// `commentAction` handed on without the anchor (`(id, kind) => commentActions.mutateItem({ id,
+// kind })` in `latestActions`) sends it unheld to `rejectComment`, and the row fails at its wait
+// for `rejectCommentHeld`'s call.
+test("a suggestion's Reject in the Conversation is held to the token of the block it stands in", async () => {
+  const user = userEvent.setup();
+  const suggested = suggestionIn("suggested", "b-1");
+  const stub = stubLists({ comments: [suggested] });
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({
+    ...suggested,
+    resolved: true,
+  } as never);
+  const view = render(tab({ "CORE-1": issueState() }, true, readSpecClient()));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Reject suggestion" }));
+    await waitFor(() =>
+      expect(rejectCommentHeld).toHaveBeenCalledWith(
+        "suggested",
+        { blocks: [{ id: "b-1", token: "sha256:b-1" }] },
+        keyedAttempt
+      )
+    );
+  } finally {
+    view.unmount();
+    rejectCommentHeld.mockRestore();
+    stub.restore();
+  }
+});
+
+// On a phone the thread's own Reject of a suggestion whose text runs across blocks, which no
+// editor here names, is held to the whole document's token from its text read. Control: the
+// phone thread's `onAction` handed on as `(id, kind) => commentActions.mutateItem({ id, kind })`
+// sends it unheld to `rejectComment`, and the row fails at its wait for `rejectCommentHeld`'s
+// call.
+test("on a phone, the thread's Reject of a suggestion across blocks is held to the document's token", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(PHONE_WIDTH);
+  const suggested = suggestionIn("across", null);
+  const stub = stubLists({ comments: [suggested] });
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({
+    ...suggested,
+    resolved: true,
+  } as never);
+  const view = render(tab({ "CORE-1": issueState() }, true, readSpecClient()));
+  try {
+    await screen.findByText("Suggestion across");
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    const dialog = await screen.findByRole("dialog", { name: "Thread" });
+    await user.click(within(dialog).getByRole("button", { name: "Reject suggestion" }));
+    await waitFor(() =>
+      expect(rejectCommentHeld).toHaveBeenCalledWith(
+        "across",
+        { document: "sha256:spec" },
+        keyedAttempt
+      )
+    );
+  } finally {
+    view.unmount();
+    rejectCommentHeld.mockRestore();
+    stub.restore();
+    restoreViewport();
   }
 });
 

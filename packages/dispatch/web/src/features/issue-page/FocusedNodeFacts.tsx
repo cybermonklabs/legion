@@ -538,7 +538,9 @@ function ItemControls({
             <button
               aria-busy={pending || undefined}
               className={control}
-              onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
+              onClick={() =>
+                actions.mutateItem({ anchor: comment?.anchor, id: item.id, kind: "reject" })
+              }
               type="button"
               {...pageChrome}
             >

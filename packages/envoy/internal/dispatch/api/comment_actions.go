@@ -177,30 +177,42 @@ func (s *server) acceptComment(w http.ResponseWriter, r *http.Request) {
 	s.commentAction(w, r, "accept")
 }
 
-// rejectCommentInput is the body of POST /api/v1/comments/{id}/reject: who rejects, as actorInput
-// names them, and the precondition that holds the reject to the tokens of the document its caller
-// read, as an edit's precondition holds its batch (docs.RejectSuggestion). The caller names the
-// blocks the suggestion spans; a precondition naming the whole document is taken too.
-type rejectCommentInput struct {
-	Actor        *model.Actor            `json:"actor"`
-	Precondition *model.EditPrecondition `json:"precondition"`
+func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
+	s.commentAction(w, r, "reject")
 }
 
-// rejectComment answers POST /api/v1/comments/{id}/reject: the reject commentActionAs makes, by
-// the writer correctionActor resolves from the body's actor, held to the body's precondition.
-func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
-	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+// commentRejectionInput is the body of POST /api/v2/comments/{id}/rejections, the reject held to
+// what its caller read: who rejects, as actorInput names them, and the precondition the reject is
+// held to, as an edit's holds its batch (docs.RejectSuggestion). The caller names every block the
+// suggestion spans, each at the token it read, or the whole document's token where it cannot name
+// them. The precondition is the route's reason to exist: a reject without one is POST
+// /api/v1/comments/{id}/reject or PUT /api/v2/comments/{id}/state, so a body that names none, the
+// zero precondition, is refused as one that names neither document nor blocks.
+type commentRejectionInput struct {
+	Actor        *model.Actor           `json:"actor,omitempty"`
+	Precondition model.EditPrecondition `json:"precondition" required:"true"`
+}
+
+// postCommentRejectionV2 answers POST /api/v2/comments/{id}/rejections: the reject commentActionAs
+// makes, held to the body's precondition. A route of its own, since a build that ignored the
+// member would apply the reject unheld; a build that does not serve the route answers 404 and the
+// page and the command send it again. A missing or malformed precondition is refused 400
+// INVALID_PRECONDITION before the reject reads the document or writes anything, so a suggestion
+// with no anchor, whose reject writes no document, is refused the same way.
+func (s *server) postCommentRejectionV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	var input rejectCommentInput
-	if !s.decodeOptionalJSON(w, r, &input) {
+	input := v2Body[commentRejectionInput](r)
+	if err := docs.ValidateEditPrecondition(input.Precondition); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor, ok := s.correctionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	s.commentActionAs(w, r, actor, "reject", input.Precondition)
+	s.commentActionAs(w, r, actor, "reject", &input.Precondition)
 }
 
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
@@ -570,12 +582,12 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	return s.queueEvent(ledger, event)
 }
 
-// commentAction answers POST /api/v1/comments/{id}/resolve, /accept and /reopen: the work
-// commentActionAs does, or reopenCommentAs for a reopen, by the writer resolved from the optional
-// body's actor. A resolve resolves it through requireActor; an accept and a reopen through
-// correctionActor, which also takes a person's own credential that names no writer as that
-// person. A path id that is no id is refused 400 COMMENT_ID_INPUT before the body is read
-// (requireUUIDPath). The reject reads a body of its own (rejectComment).
+// commentAction answers POST /api/v1/comments/{id}/resolve, /accept, /reject and /reopen: the
+// work commentActionAs does, or reopenCommentAs for a reopen, by the writer resolved from the
+// optional body's actor. A resolve resolves it through requireActor; an accept, a reject and a
+// reopen through correctionActor, which also takes a person's own credential that names no writer
+// as that person. A path id that is no id is refused 400 COMMENT_ID_INPUT before the body is read
+// (requireUUIDPath).
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
@@ -603,15 +615,14 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 
 // commentActionAs resolves the comment the path's {id} names, or accepts or rejects its
 // suggestion, as actor, once the route has resolved who acts: the work of POST
-// /api/v1/comments/{id}/resolve, /accept and /reject and of PUT /api/v2/comments/{id}/state
-// {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
-// whether its text was lost (acceptedComment), or the refusal.
+// /api/v1/comments/{id}/resolve, /accept and /reject, of PUT /api/v2/comments/{id}/state
+// {state: resolved, accepted or rejected} and of POST /api/v2/comments/{id}/rejections. It answers
+// the comment itself, an accept with whether its text was lost (acceptedComment), or the refusal.
 //
-// precondition is a reject's, nil for every other action: it holds the reject to the tokens of
-// the document its caller read (docs.RejectSuggestion), refused 409 PRECONDITION_FAILED with
-// nothing written where the live document no longer meets it, and has the reject write the
-// document's next version in its own transaction (docs.SettleVersion, below). An unanchored
-// suggestion's reject writes no document, so nothing holds it to one.
+// precondition is the held reject's (postCommentRejectionV2), nil for every other route: it holds
+// the reject to the tokens of the document its caller read (docs.RejectSuggestion), refused 409
+// PRECONDITION_FAILED with nothing written where the live document no longer meets it, and has the
+// reject write the document's next version in its own transaction (settleVersionInRequest, below).
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string, precondition *model.EditPrecondition) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -810,13 +821,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	// left to version. A reject with no precondition leaves the version to that settlement.
 	var settled *docs.VersionResult
 	if action == "reject" && precondition != nil && comment.Anchor != nil {
-		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
-		if err != nil {
+		if settled, err = s.settleVersionInRequest(documentCtx, comment.Anchor.ArtifactID, actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
-		}
-		if written.Wrote {
-			settled = &written
 		}
 	}
 	events := make([]*model.Event, 0, 2)
@@ -900,6 +907,17 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+}
+
+// settleVersionInRequest writes the document's next version in the route's own transaction, as
+// the settlement would (docs.SettleVersion), after every document write the route makes. It
+// answers that version, or nil where the settlement found nothing to version.
+func (s *server) settleVersionInRequest(documentCtx context.Context, artifactID string, actor model.Actor) (*docs.VersionResult, error) {
+	written, err := s.deps.Docs.SettleVersion(documentCtx, artifactID, actor)
+	if err != nil || !written.Wrote {
+		return nil, err
+	}
+	return &written, nil
 }
 
 // acceptedComment is the accept route's response: the comment, plus whether the live document

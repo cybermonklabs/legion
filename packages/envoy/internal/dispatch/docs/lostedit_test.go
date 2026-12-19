@@ -489,9 +489,9 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 	}
 }
 
-// A reject held to the token of the block its suggestion stands in is judged on the tree the
-// reject is computed from, inside its write. A browser that changed the block after the caller
-// read it refuses the reject, naming the block at the token it carries now, and the reject leaves
+// A reject held to the tokens of the two blocks its suggestion spans is judged on the tree the
+// reject is computed from, inside its write. A browser that changed one of them after the caller
+// read it refuses the reject, naming that block at the token it carries now, and the reject leaves
 // the suggestion's words and its mark where they were. A reject the tree still meets writes, and
 // the version its route then settles (SettleVersion) answers for the kept text the reject wrote
 // again, as the snapshot does above: a browser that deletes the block holding that text before
@@ -517,25 +517,31 @@ func TestARejectHeldToItsBlocksTokenIsJudgedOnTheTreeItWritesAndSettlesAnswerabl
 			}
 			browser := model.Actor{Kind: "user", ID: "alice"}
 			service.addConnection(artifactID, service.nextConnection.Add(1), browser)
-			var read *pmdoc.Node
+			var held []model.EditBlockPrecondition
+			var hello string
 			for _, block := range liveTree(t, service, artifactID).Children {
-				if blockOwnText(block) == "HelloQQ" {
-					read = block
+				own := blockOwnText(block)
+				if own != "HelloQQ" && own != "ZZ world." {
+					continue
+				}
+				token, err := nodeToken(block)
+				if err != nil || block.ID() == "" {
+					t.Fatalf("the block %q: id %q, token error %v; want an id and a token to hold the reject to", own, block.ID(), err)
+				}
+				held = append(held, model.EditBlockPrecondition{ID: block.ID(), Token: token})
+				if own == "HelloQQ" {
+					hello = block.ID()
 				}
 			}
-			if read == nil || read.ID() == "" {
-				t.Fatal("the live document holds no block HelloQQ with an id to hold the reject to")
-			}
-			token, err := nodeToken(read)
-			if err != nil {
-				t.Fatalf("the token of the block HelloQQ: %v", err)
+			if len(held) != 2 || hello == "" {
+				t.Fatalf("the blocks the suggestion spans = %#v, want HelloQQ and ZZ world.", held)
 			}
 			if test.stale {
 				if err := browserStyleWrite(service, artifactID, replaceRun("Hello", "Howdy"), make(chan struct{})); err != nil {
 					t.Fatalf("browser write: %v", err)
 				}
 			}
-			precondition := &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: read.ID(), Token: token}}}
+			precondition := &model.EditPrecondition{Blocks: held}
 
 			ctx := context.Background()
 			tx, err := service.store.Pool.Begin(ctx)
@@ -551,9 +557,9 @@ func TestARejectHeldToItsBlocksTokenIsJudgedOnTheTreeItWritesAndSettlesAnswerabl
 			err = service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, precondition)
 			if test.stale {
 				var failed *ErrPreconditionFailed
-				if !errors.As(err, &failed) || len(failed.Mismatches) != 1 || failed.Mismatches[0].BlockID != read.ID() ||
-					failed.Mismatches[0].Current == nil || *failed.Mismatches[0].Current == token {
-					t.Fatalf("the reject held to the block's token before the browser changed it = %v (%#v), want the reject refused naming block %q at the token it carries now", err, failed, read.ID())
+				if !errors.As(err, &failed) || len(failed.Mismatches) != 1 || failed.Mismatches[0].BlockID != hello ||
+					failed.Mismatches[0].Current == nil || *failed.Mismatches[0].Current == held[0].Token {
+					t.Fatalf("the reject held to the blocks' tokens before the browser changed one = %v (%#v), want the reject refused naming block %q at the token it carries now", err, failed, hello)
 				}
 				if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHowdyQQ\n\nZZ world.\n" {
 					t.Fatalf("the document after the refused reject = %q, %v; want the suggestion's words kept in the browser's text", text, err)
@@ -564,7 +570,7 @@ func TestARejectHeldToItsBlocksTokenIsJudgedOnTheTreeItWritesAndSettlesAnswerabl
 				return
 			}
 			if err != nil {
-				t.Fatalf("the reject held to the token the block carries = %v, want it written", err)
+				t.Fatalf("the reject held to the tokens the blocks carry = %v, want it written", err)
 			}
 			if err := browserStyleWrite(service, artifactID, withoutTopLevelBlock("HelloQQ"), make(chan struct{})); err != nil {
 				t.Fatalf("browser write: %v", err)

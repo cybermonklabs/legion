@@ -1027,6 +1027,24 @@ export function commentBodyRequest(
   };
 }
 
+/** `POST /api/v2/comments/{id}/rejections`: the reject of comment `id`'s suggestion held to
+ *  `precondition` - the blocks the suggestion spans at the tokens the reader's view read, or the
+ *  whole document's token - which Dispatch refuses `409 PRECONDITION_FAILED`, writing nothing,
+ *  where the document changed there since (`isPreconditionFailed`). A route of its own, so a build
+ *  that does not serve it answers `404` and the request goes again (`answered`) rather than a build
+ *  that ignored the member applying the reject unheld. The `/api/v1` document, which `writeRequest`
+ *  reads routes from, holds no `/api/v2` route, so the request is built here. */
+export function commentRejectionRequest(
+  id: string,
+  precondition: EditPrecondition
+): WriteRequest<CommentWithTrees> {
+  return {
+    body: { precondition },
+    method: "POST",
+    path: routeUrl("/api/v2/comments/{id}/rejections", { id }),
+  };
+}
+
 /** The same-origin route of one stored version's bytes, addressed by the owner and the artifact's
  *  slug as a picture's `dispatch://` reference names it, so an `<img>` loads it with the reader's
  *  own cookie. A version never changes, so the server lets the browser keep it. */
@@ -2263,16 +2281,14 @@ export class DispatchApiClient {
     return this.post("/api/v1/comments/{id}/accept", { id }, {}, bounds);
   }
 
-  /** `POST /api/v1/comments/{id}/reject`. With `precondition`, the tokens of the blocks the
-   *  suggestion spans as the reader's view read them, Dispatch refuses the reject `409
-   *  PRECONDITION_FAILED` and writes nothing where one of those blocks changed since. */
-  rejectComment(id: string, bounds: WriteBounds, precondition?: EditPrecondition) {
-    return this.post(
-      "/api/v1/comments/{id}/reject",
-      { id },
-      precondition === undefined ? {} : { precondition },
-      bounds
-    );
+  rejectComment(id: string, bounds: WriteBounds) {
+    return this.post("/api/v1/comments/{id}/reject", { id }, {}, bounds);
+  }
+
+  /** `POST /api/v2/comments/{id}/rejections`: the reject of comment `id`'s suggestion held to
+   *  `precondition`, what the reader's view read of the document (`commentRejectionRequest`). */
+  rejectCommentHeld(id: string, precondition: EditPrecondition, bounds: WriteBounds) {
+    return this.send(commentRejectionRequest(id, precondition), bounds);
   }
 
   createCommentDelivery(
