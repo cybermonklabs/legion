@@ -67,8 +67,9 @@ bun_test(
 )
 
 # The collab file's break generator at 1,150 seeds: :bun_test runs its first 150 and its pinned
-# seeds, and the merge group runs seeds 151 to 1,150 here before each merge, as the target above
-# does for the other writers' generator.
+# seeds, and the merge group runs seeds 151 to 1,150 here before each merge, leaving out the
+# pinned 1038 and 1040, which :bun_test plays, as the target above does for the other writers'
+# generator.
 bun_test(
     name = "bun_test_structural_carry_break_sweep",
     timeout = "long",

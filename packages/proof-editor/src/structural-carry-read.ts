@@ -9,6 +9,7 @@
  */
 
 import * as Y from "yjs";
+import type { AnswerSeries } from "./answer-series";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRangeSet, itemKey } from "./item-ranges";
 import { COLLECTED, type UnitToken, WILDCARD } from "./structural-carry-alignment";
@@ -159,6 +160,102 @@ export function blockIdBefore(transaction: Y.Transaction, type: Y.XmlElement): s
   const entry = entryBefore(transaction, type, BLOCK_ID_ATTR);
   const value = entry === undefined ? undefined : lastValue(entry);
   return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * `transaction`, a message of a reconnect's state answer, as the series so far in one frame: a
+ * view of it whose `beforeState` starts each of another writer's clients where the series'
+ * messages began adding to it, and whose delete set holds what every message of the series
+ * deleted. The page's own clients keep their clocks, so what the page wrote between two messages
+ * reads as before the transaction. A struct of the series that Yjs merged into an older one after
+ * its message reads as older. Undefined where no earlier message added a struct of another writer
+ * or deleted anything.
+ */
+export function seriesView(
+  transaction: Y.Transaction,
+  series: AnswerSeries,
+  own: ReadonlySet<number>
+): Y.Transaction | undefined {
+  let beforeState: Map<number, number> | undefined;
+  for (const [client, before] of transaction.beforeState) {
+    if (own.has(client)) continue;
+    const from = series.addedFrom(client, before);
+    if (from === before) continue;
+    beforeState ??= new Map(transaction.beforeState);
+    beforeState.set(client, from);
+  }
+  const earlier = series.deleted().filter((deletes) => deletes !== transaction.deleteSet);
+  if (beforeState === undefined && earlier.length === 0) return undefined;
+  return Object.create(transaction, {
+    beforeState: { value: beforeState ?? transaction.beforeState },
+    deleteSet: { value: Y.mergeDeleteSets([...earlier, transaction.deleteSet]) },
+  });
+}
+
+/**
+ * `transaction` as the planner reads it. Where it applies a message of a reconnect's state answer
+ * and deletes an element, visible before the series, whose live twin a message of the series
+ * wrote a block id on, it reads as the whole answer in one frame would (`seriesView`), so the copy
+ * an earlier message brought reads as added by it, and its writer as the replacer. Every other
+ * transaction reads as it is.
+ */
+export function answerReading(
+  transaction: Y.Transaction,
+  series: AnswerSeries | undefined,
+  own: ReadonlySet<number>
+): Y.Transaction {
+  if (series === undefined || !series.carries(transaction)) return transaction;
+  const answer = seriesView(transaction, series, own);
+  if (answer === undefined || answer.beforeState === transaction.beforeState) return transaction;
+  return replacesWithAnswerTwin(answer) ? answer : transaction;
+}
+
+/**
+ * Hands `visit` each struct of `clients` that `transaction` deleted, as its delete set names
+ * them; each counts as walked.
+ */
+export function forEachDeletedStruct(
+  transaction: Y.Transaction,
+  visit: (struct: Y.Item | Y.GC) => void,
+  clients: Iterable<number> = transaction.deleteSet.clients.keys()
+): void {
+  const { deleteSet, doc } = transaction;
+  for (const client of clients) {
+    const ranges = deleteSet.clients.get(client);
+    const structs = doc.store.clients.get(client);
+    if (ranges === undefined || structs === undefined) continue;
+    for (const { clock, len } of ranges) {
+      for (let index = Y.findIndexSS(structs, clock); index < structs.length; index++) {
+        const struct = structs[index];
+        if (struct.id.clock >= clock + len) break;
+        carryWork.walked += 1;
+        visit(struct);
+      }
+    }
+  }
+}
+
+/**
+ * Whether `answer` deletes an element that was visible before it and holds a block id whose live
+ * entry it wrote: an element its series replaced.
+ */
+function replacesWithAnswerTwin(answer: Y.Transaction): boolean {
+  const replaced = new Set<string>();
+  forEachDeletedStruct(answer, (struct) => {
+    if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentType)) return;
+    const type = struct.content.type;
+    if (!(type instanceof Y.XmlElement) || !visibleBefore(answer, struct)) return;
+    const blockId = blockIdBefore(answer, type);
+    if (blockId !== undefined) replaced.add(blockId);
+  });
+  if (replaced.size === 0) return false;
+  let found = false;
+  scanNewStructs(answer, (struct) => {
+    const blockId = writtenBlockId(struct);
+    found = blockId !== undefined && replaced.has(blockId);
+    return found;
+  });
+  return found;
 }
 
 /** JSON with every object's keys sorted, so two equal values read the same. */

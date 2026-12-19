@@ -1,7 +1,8 @@
 /**
  * The structural carry written from the page (src/structural-carry-plugin.ts), on real editors in
  * a room that relays each page's frames as the sender wrote them or as the room re-encodes them,
- * and that a page can leave and rejoin through the server's SyncStep2.
+ * and that a page can leave and rejoin through the server's state answer, cut into messages as
+ * ygo cuts it.
  *
  * Bob types into a table row or a list item while Alice, unseen, replaces it: a header-row delete,
  * a Tab or a Shift-Tab, a list's new type. At `main` Bob's text is deleted with the element; here
@@ -24,6 +25,7 @@ import { closeHistory } from "@milkdown/kit/prose/history";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
 import { EditorState, NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import * as encoding from "lib0/encoding";
 import { getCurrentActor, setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import {
   initProseMirrorDoc,
@@ -33,6 +35,7 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { AnswerSeries } from "../src/answer-series";
 import { holdEditsToBlock } from "../src/block-edit-hold";
 import type { ItemRange } from "../src/item-ranges";
 import * as itemRanges from "../src/item-ranges";
@@ -62,7 +65,12 @@ import {
   structuralCarryOf,
 } from "../src/structural-carry-plugin";
 import * as carryRead from "../src/structural-carry-read";
-import { carryWork, type Refusal, resetCarryWork } from "../src/structural-carry-types";
+import {
+  type CarryPlan,
+  carryWork,
+  type Refusal,
+  resetCarryWork,
+} from "../src/structural-carry-types";
 import {
   runTableAction,
   run as runTableTransaction,
@@ -164,6 +172,8 @@ interface Page {
   handle: ProofEditorHandle | undefined;
   bound: Promise<ProofEditorHandle>;
   online: boolean;
+  /** The state answer the page's reconnect gets, marked as its connection marks it. */
+  series: AnswerSeries;
 }
 
 interface PageOptions {
@@ -185,6 +195,9 @@ interface RoomOptions {
   readonly author?: string;
 }
 
+/** Client ids under which concurrent inserts at one place stand Carol's, Alice's, then Bob's. */
+const CAROL_ALICE_BOB = { alice: 3, bob: 4, carol: 2 } as const;
+
 interface Room {
   readonly alice: Page;
   readonly bob: Page;
@@ -195,15 +208,101 @@ interface Room {
   sync(): void;
   /** Relays `page`'s held frames alone, merged into one where `merged` says so. */
   send(page: Page, merged?: boolean): void;
+  /** `page`'s socket closes, which ends any answer series it was getting. */
   disconnect(page: Page): void;
-  /** Hands `page` the server's SyncStep2, and the server what `page` wrote while away. */
-  reconnect(page: Page): void;
+  /**
+   * `page`'s socket opens: it writes its SyncStep1 and gets the server's state answer, cut as
+   * `answer` says (as ygo cuts it unless said), and the server gets what `page` wrote while away.
+   * `between` runs before each of the answer's messages but the first, as the page's own work
+   * between two of them. Where the socket drops after the answer's first message, `page` stays
+   * offline and the server gets nothing. Answers the messages it held back.
+   */
+  reconnect(page: Page, answer?: Answer, between?: () => void): readonly Uint8Array[];
+  /** Hands `page` `update` as the server hands it a live Update, whatever series it gets. */
+  receive(page: Page, update: Uint8Array): void;
   /** Waits out each page's microtasks and tasks and relays what they wrote, until none writes. */
   settle(): Promise<void>;
   /** `page` reloads: a new document and editor, a new client, synced from the server. */
   reload(page: Page): Promise<void>;
-  /** The frame the room is handing a page right now, where it is handing one. */
+  /**
+   * The frame the room is handing a page right now, where it is handing one: of a state answer
+   * cut into messages, every message of it so far, as the answer in one frame holds them.
+   */
   applying(): Uint8Array | undefined;
+}
+
+/** How the server's state answer reaches a page that reconnects. */
+type Answer =
+  | "as ygo cuts it"
+  | "in one frame"
+  | "as ygo cuts it, the socket dropping after one"
+  | "as ygo cuts it, its SyncStep2 held back";
+
+type Struct = Y.Item | Y.GC | Y.Skip;
+
+/**
+ * The state answer `state`, which `server` encoded for a page, cut as ygo cuts one that fits its
+ * 64 KiB message (`crdt.SplitStateAsUpdateV1`, `sync.EncodeSyncStep2Split`), as each answer here
+ * does: where the server holds a struct the page lacks, an Update with every such struct and the
+ * deletes of their clients up to the server's clock of each; then the SyncStep2 that ends the
+ * series, with the structs the server parks and every delete left, those of each client with no
+ * struct in the first and those past a client's structs.
+ */
+function cutAsYgo(server: Y.Doc, state: Uint8Array): Uint8Array[] {
+  const { structs, ds } = Y.decodeUpdate(state);
+  const held = new Map<number, Struct[]>();
+  const parked = new Map<number, Struct[]>();
+  for (const struct of structs) {
+    const { client, clock } = struct.id;
+    const into = clock < Y.getState(server.store, client) ? held : parked;
+    const group = into.get(client);
+    if (group !== undefined) group.push(struct);
+    else if (!(struct instanceof Y.Skip)) into.set(client, [struct]);
+  }
+  const withStructs = new Map<number, { clock: number; len: number }[]>();
+  const left = new Map<number, { clock: number; len: number }[]>();
+  const add = (into: typeof left, client: number, clock: number, len: number) => {
+    if (len > 0) into.set(client, [...(into.get(client) ?? []), { clock, len }]);
+  };
+  for (const [client, ranges] of ds.clients) {
+    const end = held.has(client) ? Y.getState(server.store, client) : 0;
+    for (const { clock, len } of ranges) {
+      add(withStructs, client, clock, Math.min(clock + len, end) - clock);
+      const from = Math.max(clock, end);
+      add(left, client, from, clock + len - from);
+    }
+  }
+  const last = encodeUpdate(parked, left);
+  return held.size === 0 ? [last] : [encodeUpdate(held, withStructs), last];
+}
+
+/** A V1 update of `groups`' structs, each client's from its first, and of `deletes`. */
+function encodeUpdate(
+  groups: ReadonlyMap<number, readonly Struct[]>,
+  deletes: ReadonlyMap<number, readonly { clock: number; len: number }[]>
+): Uint8Array {
+  const encoder = new Y.UpdateEncoderV1();
+  const descending = (map: ReadonlyMap<number, unknown>) => [...map.keys()].sort((a, b) => b - a);
+  encoding.writeVarUint(encoder.restEncoder, groups.size);
+  for (const client of descending(groups)) {
+    const group = groups.get(client) ?? [];
+    encoding.writeVarUint(encoder.restEncoder, group.length);
+    encoder.writeClient(client);
+    encoding.writeVarUint(encoder.restEncoder, group[0].id.clock);
+    for (const struct of group) struct.write(encoder, 0);
+  }
+  encoding.writeVarUint(encoder.restEncoder, deletes.size);
+  for (const client of descending(deletes)) {
+    const ranges = deletes.get(client) ?? [];
+    encoder.resetDsCurVal();
+    encoding.writeVarUint(encoder.restEncoder, client);
+    encoding.writeVarUint(encoder.restEncoder, ranges.length);
+    for (const { clock, len } of ranges) {
+      encoder.writeDsClock(clock);
+      encoder.writeDsLen(len);
+    }
+  }
+  return encoder.toUint8Array();
 }
 
 /**
@@ -241,10 +340,12 @@ async function withRoom(
   const online = (doc: Y.Doc): boolean =>
     doc === server || pages.some((page) => page.doc === doc && page.online);
   let applying: Uint8Array | undefined;
-  const hand = (doc: Y.Doc, frame: Uint8Array): void => {
-    applying = frame;
+  /** Hands `page` an Update frame, or the SyncStep2 that ends an answer where `last`. */
+  const hand = (page: Page, frame: Uint8Array, last = false, shown = frame): void => {
+    page.series.arriving(last);
+    applying = shown;
     try {
-      Y.applyUpdate(doc, frame, RELAY);
+      Y.applyUpdate(page.doc, frame, RELAY);
     } finally {
       applying = undefined;
     }
@@ -253,7 +354,7 @@ async function withRoom(
     if (options.relay === "sender" || from === server) {
       if (from !== server) Y.applyUpdate(server, update, RELAY);
       for (const page of pages) {
-        if (page.online && page.doc !== from) hand(page.doc, update);
+        if (page.online && page.doc !== from) hand(page, update);
       }
       return;
     }
@@ -264,7 +365,7 @@ async function withRoom(
     });
     for (const page of pages) {
       if (!page.online || page.doc === from) continue;
-      for (const bytes of written) hand(page.doc, bytes);
+      for (const bytes of written) hand(page, bytes);
     }
   };
   const take = (doc: Y.Doc): Uint8Array[] => {
@@ -283,11 +384,15 @@ async function withRoom(
         synced?: Uint8Array,
         client?: number
       ) => {
-        const doc = new Y.Doc();
+        // As the transport does: the series before the editor's carry reads the document, and
+        // what a message of it deleted kept until a later one is read.
+        let series: AnswerSeries | undefined;
+        const doc = new Y.Doc({ gcFilter: () => series?.mayCollect() ?? true });
         if (client !== undefined) doc.clientID = client;
         docs.push(doc);
         Y.applyUpdate(doc, synced ?? seed, RELAY);
         listen(doc);
+        series = new AnswerSeries(doc, RELAY);
         const root = window.document.body.appendChild(window.document.createElement("div"));
         const construction = await constructProofEditor(root as unknown as HTMLElement, {
           access: "edit",
@@ -307,6 +412,7 @@ async function withRoom(
           handle: undefined,
           name,
           online: true,
+          series,
           view: construction.view,
         };
         void page.bound.then((handle) => {
@@ -342,13 +448,42 @@ async function withRoom(
           carol,
           disconnect(page) {
             page.online = false;
+            page.series.closed();
           },
           pages,
-          reconnect(page) {
+          reconnect(page, answer = "as ygo cuts it", between) {
             page.online = true;
             take(page.doc);
-            hand(page.doc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(page.doc)));
+            const state = Y.encodeStateAsUpdate(server, Y.encodeStateVector(page.doc));
+            const messages = answer === "in one frame" ? [state] : cutAsYgo(server, state);
+            const handed =
+              answer === "as ygo cuts it, its SyncStep2 held back"
+                ? messages.length - 1
+                : undefined;
+            page.series.opened();
+            for (const [index, message] of messages.slice(0, handed).entries()) {
+              if (index > 0) {
+                // Each message comes in a task of its own, after the carry of the one before it
+                // has been written.
+                structuralCarryOf(page.view)?.flush();
+                if (answer === "as ygo cuts it, the socket dropping after one") {
+                  room.disconnect(page);
+                  return [];
+                }
+                between?.();
+              }
+              hand(
+                page,
+                message,
+                index === messages.length - 1,
+                Y.mergeUpdates(messages.slice(0, index + 1))
+              );
+            }
             relay(page.doc, Y.encodeStateAsUpdate(page.doc, Y.encodeStateVector(server)));
+            return messages.slice(handed ?? messages.length);
+          },
+          receive(page, update) {
+            hand(page, update);
           },
           async reload(page) {
             take(page.doc);
@@ -613,9 +748,14 @@ async function expectCarried(c: CarryCase, delivery: Delivery, order: Order): Pr
       c.type(bob.view, unitId);
       const before = readUnit(bob.doc, unitId);
       if (order === "the typing first") c.replace(room, unitId);
+      // A state answer cut into messages counts as the one frame the carry reads it as.
       let frames = 0;
-      const count = (_update: Uint8Array, origin: unknown): void => {
-        if (origin === RELAY) frames += 1;
+      let inSeries = false;
+      const count = (_update: Uint8Array, origin: unknown, _doc: Y.Doc, tr: Y.Transaction) => {
+        if (origin !== RELAY) return;
+        const carried = bob.series.carries(tr);
+        if (!(carried && inSeries)) frames += 1;
+        inSeries = carried;
       };
       bob.doc.on("update", count);
       room.sync();
@@ -1264,6 +1404,33 @@ async function withoutTheGuard(run: () => Promise<void>): Promise<void> {
   } finally {
     lift.mockRestore();
   }
+}
+
+/**
+ * In c, a break and y: Bob puts a break at the start and Alice deletes the seed's c and break,
+ * which every page and the room get; Carol then types c before his break, which none has yet.
+ */
+async function carolTypesBeforeBobsBreak(room: Room, carol: Page, unitId: string): Promise<void> {
+  bobWrites(["break", 0])(room.bob.view, unitId);
+  room.send(room.bob);
+  await room.settle();
+  bobWrites(["delete", 1, 2])(room.alice.view, unitId);
+  room.send(room.alice);
+  await room.settle();
+  typesAs(carol.view, unitId, 0, "c", "human:carol");
+}
+
+/** Alice Tabs, and her frame goes out, merged where `merged` says; the carry's work counts from it. */
+function aliceTabs(room: Room, unitId: string, merged = false): void {
+  alicePresses("Tab")(room, unitId);
+  resetCarryWork();
+  room.send(room.alice, merged);
+}
+
+/** Bob's page parks nothing after the frame it last applied, so the relay-race guard withheld nothing. */
+function expectBobParksNothing(room: Room): void {
+  expect(parkedReading.parkedOf(room.bob.doc)).toEqual({ deletes: null, structs: null });
+  expect(carryWork.withheld).toEqual([]);
 }
 
 /**
@@ -2329,7 +2496,7 @@ describe("a letter Bob deleted at a text's start stays deleted where letters typ
       test(`in adc Bob deletes a and types c at the start; Alice types x at the start and Tabs; ${order}, through the ${relay} relay, separate frames: x, Bob's c, d, c`, async () => {
         const options = {
           author: SEED_AUTHOR,
-          clients: { alice: 3, bob: 4, carol: 2 },
+          clients: CAROL_ALICE_BOB,
           relay,
         };
         await withRoom("- first\n- adc\n- last\n", options, async (room) => {
@@ -2922,6 +3089,256 @@ describe("a letter Bob deleted is placed by the one way Alice's copy embeds in h
   }
 });
 
+/**
+ * Runs `run` with the carry reading each message of a reconnect's state answer alone, a control:
+ * as it read them before it read what the series' earlier messages added (`answerReading`).
+ */
+async function withoutTheSeries(run: () => Promise<void>): Promise<void> {
+  const lift = spyOn(carryRead, "answerReading").mockImplementation((transaction) => transaction);
+  try {
+    await run();
+  } finally {
+    lift.mockRestore();
+  }
+}
+
+/**
+ * The carry plans of every page while `run` runs, in order: each that carries, deletes or keeps
+ * a record, as JSON without the live element it names.
+ */
+async function plansOf(run: () => Promise<void>): Promise<string[]> {
+  const planner = spyOn(carryPlanner, "planCarry");
+  try {
+    await run();
+    return planner.mock.results.flatMap(({ value }) => {
+      const plan = value as CarryPlan | undefined;
+      if (plan === undefined) return [];
+      const { attributes, blocks, deletes, pending, taken, units } = plan;
+      if ([attributes, blocks, deletes, pending, taken, units].every(({ length }) => length === 0))
+        return [];
+      return [JSON.stringify(plan, (key, part) => (key === "target" ? undefined : part))];
+    });
+  } finally {
+    planner.mockRestore();
+  }
+}
+
+describe("a reconnect's state answer, which ygo cuts into messages, brings Alice's copy in one message and the delete of the item it replaces in a later one: Bob's page reads that later message with what the series' messages added, so it plans as from the answer in one frame", () => {
+  const SEED = "by human:seed";
+  // ygo sends a client's deletes in the message that brings its structs, and the deletes of a
+  // client with no new structs in the SyncStep2 that ends the series (crdt/split.go): Alice's copy
+  // integrates in the first message, and the seed's item, the seed writer's, is deleted in the
+  // last. Read alone, that message added no copy: it names no replacer, so Bob's page places no
+  // logged delete and reads every letter of his as one Alice never had, worse than main.
+  const ROWS: readonly {
+    readonly steps: string;
+    readonly unitText: string;
+    readonly edits: (room: Room, unitId: string) => Promise<void>;
+    readonly kept: readonly [string, readonly string[], string];
+    readonly alone: readonly [string, readonly string[], string];
+  }[] = [
+    {
+      steps: "in xdy Bob deletes d while offline, and Alice Tabs",
+      unitText: "xdy",
+      edits: async (room, unitId) => {
+        room.disconnect(room.bob);
+        deletesAt(room.bob.view, unitId, 1);
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        await room.settle();
+      },
+      kept: ["xy", [`x (${SEED})`, `y (${SEED})`], "his d stays deleted"],
+      alone: ["xdy", [`x (${SEED})`, `d (${SEED})`, `y (${SEED})`], "his d comes back"],
+    },
+    {
+      steps:
+        "in xy Bob types km after x, which every page gets; while he is offline, Alice deletes his k and Tabs",
+      unitText: "xy",
+      edits: async (room, unitId) => {
+        typesAs(room.bob.view, unitId, 1, "km", "human:bob");
+        room.sync();
+        await room.settle();
+        room.disconnect(room.bob);
+        deletesAt(room.alice.view, unitId, 1);
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        await room.settle();
+      },
+      kept: [
+        "xmy",
+        [`x (${SEED})`, "m (by human:bob)", `y (${SEED})`],
+        "his k, which Alice saw and deleted, stays deleted",
+      ],
+      alone: [
+        "xkmy",
+        [`x (${SEED})`, "k (by human:bob)", "m (by human:bob)", `y (${SEED})`],
+        "his k comes back",
+      ],
+    },
+  ];
+  const OPTIONS = {
+    author: SEED_AUTHOR,
+    clients: CAROL_ALICE_BOB,
+    relay: "room" as const,
+  };
+  for (const { steps, unitText, edits, kept, alone } of ROWS) {
+    /**
+     * Plays the row on `initial`, Bob reconnecting as `reconnects` does, and expects `held`. The
+     * clock starts at one moment in every play, so two plays log Bob's delete at one time.
+     */
+    const play = (
+      initial: Node,
+      reconnects: (room: Room) => Promise<void>,
+      [text, looks]: readonly [string, readonly string[], string]
+    ) =>
+      withRoom(initial, OPTIONS, async (room) => {
+        setSystemTime(new Date("2026-12-01T00:00:00Z"));
+        const unitId = textblockId(room.bob.view.state.doc, unitText);
+        await edits(room, unitId);
+        await reconnects(room);
+        expectHeld(room, unitId, { text });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([...looks]);
+        }
+      });
+    const reconnecting = (answer: Answer) => async (room: Room) => {
+      room.reconnect(room.bob, answer);
+      await room.settle();
+    };
+    const seed = () => parse(listSeed(unitText, { last: true }));
+    test(`${steps}; Bob reconnects, the answer as ygo cuts it: ${kept[2]}, planned as from the answer in one frame`, async () => {
+      const initial = seed();
+      const cut = await plansOf(() => play(initial, reconnecting("as ygo cuts it"), kept));
+      expect(cut).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+      const alonePlans = await plansOf(() =>
+        withoutTheSeries(() => play(initial, reconnecting("as ygo cuts it"), alone))
+      );
+      expect(cut).not.toEqual(alonePlans);
+    });
+    test(`${steps}; Bob reconnects, the answer in one frame (a control): ${kept[2]}`, async () => {
+      await play(seed(), reconnecting("in one frame"), kept);
+    });
+    test(`${steps}; Bob reconnects, the answer as ygo cuts it, each message read alone (a control): ${alone[2]}`, async () => {
+      await withoutTheSeries(() => play(seed(), reconnecting("as ygo cuts it"), alone));
+    });
+    test(`${steps}; Bob reconnects, the answer as ygo cuts it, and he types q in last between its messages: his q stays, ${kept[2]}, planned as from the answer in one frame`, async () => {
+      const initial = seed();
+      const between = async (room: Room) => {
+        const lastId = textblockId(room.bob.view.state.doc, "last");
+        room.reconnect(room.bob, "as ygo cuts it", () =>
+          typesAs(room.bob.view, lastId, 4, "q", "human:bob")
+        );
+        await room.settle();
+        expectHeld(room, lastId, { text: "lastq" });
+      };
+      const cut = await plansOf(() => play(initial, between, kept));
+      expect(cut).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+    });
+    test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; he reconnects, and the next connection's answer brings the delete alone, read as today, since the series ended with its socket: ${alone[2]}, planned as with each message read alone`, async () => {
+      const initial = seed();
+      const dropping = async (room: Room) => {
+        room.reconnect(room.bob, "as ygo cuts it, the socket dropping after one");
+        await room.settle();
+        room.reconnect(room.bob);
+        await room.settle();
+      };
+      const read = await plansOf(() => play(initial, dropping, alone));
+      expect(read).toEqual(
+        await plansOf(() => withoutTheSeries(() => play(initial, dropping, alone)))
+      );
+    });
+    /**
+     * Bob reconnects and the answer's SyncStep2 never comes; `end` comes, as the connection reads
+     * it, and then the delete that SyncStep2 held comes as a live Update.
+     */
+    const heldBack = (end: (page: Page) => void) => async (room: Room) => {
+      const held = room.reconnect(room.bob, "as ygo cuts it, its SyncStep2 held back");
+      await endOfTask();
+      end(room.bob);
+      for (const update of held) room.receive(room.bob, update);
+      await room.settle();
+    };
+    const ENDS = [
+      ["an awareness frame comes, which ends the series", (page: Page) => page.series.otherFrame()],
+      [
+        "his page writes its next SyncStep1, which ends the series",
+        (page: Page) => page.series.opened(),
+      ],
+    ] as const;
+    for (const [end, ending] of ENDS) {
+      test(`${steps}; Bob reconnects, the answer as ygo cuts it, and its SyncStep2 never comes; ${end}, and the delete comes as a live Update, read as today: ${alone[2]}, planned as with each message read alone`, async () => {
+        const initial = seed();
+        const read = await plansOf(() => play(initial, heldBack(ending), alone));
+        expect(read).toEqual(
+          await plansOf(() => withoutTheSeries(() => play(initial, heldBack(ending), alone)))
+        );
+      });
+    }
+    test(`${steps}; Bob reconnects, the answer as ygo cuts it, and its SyncStep2 never comes; nothing else comes, so the series stays open, and the delete comes as a live Update (a control): it reads with what the series added, ${kept[2]}, planned as from the answer in one frame`, async () => {
+      const initial = seed();
+      const open = await plansOf(() =>
+        play(
+          initial,
+          heldBack(() => {}),
+          kept
+        )
+      );
+      expect(open).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+    });
+  }
+
+  // Alice's delete of her own z rides in the message that brings her copy, and the seed's items'
+  // deletes in the SyncStep2: Bob's log holds back its record of that first message, which hands
+  // the place of his logged d over from z to x, until the series ends.
+  /** Where Bob's log places his d right after the series' first message, and at the series' end. */
+  const neighbourOfD = async (holding: boolean) => {
+    let read: unknown[] = [];
+    await withRoom(parse(listSeed("xdy", { last: true })), OPTIONS, async (room) => {
+      const { alice, bob } = room;
+      const unitId = textblockId(bob.view.state.doc, "xdy");
+      typesAs(alice.view, unitId, 1, "z", "human:alice");
+      room.sync();
+      await room.settle();
+      const [x, z] = liveTokens(bob.doc, unitId).map(({ id }) => id);
+      room.disconnect(bob);
+      deletesAt(bob.view, unitId, 2);
+      deletesAt(alice.view, unitId, 1);
+      alicePresses("Tab")(room, unitId);
+      room.sync();
+      await room.settle();
+      const carry = structuralCarryOf(bob.view);
+      if (carry === undefined) throw new Error("Bob's page has no carry");
+      const before = () =>
+        carry.log.characters(unitId).map((logged) => {
+          const id =
+            logged.before === null ? null : `${logged.before.client}:${logged.before.clock}`;
+          return [logged.content, id === x ? "x" : id === z ? "z" : id];
+        });
+      const holds = holding
+        ? undefined
+        : spyOn(AnswerSeries.prototype, "holdsRecord").mockReturnValue(false);
+      try {
+        const held = room.reconnect(bob, "as ygo cuts it, its SyncStep2 held back");
+        await endOfTask();
+        const atFirst = before();
+        bob.series.otherFrame();
+        read = [atFirst, before()];
+        for (const update of held) room.receive(bob, update);
+        await room.settle();
+      } finally {
+        holds?.mockRestore();
+      }
+    });
+    return read;
+  };
+  test("in xdy Alice types z after x, which every page gets; while Bob is offline, he deletes d, and Alice deletes her z and Tabs; Bob reconnects, the answer as ygo cuts it, and its SyncStep2 never comes; an awareness frame comes, which ends the series: his log records the first message, which deleted z, at that end, so his d stands after z until then and after x from then", async () => {
+    expect(await neighbourOfD(true)).toEqual([[["d", "z"]], [["d", "x"]]]);
+  });
+  test("in xdy Alice types z after x, which every page gets; while Bob is offline, he deletes d, and Alice deletes her z and Tabs; Bob reconnects, the answer as ygo cuts it, and its SyncStep2 never comes; his log records each message as it comes (a control): his d stands after x from the first message", async () => {
+    expect(await neighbourOfD(false)).toEqual([[["d", "x"]], [["d", "x"]]]);
+  });
+});
+
 describe("a letter Bob deleted, where Alice typed an equal letter before it unseen, is placed by her copy's order, not its looks", () => {
   const SEED = "by human:seed";
   /**
@@ -3025,7 +3442,7 @@ describe("a letter Bob deleted, where Alice typed an equal letter before it unse
         const options = {
           author: SEED_AUTHOR,
           carol: true,
-          clients: { alice: 3, bob: 4, carol: 2 },
+          clients: CAROL_ALICE_BOB,
           relay: "sender" as const,
         };
         await withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
@@ -3091,7 +3508,7 @@ describe("the single-process fan-out gap: a copy that reaches Bob before an upda
           const options = {
             author: SEED_AUTHOR,
             carol: true,
-            clients: { alice: 3, bob: 4, carol: 2 },
+            clients: CAROL_ALICE_BOB,
             relay: "sender" as const,
           };
           const play = () =>
@@ -3181,7 +3598,7 @@ describe("a copy that reaches Bob before another writer's update it holds leaves
           const options = {
             author: SEED_AUTHOR,
             carol: true,
-            clients: { alice: 3, bob: 4, carol: 2 },
+            clients: CAROL_ALICE_BOB,
             relay: "sender" as const,
           };
           const play = () =>
@@ -3233,7 +3650,7 @@ describe("a move in two transactions that reaches Bob before another writer's up
       const options = {
         author: SEED_AUTHOR,
         carol: true,
-        clients: { alice: 3, bob: 4, carol: 2 },
+        clients: CAROL_ALICE_BOB,
         relay: "sender" as const,
       };
       const play = () =>
@@ -3241,13 +3658,7 @@ describe("a move in two transactions that reaches Bob before another writer's up
           const { alice, bob, carol } = room;
           if (carol === undefined) throw new Error("the room has no Carol");
           const unitId = textblockId(bob.view.state.doc, "c\ny");
-          bobWrites(["break", 0])(bob.view, unitId);
-          room.send(bob);
-          await room.settle();
-          bobWrites(["delete", 1, 2])(alice.view, unitId);
-          room.send(alice);
-          await room.settle();
-          typesAs(carol.view, unitId, 0, "c", "human:carol");
+          await carolTypesBeforeBobsBreak(room, carol, unitId);
           relayPastBob(room, carol);
           expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
           for (const write of aliceMovesUpInTwo()) write(room, unitId);
@@ -3280,7 +3691,7 @@ describe("the previous release's room that is behind or loading, which the relay
   const OPTIONS = {
     author: SEED_AUTHOR,
     carol: true,
-    clients: { alice: 3, bob: 4, carol: 2 },
+    clients: CAROL_ALICE_BOB,
     relay: "room" as const,
   };
   /** Hands Carol's writes to Alice alone, as a peer of another process gives them to her. */
@@ -3293,7 +3704,7 @@ describe("the previous release's room that is behind or loading, which the relay
   for (const behind of [true, false]) {
     test(`in xbayz Carol types b after b; Bob deletes b, which Alice gets; ${behind ? "Carol's b reaches Alice alone, and the room, behind, gets Alice's Tab before it" : "Carol's b reaches every page and the room before Alice's Tab (a control)"}, through the room relay: ${behind ? "the previous release's room behind or loading, which the guard cannot see: xayz, Carol's b deleted" : "xbayz"}`, async () => {
       await withRoom("- first\n- xbayz\n- last\n", OPTIONS, async (room) => {
-        const { alice, bob, carol } = room;
+        const { bob, carol } = room;
         if (carol === undefined) throw new Error("the room has no Carol");
         const unitId = textblockId(bob.view.state.doc, "xbayz");
         typesAs(carol.view, unitId, 2, "b", "human:carol");
@@ -3301,11 +3712,8 @@ describe("the previous release's room that is behind or loading, which the relay
         else room.send(carol);
         deletesAt(bob.view, unitId, 1);
         room.send(bob);
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice, true);
-        expect(carryWork.withheld).toEqual([]);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         expect(parkedReading.parkedOf(room.server).deletes !== null).toBe(behind);
         room.send(carol);
         room.send(bob);
@@ -3329,21 +3737,12 @@ describe("the previous release's room that is behind or loading, which the relay
         const { alice, bob, carol } = room;
         if (carol === undefined) throw new Error("the room has no Carol");
         const unitId = textblockId(bob.view.state.doc, "c\ny");
-        bobWrites(["break", 0])(bob.view, unitId);
-        room.send(bob);
-        await room.settle();
-        bobWrites(["delete", 1, 2])(alice.view, unitId);
-        room.send(alice);
-        await room.settle();
-        typesAs(carol.view, unitId, 0, "c", "human:carol");
+        await carolTypesBeforeBobsBreak(room, carol, unitId);
         if (behind) toAliceAlone(room, carol);
         else room.send(carol);
         expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice, true);
-        expect(carryWork.withheld).toEqual([]);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         expect(parkedReading.parkedOf(room.server).deletes !== null).toBe(behind);
         await room.settle();
         expectHeld(room, unitId, {
@@ -3367,7 +3766,7 @@ describe("the relay-race guard withholds for the whole frame: where the frame pa
       const options = {
         author: SEED_AUTHOR,
         carol: true,
-        clients: { alice: 3, bob: 4, carol: 2 },
+        clients: CAROL_ALICE_BOB,
         relay: "sender" as const,
       };
       const play = () =>
@@ -3380,9 +3779,7 @@ describe("the relay-race guard withholds for the whole frame: where the frame pa
           relayPastBob(room, carol);
           bobWrites(["delete", 1, 2], ["delete", 0, 1], ["break", 1])(bob.view, unitId);
           deletesAt(alice.view, lastId, 0);
-          alicePresses("Tab")(room, unitId);
-          resetCarryWork();
-          room.send(alice, true);
+          aliceTabs(room, unitId, true);
           expect(parkedReading.parkedOf(bob.doc).deletes).not.toBeNull();
           expect(carryWork.withheld?.map(({ client, kind }) => [client, kind])).toEqual(
             guarded ? [[4, "node"]] : []
@@ -3428,7 +3825,7 @@ describe("a copy that reaches Bob before another writer's update it holds leaves
         const options = {
           author: SEED_AUTHOR,
           carol: true,
-          clients: { alice: 3, bob: 4, carol: 2 },
+          clients: CAROL_ALICE_BOB,
           relay: "room" as const,
         };
         const play = () =>
@@ -3498,7 +3895,7 @@ describe("the relay race: a copy that reaches Bob before another writer's update
         const options = {
           author: SEED_AUTHOR,
           carol: true,
-          clients: { alice: 3, bob: 4, carol: 2 },
+          clients: CAROL_ALICE_BOB,
           relay: "sender" as const,
         };
         const play = () =>
@@ -3506,18 +3903,11 @@ describe("the relay race: a copy that reaches Bob before another writer's update
             const { alice, bob, carol } = room;
             if (carol === undefined) throw new Error("the room has no Carol");
             const unitId = textblockId(bob.view.state.doc, "c\ny");
-            bobWrites(["break", 0])(bob.view, unitId);
-            room.send(bob);
-            await room.settle();
-            bobWrites(["delete", 1, 2])(alice.view, unitId);
-            room.send(alice);
-            await room.settle();
-            typesAs(carol.view, unitId, 0, "c", "human:carol");
+            await carolTypesBeforeBobsBreak(room, carol, unitId);
             if (race) relayPastBob(room, carol);
             else room.send(carol);
             expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
-            alicePresses("Tab")(room, unitId);
-            room.send(alice, true);
+            aliceTabs(room, unitId, true);
             await room.settle();
             expectHeld(room, unitId, {
               text: doubled ? "<hardbreak>c<hardbreak>y" : "c<hardbreak>y",
@@ -3547,7 +3937,7 @@ describe("the relay race, which the relay-race guard cannot see: a letter of Bob
       const options = {
         author: SEED_AUTHOR,
         carol: true,
-        clients: { alice: 3, bob: 4, carol: 2 },
+        clients: CAROL_ALICE_BOB,
         relay: "sender" as const,
       };
       await withRoom(listSeed("xy", { last: true }), options, async (room) => {
@@ -3562,9 +3952,8 @@ describe("the relay race, which the relay-race guard cannot see: a letter of Bob
         if (race) relayPastBob(room, carol);
         else room.send(carol);
         expect(textOf(elementById(alice.doc, unitId))).toBe("xy");
-        alicePresses("Tab")(room, unitId);
-        room.send(alice, true);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         await room.settle();
         expectHeld(room, unitId, { text: race ? "xqy" : "xy" });
         for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
@@ -3595,7 +3984,7 @@ describe("the relay-race guard reads only what each frame adds to what the page 
       const options = {
         author: SEED_AUTHOR,
         carol: true,
-        clients: { alice: 3, bob: 4, carol: 2 },
+        clients: CAROL_ALICE_BOB,
         relay: "sender" as const,
       };
       await withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
@@ -3607,9 +3996,7 @@ describe("the relay-race guard reads only what each frame adds to what the page 
         const [, seedB] = liveTokens(bob.doc, unitId);
         deletesAt(bob.view, unitId, 1);
         room.send(bob);
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice);
+        aliceTabs(room, unitId);
         expect(carryWork.withheld?.map((each) => [itemKey(each), each.kind])).toEqual([
           [seedB.id, "letter"],
         ]);
@@ -3658,12 +4045,12 @@ describe("the relay-race guard withholds only the placements of the frame that p
       const options = {
         author: SEED_AUTHOR,
         carol: true,
-        clients: { alice: 3, bob: 4, carol: 2 },
+        clients: CAROL_ALICE_BOB,
         relay: "sender" as const,
       };
       const play = () =>
         withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
-          const { alice, bob, carol } = room;
+          const { bob, carol } = room;
           if (carol === undefined) throw new Error("the room has no Carol");
           const unitId = textblockId(bob.view.state.doc, "xbayz");
           typesAs(carol.view, unitId, 2, "b", "human:carol");
@@ -3673,9 +4060,7 @@ describe("the relay-race guard withholds only the placements of the frame that p
           room.send(bob);
           typesAs(bob.view, unitId, 4, "Q", "human:bob");
           const q = liveTokens(bob.doc, unitId)[4];
-          alicePresses("Tab")(room, unitId);
-          resetCarryWork();
-          room.send(alice);
+          aliceTabs(room, unitId);
           const placed = [[seedB.id, "letter"]];
           expect(carryWork.withheld?.map((each) => [itemKey(each), each.kind])).toEqual(
             guarded ? placed : []
@@ -3713,7 +4098,7 @@ describe("the relay race with a frame that adds nothing pending, which the relay
   const OPTIONS = {
     author: SEED_AUTHOR,
     carol: true,
-    clients: { alice: 3, bob: 4, carol: 2 },
+    clients: CAROL_ALICE_BOB,
     relay: "room" as const,
   };
   const DELIVERIES_HERE = ["after the copy", "before the copy"] as const;
@@ -3777,13 +4162,7 @@ describe("the relay race with a frame that adds nothing pending, which the relay
         const { alice, bob, carol } = room;
         if (carol === undefined) throw new Error("the room has no Carol");
         const unitId = textblockId(bob.view.state.doc, "c\ny");
-        bobWrites(["break", 0])(bob.view, unitId);
-        room.send(bob);
-        await room.settle();
-        bobWrites(["delete", 1, 2])(alice.view, unitId);
-        room.send(alice);
-        await room.settle();
-        typesAs(carol.view, unitId, 0, "c", "human:carol");
+        await carolTypesBeforeBobsBreak(room, carol, unitId);
         const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(bob.doc));
         if (race) relayPastBob(room, carol);
         else room.send(carol);
@@ -3793,11 +4172,8 @@ describe("the relay race with a frame that adds nothing pending, which the relay
         const dave = daveDeletes(room.server, unitId, typed.id);
         expect(roomDeletedAll(room, carols)).toBe(true);
         if (!race) for (const page of [bob, carol]) Y.applyUpdate(page.doc, dave, RELAY);
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice, true);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
-        expect(carryWork.withheld).toEqual([]);
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         await room.settle();
         catchUp(room);
         await room.settle();
@@ -3839,13 +4215,10 @@ describe("the relay race with a frame that adds nothing pending, which the relay
         const dave = daveDeletes(room.server, unitId, typed.id);
         expect(roomDeletedAll(room, carols)).toBe(true);
         if (!race) for (const page of [bob, carol]) Y.applyUpdate(page.doc, dave, RELAY);
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice, true);
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         const copy = ids(bob.doc, unitId);
         expect(copy).toHaveLength(5);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
-        expect(carryWork.withheld).toEqual([]);
         expect(carryWork.explained?.map(itemKey)).toEqual(race ? [logged.id] : []);
         await room.settle();
         catchUp(room);
@@ -3866,30 +4239,41 @@ describe("the relay race with a frame that adds nothing pending, which the relay
     });
   }
 
+  // The seed's break ends its text, so Carol's delete of it merges no texts, and his break reaches
+  // her only after it, so the break she deletes is the seed's: next to his, the binding would
+  // delete either.
   for (const delivery of DELIVERIES_HERE) {
     const race = delivery === "after the copy";
-    test(`in c, a break and y, Bob puts a break after the seed's break, which every page has; Carol deletes the seed's break, which Alice gets; Alice Tabs; ${race ? "Carol's delete reaches Bob after the copy" : "Carol's delete reaches Bob before the copy (a control)"}, through the room relay: ${race ? "the relay race with a frame that adds nothing pending, worse than main: his break reads twice, once written by his page" : "his break reads once, Alice's copy of it"}`, async () => {
-      await withRoom(listSeed("c\ny", { last: true }), OPTIONS, async (room) => {
+    test(`in c and a break, Bob puts a break after the seed's break, which Alice and the room get; Carol, before his break reaches her, deletes the seed's break, which Alice gets; Alice Tabs; ${race ? "Carol's delete reaches Bob after the copy" : "Carol's delete reaches Bob before the copy (a control)"}, through the room relay: ${race ? "the relay race with a frame that adds nothing pending, worse than main: his break reads twice, once written by his page" : "his break reads once, Alice's copy of it"}`, async () => {
+      const seeded = parse(listSeed("c\ny", { last: true }));
+      let y = -1;
+      seeded.descendants((node, pos) => {
+        if (node.isText && node.text === "y") y = pos;
+      });
+      const seed = EditorState.create({ doc: seeded }).tr.delete(y, y + 1).doc;
+      await withRoom(seed, OPTIONS, async (room) => {
         const { alice, bob, carol } = room;
         if (carol === undefined) throw new Error("the room has no Carol");
-        const unitId = textblockId(bob.view.state.doc, "c\ny");
+        const unitId = textblockId(bob.view.state.doc, "c\n");
         bobWrites(["break", 2])(bob.view, unitId);
-        room.send(bob);
-        await room.settle();
-        expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak><hardbreak>y");
+        const bobs = Y.encodeStateAsUpdate(bob.doc, Y.encodeStateVector(alice.doc));
+        Y.applyUpdate(room.server, bobs, RELAY);
+        Y.applyUpdate(alice.doc, bobs, RELAY);
+        expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak><hardbreak>");
         deletesAt(carol.view, unitId, 1);
         if (race) relayPastBob(room, carol);
         else room.send(carol);
-        expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice, true);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
-        expect(carryWork.withheld).toEqual([]);
+        Y.applyUpdate(carol.doc, bobs, RELAY);
+        for (const doc of [alice.doc, carol.doc]) {
+          expect(textOf(elementById(doc, unitId))).toBe("c<hardbreak>");
+          expect(breakWriters(doc, unitId)).toEqual([4]);
+        }
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         await room.settle();
         catchUp(room);
         await room.settle();
-        expectHeld(room, unitId, { text: race ? "c<hardbreak><hardbreak>y" : "c<hardbreak>y" });
+        expectHeld(room, unitId, { text: race ? "c<hardbreak><hardbreak>" : "c<hardbreak>" });
         for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
           expect(breakWriters(doc, unitId)).toEqual(race ? [3, 4] : [3]);
         }
@@ -3916,11 +4300,8 @@ describe("the relay race with a frame that adds nothing pending, which the relay
         typesAs(bob.view, unitId, ids(bob.doc, unitId).indexOf(last.id), "q", "human:bob");
         expect(textOf(elementById(bob.doc, unitId))).toBe(race ? "xbqby" : "xqby");
         expect(textOf(elementById(alice.doc, unitId))).toBe("xby");
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice, true);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
-        expect(carryWork.withheld).toEqual([]);
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         room.send(bob);
         await room.settle();
         catchUp(room);
@@ -3962,11 +4343,8 @@ describe("the relay race with a frame that adds nothing pending, which the relay
         typesAs(alice.view, unitId, 1, "z", "human:alice");
         deletesAt(alice.view, unitId, 1);
         expect(textOf(elementById(alice.doc, unitId))).toBe("xabay");
-        alicePresses("Tab")(room, unitId);
-        resetCarryWork();
-        room.send(alice, true);
-        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
-        expect(carryWork.withheld).toEqual([]);
+        aliceTabs(room, unitId, true);
+        expectBobParksNothing(room);
         expect(carryWork.explained?.map(itemKey)).toEqual(
           race ? [firstA.id] : [secondB.id, strongA.id]
         );
@@ -4973,19 +5351,23 @@ function watchReplacement<T>(
   const item = element._item;
   let held: { readonly live: readonly Token[]; readonly before: T } | undefined;
   let replaced: Replaced<T> | undefined;
+  // A state answer cut into messages reads as the page's carry reads it, through the same
+  // reader: from before its first message (`AnswerSeries.continues`), and with what every message
+  // of it brought where the carry reads them as one frame (`answerReading`).
   page.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
-    if (transaction.local || replaced !== undefined) return;
+    if (transaction.local || replaced !== undefined || page.series.continues(transaction)) return;
     held = { before: read(element), live: liveTokens(page.doc, unitId) };
   });
   page.doc.on("afterTransaction", (transaction: Y.Transaction) => {
     if (transaction.local || replaced !== undefined || item === null || held === undefined) return;
     if (!Y.isDeleted(transaction.deleteSet, item.id)) return;
+    const own = structuralCarryOf(page.view)?.ownClients ?? new Set([page.doc.clientID]);
     const frame = room.applying();
     const deletes = frame === undefined ? undefined : Y.decodeUpdate(frame).ds;
     replaced = {
       ...held,
       after: read(element),
-      collected: broughtCollected(transaction),
+      collected: broughtCollected(carryRead.answerReading(transaction, page.series, own)),
       deletes: (id) => {
         const [client, clock] = id.split(":").map(Number);
         return deletes !== undefined && Y.isDeleted(deletes, Y.createID(client, clock));
@@ -5122,7 +5504,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   // lets go, or that another writer deleted, or around the seed's break where he deleted it,
   // which may come back, as at main.
   // CI runs 150 seeds and the pinned ones; the merge group's break sweep runs seeds 151 to 1,150
-  // with the same bytes (`seedRuns`).
+  // with the same bytes (`seedRuns`), leaving out the pinned 1038 and 1040, which CI plays.
   /**
    * Seeds :bun_test runs past its count (`seedRuns`), whose read misses the trace where Bob's page
    * reads none of its own inline nodes absent from the copy: of the first 1,150 the only ones, and
@@ -6893,7 +7275,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     [246, "rewritten over"],
     [332, "rewritten over"],
     [332, "seventh"],
-    [174, "eighth"],
     [14, "twelfth"],
     [135, "deleted run"],
     [96, "break in a run"],
@@ -6918,11 +7299,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /**
    * Seeds :bun_test runs past its count (`seedRuns`), with no case of their own: each holds its
    * letters as the trace gives only where the carry deletes by item and reads looks as each writer
-   * wrote them, 254 the looks Bob's page wrote its own letters with before its format cleanup, and
+   * wrote them, 254 the looks Bob's page wrote its own letters with before its format cleanup,
    * 1014 and 1431 the letter Bob typed again, which her copy's equal letter elsewhere (her paste of
-   * his earlier one, or that earlier one) does not stand for.
+   * his earlier one, or that earlier one) does not stand for, and 174 Alice's own letter, which her
+   * move reaches Bob with in a reconnect: the answer in one frame needs the eighth case there, and
+   * cut as ygo cuts it, 1166 is the seed that needs it.
    */
-  const PINNED: readonly number[] = [520, 927, 254, 1014, 1431];
+  const PINNED: readonly number[] = [520, 927, 254, 1014, 1431, 174];
   /** Who has Carol's edit before Alice's writes reach Bob; undefined where Carol makes none. */
   const CAROL = [undefined, "Alice", "Bob", "neither"] as const;
   const CAROL_EDITS = ["types over", "pastes over", "retypes"] as const;
@@ -7519,11 +7902,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /**
    * What a control adds to a play: with `dropT0`, the carry's record also holds a drop of the
    * letter Bob typed again through the `unlike` pool; with `dropBreaks`, the record holds no carry
-   * write of a hard break Bob put in, as for a carry that dropped it.
+   * write of a hard break Bob put in, as for a carry that dropped it; `answer` is how a reconnect's
+   * state answer reaches the page, as ygo cuts it unless it says otherwise.
    */
   interface Controls {
     readonly dropT0?: boolean;
     readonly dropBreaks?: boolean;
+    readonly answer?: Answer;
   }
 
   /** What seed `run` draws before its room opens. */
@@ -7619,7 +8004,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     run: number | Trace,
     mode: Mode,
     without?: Without,
-    { dropBreaks = false, dropT0 = false }: Controls = {}
+    { dropBreaks = false, dropT0 = false, answer }: Controls = {}
   ): Promise<Played> {
     const trace = typeof run === "number" ? undefined : run;
     const {
@@ -7727,7 +8112,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         let beforeTokens: readonly Token[] = [];
         let replaced = false;
         bob.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
-          if (transaction.local || replaced) return;
+          if (transaction.local || replaced || bob.series.continues(transaction)) return;
           const children: { id: string; collected: boolean }[] = [];
           for (
             let child = findElement(bob.doc, unitId)?._start ?? null;
@@ -7743,12 +8128,16 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         });
         bob.doc.on("afterTransaction", (transaction: Y.Transaction) => {
           if (transaction.local) return;
+          // A later message of a reconnect's state answer that the carry reads with the series
+          // reads with it here too, through the carry's own reader (`answerReading`).
+          const own = structuralCarryOf(bob.view)?.ownClients ?? new Set([bob.doc.clientID]);
+          const read = carryRead.answerReading(transaction, bob.series, own);
           const wrote = ({ client, clock }: Y.ID) =>
-            clock >= (transaction.beforeState.get(client) ?? 0) &&
+            clock >= (read.beforeState.get(client) ?? 0) &&
             clock < (transaction.afterState.get(client) ?? 0);
           const now = findElement(bob.doc, unitId)?._item?.id;
           const replacing =
-            (holding !== undefined && Y.isDeleted(transaction.deleteSet, holding)) ||
+            (holding !== undefined && Y.isDeleted(read.deleteSet, holding)) ||
             (now !== undefined && wrote(now));
           if (now !== undefined) holding = now;
           if (!replacing) return;
@@ -7757,8 +8146,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             replacedTokens = beforeTokens;
           }
           replaced = true;
-          if (broughtCollected(transaction)) collectedArrived = true;
-          if (now !== undefined && wrote(now)) twinCopy ??= copyAfter(bob.doc, unitId, transaction);
+          if (broughtCollected(read)) collectedArrived = true;
+          if (now !== undefined && wrote(now) && (twinCopy === undefined || read !== transaction)) {
+            twinCopy = copyAfter(bob.doc, unitId, read);
+          }
         });
       }
       // Alice's copy's own format items with the letters each marks there, the name of each item
@@ -7802,11 +8193,15 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const movedLetters = new Set(movedAt.map((at) => seedView[at]));
       // The look each item of Bob's unit held right before the transaction that replaced it, as
       // the carry on his page reads it, by the source of the item: an item his hard break wrote
-      // again stands for the one it replaced, as the log hands over to it.
+      // again stands for the one it replaced, as the log hands over to it. A reconnect's state
+      // answer cut into messages is one such transaction, read from before its first message:
+      // neither a later message nor a write of his page's while the copy is the unit's live
+      // element takes the looks again.
       let bobsUnitLooks = new Map<string, string>();
       const bobsUnit = elementById(bob.doc, unitId);
-      bob.doc.on("beforeTransaction", () => {
-        if (bobsUnit._item?.deleted !== false) return;
+      bob.doc.on("beforeTransaction", (transaction: Y.Transaction) => {
+        if (bobsUnit._item?.deleted !== false || bob.series.continues(transaction)) return;
+        if (elementById(bob.doc, unitId) !== bobsUnit) return;
         bobsUnitLooks = new Map(
           liveTokens(bob.doc, unitId).map(({ id, look }) => [sources.get(id) ?? id, look])
         );
@@ -8342,7 +8737,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       }
       if (via === "a reconnect") {
         room.sync();
-        room.reconnect(bob);
+        room.reconnect(bob, answer);
       } else if (order === "the typing first") {
         room.send(bob);
         room.send(alice, merged);
@@ -8352,7 +8747,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       }
       await room.settle();
       if (carolSees === "neither" && carol !== undefined) {
-        room.reconnect(carol);
+        room.reconnect(carol, answer);
         await room.settle();
       }
 
@@ -10812,6 +11207,34 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(textWorse(head, main, "server").has("order")).toBe(true);
     expect((await judgeSeed(1376)).verdict).toBe("(c) as at main, Carol or Bob's Undo");
   });
+
+  const CUT_ANSWER_SEEDS = [
+    [989, "worse than main", true],
+    [1388, "as with no structural edit", false],
+  ] as const;
+  for (const [run, controlReads, controlWorse] of CUT_ANSWER_SEEDS) {
+    test(`seed ${run}, a reconnect whose answer ygo cuts into messages, reads as the answer in one frame, and no letter Bob deleted comes back: his deletion log records the series' messages once, as the series so far; recorded as each message comes (a control), a letter he deleted comes back, ${controlReads}`, async () => {
+      const looks = (played: Played) =>
+        [...played.reads].map(([surface, read]) => [surface, read.map(({ look }) => look)]);
+      const back = (failures: readonly string[]) =>
+        failures.some((failure) => failure.startsWith("a letter Bob deleted is back"));
+      const one = await play(run, "the carry", undefined, { answer: "in one frame" });
+      expect(looks(await play(run, "the carry"))).toEqual(looks(one));
+      const head = await judgeSeed(run);
+      expect([back(head.head.failures), head.worse]).toEqual([false, []]);
+      const holds = spyOn(AnswerSeries.prototype, "holdsRecord").mockReturnValue(false);
+      try {
+        expect(looks(await play(run, "the carry"))).not.toEqual(looks(one));
+        const control = await judgeSeed(run);
+        expect([back(control.head.failures), control.worse.length > 0]).toEqual([
+          true,
+          controlWorse,
+        ]);
+      } finally {
+        holds.mockRestore();
+      }
+    });
+  }
 
   test("a drop through unlike of the letter Bob typed again stands only under the retyped case: in seed 1088, where he typed it at the place of the letter he deleted and that letter stands there in its look in her copy, such a drop is no fault; read with his letter elsewhere, it is", async () => {
     // The control adds the drop itself: no seed's carry drops the letter typed again there.
@@ -13694,7 +14117,7 @@ describe("a letter Bob deleted beside a letter equal to it in content and marks,
     test(`in cd Alice types c at the start; Bob deletes the second c; Carol, unseen by Bob, retypes the first as hers in strong, and Alice Tabs, through the ${relay} relay: the seed's c stays, as at main`, async () => {
       await withRoom(
         "- first\n- cd\n",
-        { author: SEED_AUTHOR, carol: true, clients: { alice: 3, bob: 4, carol: 2 }, relay },
+        { author: SEED_AUTHOR, carol: true, clients: CAROL_ALICE_BOB, relay },
         async (room) => {
           const { alice, bob, carol } = room;
           if (carol === undefined) throw new Error("the room has no third page");
@@ -13768,7 +14191,7 @@ describe("a letter Bob kept is paired with Alice's copy by the look its writer w
   test("1262's shape: where Alice's later typing swapped the looks of her copies of Bob's kept b and the b he deleted, the copy wearing the deleted b's look is deleted, and his b's look stays", async () => {
     const options = {
       author: "human:alice",
-      clients: { alice: 3, bob: 4, carol: 2 },
+      clients: CAROL_ALICE_BOB,
       relay: "sender" as const,
     };
     await withRoom("- first\n- baaaa\\\n  b\n", options, async (room) => {
@@ -14117,7 +14540,7 @@ describe("a hard break Bob typed that the copy's ways into his element, in order
       test(`in d, a break and dd, Bob deletes the break and the d after it, then the first d, and puts a break after the d left; Alice, who saw none of it, Tabs, ${order}, through ${delivery}: his break stands at the end, written by his page`, async () => {
         await withRoom(
           "- first\n- d\\\n  dd\n",
-          { author: SEED_AUTHOR, clients: { alice: 3, bob: 4, carol: 2 }, relay },
+          { author: SEED_AUTHOR, clients: CAROL_ALICE_BOB, relay },
           async (room) => {
             const unitId = await deleteBesideATab(
               room,

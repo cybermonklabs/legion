@@ -29,6 +29,7 @@ import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
+import { type AnswerSeries, answerSeriesOf } from "./answer-series";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { type Parked, parkedOf, parksMore } from "./parked-updates";
@@ -38,6 +39,7 @@ import { planCarry } from "./structural-carry";
 import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
 import { DeliberateDeleteLog } from "./structural-carry-log";
 import { PendingMoveStore } from "./structural-carry-pending";
+import { answerReading, seriesView } from "./structural-carry-read";
 import type {
   AttributeCarry,
   CarriedNode,
@@ -186,6 +188,13 @@ export class StructuralCarry {
   private readonly carets = new WeakMap<Y.Transaction, Caret>();
   /** What the store parked as each remote transaction began, for the relay-race guard. */
   private readonly parked = new WeakMap<Y.Transaction, Parked>();
+  /**
+   * The messages of the connection's answer series whose record the log holds back, as the series
+   * so far in one frame, and whether the log has recorded the running series once already.
+   */
+  private held: Y.Transaction | undefined;
+  private seriesRecorded = false;
+  private readonly endsListening: (() => void) | undefined;
 
   constructor(
     readonly view: EditorView,
@@ -208,6 +217,7 @@ export class StructuralCarry {
     this.marker = shared.marker;
     doc.on("beforeTransaction", this.beforeTransaction);
     doc.on("afterTransaction", this.afterTransaction);
+    this.endsListening = answerSeriesOf(doc)?.onEnd(this.seriesEnded);
   }
 
   /**
@@ -268,6 +278,8 @@ export class StructuralCarry {
       markers.delete(this.doc);
     }
     this.promotions.destroy();
+    this.endsListening?.();
+    this.held = undefined;
     this.queue = [];
     this.waitingDeletes = [];
     this.waitingWork = [];
@@ -315,21 +327,64 @@ export class StructuralCarry {
    */
   private read(transaction: Y.Transaction): void {
     this.promotions.onTransaction(transaction);
+    const series = transaction.local ? undefined : answerSeriesOf(this.doc);
+    const reading = answerReading(transaction, series, this.ownClients);
     try {
-      if (!transaction.local) this.carry(transaction);
+      if (!transaction.local) this.carry(transaction, reading);
     } finally {
-      const excluded = transaction.local ? excludedItems(transaction) : [];
-      this.log.record(transaction, excluded, this.unwrittenDeletes());
+      this.record(transaction, reading, series);
     }
   }
 
-  private carry(transaction: Y.Transaction): void {
+  /**
+   * Hands the log `transaction`. The log reads a reconnect's state answer cut into messages as one
+   * frame, as the plan reads it: it holds back the record of each message of the series
+   * (`AnswerSeries.holdsRecord`) until the plan reads one with the series (`reading`), the last
+   * part comes, or the series ends (`seriesEnded`), and then records them once, as the series so
+   * far (`seriesView`). The series' later messages, and the page's own transactions at any time,
+   * record as they come.
+   */
+  private record(
+    transaction: Y.Transaction,
+    reading: Y.Transaction,
+    series: AnswerSeries | undefined
+  ): void {
+    const excluded = transaction.local ? excludedItems(transaction) : [];
+    const running = series?.carries(transaction) === true && !this.seriesRecorded;
+    if (running && reading === transaction && series.holdsRecord(transaction)) {
+      this.held = seriesView(transaction, series, this.ownClients) ?? transaction;
+      return;
+    }
+    if (running && this.held !== undefined) {
+      const whole =
+        reading !== transaction
+          ? reading
+          : (seriesView(transaction, series, this.ownClients) ?? transaction);
+      this.held = undefined;
+      this.seriesRecorded = true;
+      this.log.record(whole, excluded, this.unwrittenDeletes());
+      return;
+    }
+    if (running && reading !== transaction) this.seriesRecorded = true;
+    this.log.record(transaction, excluded, this.unwrittenDeletes());
+  }
+
+  /** Records what the log held back of a series that ended before it recorded it once. */
+  private readonly seriesEnded = (): void => {
+    const held = this.held;
+    this.held = undefined;
+    this.seriesRecorded = false;
+    if (held === undefined || this.destroyed) return;
+    dropOnFailure("the deletion log", () => this.log.record(held, [], this.unwrittenDeletes()));
+  };
+
+  private carry(transaction: Y.Transaction, reading: Y.Transaction): void {
     const caret = this.carets.get(transaction);
     this.carets.delete(transaction);
     const parked = this.parked.get(transaction);
     this.parked.delete(transaction);
     const plan = planCarry(
-      transaction,
+      reading,
       this.ownClients,
       this.log,
       this.pendingMoves,

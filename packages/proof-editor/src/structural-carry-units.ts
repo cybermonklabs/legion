@@ -14,6 +14,7 @@ import {
   addedBy,
   blockIdBefore,
   entryBefore,
+  forEachDeletedStruct,
   inlineKey,
   isCarryContainer,
   lastValue,
@@ -140,34 +141,27 @@ export class ReplacedUnits {
     const units = new Set<Y.XmlElement>();
     const holders = new Set<Y.XmlElement>();
     const blocks = new Set<Y.XmlElement>();
-    const { deleteSet, doc } = this.reading.transaction;
-    for (const client of this.own) {
-      const ranges = deleteSet.clients.get(client);
-      const structs = doc.store.clients.get(client);
-      if (ranges === undefined || structs === undefined) continue;
-      for (const { clock, len } of ranges) {
-        for (let index = Y.findIndexSS(structs, clock); index < structs.length; index++) {
-          const struct = structs[index];
-          if (struct.id.clock >= clock + len) break;
-          carryWork.walked += 1;
-          if (!(struct instanceof Y.Item) || !shownBefore(this.reading, struct)) continue;
-          const parent = struct.parent;
-          if (struct.parentSub !== null) {
-            if (parent instanceof Y.XmlElement) holders.add(parent);
-          } else if (parent instanceof Y.XmlText) {
-            const owner = parent._item?.parent;
-            if (owner instanceof Y.XmlElement) units.add(owner);
-          } else if (parent instanceof Y.XmlElement && struct.content instanceof Y.ContentType) {
-            const type = struct.content.type;
-            if (type instanceof Y.XmlElement && this.blockIdBefore(type) !== undefined) {
-              blocks.add(type);
-            } else {
-              units.add(parent);
-            }
+    forEachDeletedStruct(
+      this.reading.transaction,
+      (struct) => {
+        if (!(struct instanceof Y.Item) || !shownBefore(this.reading, struct)) return;
+        const parent = struct.parent;
+        if (struct.parentSub !== null) {
+          if (parent instanceof Y.XmlElement) holders.add(parent);
+        } else if (parent instanceof Y.XmlText) {
+          const owner = parent._item?.parent;
+          if (owner instanceof Y.XmlElement) units.add(owner);
+        } else if (parent instanceof Y.XmlElement && struct.content instanceof Y.ContentType) {
+          const type = struct.content.type;
+          if (type instanceof Y.XmlElement && this.blockIdBefore(type) !== undefined) {
+            blocks.add(type);
+          } else {
+            units.add(parent);
           }
         }
-      }
-    }
+      },
+      this.own
+    );
     return { blocks, holders, units };
   }
 
