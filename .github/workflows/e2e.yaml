@@ -108,9 +108,9 @@ jobs:
     needs: select
     if: needs.select.outputs.head_worker_image == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45 # the build step's 42 and the checkout's 3
+    timeout-minutes: 143 # what its steps can spend, as release-push.test.sh computes and holds it
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 143 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
     permissions:
       contents: read
@@ -124,9 +124,9 @@ jobs:
           persist-credentials: false
 
       - name: Build this head's worker image
-        timeout-minutes: 42 # the build job of the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30; 12 more for runners
+        timeout-minutes: 132 # worker-image.yaml's build job limit, which the run it waits on may spend, and 12 minutes for runners
         env:
-          STEP_TIMEOUT_MINUTES: 42 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 132 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
