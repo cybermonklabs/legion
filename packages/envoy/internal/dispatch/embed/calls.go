@@ -80,11 +80,8 @@ type Call struct {
 // the order they began. A search puts one on its query embedding's context, so its record lists
 // each call the embedding sent. Its zero value is ready, and it is safe for concurrent use.
 type CallLog struct {
-	mu      sync.Mutex
-	calls   []Call
-	running int
-	// ended is closed, and replaced, each time a call ends while Calls waits.
-	ended chan struct{}
+	mu    sync.Mutex
+	calls []Call
 	// began is the idle time of each host the embedding calls, read as the embedding began
 	// (beginEmbedding), which each of its calls to that host lists.
 	began []hostIdle
@@ -112,31 +109,13 @@ func callLogOf(ctx context.Context) *CallLog {
 	return log
 }
 
-// Calls answers the calls listed, once every call that began has ended, or as they stand once ctx
-// ends first, when a call that has not ended has no outcome yet. A search reads them as it stores
-// its record. An embedding through FirstOf has every call ended once it returns; a search that
-// answered before its embedding did (the api package's queryEmbedding) ended the embedding as it
-// answered, and Calls waits for its calls to return.
-func (l *CallLog) Calls(ctx context.Context) []Call {
-	for {
-		l.mu.Lock()
-		if l.running == 0 {
-			defer l.mu.Unlock()
-			return slices.Clone(l.calls)
-		}
-		if l.ended == nil {
-			l.ended = make(chan struct{})
-		}
-		ended := l.ended
-		l.mu.Unlock()
-		select {
-		case <-ended:
-		case <-ctx.Done():
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			return slices.Clone(l.calls)
-		}
-	}
+// Calls answers the calls listed. Its caller reads them once the embedding that sent them has
+// returned, when each has ended and has its outcome: an AzureClient's call ends before the client's
+// Embed returns, and FirstOf returns only once every call it sent has returned.
+func (l *CallLog) Calls() []Call {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.calls)
 }
 
 // beginEmbedding reads, as an embedding sent through embedders begins, the idle time of each
@@ -169,7 +148,6 @@ func (l *CallLog) begin(host *endpointActivity, deployment string, now time.Time
 		idle = host.idleLocked(now)
 	}
 	l.calls = append(l.calls, Call{Deployment: deployment, Idle: idle})
-	l.running++
 	return len(l.calls) - 1
 }
 
@@ -179,11 +157,6 @@ func (l *CallLog) end(at int, duration time.Duration, outcome string, headers ma
 	defer l.mu.Unlock()
 	call := &l.calls[at]
 	call.Duration, call.Outcome, call.Headers, call.OtherHeaders = duration, outcome, headers, others
-	l.running--
-	if l.ended != nil {
-		close(l.ended)
-		l.ended = nil
-	}
 }
 
 // take marks the call slot names as the one whose answer was taken; a nil log or slot, or a slot no

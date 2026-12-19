@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -310,6 +312,81 @@ func TestTheHedgeDeploymentTakesAQuerysSecondCall(t *testing.T) {
 	slices.Sort(models)
 	if want := []string{"embed-v-4-0", "eval-embed-v-4-0"}; !slices.Equal(models, want) {
 		t.Errorf("the query's two calls named %v, want %v", models, want)
+	}
+}
+
+// The keep-warm runs from the command (startKeepWarm), on the clock it is given, only while
+// DISPATCH_EMBED_KEEP_WARM_INTERVAL is on, and calls the one deployment
+// DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT names, once each interval the endpoint's host goes with no
+// call: in warm-same the primary's, and in warm-other the hedge deployment's, the other deployment
+// of the two never called. Off, the default, it arms nothing, the stand-in has no call however far
+// the clock moves, and its wait returns at once; on, its wait returns once its context ends. It is
+// handed the client alone, nothing of the API, so its calls are in no search record and hold no
+// meaning slot. That a failed call holds the next off for a full interval, and that any other call
+// to the host restarts the interval, embed.KeepWarm's own tests show.
+func TestTheKeepWarmCallsItsOneNamedDeploymentOnlyWhileItIsOn(t *testing.T) {
+	t.Parallel()
+	const interval = 30 * time.Second
+	for arm, tc := range map[string]struct {
+		overrides map[string]string
+		want      string
+	}{
+		"warm-same": {overrides: map[string]string{"DISPATCH_EMBED_KEEP_WARM_INTERVAL": interval.String()}, want: "embed-v-4-0"},
+		"warm-other": {overrides: map[string]string{
+			"DISPATCH_EMBED_KEEP_WARM_INTERVAL": interval.String(), "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT": "eval-embed-v-4-0",
+		}, want: "eval-embed-v-4-0"},
+		"off": {},
+	} {
+		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
+			called := make(chan string, 16)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Model string `json:"model"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				called <- body.Model
+				vector := make([]float32, embed.Dimension)
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": vector}}})
+			}))
+			t.Cleanup(server.Close)
+			hedged := map[string]string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "eval-embed-v-4-0"}
+			cfg := resolveWith(t, azureEmbedEnvironment(withOverrides(hedged, tc.overrides))).Embedder
+			cfg.AzureEndpoint = server.URL + "/models"
+			primary, err := newEmbedder(t.Context(), cfg)
+			if err != nil {
+				t.Fatalf("newEmbedder: %v", err)
+			}
+			start := time.Now()
+			fake := clocktest.New(start)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wait := startKeepWarm(ctx, fake, cfg.KeepWarmInterval, newKeepWarmTarget(cfg, primary))
+			if tc.want == "" {
+				testwait.Returns(t, "the wait of a keep-warm that is off to return at once", wait)
+				for range 20 {
+					fake.Advance(interval)
+				}
+				if armed := fake.Armed(); len(armed) != 0 || len(called) != 0 {
+					t.Fatalf("with the keep-warm off, the clock holds the waits %v and the stand-in had %d calls, want none of either", armed, len(called))
+				}
+				return
+			}
+			for round := 1; round <= 2; round++ {
+				due := start.Add(time.Duration(round) * interval)
+				fake.AwaitArmedAt(t, "the keep-warm's wait for an idle interval", due)
+				fake.Set(due)
+				if got := testwait.Receive(t, "the keep-warm call", called); got != tc.want {
+					t.Errorf("idle interval %d's keep-warm call named %s, want %s alone", round, got, tc.want)
+				}
+			}
+			fake.AwaitArmedAt(t, "the keep-warm's wait once its calls ended", start.Add(3*interval))
+			if len(called) != 0 {
+				t.Errorf("over two idle intervals the stand-in had %d calls beside one keep-warm call each, want none", len(called))
+			}
+			cancel()
+			testwait.Returns(t, "the keep-warm to return once its context ended", wait)
+		})
 	}
 }
 

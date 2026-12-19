@@ -291,7 +291,8 @@ func (c *AzureClient) send(ctx context.Context, body []byte, n int) ([][]float32
 	// The call ends in a defer, so a panic of the transport or of the answer's decoding still ends
 	// it, as failed, or canceled or timed_out where its caller's context had already ended
 	// (callOutcome): otherwise the host's record would count it in flight for good, which holds the
-	// keep-warm off and every later idle_us at 0, and the search record would wait for it.
+	// keep-warm off and every later idle_us at 0, and the search record would list it with no
+	// outcome.
 	call := c.begin(ctx)
 	var header http.Header
 	err = errAzureCallPanicked

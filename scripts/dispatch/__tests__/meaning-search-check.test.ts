@@ -140,24 +140,45 @@ describe("build", () => {
 });
 
 describe("A1", () => {
-  test("degraded present fails", async () => {
+  test("degraded on every attempt fails after three searches", async () => {
+    let searches = 0;
     const degraded = answer([issueRow("ACME-1")], { degraded: "embedder_unavailable" });
     const result = await run(["--a1-query", QUERY], {
-      dispatch: dispatch({ search: async () => degraded }),
+      dispatch: dispatch({
+        search: async () => {
+          searches += 1;
+          return degraded;
+        },
+      }),
     });
     expect(result.out).toEqual([
       "build commit=0123abcd schema=88 ok=true",
-      "A1 degraded=yes results=1 fail",
+      "A1 degraded=yes results=1 attempts=3 fail",
       "result fail exit=1",
     ]);
+    expect(searches).toBe(3);
     expect(result.code).toBe(1);
+  });
+
+  test("a degraded answer is searched again, and the next answer without it passes", async () => {
+    const answers = [
+      answer([issueRow("ACME-1")], { degraded: "embedder_unavailable" }),
+      answer([issueRow("ACME-1")]),
+    ];
+    let searches = 0;
+    const result = await run(["--a1-query", QUERY], {
+      dispatch: dispatch({ search: async () => answers[searches++] }),
+    });
+    expect(result.out).toContain("A1 degraded=no results=1 attempts=2 pass");
+    expect(searches).toBe(2);
+    expect(result.code).toBe(0);
   });
 
   test("degraded absent passes", async () => {
     const result = await run(["--a1-query", QUERY], {
       dispatch: dispatch({ search: async () => answer([issueRow("ACME-1"), projectDocument()]) }),
     });
-    expect(result.out).toContain("A1 degraded=no results=2 pass");
+    expect(result.out).toContain("A1 degraded=no results=2 attempts=1 pass");
     expect(result.out.at(-1)).toBe("result pass exit=0");
     expect(result.code).toBe(0);
   });
@@ -168,7 +189,7 @@ describe("A1", () => {
     });
     expect(result.out).toEqual([
       "build commit=0123abcd schema=88 ok=true",
-      "A1 degraded=no results=0 unavailable: no-results",
+      "A1 degraded=no results=0 attempts=1 unavailable: no-results",
       "result unavailable exit=2",
     ]);
     expect(result.code).toBe(2);
@@ -178,7 +199,7 @@ describe("A1", () => {
     const result = await run(["--a1-query", QUERY], {
       dispatch: dispatch({ search: async () => answer([], { degraded: "embedder_unavailable" }) }),
     });
-    expect(result.out).toContain("A1 degraded=yes results=0 fail");
+    expect(result.out).toContain("A1 degraded=yes results=0 attempts=3 fail");
     expect(result.code).toBe(1);
   });
 
@@ -213,7 +234,7 @@ describe("A2", () => {
   test("the issue's own row at position 3 passes", async () => {
     const results = [projectDocument(), owned("comment", "ACME-7"), issueRow("ACME-7")];
     const result = await run(["--pair", pair], { dispatch: searching(results), lexer: lexer() });
-    expect(result.out).toContain("A2 ACME-7 shared=0 position=3 pass");
+    expect(result.out).toContain("A2 ACME-7 shared=0 position=3 degraded=no attempts=1 pass");
     expect(result.out).toContain("A2 pass (pairs passed 1 of 1)");
     expect(result.code).toBe(0);
   });
@@ -221,7 +242,7 @@ describe("A2", () => {
   test("the target's own document at position 1 with no issue row fails", async () => {
     const results = [owned("document", "ACME-7"), owned("comment", "ACME-7")];
     const result = await run(["--pair", pair], { dispatch: searching(results), lexer: lexer() });
-    expect(result.out).toContain("A2 ACME-7 shared=0 position=none fail");
+    expect(result.out).toContain("A2 ACME-7 shared=0 position=none degraded=no attempts=1 fail");
     expect(result.out).toContain("A2 fail (pairs passed 0 of 1)");
     expect(result.code).toBe(1);
   });
@@ -231,7 +252,7 @@ describe("A2", () => {
       dispatch: searching([issueRow("ACME-7")]),
       lexer: lexer(["vendor"]),
     });
-    expect(result.out).toContain("A2 ACME-7 shared=1 position=1 fail");
+    expect(result.out).toContain("A2 ACME-7 shared=1 position=1 degraded=no attempts=1 fail");
     expect(result.code).toBe(1);
   });
 
@@ -246,7 +267,7 @@ describe("A2", () => {
       lexer: broken,
     });
     expect(result.out).toContain(
-      "A2 ACME-7 shared=unchecked position=1 unavailable: lexeme-database"
+      "A2 ACME-7 shared=unchecked position=1 degraded=no attempts=1 unavailable: lexeme-database"
     );
     expect(result.out).toContain("A2 unavailable (pairs passed 0 of 1)");
     expect(result.code).toBe(2);
@@ -255,7 +276,7 @@ describe("A2", () => {
   test("no lexer leaves the pair unchecked and unavailable", async () => {
     const result = await run(["--pair", pair], { dispatch: searching([issueRow("ACME-7")]) });
     expect(result.out).toContain(
-      "A2 ACME-7 shared=unchecked position=1 unavailable: lexeme-database"
+      "A2 ACME-7 shared=unchecked position=1 degraded=no attempts=1 unavailable: lexeme-database"
     );
     expect(result.code).toBe(2);
   });
@@ -282,9 +303,9 @@ describe("A2", () => {
     );
     expect(result.out).toEqual([
       "build commit=0123abcd schema=88 ok=true",
-      "A2 ACME-1 shared=0 position=none fail",
-      "A2 ACME-2 shared=0 position=1 pass",
-      "A2 ACME-3 shared=0 position=none fail",
+      "A2 ACME-1 shared=0 position=none degraded=no attempts=1 fail",
+      "A2 ACME-2 shared=0 position=1 degraded=no attempts=1 pass",
+      "A2 ACME-3 shared=0 position=none degraded=no attempts=1 fail",
       "A2 pass (pairs passed 1 of 3)",
       "result pass exit=0",
     ]);
@@ -301,14 +322,14 @@ describe("A2", () => {
       issueRow("ACME-7"),
     ];
     const result = await run(["--pair", pair], { dispatch: searching(results), lexer: lexer() });
-    expect(result.out).toContain("A2 ACME-7 shared=0 position=none fail");
+    expect(result.out).toContain("A2 ACME-7 shared=0 position=none degraded=no attempts=1 fail");
     expect(result.code).toBe(1);
   });
 
   test("fewer than five results with the target at position 2 passes", async () => {
     const results = [owned("comment", "ACME-9"), issueRow("ACME-7")];
     const result = await run(["--pair", pair], { dispatch: searching(results), lexer: lexer() });
-    expect(result.out).toContain("A2 ACME-7 shared=0 position=2 pass");
+    expect(result.out).toContain("A2 ACME-7 shared=0 position=2 degraded=no attempts=1 pass");
     expect(result.code).toBe(0);
   });
 
@@ -317,7 +338,38 @@ describe("A2", () => {
       dispatch: searching([issueRow("ACME-70")]),
       lexer: lexer(),
     });
-    expect(result.out).toContain("A2 ACME-7 shared=0 position=none fail");
+    expect(result.out).toContain("A2 ACME-7 shared=0 position=none degraded=no attempts=1 fail");
+    expect(result.code).toBe(1);
+  });
+
+  test("a degraded answer is searched again, and the first answer without it is judged", async () => {
+    const answers = [
+      answer([], { degraded: "embedder_unavailable" }),
+      answer([owned("comment", "ACME-9"), issueRow("ACME-7")]),
+    ];
+    let searches = 0;
+    const result = await run(["--pair", pair], {
+      dispatch: dispatch({ search: async () => answers[searches++] }),
+      lexer: lexer(),
+    });
+    expect(result.out).toContain("A2 ACME-7 shared=0 position=2 degraded=no attempts=2 pass");
+    expect(searches).toBe(2);
+    expect(result.code).toBe(0);
+  });
+
+  test("a pair degraded on every attempt is judged on its last answer after three searches", async () => {
+    let searches = 0;
+    const result = await run(["--pair", pair], {
+      dispatch: dispatch({
+        search: async () => {
+          searches += 1;
+          return answer([projectDocument()], { degraded: "embedder_unavailable" });
+        },
+      }),
+      lexer: lexer(),
+    });
+    expect(result.out).toContain("A2 ACME-7 shared=0 position=none degraded=yes attempts=3 fail");
+    expect(searches).toBe(3);
     expect(result.code).toBe(1);
   });
 
@@ -345,7 +397,9 @@ describe("A2", () => {
       }),
       lexer: lexer(),
     });
-    expect(result.out).toContain("A2 ACME-7 shared=unchecked position=1 unavailable: not-found");
+    expect(result.out).toContain(
+      "A2 ACME-7 shared=unchecked position=1 degraded=no attempts=1 unavailable: not-found"
+    );
     expect(result.code).toBe(2);
   });
 
@@ -598,7 +652,7 @@ describe("exit code", () => {
     const result = await run(argv, {
       dispatch: dispatch({ search: passing, coverage: async () => report(counts(10, 9, 0, 1)) }),
     });
-    expect(result.out).toContain("A1 degraded=no results=1 pass");
+    expect(result.out).toContain("A1 degraded=no results=1 attempts=1 pass");
     expect(result.out.at(-1)).toBe("result fail exit=1");
     expect(result.code).toBe(1);
   });
@@ -612,7 +666,7 @@ describe("exit code", () => {
         },
       }),
     });
-    expect(result.out).toContain("A1 degraded=yes results=1 fail");
+    expect(result.out).toContain("A1 degraded=yes results=1 attempts=3 fail");
     expect(result.out.at(-1)).toBe("result unavailable exit=2");
     expect(result.code).toBe(2);
   });
@@ -674,7 +728,7 @@ describe("output hygiene", () => {
       lexer: lexer(),
     });
     const printed = result.out.join("\n");
-    expect(printed).toContain("A2 ACME-7 shared=0 position=1 pass");
+    expect(printed).toContain("A2 ACME-7 shared=0 position=1 degraded=no attempts=1 pass");
     expect(printed).not.toContain(TITLE);
     expect(printed).not.toContain(QUERY);
   });

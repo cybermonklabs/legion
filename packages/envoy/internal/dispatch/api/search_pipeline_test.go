@@ -73,9 +73,9 @@ func TestEachPipelineInputChangesTheVersion(t *testing.T) {
 
 // A server's pipeline inputs name the second call's deployment and the keep-warm where they are
 // set, so each window of INFRA-8556's rollout records a version of its own; a keep-warm with no
-// target or no interval runs nothing and names nothing. With none of them set, the version is the
-// one the three older inputs alone gave, so a deployment that sets none records what it recorded
-// before they existed.
+// deployment or no interval runs nothing and names nothing. With none of them set, the version is
+// the one the three older inputs alone gave, so a deployment that sets none records what it
+// recorded before they existed.
 func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 	t.Parallel()
 	primary, err := embed.NewAzure(embed.AzureConfig{Endpoint: "https://embed.example/models", Deployment: "embed-v-4-0", TokensPerMinute: 300_000, APIKey: "k"})
@@ -83,13 +83,13 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 		t.Fatalf("NewAzure: %v", err)
 	}
 	hedge := primary.ForDeployment("eval-embed-v-4-0")
-	inputs := searchPipelineInputsOf(Deps{Embedder: primary, HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmTarget: hedge})
+	inputs := searchPipelineInputsOf(Deps{Embedder: primary, HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmIdentity: hedge.Identity()})
 	if inputs.HedgeIdentity != hedge.Identity() || inputs.KeepWarmInterval != 45*time.Second || inputs.KeepWarmIdentity != hedge.Identity() {
 		t.Errorf("the inputs of a server with the hedge and a warm-other keep-warm are %+v, want the hedge's identity, 45s and the hedge's identity", inputs)
 	}
 	for name, deps := range map[string]Deps{
-		"no target":   {Embedder: primary, EmbedKeepWarmInterval: 45 * time.Second},
-		"no interval": {Embedder: primary, EmbedKeepWarmTarget: primary},
+		"no deployment": {Embedder: primary, EmbedKeepWarmInterval: 45 * time.Second},
+		"no interval":   {Embedder: primary, EmbedKeepWarmIdentity: primary.Identity()},
 	} {
 		if inputs := searchPipelineInputsOf(deps); inputs.KeepWarmInterval != 0 || inputs.KeepWarmIdentity != "" {
 			t.Errorf("%s: the inputs name the keep-warm %s %q, want none", name, inputs.KeepWarmInterval, inputs.KeepWarmIdentity)

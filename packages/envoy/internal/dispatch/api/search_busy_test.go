@@ -423,9 +423,9 @@ func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
 // searches gives its slot back. A search of the present gives its slot back by itself once its
 // wait for the embedding ends, its budget after the embedding began (queryEmbedBudget); the
 // server's budget is pastTheRun (testServerOptions.embedBudget), since its timer runs on a held
-// fake clock that reads the wall clock, where a search whose read outlasted production's 600 ms
-// on a loaded machine would end its wait as it began it. So the four searches keep their slots
-// until the test releases their embeddings, and each answers by meaning.
+// fake clock that reads the wall clock, where a search whose read outlasted production's budget
+// (searchEmbedBudget) on a loaded machine would end its wait as it began it. So the four searches
+// keep their slots until the test releases their embeddings, and each answers by meaning.
 func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()

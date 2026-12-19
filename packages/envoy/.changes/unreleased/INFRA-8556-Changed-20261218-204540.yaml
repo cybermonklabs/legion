@@ -1,11 +1,16 @@
 kind: Changed
 body: |-
-  A search of the present that a caller waits on waits for its query embedding at most 600 ms after
-  the embedding began, or until its BM25 read and capped count answer where that is later, so that
-  root R1's 1 s p95 for a search, which counts the embedding, keeps 400 ms for the page statement.
-  A search whose embedding has not answered by then answers by keywords from the read it already
-  made, marked embedder_unavailable, and its record says embed_timeout, with an embed_wait step that
-  timed out. A search the question answerer makes for an answer run keeps waiting for its embedding
+  A search of the present that a caller waits on waits for its query embedding at most 900 ms after
+  the embedding began, or until its BM25 read and capped count answer where that is later. A search
+  whose embedding has not answered by then answers by keywords from the read it already made,
+  marked embedder_unavailable, and its record says embed_timeout, with an embed_wait step that
+  timed out. The budget drops a search's meaning half for at most 1% of searches: replayed on 1,167
+  pairs of production's query embeddings that ran together, the faster of the two answered after
+  600 ms in 16.5% of pairs and after 900 ms in 0.51%. A search whose two calls both land slow waits
+  up to 900 ms. That is no slower than before, when nothing bounded the embedding (a p95 of 865 ms
+  and a maximum of 2,381 ms on 2026-12-19), but on a fast keyword read a search's p95 runs about
+  0.15 to 0.3 s over the 1 s that INFRA-6722's R2 sets for search, which a 600 ms budget would meet.
+  A search the question answerer makes for an answer run keeps waiting for its embedding
   within the embedding's own 3 s bound and its run's deadline, as before.
   Every query embedding now sends its call to the model service twice at once and takes the first
   answer: production's query embeddings answer in two groups, near 386 ms and near 853 ms, and two

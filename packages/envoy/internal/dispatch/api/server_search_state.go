@@ -32,9 +32,6 @@ type serverSearchState struct {
 	// searchRecordFailures counts the search records that could not be stored
 	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
 	searchRecordFailures *metrics.Counter
-	// embedKeepWarm closes once the keep-warm register started (startEmbedKeepWarm) has returned,
-	// at the end of the server's lifetime; nil where none runs.
-	embedKeepWarm chan struct{}
 	// hedgeFailing is whether the last call to the hedge deployment that ended on its own failed
 	// (queryHedge), so its failures log one WARN line until a call of it answers again.
 	hedgeFailing atomic.Bool
@@ -134,8 +131,8 @@ type serverSearchState struct {
 	// searchEmbedBudget. Only a test sets it: a row whose searches hold every meaning slot while
 	// they wait in their embeddings gives it pastTheRun. The budget's timer runs on the server's
 	// clock, and a held fake (clocktest.Held) reads the wall clock, so on a loaded machine a search
-	// whose read outlasted 600 ms arms its budget for a moment already passed, which fires at once,
-	// and the search gives its slot back before the row releases it.
+	// whose read outlasted searchEmbedBudget arms its budget for a moment already passed, which
+	// fires at once, and the search gives its slot back before the row releases it.
 	embedBudget time.Duration
 	// searchBound overrides the bound each regular search statement runs under
 	// (statementBound); zero, which every server the deployment builds leaves it, means

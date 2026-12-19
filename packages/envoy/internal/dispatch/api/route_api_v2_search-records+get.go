@@ -37,7 +37,10 @@ var _ = declareRow(func(s *server) routeRow {
 			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing; absent where the read failed before it " +
-			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
+			"chose one, and in a record an older build stored), the embed step with calls besides (each HTTP " +
+			"call its query embedding sent to the model service, in the order they began, as deployment, us, " +
+			"outcome, taken, idle_us, and headers and other_headers where an answer came; absent for an " +
+			"embedder other than Azure's and in a record an older build stored), total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
 			"is how long it then waited for the embedding), " +

@@ -98,20 +98,30 @@ const (
 	// leaves room for, and 0.30 to 0.44 s warm.
 	searchEmbedWaitReserve = 1700 * time.Millisecond
 	// searchEmbedBudget is how long a search of the present that a caller waits on waits for its
-	// query embedding, counted from when the embedding began on the server's clock: root R1's 1 s
-	// p95 for a search counts the embedding
-	// (dispatch://INFRA-8556/comment/d5aedfaf-cedb-48ed-ab72-20e0950a693f). The search takes the
-	// vector where it answers by then, or before the read and its capped count answer where that is
-	// later, the shape INFRA-7302's spec gives a write's related-item check; otherwise it ends the
-	// embedding and answers by keywords from its read (queryEmbedding.collect).
-	// Production's query embeddings of the 24 hours to 2026-12-18T20:15Z answered in two groups, 62%
-	// near 386 ms (p95 438 ms) and 38% near 853 ms: any budget from 500 to 700 ms ends the slow
-	// group's wait alone, and 600 ms leaves R1's second 400 ms for the page statement, whose warm time
-	// is 0.30 to 0.44 s (searchEmbedWaitReserve). An answer run's search (waitForMeaning) has no
-	// budget: R1 bounds the search a caller reads, and an answer run's search is the question
-	// answerer's own, bounded by its run's deadline and the embedding's own bound, so ending its
-	// embedding at 600 ms would give the model keyword hits for a bound the run is not judged by.
-	searchEmbedBudget = 600 * time.Millisecond
+	// query embedding, counted from when the embedding began on the server's clock. The search takes
+	// the vector where it answers by then, or before the read and its capped count answer where that
+	// is later, the shape INFRA-7302's spec gives a write's related-item check; otherwise it ends the
+	// embedding and answers by keywords from its read (queryEmbedding.collect). INFRA-8556's rule of
+	// 2026-12-19 is that the budget may drop the meaning half of at most 1% of searches. A search
+	// sends two calls at once (queryEmbedders), and of the 1,167 pairs of production's query
+	// embeddings that ran together in the search records of 2026-12-17T20:15Z to 2026-12-18T20:15Z
+	// and 2026-12-19T05:45Z to 17:45Z, the faster of the two answered after 600 ms in 16.5%, after
+	// 875 ms in 1.54%, after 900 ms in 0.51% and after 925 ms in 0.17%. The cost is the wait: a
+	// search whose two calls both land slow waits up to 900 ms. Today nothing bounds the embedding:
+	// production's query embeddings of 2026-12-19T05:45Z to 17:45Z had a p95 of 865 ms and a maximum
+	// of 2,381 ms, so 900 ms with two calls, whose faster call's p95 is 838 ms and whose tail the
+	// budget cuts at 900 ms, is no slower than today. INFRA-6722's spec v21 R2 asks a search's p95 to
+	// be at most 1 s, the embedding counted
+	// (dispatch://INFRA-6722/artifact/spec@v21#r-response-times, "Search: p95 at most 1 s"): on a
+	// fast keyword read a search's p95 is about 838 ms plus the page statement, 0.30 to 0.44 s warm
+	// (searchEmbedWaitReserve), over that 1 s by about 0.15 to 0.3 s, which only the 600 ms plan
+	// met. In the records of 2026-12-19, though, the keyword read (p50 1,087 ms) outlasted the
+	// embedding in 84% of the searches, which waited under 1 ms for it. An answer run's search
+	// (waitForMeaning) has no budget: R2 bounds the search a caller reads, and an answer run's
+	// search is the question answerer's own, bounded by its run's deadline and the embedding's own
+	// bound, so ending its embedding at the budget would give the model keyword hits for a bound the
+	// run is not judged by.
+	searchEmbedBudget = 900 * time.Millisecond
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
 	// the query means nothing to on the page, where every row is read as an answer, and give it
@@ -3867,24 +3877,6 @@ func (h queryHedge) Embed(ctx context.Context, texts []string, inputType embed.I
 func (h queryHedge) Identity() string     { return h.s.deps.HedgeEmbedder.Identity() }
 func (h queryHedge) Limits() embed.Limits { return h.s.deps.HedgeEmbedder.Limits() }
 
-// startEmbedKeepWarm starts the embedder's keep-warm (embed.KeepWarm) on the server's clock for
-// its lifetime, where Deps.EmbedKeepWarmInterval and Deps.EmbedKeepWarmTarget are both set, on the
-// one deployment the target calls. It answers the channel that closes once the keep-warm has
-// returned, nil where it starts none. It calls the embedder directly, so a keep-warm call stores no
-// search record, takes no meaning slot and is in no count of searches.
-func (s *server) startEmbedKeepWarm() chan struct{} {
-	target := s.deps.EmbedKeepWarmTarget
-	if s.deps.EmbedKeepWarmInterval <= 0 || target == nil {
-		return nil
-	}
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		embed.KeepWarm(s.lifetime, s.clock(), s.deps.EmbedKeepWarmInterval, target, s.log())
-	}()
-	return ended
-}
-
 // queryEmbedding is a search's query embedding. A search of the present makes it on a goroutine
 // of its own beside its BM25 read (startQueryEmbedding), so the embedder's time and the read's
 // overlap rather than add. A search at a cut, which makes no read, embeds first and hands its
@@ -3897,8 +3889,11 @@ func (s *server) startEmbedKeepWarm() chan struct{} {
 // collecting it (finish).
 type queryEmbedding struct {
 	trace *searchTrace
-	// step is the place of the embedding's step on trace (reserveEmbedding).
+	// step is the place of the embedding's step on trace (reserveEmbedding), and calls the log of
+	// the calls the embedding sends (embedCalls), which record lists in the step once the
+	// embedding's goroutine has ended.
 	step   int
+	calls  *embed.CallLog
 	cancel context.CancelFunc
 	// search is the search's own context, under which the embedding's runs: finish reads whether it
 	// ended, which tells an embedding the search abandoned from one finish cut short.
@@ -3925,21 +3920,19 @@ type queryEmbedding struct {
 
 // startQueryEmbedding starts embedding parameters' text beside the rest of the search ctx carries,
 // on a context of its own under ctx that finish ends, which carries the log of the calls the
-// embedding sends that its reserved step lists (reserveEmbedding). A search a caller waits on
-// waits for it at most queryEmbedBudget after it began (collect); an answer run's search
-// (waitForMeaning) waits for it within the embedding's own bound and its run's deadline alone,
-// as searchEmbedBudget says why.
+// embedding sends (embedCalls). A search a caller waits on waits for it at most queryEmbedBudget
+// after it began (collect); an answer run's search (waitForMeaning) waits for it within the
+// embedding's own bound and its run's deadline alone, as searchEmbedBudget says why.
 func (s *server) startQueryEmbedding(ctx context.Context, parameters searchParameters) *queryEmbedding {
 	trace := searchTraceOf(ctx)
-	step, calls := trace.reserveEmbedding()
 	embedding := &queryEmbedding{
-		trace: trace, step: step, done: make(chan struct{}), search: ctx,
+		trace: trace, step: trace.reserveEmbedding(), calls: trace.embedCalls(), done: make(chan struct{}), search: ctx,
 		clock: s.clock(), started: s.clock().Now(),
 	}
 	if !parameters.waitForMeaning {
 		embedding.budget = s.queryEmbedBudget()
 	}
-	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, calls))
+	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
 	started := time.Now()
 	go func() {
 		defer close(embedding.done)
@@ -3975,8 +3968,8 @@ func readyEmbedding(vector []float32) *queryEmbedding {
 // or the end of the search's context, either of which ends the embedding; for a search a caller
 // waits on, its budget (queryEmbedBudget, searchEmbedBudget on every deployed server) after the
 // embedding began, on the server's clock, which may already have passed while the read ran, so
-// R1's second keeps the page statement's share; and deadline, which keeps the wait within the
-// search's bound with room left for the page statement (searchEmbedWaitReserve), since
+// INFRA-6722's R2 second keeps the page statement's share; and deadline, which keeps the wait
+// within the search's bound with room left for the page statement (searchEmbedWaitReserve), since
 // runMeaningSearch waits in its open transaction. At either of the last two it ends the
 // embedding, which answers embed_timeout, as one its own bound ends does, and its embed_wait step
 // ends timed_out.
@@ -4064,15 +4057,16 @@ func (e *queryEmbedding) finish() {
 	}
 }
 
-// record writes the embedding's step in its place (fillEmbedding), once the embedding's goroutine
-// has ended, and raises again on the search's goroutine a panic that goroutine recovered. It marks
-// the embedding recorded first, so the deferred finish of a search the panic unwinds writes nothing.
+// record writes the embedding's step in its place (fillEmbedding), with the calls it sent, once
+// the embedding's goroutine has ended, and raises again on the search's goroutine a panic that
+// goroutine recovered. It marks the embedding recorded first, so the deferred finish of a search
+// the panic unwinds writes nothing.
 func (e *queryEmbedding) record() {
 	e.recorded = true
 	if e.panicked != nil {
 		panic(e.panicked)
 	}
-	e.trace.fillEmbedding(e.step, e.us, e.reason)
+	e.trace.fillEmbedding(e.step, e.us, e.reason, e.calls)
 }
 
 // firstTerm is the first plain word of a query text, the operators a person wrote around it

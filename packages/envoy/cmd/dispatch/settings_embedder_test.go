@@ -91,7 +91,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT": func(t *testing.T) {
 		hedged := map[string]string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "eval-embed-v-4-0", "DISPATCH_EMBED_KEEP_WARM_INTERVAL": "45s"}
 		// target is the keep-warm's deployment as the boot resolves it, and the identity of the client
-		// the boot hands the API, "" for none, which runs no keep-warm.
+		// the keep-warm calls, "" for none, which runs no keep-warm.
 		target := func(overrides map[string]string) (string, string) {
 			t.Helper()
 			overrides = withOverrides(hedged, overrides)

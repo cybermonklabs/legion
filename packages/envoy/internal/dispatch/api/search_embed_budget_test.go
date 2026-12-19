@@ -22,27 +22,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// productionQueryEmbedMS is production's query-embedding times in milliseconds, as the 40
-// quantiles at the middle of each fortieth (the 1.25th percentile, the 3.75th, and so on): the
-// embed steps of the search records of the 24 hours to 2026-12-18T20:15Z, the 11,773 that
-// answered. They fall in two groups, 62% near 386 ms and 38% near 853 ms. Root R1's load check
-// answers search's embeddings after times drawn from the same records (`loadgen stub-embed`,
-// dispatch://INFRA-7165/comment/3de7e554-ae7b-447e-b100-534b6d794b61).
-var productionQueryEmbedMS = []int{
-	225, 254, 365, 368, 371, 374, 377, 379, 380, 382,
-	383, 385, 386, 388, 389, 391, 393, 395, 398, 401,
-	406, 413, 422, 438, 549, 749, 795, 816, 826, 834,
-	840, 847, 854, 864, 873, 882, 893, 910, 936, 1032,
+// twoCallQueryEmbedMS is when production's query embeddings answer with two calls at once, in
+// milliseconds, as the 100 quantiles at the middle of each hundredth (the 0.5th percentile, the
+// 1.5th, and so on) of 1,167 pairs: two embed steps of the search records of 2026-12-17T20:15Z to
+// 2026-12-18T20:15Z and of 2026-12-19T05:45Z to 17:45Z whose searches began within 200 ms of each
+// other and answered, the pair's time being the faster of the two, which is when a search that
+// sends both calls (queryEmbedders) has its vector. Both times are production's own, so how often
+// both calls are slow at once is measured, not assumed.
+var twoCallQueryEmbedMS = []int{
+	201, 205, 215, 215, 218, 219, 221, 223, 226, 227,
+	229, 230, 232, 235, 239, 245, 270, 303, 320, 335,
+	361, 362, 363, 364, 365, 365, 366, 367, 367, 368,
+	368, 369, 369, 370, 370, 370, 371, 372, 372, 373,
+	374, 374, 375, 376, 376, 377, 378, 379, 379, 380,
+	381, 381, 382, 383, 383, 383, 384, 385, 385, 386,
+	387, 387, 388, 388, 389, 390, 390, 391, 392, 392,
+	393, 394, 396, 398, 399, 401, 404, 408, 416, 420,
+	429, 440, 509, 614, 671, 711, 751, 779, 791, 809,
+	819, 822, 829, 834, 836, 840, 847, 868, 875, 911,
 }
 
 const (
-	// r1SearchP95 is root R1's bound on a search's p95, which counts the search's query embedding
-	// (dispatch://INFRA-8556/comment/d5aedfaf-cedb-48ed-ab72-20e0950a693f).
-	r1SearchP95 = time.Second
-	// pageStatementShare is what R1's second keeps for the page statement after the wait for the
-	// embedding: the warm meaning page statement on #8323's recipe fixture took 0.30 to 0.44 s
-	// (searchEmbedWaitReserve's comment).
-	pageStatementShare = 400 * time.Millisecond
+	// keywordOnlyPercentMax is the share of searches, in percent, that the embedding's budget may
+	// answer by keywords alone in production: INFRA-8556's rule of 2026-12-19.
+	keywordOnlyPercentMax = 1
 	// neverAnswers is a query embedding's time that no test reaches: the embedding answers only
 	// once the search ends it.
 	neverAnswers = time.Hour
@@ -64,6 +67,10 @@ type clockedQueryEmbedder struct {
 	delay    atomic.Int64
 	began    chan time.Time
 	answered chan struct{}
+	// answering is when each call of the last search's query embedding answers, the deadline each
+	// arms on the clock, which awaitBudget tells apart from the search's budget. Only the test's
+	// goroutine reads or writes it (budgetFixture.start).
+	answering []time.Time
 }
 
 func (e *clockedQueryEmbedder) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
@@ -88,12 +95,17 @@ func (e *clockedQueryEmbedder) Embed(ctx context.Context, texts []string, kind e
 	return e.fakeEmbedder.Embed(ctx, texts, kind)
 }
 
-// budgetFixture is a server whose clock is a held fake that only the test moves (clocktest.Held),
-// with one issue that a search of sextant finds by its words and by its meaning, and whose
-// embedder answers that search's query embedding after the time the test queues
-// (clockedQueryEmbedder). Its pool carries tracer. Its searches run under an hour's bound, so the
-// wait the bound itself keeps for the page statement (searchEmbedWaitReserve) never ends a wait the
-// test holds: only the embedding's budget, on the fake clock, can.
+// budgetFixture is a server whose clock is a fake that only the test moves (clocktest.New), with
+// one issue that a search of sextant finds by its words and by its meaning, and whose embedder
+// answers that search's query embedding after the time the test queues (clockedQueryEmbedder). Its
+// pool carries tracer. Its searches run under an hour's bound, so the wait the bound itself keeps
+// for the page statement (searchEmbedWaitReserve) never ends a wait the test holds: only the
+// embedding's budget, on the fake clock, can. The clock does not follow the wall clock, as a held
+// fake (clocktest.Held) does: there, a read slow in real time on a loaded machine moved the clock
+// past the budget before the search armed it, so the budget fired as it was armed while the
+// embedding's own answer, armed earlier for a moment still ahead, waited for the test to move the
+// clock, and the search answered by keywords where its embedding had answered before its read.
+// Here the read takes none of the search's time on the clock the budget runs on.
 type budgetFixture struct {
 	clock    *clocktest.Fake
 	embedder *clockedQueryEmbedder
@@ -104,7 +116,7 @@ type budgetFixture struct {
 
 func newBudgetFixture(t *testing.T, tracer pgx.QueryTracer) budgetFixture {
 	t.Helper()
-	fake := clocktest.Held()
+	fake := clocktest.New(time.Now())
 	embedder := &clockedQueryEmbedder{
 		fakeEmbedder: fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}},
 		clock:        fake, text: "sextant",
@@ -134,28 +146,35 @@ func (f budgetFixture) start(t *testing.T, delay time.Duration, search func()) t
 	t.Helper()
 	f.embedder.delay.Store(int64(delay))
 	go search()
-	began := testwait.Receive(t, "the search's query embedding to begin", f.embedder.began)
-	for range queryEmbeddingCalls - 1 {
-		if call := testwait.Receive(t, "each call of the search's query embedding to begin", f.embedder.began); call.Before(began) {
-			began = call
+	f.embedder.answering = f.embedder.answering[:0]
+	var began time.Time
+	for call := range queryEmbeddingCalls {
+		at := testwait.Receive(t, "each call of the search's query embedding to begin", f.embedder.began)
+		if call == 0 || at.Before(began) {
+			began = at
 		}
+		f.embedder.answering = append(f.embedder.answering, at.Add(delay))
 	}
 	return began
 }
 
 // awaitBudget waits until the search whose embedding began at began waits for it, after its read
 // and its capped count, with its budget armed on the server's clock (queryEmbedding.collect), and
-// answers the moment the budget ends: the deadline armed within a quarter second before began plus
-// searchEmbedBudget, since the search reads the clock for its embedding's start just before the
-// embedder does.
+// answers the moment the budget ends: began plus searchEmbedBudget, since the fixture's clock moves
+// only when the test moves it, so the search and its embedder read one moment for its start. A call
+// of the embedding that answers at that same moment (clockedQueryEmbedder.answering) arms that
+// deadline too, so the wait is for one timer there beside those calls'.
 func (f budgetFixture) awaitBudget(t *testing.T, began time.Time) time.Time {
 	t.Helper()
-	latest := began.Add(searchEmbedBudget)
-	inWindow := func(at time.Time) bool { return !at.After(latest) && at.After(latest.Add(-250*time.Millisecond)) }
-	armed := f.clock.AwaitArmedWhere(t, "the search to wait for its query embedding within its budget", func(armed []time.Time) bool {
-		return slices.ContainsFunc(armed, inWindow)
-	})
-	return armed[slices.IndexFunc(armed, inWindow)]
+	budget := began.Add(searchEmbedBudget)
+	calls := 0
+	for _, at := range f.embedder.answering {
+		if at.Equal(budget) {
+			calls++
+		}
+	}
+	f.clock.AwaitArmedCountAt(t, "the search to wait for its query embedding within its budget", budget, calls+1)
+	return budget
 }
 
 // answer is the answer and the stored record of the search answered carries.
@@ -194,19 +213,19 @@ func requireKeywordsForTheBudget(t *testing.T, what string, answer displaymodel.
 	}
 }
 
-// At production's query-embedding times, a search waits for its embedding no longer than leaves
-// R1's second the page statement's share. The server's clock is a fake the test moves, so the
-// search's reads and statements take none of its time and the time the clock moved is the
-// search's wait for its embedding: for each of production's 40 quantiles, the test moves the clock
-// from the embedding's start to its answer or to the search's budget, whichever the search armed
-// first, and the search must answer by meaning where the embedding answered by its budget and by
-// keywords, marked, where it did not.
-func TestAtProductionsEmbedTimesASearchWaitsForItsEmbeddingWithinR1(t *testing.T) {
+// At production's times for two query-embedding calls at once, the embedding's budget answers at
+// most keywordOnlyPercentMax of searches by keywords alone. The server's clock is a fake the test
+// moves, so the search's reads and statements take none of its time and only the budget can end
+// its wait: for each of the 100 quantiles, one search's two calls both answer at that time, so its
+// embedding answers at the faster of a production pair, and the test moves the clock from the
+// embedding's start to its answer or to the search's budget, whichever comes first. The search must
+// answer by meaning where the embedding answered by its budget and by keywords, marked, where it
+// did not.
+func TestAtProductionsTwoCallEmbedTimesAtMostOnePercentOfSearchesLoseTheirMeaningHalf(t *testing.T) {
 	t.Parallel()
 	f := newBudgetFixture(t, nil)
-	waits := make([]time.Duration, 0, len(productionQueryEmbedMS))
 	keywordOnly := 0
-	for _, ms := range productionQueryEmbedMS {
+	for _, ms := range twoCallQueryEmbedMS {
 		delay := time.Duration(ms) * time.Millisecond
 		began, answered := f.search(t, delay)
 		budget := f.awaitBudget(t, began)
@@ -217,21 +236,17 @@ func TestAtProductionsEmbedTimesASearchWaitsForItsEmbeddingWithinR1(t *testing.T
 			answer, record := f.answer(t, answered)
 			requireKeywordsForTheBudget(t, what, answer, record)
 			keywordOnly++
-			waits = append(waits, budget.Sub(began))
 		} else {
 			f.clock.Set(embedded)
 			answer, record := f.answer(t, answered)
 			requireByMeaning(t, what, answer, record)
-			waits = append(waits, delay)
 		}
 	}
-	slices.Sort(waits)
-	// The nearest-rank p95 of 40: the 38th.
-	p95 := waits[(len(waits)*95+99)/100-1]
-	t.Logf("the search waited %s for its embedding at p95, and answered %d of %d searches by keywords alone", p95, keywordOnly, len(waits))
-	if p95+pageStatementShare > r1SearchP95 {
-		t.Errorf("at production's embed times the search waited %s for its embedding at p95, which leaves R1's %s %s, less than the page statement's %s",
-			p95, r1SearchP95, r1SearchP95-p95, pageStatementShare)
+	searches := len(twoCallQueryEmbedMS)
+	t.Logf("a budget of %s answered %d of %d searches by keywords alone", searchEmbedBudget, keywordOnly, searches)
+	if keywordOnly*100 > keywordOnlyPercentMax*searches {
+		t.Errorf("a budget of %s answered %d of production's %d two-call embed times by keywords alone, more than %d%%",
+			searchEmbedBudget, keywordOnly, searches, keywordOnlyPercentMax)
 	}
 }
 
@@ -278,7 +293,7 @@ func TestASearchTakesAnEmbeddingThatAnsweredBeforeItsSlowReadPastTheBudget(t *te
 	t.Parallel()
 	trace := &statementTrace{}
 	f := newBudgetFixture(t, trace)
-	const delay = 900 * time.Millisecond
+	const delay = searchEmbedBudget + 300*time.Millisecond
 	began, answered, release := heldReadBudgetSearch(t, f, trace, delay)
 	f.clock.Set(began.Add(delay))
 	testwait.Receive(t, "the query embedding to answer while the read waits", f.embedder.answered)
@@ -353,12 +368,13 @@ type answerRunSearch struct {
 }
 
 // An answer run's search (goingSearch) waits for its query embedding past searchEmbedBudget, within
-// the embedding's own bound: root R1's 1 s p95 is the bound of a search a caller waits on, and an
-// answer run waits within its own deadline, where an embedding cut at the budget would only give
-// the model keyword hits. Here the embedding answers 1.5 s after it began, in production's slow
-// group's tail. A search of a caller on the same server answers by keywords for its budget. The
-// answer run's search has made its read and its capped count when the clock passes the budget,
-// so it waits on the embedding there, and it answers by meaning once the embedding answers.
+// the embedding's own bound: INFRA-6722's R2, a 1 s p95, is the bound of a search a caller waits
+// on, and an answer run waits within its own deadline, where an embedding cut at the budget would
+// only give the model keyword hits. Here the embedding answers 1.5 s after it began, in
+// production's slow group's tail. A search of a caller on the same server answers by keywords for
+// its budget. The answer run's search has made its read and its capped count when the clock passes
+// the budget, so it waits on the embedding there, and it answers by meaning once the embedding
+// answers.
 func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	t.Parallel()
 	reads := newBM25ReadTracer()

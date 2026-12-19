@@ -248,7 +248,7 @@ func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *tes
 		t.Fatalf("the first call: %v", err)
 	}
 	testwait.Receive(t, "the first call to reach the stand-in", arrived)
-	calls := first.Calls(ctx)
+	calls := first.Calls()
 	if len(calls) != 1 {
 		t.Fatalf("the first call's log lists %d calls, want 1", len(calls))
 	}
@@ -273,7 +273,7 @@ func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *tes
 	if err := testwait.Receive(t, "FirstOf to answer with the hedge's vector", answered); err != nil {
 		t.Fatalf("FirstOf: %v", err)
 	}
-	calls = pair.Calls(ctx)
+	calls = pair.Calls()
 	if len(calls) != 2 {
 		t.Fatalf("the pair's log lists %d calls, want 2", len(calls))
 	}
@@ -313,7 +313,7 @@ func TestAzureListsEachCallWithItsDeploymentTimeOutcomeHeadersAndIdleTime(t *tes
 		t.Fatalf("the third call: %v", err)
 	}
 	testwait.Receive(t, "the third call to reach the stand-in", arrived)
-	calls = third.Calls(ctx)
+	calls = third.Calls()
 	if len(calls) != 1 {
 		t.Fatalf("the third call's log lists %d calls, want 1", len(calls))
 	}
@@ -341,7 +341,7 @@ func (p *pairAnswers) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 // requireIdleTimes fails t unless log lists n calls, each with the idle time want.
 func requireIdleTimes(t *testing.T, what string, log *CallLog, n int, want time.Duration) {
 	t.Helper()
-	calls := log.Calls(t.Context())
+	calls := log.Calls()
 	if len(calls) != n {
 		t.Fatalf("%s: the log lists %d calls, want %d", what, len(calls), n)
 	}
@@ -444,7 +444,7 @@ func TestAzureListsAFailedCallAndOneItsDeadlineEnded(t *testing.T) {
 	if _, err := client.Embed(WithCallLog(t.Context(), &refused), []string{"sextant"}, InputQuery); err == nil {
 		t.Fatal("a call Azure answered 500 succeeded")
 	}
-	calls := refused.Calls(t.Context())
+	calls := refused.Calls()
 	if len(calls) != 1 {
 		t.Fatalf("the refused call's log lists %d calls, want 1", len(calls))
 	}
@@ -456,7 +456,7 @@ func TestAzureListsAFailedCallAndOneItsDeadlineEnded(t *testing.T) {
 	if _, err := client.Embed(WithCallLog(late, &timedOut), []string{"sextant"}, InputQuery); err == nil {
 		t.Fatal("a call whose deadline had passed succeeded")
 	}
-	calls = timedOut.Calls(t.Context())
+	calls = timedOut.Calls()
 	if len(calls) != 1 {
 		t.Fatalf("the late call's log lists %d calls, want 1", len(calls))
 	}
@@ -492,9 +492,7 @@ func TestAzureEndsACallWhoseTransportPanics(t *testing.T) {
 	if _, quiet := client.activity.quiet(); !quiet {
 		t.Error("the host's record still counts the panicked call in flight")
 	}
-	ended, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if calls := log.Calls(ended); len(calls) != 1 || calls[0].Outcome != CallFailed {
+	if calls := log.Calls(); len(calls) != 1 || calls[0].Outcome != CallFailed {
 		t.Errorf("the log lists %+v, want the one call failed", calls)
 	}
 }
@@ -519,7 +517,7 @@ func TestACallKeepsTheDeploymentNameWithinItsByteLimit(t *testing.T) {
 	if body := testwait.Receive(t, "the call to reach the stand-in", named); body != long {
 		t.Errorf("the call's body named %q, want the whole deployment %q", body, long)
 	}
-	calls := log.Calls(t.Context())
+	calls := log.Calls()
 	if len(calls) != 1 {
 		t.Fatalf("the log lists %d calls, want 1", len(calls))
 	}

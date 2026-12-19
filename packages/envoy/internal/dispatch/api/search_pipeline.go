@@ -36,8 +36,8 @@ type searchPipelineInputs struct {
 	// (Deps.HedgeEmbedder), empty where the second call goes to the embedder itself.
 	HedgeIdentity string `json:",omitempty"`
 	// KeepWarmInterval and KeepWarmIdentity are the keep-warm's interval and the identity of the
-	// one deployment it calls (Deps.EmbedKeepWarmInterval, Deps.EmbedKeepWarmTarget), both zero
-	// where it does not run (startEmbedKeepWarm).
+	// one deployment it calls (Deps.EmbedKeepWarmInterval, Deps.EmbedKeepWarmIdentity), both zero
+	// where it does not run.
 	KeepWarmInterval time.Duration `json:",omitempty"`
 	KeepWarmIdentity string        `json:",omitempty"`
 }
@@ -51,8 +51,8 @@ func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
 	if deps.HedgeEmbedder != nil {
 		inputs.HedgeIdentity = deps.HedgeEmbedder.Identity()
 	}
-	if deps.EmbedKeepWarmInterval > 0 && deps.EmbedKeepWarmTarget != nil {
-		inputs.KeepWarmInterval, inputs.KeepWarmIdentity = deps.EmbedKeepWarmInterval, deps.EmbedKeepWarmTarget.Identity()
+	if deps.EmbedKeepWarmInterval > 0 && deps.EmbedKeepWarmIdentity != "" {
+		inputs.KeepWarmInterval, inputs.KeepWarmIdentity = deps.EmbedKeepWarmInterval, deps.EmbedKeepWarmIdentity
 	}
 	return inputs
 }

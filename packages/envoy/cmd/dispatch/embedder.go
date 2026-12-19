@@ -368,3 +368,21 @@ func newKeepWarmTarget(cfg embedderConfig, primary embed.Embedder) *embed.AzureC
 	}
 	return client.ForDeployment(cfg.KeepWarmDeployment)
 }
+
+// startKeepWarm starts the embedder's keep-warm (embed.KeepWarm) on c until ctx ends: target, the
+// client newKeepWarmTarget built, calls its one deployment whenever the endpoint's host has had no
+// call from the process for interval. It is handed the client alone, nothing of the API, so a
+// keep-warm call stores no search record, takes no meaning slot and is in no count of searches. It
+// answers the wait for the keep-warm to return, which returns at once where target is nil, as it
+// is with the keep-warm off.
+func startKeepWarm(ctx context.Context, c embed.KeepWarmClock, interval time.Duration, target *embed.AzureClient) (wait func()) {
+	if target == nil {
+		return func() {}
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		embed.KeepWarm(ctx, c, interval, target, slog.Default())
+	}()
+	return func() { <-stopped }
+}

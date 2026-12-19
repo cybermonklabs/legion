@@ -179,13 +179,10 @@ type searchStep struct {
 	// step of a record an older build stored leave it out.
 	Path string `json:"path,omitempty"`
 	// Calls are the HTTP calls the embed step's embedding sent to the model service, in the order
-	// they began (queryEmbedders), which the store reads from calls once each call has ended
-	// (settleEmbedCalls). An embedder that lists no calls (only an AzureClient lists them), every
-	// other step and every step of a record an older build stored leave it out.
+	// they began (queryEmbedders), listed once the embedding has returned, when each call has
+	// ended (endEmbedding, fillEmbedding). An embedder that lists no calls (only an AzureClient
+	// lists them), every other step and every step of a record an older build stored leave it out.
 	Calls []searchEmbedCall `json:"calls,omitempty"`
-	// calls is the log the embedding's client lists its calls in (embed.CallLog), nil for every
-	// other step.
-	calls *embed.CallLog
 }
 
 // searchEmbedCall is one call a search's query embedding sent, as its embed step lists it
@@ -474,12 +471,13 @@ func (t *searchTrace) handOffStatement(outcome, next string) searchStepClock {
 }
 
 // endEmbedding records the query's embedding, which embedQuery timed, as ended now: its step,
-// with the outcome reason names (none for an embedding that answered) and calls, the log of the
-// calls it sent, and the embedding as one the search waited for (noteEmbedding).
+// with the outcome reason names (none for an embedding that answered) and the calls it sent,
+// which calls lists, and the embedding as one the search waited for (noteEmbedding). embedQuery
+// calls it once the embedding has returned, when each of its calls has ended.
 func (c searchStepClock) endEmbedding(reason string, calls *embed.CallLog) {
 	us := c.end(embeddingOutcome(reason))
 	if c.trace != nil {
-		c.trace.steps[len(c.trace.steps)-1].calls = calls
+		c.trace.steps[len(c.trace.steps)-1].Calls = searchEmbedCallsOf(calls.Calls())
 	}
 	c.trace.noteEmbedding(us, reason)
 }
@@ -518,36 +516,26 @@ func embeddingOutcome(reason string) string {
 // reserveEmbedding holds the embedding's step's place, now, for an embedding made on a goroutine
 // of its own (queryEmbedding), which builds nothing of the trace; fillEmbedding writes the step
 // there once the search's own goroutine collects the embedding. It answers the place, -1 with no
-// trace, and the log the embedding lists its calls in, which the step keeps, nil with no trace.
-func (t *searchTrace) reserveEmbedding() (int, *embed.CallLog) {
+// trace.
+func (t *searchTrace) reserveEmbedding() int {
 	if t == nil {
-		return -1, nil
+		return -1
 	}
-	calls := t.embedCalls()
-	t.steps = append(t.steps, searchStep{Name: searchStepEmbed, calls: calls})
-	return len(t.steps) - 1, calls
+	t.steps = append(t.steps, searchStep{Name: searchStepEmbed})
+	return len(t.steps) - 1
 }
 
 // fillEmbedding writes the step of the embedding reserveEmbedding placed at at, with the outcome
-// reason names and its time us, keeping the log of its calls. Only an embedding the search
-// collected is one it waited for (noteEmbedding); one it ended without collecting, as where its
-// read failed or ran out of time, is a step and nothing else of the record.
-func (t *searchTrace) fillEmbedding(at int, us int64, reason string) {
+// reason names, its time us and the calls it sent, which calls lists; its caller has waited for
+// the embedding to return, so each call has ended. Only an embedding the search collected is one
+// it waited for (noteEmbedding); one it ended without collecting, as where its read failed or ran
+// out of time, is a step and nothing else of the record.
+func (t *searchTrace) fillEmbedding(at int, us int64, reason string, calls *embed.CallLog) {
 	if t == nil || at < 0 {
 		return
 	}
-	t.steps[at] = searchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason), calls: t.steps[at].calls}
-}
-
-// settleEmbedCalls lists in each embed step the calls its embedding sent, once each has ended
-// (embed.CallLog.Calls), as they stand where ctx ends first. The store runs it, off the search's
-// own path, and the calls the embedding did not take, which it ended as it answered, end promptly.
-func (t *searchTrace) settleEmbedCalls(ctx context.Context) {
-	for index := range t.steps {
-		if calls := t.steps[index].calls; calls != nil {
-			t.steps[index].Calls = searchEmbedCallsOf(calls.Calls(ctx))
-		}
-	}
+	t.steps[at] = searchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason),
+		Calls: searchEmbedCallsOf(calls.Calls())}
 }
 
 // noteShape records the shape of the statement the search chose (noteShape's), the last one
@@ -727,14 +715,12 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	})
 }
 
-// insertSearchRecord writes trace's record in one statement on ctx, its embed steps listing the
-// calls their embeddings sent (settleEmbedCalls).
+// insertSearchRecord writes trace's record in one statement on ctx.
 func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pipeline string) error {
 	filters, err := json.Marshal(trace.filters)
 	if err != nil {
 		return err
 	}
-	trace.settleEmbedCalls(ctx)
 	steps, err := json.Marshal(trace.steps)
 	if err != nil {
 		return err

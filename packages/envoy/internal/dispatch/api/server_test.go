@@ -262,12 +262,6 @@ type testServerOptions struct {
 	// a query embedding's second call goes; nil sends it to embedder, as a deployment that has not
 	// set it does.
 	hedgeEmbedder embed.Embedder
-	// embedKeepWarmInterval is the server's Deps.EmbedKeepWarmInterval
-	// (DISPATCH_EMBED_KEEP_WARM_INTERVAL); zero, the default, starts no keep-warm.
-	embedKeepWarmInterval time.Duration
-	// embedKeepWarmTarget is the server's Deps.EmbedKeepWarmTarget
-	// (DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT); nil, the default, starts no keep-warm.
-	embedKeepWarmTarget *embed.AzureClient
 	// answerer answers a going request's question (INFRA-1279); nil (every test but the going
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
@@ -689,8 +683,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
 		HedgeEmbedder:            options.hedgeEmbedder,
-		EmbedKeepWarmInterval:    options.embedKeepWarmInterval,
-		EmbedKeepWarmTarget:      options.embedKeepWarmTarget,
 		Answerer:                 options.answerer,
 		Files:                    options.files,
 		DashboardEntry:           options.dashboardEntry,
