@@ -423,12 +423,10 @@ hold_roles() {
 }
 
 # The looks at production, priorities-production.sh, priority-list-production.sh,
-# priority-page-production.sh, writes-production.sh, near-copy-production.sh and
-# model-aid-timing.sh, share what follows. The first four read Dispatch's access log in
-# production's container logs: the three priority looks, and writes-production.sh under MERGE_SHA,
-# only once production's fleet serves a commit that carries MERGE_SHA. near-copy-production.sh
-# reads the near-copy gate's own records. model-aid-timing.sh takes only `stamp` and, in its mode
-# `server`, `container_log`, and prints its own UNKNOWN where that read fails.
+# priority-page-production.sh, writes-production.sh and near-copy-production.sh, share what
+# follows. The first four read Dispatch's access log in production's container logs: the three
+# priority looks, and writes-production.sh under MERGE_SHA, only once production's fleet serves a
+# commit that carries MERGE_SHA. near-copy-production.sh reads the near-copy gate's own records.
 # A look that cannot measure
 # prints why on stderr and exits 2, as a refusal above does;
 # a look that waits prints its line on stdout and exits 3. `fetch` reads the caller's `max_time_s`

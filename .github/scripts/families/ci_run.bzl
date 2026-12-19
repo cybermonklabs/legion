@@ -382,6 +382,23 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: timeout_raises.py, the targets job's check that a test whose timeout rose says
+    # why on the line that sets it: unchanged and lowered timeouts, a raise with its reason on the
+    # line or above it and without one, a new test, a manual one, the line found through a rule's
+    # instantiation stack past the macros under bazel/, and an answer with no base or no test.
+    harness_test(
+        name = "timeout_raises_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts/ci-targets",
+            "timeout_raises_test",
+        ],
+        data = [
+            "ci-targets/timeout_raises.py",
+            "ci-targets/timeout_raises_test.py",
+        ],
+    )
+
     # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
     # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
     # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order

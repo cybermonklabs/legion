@@ -744,9 +744,9 @@ func textblockEndSpaces(doc *Node) []Range {
 		}
 		from := end - 1
 		for index := len(node.Children) - 1; index >= 0 && node.Children[index].Type == "text"; index-- {
-			text := node.Children[index].Text
-			kept := strings.TrimRightFunc(text, unicode.IsSpace)
-			from -= len16(text[len(kept):])
+			value := node.Children[index].Text
+			kept := strings.TrimRightFunc(value, unicode.IsSpace)
+			from -= text.Units16(value[len(kept):])
 			if kept != "" {
 				break
 			}
