@@ -74,7 +74,8 @@ type Publish struct {
 // Messages is what one publish through p's route puts on the bus, built anew at each call, as
 // its producer builds it at each publish:
 //   - dispatch-outbox: the outbox's envelope (outbox.Envelope) on each owner subject
-//     (outbox.OwnerSubjects), one encoding for every subject;
+//     (outbox.OwnerSubjects), each copy's topic its own subject, as the outbox's batch publishes it
+//     (internal/dispatch/outbox/batch.go);
 //   - listener-publish: contracts.MessageEnvelope, a new event_id, source_event_id and issued_at
 //     at each call, on the topic;
 //   - github-webhook: each envelope of contracts.GithubEnvelopes on its own topic, with the new
@@ -95,12 +96,13 @@ func (p Publish) Messages() ([]Message, error) {
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)
 		}
-		data, err := json.Marshal(item)
-		if err != nil {
-			return nil, err
-		}
 		var messages []Message
 		for _, subject := range outbox.OwnerSubjects(event, item) {
+			item.Topic = subject
+			data, err := json.Marshal(item)
+			if err != nil {
+				return nil, err
+			}
 			messages = append(messages, Message{Subject: subject, Data: data})
 		}
 		return messages, nil

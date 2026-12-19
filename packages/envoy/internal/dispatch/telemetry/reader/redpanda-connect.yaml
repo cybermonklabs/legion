@@ -31,18 +31,18 @@
 #   direct_get_header  a message carrying Nats-Stream, Nats-Sequence, Nats-Subject or
 #                      Nats-Time-Stamp, which only a direct get's answer carries;
 #   subject            CI: a message stored off notifications.ci.> (clickhouse-ci's filter delivers
-#                      none); notifications: one stored under neither its envelope's topic nor,
-#                      for Dispatch's issue events, the project form of that topic, which Dispatch's
-#                      outbox publishes the same envelope on too (outbox.OwnerSubjects);
+#                      none); notifications: one stored under another subject than its envelope's
+#                      topic (each copy Dispatch's outbox publishes carries its own subject as its
+#                      topic, internal/dispatch/outbox/batch.go);
 #   not_an_envelope    a body that does not decode as the listener's envelope (listenerwire.Envelope,
 #                      by each field's JSON type) naming its topic; CI: a topic under
 #                      notifications.ci. and a source_event_id;
 #   msg_id             a message whose Nats-Msg-Id is not its publisher's, or that id's republish
 #                      <id>.republish.<stream sequence> (laneaccept.RepublishOf's grammar): CI, the
-#                      envelope's source_event_id (bus.Client.PublishCI); notifications, the key
-#                      bus.envelopeMsgID takes (the dedupe key where it names its event,
-#                      contracts.DedupeKeyNamesTheUpstreamEvent, else the event id), ":" and the
-#                      subject it is stored under;
+#                      envelope's source_event_id (bus.Client.PublishCI); notifications, the
+#                      envelope's laneaccept.MsgID, bus.envelopeMsgID's: its dedupe key where that
+#                      names its event (contracts.DedupeKeyNamesTheUpstreamEvent), else its event
+#                      id, then ":" and its topic;
 #   duplicate          a message whose publisher's id this reader applied before from another stream
 #                      message (drop_applied): a stored copy of a message it already holds;
 #   replay             CI: a repair of reason replay, Dispatch's copy of a delivery the store holds,
@@ -184,10 +184,10 @@ processor_resources:
   #     last ".republish." the one taken (laneaccept.RepublishOf);
   #   - the notification lanes judged are laneaccept.Covers': notifications.dispatch.>,
   #     notifications.github.> and notifications.legion.<token>.state, the token one subject token;
-  #   - the key of a notification's id is bus.envelopeMsgID's: the dedupe key where the source is
-  #     dispatch, where it matches contracts.MintedDedupeKeyPattern, or where it is the source and
-  #     the source event id joined by "." for a github or slack source; else the event id, and no id
-  #     where that is blank.
+  #   - a notification's id is laneaccept.MsgID, bus.envelopeMsgID's: the dedupe key where the source
+  #     is dispatch, where it matches contracts.MintedDedupeKeyPattern, or where it is the source and
+  #     the source event id joined by "." for a github or slack source, else the event id, and no id
+  #     where that is blank; then ":" and the topic.
   - label: read_lane_message
     mapping: |
       let subject = @nats_subject
@@ -200,21 +200,18 @@ processor_resources:
       let source_event_id = if $object && $env.source_event_id.type() == "string" { $env.source_event_id } else { "" }
       let dedupe_key = if $object && $env.dedupe_key.type() == "string" { $env.dedupe_key } else { "" }
       let event_id = if $object && $env.event_id.type() == "string" { $env.event_id } else { "" }
-      let payload = if $object && $env.payload.type() == "string" { $env.payload } else { "" }
       let envelope = $object && $strings.all(k -> ["string", "null"].contains($env.get(k).type())) && $integers.all(k -> $env.get(k).type() == "null" || ($env.get(k).type() == "number" && $env.get(k).floor() == $env.get(k))) && ($env.mention_dedupe_keys.type() == "null" || ($env.mention_dedupe_keys.type() == "object" && $env.mention_dedupe_keys.values().all(v -> ["string", "null"].contains(v.type())))) && ($env.sender.type() == "null" || ($env.sender.type() == "object" && ["session_id", "machine", "cwd", "title"].all(k -> ["string", "null"].contains($env.sender.get(k).type())) && ($env.sender.roles.type() == "null" || ($env.sender.roles.type() == "array" && $env.sender.roles.all(r -> ["string", "null"].contains(r.type())))))) && [null, false, "optional", "required", "none"].contains($env.expects_reply) && $topic != ""
       let header = metadata("Nats-Msg-Id").or("")
       let republish = "^(.+)\\.republish\\.([1-9][0-9]*)$"
       let seq = if $header.re_match($republish) { $header.re_replace_all($republish, "$2") } else { "" }
       let republish_of = if $seq != "" && ($seq.length() < 20 || ($seq.length() == 20 && $seq <= "18446744073709551615")) { $header.re_replace_all($republish, "$1") } else { "" }
       let names = $source == "dispatch" || $dedupe_key.re_match("^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$") || (["github", "slack"].contains($source) && $source_event_id != "" && $dedupe_key == $source + "." + $source_event_id)
-      let notification_id = if $topic == "" { "" } else if $names { $dedupe_key + ":" + $subject } else if $event_id.trim() == "" { "" } else { $event_id + ":" + $subject }
-      let event = if $source == "dispatch" && $topic != "" && $topic != $subject && $payload != "" { $payload.parse_json().catch(null) } else { null }
-      let project_form = $event.type() == "object" && $event.project.type() == "string" && $event.project != "" && $event.issue_key.type() == "string" && $event.type.type() == "string" && $event.artifact_id == null && $topic == "notifications.dispatch.issue." + $event.issue_key + "." + $event.type && $subject == "notifications.dispatch.issue." + $event.project + "." + $event.issue_key + "." + $event.type
+      let notification_id = if $topic == "" { "" } else if $names { $dedupe_key + ":" + $topic } else if $event_id.trim() == "" { "" } else { $event_id + ":" + $topic }
       let ci_id = if $topic.has_prefix("notifications.ci.") { $source_event_id } else { "" }
       meta legion_direct_get = ["Nats-Stream", "Nats-Sequence", "Nats-Subject", "Nats-Time-Stamp"].any(h -> metadata(h).or("") != "")
       meta legion_lane_owned = $subject.has_prefix("notifications.dispatch.") || $subject.has_prefix("notifications.github.") || $subject.re_match("^notifications\\.legion\\.[^.]+\\.state$")
       meta legion_envelope = $envelope
-      meta legion_owner_subject = $topic != "" && ($topic == $subject || $project_form)
+      meta legion_owner_subject = $topic != "" && $topic == $subject
       meta legion_notification_id = $notification_id
       meta legion_notification_id_ok = $notification_id != "" && ($header == $notification_id || $republish_of == $notification_id)
       meta legion_ci_envelope = $envelope && $ci_id != ""

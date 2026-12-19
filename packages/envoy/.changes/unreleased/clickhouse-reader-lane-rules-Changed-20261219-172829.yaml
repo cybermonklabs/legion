@@ -3,9 +3,8 @@ body: |-
   Legion's event store reader stores a lane message only where its publisher put it there. On
   `clickhouse-ci` and on Dispatch's, GitHub's and the Legion state lane of
   `clickhouse-notifications`, it drops a message carrying a direct get's headers, one stored off
-  its topic (Dispatch's issue event on its project's form of the subject is its own), a body that
-  is no envelope, one whose `Nats-Msg-Id` is not its publisher's or that id's
-  `.republish.<sequence>`, and a copy of a message it applied from another stream message; on
+  its topic, a body that is no envelope, one whose `Nats-Msg-Id` is not its publisher's or that
+  id's `.republish.<sequence>`, and a copy of a message it applied from another stream message; on
   `clickhouse-ci` it also drops repairs of reason `replay`. It acknowledges each drop and counts it
   on `/metrics` as `legion_reader_dropped_total{stream, reason}`.
 time: 2026-12-19T17:28:29Z

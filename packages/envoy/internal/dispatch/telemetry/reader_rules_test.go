@@ -25,13 +25,15 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// laneExamplesFile is INFRA-3663's examples of every CI lane kind, ci-lane-examples-json version 8
+// laneExamplesFile is INFRA-3663's examples of every CI lane kind, ci-lane-examples-json version 9
 // (dispatch://INFRA-3663/artifact/ci-lane-examples-json), byte for byte: its sha256 is the
 // artifact's token, laneExamplesToken. Each entry names its message's subject, its headers and its
-// envelope, whose payload is a JSON string.
+// envelope, whose payload is a JSON string; notification_reader_cases holds the reader rule's cases
+// on Dispatch's, GitHub's and the Legion state lane, each with the verdict laneaccept.Notification
+// gives it.
 const (
 	laneExamplesFile  = "testdata/ci-lane-examples.json"
-	laneExamplesToken = "4f49b52d92d363ad03d99abcf9e3ed5de10c9fac76ddb463e3b8173ed16b2d9c"
+	laneExamplesToken = "7d693337bd33ffbc9fdfecdab236d6acd2152cd9be2e9b46d4d9fa2f955c9750"
 )
 
 // sharedDelivery is the delivery GUID the examples of GitHub's six CI kinds share. Each GitHub
@@ -77,19 +79,24 @@ const forgeStream = "READER_RULES_FORGE"
 // stream and reason and count nothing else, and leave each durable with nothing pending and nothing
 // unacknowledged (Store.Settle). The cases are every entry of INFRA-3663's examples
 // (laneExamplesFile), each stored once but for the kinds it drops by kind; Dispatch's, GitHub's and
-// the Legion state lane's genuine messages, Dispatch's issue event on its project's form of the
-// subject among them; and, on each input, a forged message of each kind a rule drops: a direct
-// get's answer with its headers and one with none (no_hdr), a body that is no envelope, one under
-// another Nats-Msg-Id, one off its topic, and a copy of an applied message a pull request laid on
-// the lane; and a message under its publisher's republish id, which is stored.
+// the Legion state lane's genuine messages, Dispatch's issue event on its legacy subject and its
+// copy on the project's form among them; and, on each input, a forged message of each kind a rule
+// drops: a direct get's answer with its headers and one with none (no_hdr), a body that is no
+// envelope, one under another Nats-Msg-Id, one off its topic, and a copy of an applied message a
+// pull request laid on the lane; and a message under its publisher's republish id, which is stored.
 //
 // Each control's reader, without one rule, must store each of that rule's cases (once, and a
 // laundered copy beside its original) and count no drop: the rule is what kept it out. Without the
 // kind drops, every example is stored once: the lane's rules accept every entry. The shipped
 // check, run on what each control's reader made of its cases (shippedFailures), must fail, and the
 // test logs each of its failures.
+//
+// Then each of the examples' notification_reader_cases runs alone on a store of its own, since the
+// cases are alternatives that share ids (a copy and its republish, a planted id): the shipped
+// reader stores an ok case once and counts nothing, and stores no other case and counts it once
+// under its reason.
 func TestTheReaderTakesOnlyGenuineLaneMessages(t *testing.T) {
-	examples := readLaneExamples(t)
+	examples, notificationCases := readLaneExamples(t)
 	cases := laneCases(t, examples)
 
 	shipped := readLanes(t, telemetry.ReaderConfig, cases)
@@ -126,6 +133,33 @@ func TestTheReaderTakesOnlyGenuineLaneMessages(t *testing.T) {
 			continue
 		}
 		t.Logf("control: without %s (%s), the shipped check fails %d times:\n\t%s", rule, strings.Join(readerRules[rule], ", "), len(failures), strings.Join(failures, "\n\t"))
+	}
+
+	for _, verdict := range notificationCases {
+		c := laneCase{name: "notification_reader_cases: " + verdict.Name, stream: testnatsstream.NotificationsStream}
+		switch verdict.Reason {
+		case "ok":
+			c.shipped = 1
+		case "":
+			t.Fatalf("%s: the case names no verdict", c.name)
+		default:
+			c.reason = verdict.Reason
+		}
+		var body bytes.Buffer
+		if err := json.Compact(&body, verdict.Envelope); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		c.put = func(t *testing.T, l *lane) []placed {
+			return []placed{{stored: l.publishWith(t, verdict.Subject, body.Bytes(), verdict.Headers)}}
+		}
+		read := readLanes(t, telemetry.ReaderConfig, []laneCase{c})
+		failures := shippedFailures([]laneCase{c}, read)
+		for _, failure := range failures {
+			t.Errorf("the shipped reader: %s", failure)
+		}
+		if len(failures) == 0 {
+			t.Logf("the shipped reader: %s: %s, stored %d times, drops %v", c.name, verdict.Reason, read.rows[c.name][0], read.dropped)
+		}
 	}
 }
 
@@ -181,26 +215,41 @@ type laneExample struct {
 	name     string
 }
 
-// readLaneExamples reads every entry of laneExamplesFile, by name, failing t where the file is not
-// the artifact's version 8 byte for byte.
-func readLaneExamples(t *testing.T) []laneExample {
+// notificationCase is one of the examples' notification_reader_cases: a message stored on a
+// notification lane as subject, headers and envelope, and the verdict the rule gives it, ok or the
+// reason of the first rule it breaks.
+type notificationCase struct {
+	Name     string            `json:"name"`
+	Subject  string            `json:"subject"`
+	Headers  map[string]string `json:"headers"`
+	Envelope json.RawMessage   `json:"envelope"`
+	Reason   string            `json:"reason"`
+}
+
+// readLaneExamples reads every entry of laneExamplesFile, by name, and its notification cases,
+// failing t where the file is not the artifact's version 9 byte for byte.
+func readLaneExamples(t *testing.T) ([]laneExample, []notificationCase) {
 	t.Helper()
 	data, err := os.ReadFile(laneExamplesFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != laneExamplesToken {
-		t.Fatalf("%s has sha256 %x, want the token of ci-lane-examples-json version 8, %s", laneExamplesFile, sum, laneExamplesToken)
+		t.Fatalf("%s has sha256 %x, want the token of ci-lane-examples-json version 9, %s", laneExamplesFile, sum, laneExamplesToken)
 	}
 	var file struct {
-		FileVersion int                    `json:"file_version"`
-		Kinds       map[string]laneExample `json:"kinds"`
+		FileVersion  int                    `json:"file_version"`
+		Kinds        map[string]laneExample `json:"kinds"`
+		Notification struct {
+			Cases []notificationCase `json:"cases"`
+		} `json:"notification_reader_cases"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatal(err)
 	}
-	if file.FileVersion != 8 || len(file.Kinds) == 0 {
-		t.Fatalf("%s is version %d with %d entries, want version 8 with some", laneExamplesFile, file.FileVersion, len(file.Kinds))
+	if file.FileVersion != 9 || len(file.Kinds) == 0 || len(file.Notification.Cases) == 0 {
+		t.Fatalf("%s is version %d with %d entries and %d notification cases, want version 9 with some of each",
+			laneExamplesFile, file.FileVersion, len(file.Kinds), len(file.Notification.Cases))
 	}
 	var examples []laneExample
 	for _, name := range slices.Sorted(maps.Keys(file.Kinds)) {
@@ -208,7 +257,7 @@ func readLaneExamples(t *testing.T) []laneExample {
 		example.name = name
 		examples = append(examples, example)
 	}
-	return examples
+	return examples, file.Notification.Cases
 }
 
 // exampleMessage is the message an example describes, its envelope compact as a producer encodes
@@ -266,11 +315,11 @@ func laneCases(t *testing.T, examples []laneExample) []laneCase {
 		t.Fatalf("the github-delivery case's first message is on %s, not GitHub's lane", github.Subject)
 	}
 	githubOf := func(id string) []byte { return withEnvelope(t, github.Data, "github", id, nil) }
-	dispatchProject := genuineMessage(t, "dispatch-event", func(m telemetrytest.Message) bool { return topicOf(t, m.Data) != m.Subject })
-	otherProject := strings.Replace(dispatchProject.Subject, ".TT.", ".XX.", 1)
-	if otherProject == dispatchProject.Subject {
-		t.Fatalf("Dispatch's project form %s names no project TT", dispatchProject.Subject)
+	dispatchProject := genuineMessage(t, "dispatch-event", func(m telemetrytest.Message) bool { return strings.Contains(m.Subject, ".TT.") })
+	if topic := topicOf(t, dispatchProject.Data); topic != dispatchProject.Subject {
+		t.Fatalf("Dispatch's copy on its project's form %s carries the topic %s, not its own subject", dispatchProject.Subject, topic)
 	}
+	otherProject := strings.Replace(dispatchProject.Subject, ".TT.", ".XX.", 1)
 
 	for _, input := range []struct {
 		stream, subject string
@@ -495,16 +544,30 @@ func newLane(t *testing.T, store *telemetrytest.Store) *lane {
 // the message the stream stored.
 func (l *lane) publish(t *testing.T, subject string, data []byte, id string) *nats.RawStreamMsg {
 	t.Helper()
-	msg := &nats.Msg{Subject: subject, Data: data}
+	headers := map[string]string{}
 	if id != "" {
-		msg.Header = nats.Header{nats.MsgIdHdr: []string{id}}
+		headers[nats.MsgIdHdr] = id
+	}
+	return l.publishWith(t, subject, data, headers)
+}
+
+// publishWith publishes data on subject with headers, each one value, and answers the message the
+// stream stored.
+func (l *lane) publishWith(t *testing.T, subject string, data []byte, headers map[string]string) *nats.RawStreamMsg {
+	t.Helper()
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if len(headers) > 0 {
+		msg.Header = nats.Header{}
+		for name, value := range headers {
+			msg.Header.Set(name, value)
+		}
 	}
 	ack, err := l.js.PublishMsg(msg)
 	if err != nil {
 		t.Fatalf("publish on %s: %v", subject, err)
 	}
 	if ack.Duplicate {
-		t.Fatalf("the stream took the publish on %s under %q as a duplicate", subject, id)
+		t.Fatalf("the stream took the publish on %s with %v as a duplicate", subject, headers)
 	}
 	stored, err := l.js.GetMsg(ack.Stream, ack.Sequence)
 	if err != nil {

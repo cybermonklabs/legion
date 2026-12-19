@@ -57,14 +57,13 @@ func DurableOf(carried []string, subject string) (stream, durable string, ok boo
 
 // ProducerMsgID is the Nats-Msg-Id the producer of a message with data on subject sends, which the
 // event store's reader requires (internal/dispatch/telemetry/reader/redpanda-connect.yaml): on the
-// CI lane, the envelope's source event id (bus.Client.PublishCI); on the notification stream,
-// envelopeMsgID's key, the dedupe key where it names its event
-// (contracts.DedupeKeyNamesTheUpstreamEvent) and else the event id, with the subject
-// (bus.ForwardMsgID). That is envelopeMsgID itself for an envelope on its own topic, and Dispatch's
-// outbox's id for its copy on the project's form of an issue's subject (outbox.OwnerSubjects). A
-// delivery exception, an envelope with neither key and a body that is no envelope have none. The
-// routes' own tests (cmd/listener's TestOneRecordThroughTheListener, cmd/dispatch's
-// TestDispatchAppliesTheEventStoreAtBoot) hold the producers to the same ids through the reader.
+// CI lane, the envelope's source event id (bus.Client.PublishCI); on the notification stream, the
+// id bus's envelopeMsgID gives the envelope, its dedupe key where that names its event
+// (contracts.DedupeKeyNamesTheUpstreamEvent) and else its event id, joined to its topic by
+// bus.ForwardMsgID, none for a delivery exception or an envelope with neither. A body that is no
+// envelope has none. The routes' own tests (cmd/listener's TestOneRecordThroughTheListener,
+// cmd/dispatch's TestDispatchAppliesTheEventStoreAtBoot) hold the producers to the same ids through
+// the reader.
 func ProducerMsgID(subject string, data []byte) string {
 	var item contracts.Envelope
 	if json.Unmarshal(data, &item) != nil {
@@ -77,12 +76,12 @@ func ProducerMsgID(subject string, data []byte) string {
 		return ""
 	}
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		return bus.ForwardMsgID(item.DedupeKey, subject)
+		return bus.ForwardMsgID(item.DedupeKey, item.Topic)
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""
 	}
-	return bus.ForwardMsgID(item.EventID, subject)
+	return bus.ForwardMsgID(item.EventID, item.Topic)
 }
 
 // ProvisionNotifications removes both streams the event store reads, so a test that runs on

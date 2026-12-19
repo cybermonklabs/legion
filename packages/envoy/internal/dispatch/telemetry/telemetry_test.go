@@ -405,9 +405,8 @@ var readerRules = map[string][]string{
 // inserts one batch at a time into events.bus_in's three columns, each insert bounded above the
 // 2.5 s a test holds it; it reads exactly the environment variables the deployment sets; and its
 // rules hold Legion's own definitions as Legion writes them: contracts.MintedDedupeKeyPattern, as
-// a Bloblang string quotes it, the CI lane's and GitHub's lanes' prefixes, and Dispatch's issue
-// subjects (contracts.DispatchIssueSubject and LegacyDispatchIssueSubject's prefix), so a change
-// of one there fails here before the reader drops the messages it names.
+// a Bloblang string quotes it, and the CI lane's and GitHub's lanes' prefixes, so a change of one
+// there fails here before the reader drops the messages it names.
 func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 	t.Parallel()
 	var file readerFile
@@ -433,13 +432,10 @@ func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 		}
 	}
 	for _, definition := range []string{strconv.Quote(contracts.MintedDedupeKeyPattern), `"` + contracts.CITopicPrefix + `"`,
-		`"` + contracts.GithubTopicPrefix + `"`, `"` + strings.TrimSuffix(contracts.LegacyDispatchIssueSubject("", ""), ".") + `"`} {
+		`"` + contracts.GithubTopicPrefix + `"`} {
 		if !strings.Contains(string(ReaderConfig), definition) {
 			t.Errorf("the reader's configuration does not hold %s, Legion's definition its rules name", definition)
 		}
-	}
-	if got, want := contracts.DispatchIssueSubject("P", "K", "t"), "notifications.dispatch.issue.P.K.t"; got != want {
-		t.Errorf("contracts.DispatchIssueSubject is %s, not the project form read_lane_message builds, %s", got, want)
 	}
 	if want := map[string]string{"ENVOY_NOTIFICATIONS": "clickhouse-notifications", "ENVOY_CI_EVENTS": "clickhouse-ci"}; !maps.Equal(bound, want) {
 		t.Errorf("the reader binds %v, want %v", bound, want)
