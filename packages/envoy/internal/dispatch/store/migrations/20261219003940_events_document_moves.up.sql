@@ -10,13 +10,12 @@
 -- as dispatch_rekey_document_rows (20261218184400) does for the tables a document owns, and
 -- artifacts_rekey_events calls it with the moved document's new key, on artifacts_rekey_children's
 -- WHEN; dispatch_rekey_session_events (20261219003942) calls it for a session's conversation files.
--- It re-keys a row that holds no key yet too, as dispatch_rekey_document_rows does: a key fill batch
--- computes such a row's key from its statement's snapshot, so a placement that skipped the row and
--- committed inside that window would leave the fill to write the old key, where a re-key that
--- writes or waits on the row makes the fill's `is null` re-check skip it. An issue's move has
--- already locked events and outbox_role_copy_expiries
--- (issues_move_lock_order_events, 20261219003939) before it locked the issue row whose cascade fires
--- this.
+-- It re-keys a row that holds no key yet too: a key fill batch computes such a row's key from its
+-- statement's snapshot, so a placement that skipped the row and committed inside that window would
+-- leave the fill to write the old key, where a re-key that writes or waits on the row makes the
+-- fill's `is null` re-check skip it (store.TestAPlacementThatWaitsOnTheFillTakesTheFileEvent). An
+-- issue's move has already locked events and outbox_role_copy_expiries (issues_move_lock_order_events,
+-- 20261219003939) before it locked the issue row whose cascade fires this.
 --
 -- Both functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
