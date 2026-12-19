@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -349,5 +350,55 @@ func TestAnIntakeWhoseDurableIsNotYetCreatedWaitsForIt(t *testing.T) {
 	r.awaitAckFloor(seq)
 	if calls.count() != 1 {
 		t.Errorf("once the durable exists the intake applied %d messages, want 1", calls.count())
+	}
+}
+
+// A fetch the intake records while a watch runs, of messages published after the watch read the
+// stream, is no re-creation: the watch reads the stream only once the position is locked, so the
+// fetch's record waits for the watch, and the reading's last sequence is never below a fetched
+// sequence it does not hold. The race MeasureW2E1's 10x load found (one false gap row, a stream
+// read as created again at its first sequence 1, the position moved back). Mutant: the stream read
+// before the lock (the record goes through between the reading and the position's read, and the
+// last sequence 12 below the fetched 15 reads as a stream created again; fails).
+func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const durable = "dispatch-ci-watch-race"
+	const epoch int64 = 1_797_000_000_000_001
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions
+			(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch)
+		values ($1, 0, 10, $2, now(), 10, $3)`, durable, at, epoch); err != nil {
+		t.Fatal(err)
+	}
+	recorded := make(chan error, 1)
+	read := func(context.Context) (ciStreamReading, error) {
+		// The stream as it answered: its last sequence 12. A fetch of sequences up to 15, published
+		// after that answer, then records them; the watch is given the record's time to land.
+		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
+		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
+		select {
+		case err := <-recorded:
+			recorded <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		return reading, nil
+	}
+	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now())
+	if err != nil {
+		t.Fatalf("watch: %v", err)
+	}
+	if err := testwait.Receive(t, "the fetch's record", recorded); err != nil {
+		t.Fatalf("the fetch's record: %v", err)
+	}
+	var gaps int
+	var fetched, applied, storedEpoch int64
+	if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_event_gaps), fetched_seq, last_applied_seq, stream_epoch
+		from ci_event_positions where durable = $1 and worker = 0`, durable).Scan(&gaps, &fetched, &applied, &storedEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if finding.gap != nil || gaps != 0 || fetched != 15 || applied != 10 || storedEpoch != epoch {
+		t.Errorf("a fetch recorded during the watch left gap %+v, %d gap rows, fetched %d, applied %d, epoch %d; "+
+			"want no gap, fetched 15, applied 10 and epoch %d", finding.gap, gaps, fetched, applied, storedEpoch, epoch)
 	}
 }

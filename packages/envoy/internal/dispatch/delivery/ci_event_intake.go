@@ -545,38 +545,43 @@ func (c *CIIntake) watchEvery(ctx context.Context) {
 	}
 }
 
-// watch reads the stream and the durable, records a gap the stored position shows (findCIGap),
-// stores the epoch, and sets the lag and the oldest pending age. A durable the hub no longer holds
-// ends the delivery, and the next bind waits for it.
+// watch reads the stream and the durable with the stored position locked, records a gap the
+// position shows (findCIGap), stores the epoch, and sets the lag and the oldest pending age. A
+// durable the hub no longer holds ends the delivery, and the next bind waits for it.
 func (c *CIIntake) watch(ctx context.Context) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
 			(*hook)()
 		}
 	}()
-	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-	defer cancel()
-	stream, err := c.nats.CIStreamInfo(bounded)
-	if err != nil {
-		return fmt.Errorf("read the stream: %w", err)
+	var consumer bus.CIConsumerState
+	read := func(ctx context.Context) (ciStreamReading, error) {
+		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+		defer cancel()
+		stream, err := c.nats.CIStreamInfo(bounded)
+		if err != nil {
+			return ciStreamReading{}, fmt.Errorf("read the stream: %w", err)
+		}
+		if consumer, err = c.nats.CIConsumerInfo(bounded, c.durable); err != nil {
+			return ciStreamReading{}, fmt.Errorf("read the durable: %w", err)
+		}
+		if !consumer.Exists {
+			return ciStreamReading{}, errCIDurableGone
+		}
+		return ciStreamReading{
+			firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
+			epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq,
+		}, nil
 	}
-	consumer, err := c.nats.CIConsumerInfo(bounded, c.durable)
-	if err != nil {
-		return fmt.Errorf("read the durable: %w", err)
-	}
-	if !consumer.Exists {
+	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, time.Now())
+	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
-		return errors.New("the durable is no longer on the hub")
+		return err
 	}
-	reading := ciStreamReading{
-		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
-		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq,
-	}
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, reading, time.Now())
 	if err != nil {
-		return fmt.Errorf("store the position: %w", err)
+		return fmt.Errorf("watch the position: %w", err)
 	}
-	c.epoch.Store(stream.Epoch)
+	c.epoch.Store(finding.position.epoch)
 	if finding.gap != nil && recorded {
 		c.metrics.gapMessages.Add(int64(finding.gap.count))
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", finding.gap.epoch,

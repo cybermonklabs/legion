@@ -101,16 +101,27 @@ func findCIGap(stored ciPosition, reading ciStreamReading, now time.Time) ciGapF
 	}
 }
 
-// watchCIPosition reads the stored position of durable for update, makes findCIGap's finding of
-// reading at now, stores it with its gap row in one transaction, and answers the finding and
-// whether its gap row is new (a gap recorded before is not counted or logged again).
-func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, reading ciStreamReading, now time.Time) (ciGapFinding, bool, error) {
+// errCIDurableGone is a watch's reading of a durable the hub no longer holds.
+var errCIDurableGone = errors.New("the durable is no longer on the hub")
+
+// watchCIPosition locks the stored position of durable, reads the stream and the durable (read),
+// makes findCIGap's finding of that reading at now, stores it with its gap row in one transaction,
+// and answers the finding and whether its gap row is new (a gap recorded before is not counted or
+// logged again).
+func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error), now time.Time) (ciGapFinding, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	stored, err := readCIPosition(ctx, tx, durable, true)
+	if err != nil {
+		return ciGapFinding{}, false, err
+	}
+	// The stream is read only once the position is locked: a fetch's record (recordCIFetch) waits
+	// for this transaction, so every fetched sequence stored is one the reading's stream holds, and
+	// a last sequence below it is a stream created again, never a reading older than the fetch.
+	reading, err := read(ctx)
 	if err != nil {
 		return ciGapFinding{}, false, err
 	}
