@@ -385,7 +385,11 @@ var (
 	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
 	// recorded result CI-proved, use a new block ID and delete the old block. Repository scope
 	// needs no ci_check. Edits return this code directly, not [InvalidOp]. Browser writes repair
-	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks).
+	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks). A write
+	// may not give a block a ci_check naming ci-ok (ci-ok, or ci-ok (<why>), contracts.NamesCIOK)
+	// that the document before the write did not hold on it (docs.ciCheckRuleCIOK); settlement
+	// removes each such ci_check that the document's newest version written before
+	// contracts.CIOKEvidenceEnd did not hold, whoever wrote it.
 	InvalidCICheck      = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
