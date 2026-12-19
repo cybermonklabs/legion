@@ -1,10 +1,14 @@
 # The differences listener-contents.test.sh allows between the listener image this package builds
 # and testdata/listener.listing, the image packages/envoy/docker/Dockerfile built, each with its
-# reason. A line is `<section> <key> <reason>`: section config (key: a field), file (key: a path),
-# passwd or group (key: a name), package (key: <name>:<arch>), each key a pattern in which *
-# matches any characters; or version (key: <name>:<arch>), a package that differs in its version
-# alone, which also allows each of its files that differs in size and digest alone.
-version *:* the image installs the builds its package lock names (MODULE.bazel.lock, relocked weekly from snapshot.debian.org with each suite's security fixes), where the Dockerfile installed what deb.debian.org served the day it built, and it takes the lock's newer build of a closure package the base holds older (libc6, zlib1g and libzstd1 at the capture)
+# reason, as listing-compare.sh reads them. A line is `<section> <key> <reason>`: section config
+# (key: a field), file (key: a path), passwd or group (key: a name), package (key: <name>:<arch>),
+# each key a pattern in which * matches any characters; version (key: <name>:<arch>), a package
+# that moved to another version of itself, which also allows every file the image's dpkg database
+# gives it; or `derived <path> <name>:<arch> <reason>`, a file no package owns that a build writes
+# from that package, allowed where that package moved. The capture stays the Dockerfile image's, so
+# a relock that moves a package passes by the version line.
+version *:* the image installs the builds its package lock names (MODULE.bazel.lock, relocked weekly from snapshot.debian.org, release and security suites), where the Dockerfile installed what deb.debian.org served the day it built, and it takes the lock's newer build of a closure package the base holds older (libc6, zlib1g and libzstd1 at the capture)
+derived /etc/ssl/certs/ca-certificates.crt ca-certificates:all the bundle rules_distroless's cacerts writes from ca-certificates' certificates, as its update-ca-certificates writes it, so it moves with ca-certificates
 config Healthcheck rules_oci's oci_image writes no healthcheck; each reader of the container's health gives its own (the compose files, host.Listener's container and envoy-watchdog.sh, the ECS task definitions)
 file /usr/local/bin/envoy-listener built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit
 file /usr/local/bin/envoy-dispatch built by rules_go, pure and with the release's -X keys, where the Dockerfile ran go build; the capture is stamped with a scratch commit

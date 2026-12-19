@@ -5,13 +5,13 @@
 # against testdata/listener.listing, the listing image-listing.sh printed once of the image
 # packages/envoy/docker/Dockerfile built (an amd64 image, built with a scratch commit stamped).
 #
-#   1. Its listing: every line of either listing that the other lacks or holds otherwise, by its
-#      key (a configuration field, a path, an account's name, a package), fails unless
-#      listener-differences.txt names it; each named difference is printed with its reason. The
-#      revision label's value is stamped input (the release's commit, or empty), so neither side's
-#      value is compared. A `version` entry names a package that differs in its version alone,
-#      and with it each file of that package (dpkg-query -L in the image, merged /usr) that
-#      differs in size and digest alone.
+#   1. Its listing against the capture, by listing-compare.sh with listener-differences.txt: every
+#      difference fails unless a line names it, each named one printed with its reason. A package
+#      that moved to another version of itself (a relock's) is allowed with every file the image's
+#      own dpkg database gives it, and so is the bundle cacerts writes from ca-certificates when
+#      ca-certificates moved; the revision label's value is stamped input. The web app's files,
+#      named one by one (their names hash their content), are held as a whole: as many files and
+#      directories as the capture's, at its owners and modes.
 #   2. Each of the four programs runs in the image: agent-secrets --version, envoy-dispatch
 #      routes, envoy-broker's refusal of an unknown subcommand, and envoy-listener's refusal to
 #      start with no machine ID.
@@ -65,116 +65,8 @@ status=0
 bash "$here/image-listing.sh" "$image" >"$work/built.listing" 2>"$work/listing.err" || status=$?
 check "image-listing.sh lists the image" "$(is "$status" 0)" "exit $status: $(<"$work/listing.err")"
 status=0
-python3 - "$here/testdata/listener.listing" "$work/built.listing" "$here/listener-differences.txt" "$image" \
-  >"$work/compare.out" 2>"$work/compare.err" <<'PY' || status=$?
-import fnmatch, json, re, subprocess, sys
-
-captured_path, built_path, named_path, image = sys.argv[1:]
-REVISION = "org.opencontainers.image.revision"
-MERGED = ("/bin/", "/sbin/", "/lib/", "/lib64/")
-
-
-def keyed(path):
-    lines = {}
-    for line in open(path, encoding="utf-8").read().splitlines():
-        section, _, rest = line.partition(" ")
-        if section == "config":
-            field, _, value = rest.partition(" ")
-            if field == "Labels" and value != "null":
-                labels = json.loads(value)
-                labels[REVISION] = "<stamped>" if REVISION in labels else None
-                value = json.dumps({k: v for k, v in labels.items() if v is not None}, sort_keys=True, separators=(",", ":"))
-            lines[(section, field)] = value
-        elif section == "file":
-            lines[(section, rest.split(" ", 1)[0])] = rest
-        elif section in ("passwd", "group"):
-            lines[(section, rest.split(":", 1)[0])] = rest
-        elif section == "package":
-            lines[(section, rest.split(" ", 1)[0])] = rest
-        else:
-            sys.exit(f"{path}: a line of no section this test reads: {line}")
-    return lines
-
-
-named = []
-for number, line in enumerate(open(named_path, encoding="utf-8").read().splitlines(), start=1):
-    if not line.strip() or line.startswith("#"):
-        continue
-    section, pattern, reason = (line.split(" ", 2) + ["", ""])[:3]
-    if section not in ("config", "file", "passwd", "group", "package", "version") or not pattern or not reason:
-        sys.exit(f"{named_path}:{number}: not `<section> <key> <reason>`: {line}")
-    named.append({"section": section, "pattern": pattern, "reason": reason, "used": False})
-
-
-def entry(section, key):
-    for item in named:
-        if item["section"] == section and fnmatch.fnmatchcase(key, item["pattern"]):
-            return item
-    return None
-
-
-captured, built = keyed(captured_path), keyed(built_path)
-differences = []
-for key in sorted(set(captured) | set(built)):
-    old, new = captured.get(key), built.get(key)
-    if old != new:
-        differences.append((key, old, new))
-
-# A package that differs in its version alone, under a version entry, explains the size and digest
-# of each of its files.
-upgraded, owned = {}, set()
-for (section, key), old, new in differences:
-    if section == "package" and old and new:
-        old_version, old_status = old.split(" ")[1], old.split(" ", 2)[2:]
-        new_version, new_status = new.split(" ")[1], new.split(" ", 2)[2:]
-        if old_status == new_status and old_version != new_version and entry("version", key):
-            upgraded[key] = entry("version", key)
-for package in upgraded:
-    name = package.split(":")[0]
-    listed = subprocess.run(
-        ["docker", "run", "--rm", "--network", "none", "--entrypoint", "dpkg-query", image, "-L", package],
-        capture_output=True, text=True,
-    )
-    if listed.returncode != 0:
-        sys.exit(f"dpkg-query -L {package} in {image} failed: {listed.stderr.strip()}")
-    for path in listed.stdout.splitlines():
-        owned.add("/usr" + path if path.startswith(MERGED) else path)
-    owned.add(f"/var/lib/dpkg/info/{name}.*")
-    owned.add(f"/var/lib/dpkg/info/{package}.*")
-
-
-def same_but_content(old, new):
-    old_fields, new_fields = old.split(" "), new.split(" ")
-    return old_fields[1:4] == new_fields[1:4] and old_fields[1] == "f"
-
-
-unnamed = 0
-for (section, key), old, new in differences:
-    reason = None
-    if section == "package" and key in upgraded:
-        item = upgraded[key]
-        item["used"] = True
-        reason = item["reason"]
-    elif section == "file" and old and new and same_but_content(old, new) and any(
-        fnmatch.fnmatchcase(key, path) for path in owned
-    ):
-        reason = "a file of a package whose version differs (a version entry)"
-    else:
-        item = entry(section, key)
-        if item:
-            item["used"] = True
-            reason = item["reason"]
-    what = f"{section} {key}: the Dockerfile's {old or '(none)'}, this image's {new or '(none)'}"
-    if reason:
-        print(f"NAMED: {what} -- {reason}")
-    else:
-        unnamed += 1
-        print(f"UNNAMED: {what}")
-for item in named:
-    if not item["used"]:
-        print(f"NOTE: {named_path} names {item['section']} {item['pattern']}, which differs in no line")
-sys.exit(1 if unnamed else 0)
-PY
+bash "$here/listing-compare.sh" "$here/testdata/listener.listing" "$work/built.listing" "$here/listener-differences.txt" "$image" \
+  >"$work/compare.out" 2>"$work/compare.err" || status=$?
 cat "$work/compare.out"
 check "every difference from the Dockerfile's image is one listener-differences.txt names" \
   "$(is "$status" 0)" "exit $status: $(grep -c '^UNNAMED:' "$work/compare.out" || true) unnamed; $(<"$work/compare.err")"

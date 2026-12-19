@@ -358,6 +358,14 @@ harness_test(
     data = ["image-listing.sh"],
 )
 
+# Job test-arm64: listing-compare.sh over listings made in the harness, with a stand-in docker that
+# answers dpkg-query -L: a relock's moved packages and their files pass, a file of no package fails.
+harness_test(
+    name = "listing_compare_test",
+    src = "listing-compare.test.sh",
+    data = ["listing-compare.sh"],
+)
+
 # Job test-arm64: the account layer over the base's account files, and accounts.sh's refusals.
 harness_test(
     name = "accounts_test",
@@ -394,6 +402,7 @@ tool_harness_test(
     data = [
         "image-listing.sh",
         "listener-differences.txt",
+        "listing-compare.sh",
         "testdata/listener.listing",
         "//:.bun-version",
     ],
