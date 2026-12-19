@@ -373,7 +373,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	if !st.counting {
 		// control: a fixed delay in the page read, longer than its margin over the reads it
 		// replaces, so the page gate must fail (not for merge).
-		delay = `pg_sleep(0.35) is not null and `
+		delay = `pg_sleep(1.5) is not null and `
 	}
 	head := `
 	select now(), pg_current_snapshot()::text, ` + total + `,
