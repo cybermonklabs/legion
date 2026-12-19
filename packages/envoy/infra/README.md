@@ -5191,23 +5191,33 @@ flag and this section.
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`.
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and `ENVOY_CI_EVENTS` with
+ClickHouse's pull durable `clickhouse-ci`.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
 when no consumer wants it.
 
 `ENVOY_CI_EVENTS` is the CI lane's stream: it captures `notifications.ci.>`, where the webhook
-listener stores each GitHub `workflow_job` delivery, of every action, with `ENVOY_CI_LANE=on`.
+listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
+and each `workflow_run` delivery on `notifications.ci.<owner>.<repo>.workflow_run`, of every action,
+with `ENVOY_CI_LANE=on`.
 It uses limits retention, file storage, three replicas, discard old, a 72-hour age and a 2-minute
-duplicate window, and declares no consumer: a reader reads up to 72 hours back.
-Its byte limit holds 72 hours of the busiest hour's `workflow_job` deliveries at 70%, at the message rate
-and the modelled message size in `topology/testdata/ci-events-readings.json`; past it the oldest
-messages are dropped, sooner where the messages run larger than that model or the rate higher.
+duplicate window, so a reader reads up to 72 hours back.
+Its one declared consumer is ClickHouse's durable `clickhouse-ci`: a pull consumer of explicit
+acknowledgement over `notifications.ci.>`, from the first message, replayed at once, with no
+redelivery limit, at most 10,000 deliveries unacknowledged, a 60-second ack wait and no replica
+count of its own, so it keeps as many copies as the stream, also on a held stream of fewer copies
+than the row's.
+Its byte limit is summed over the two kinds: 72 hours of each kind's busiest-hour deliveries at
+that kind's message size, at 70%, from the readings `workflow_job.rate`, `workflow_job.size`,
+`workflow_run.rate` and `workflow_run.size` in `topology/testdata/ci-events-readings.json`; past it
+the oldest messages are dropped, sooner where the messages run larger than those readings or the
+rates higher.
 Three replicas need a hub of three or more servers.
-Until a provisioning Job runs `apply`, the webhook listener creates the stream at its start when
-the hub lacks it, exactly as the table declares it, and never updates it: it logs each way a held
-stream differs from its row and uses the stream as the hub holds it.
+Until a provisioning Job runs `apply`, the webhook listener creates the stream and `clickhouse-ci`
+at its start when the hub lacks them, exactly as the table declares them, and never updates either:
+it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
@@ -5231,7 +5241,7 @@ seeded user a copy of `natsgrant.Topology()` as its permissions.
 Exactly one credential flag is required.
 `apply` and `check` use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
 
-`check` reads the configuration of each declared stream and of the durable as nats-server returns it, and compares every key of it.
+`check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
 A key the table declares differs from its declared value.
 Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
 The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
@@ -5247,13 +5257,15 @@ It also refuses a retention change, a change the server cannot make in place (tu
 It prints each refusal on its own line and exits 1.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
-Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
-With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
-The topology command creates no consumer in that mode.
+Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
+With `fresh`, Dispatch creates its durable `dispatch-ci-revisions` under a fresh name and records
+that selection, and the topology command does not create it.
 `check` still compares an existing fixed-name durable.
-When it is absent, `check` prints one line saying it is owed to its fresh-mode creator, Dispatch,
-without counting it as a difference.
+When Dispatch's durable is absent, `check` prints one line saying it is owed to its fresh-mode
+creator, Dispatch, without counting it as a difference.
 Publication must wait for Dispatch's durable in this mode.
+ClickHouse's durable `clickhouse-ci` keeps its declared name in either mode: `apply` creates it when
+absent, and `check` counts its absence as a difference.
 Any other setting value is a usage error.
 A value containing an nkey seed is refused without printing the value.
 
@@ -6216,7 +6228,7 @@ server refuses each to every other set built on these entries:
   service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
   deny.
 - `notifications.ci.>`, the CI lane. Only the user of the listener that receives GitHub's webhook
-  publishes it: that listener's webhook route publishes each `workflow_job` delivery there, and
+  publishes it: that listener's webhook route publishes each `workflow_job` and `workflow_run` delivery there, and
   the `ENVOY_CI_EVENTS` stream stores it. `WebhookListenerHostPermissions` and the
   `webhook-listener` kind take this lane off their deny. `DispatchPermissions` and the `dispatch`
   kind keep it open too, though Dispatch publishes nothing there: the deployment repository's pin
@@ -6347,7 +6359,7 @@ session on the host can still have a message stored under each lane, by a stream
 a subject transform or a republish, until the host's sessions connect through the auth service
 (see the base entries' deny above). Its subscribe direction denies the CI lane,
 `notifications.ci.>`, the one subscribe deny of any set here: without it `notifications.>` would
-hand every session on the host each raw `workflow_job` body, and a session subscribed to the lane
+hand every session on the host each raw `workflow_job` and `workflow_run` body, and a session subscribed to the lane
 could answer the webhook listener's CI publish with a forged acknowledgement that the webhook route
 reads as stored. nats-server admits the subscription to `notifications.>` and withholds from it
 each message under the deny, and refuses a subscription to `notifications.ci.>` by name. A
@@ -6386,11 +6398,13 @@ with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci
 publish deny, and with the calls the listener makes on the `ENVOY_CI_EVENTS` stream last in its
 publish: the stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, and create,
 `$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS`, then, for each durable the topology table declares on
-that stream ([Topology](#envoy-infra-topology)), its info and create, as the topology service's
-grant names them. The listener's start reads the stream's info and creates the stream when it is
-absent, and reads and creates each declared durable, so the CI lane has a stream before the
-provisioning Job applies the table. The set holds no update of the stream, so the listener changes
-nothing of a stream the provisioning Job made, and no stored-message get of it. A CI publish that
+that stream ([Topology](#envoy-infra-topology)), ClickHouse's `clickhouse-ci`, its info and
+create, as the topology service's grant names them. The listener's start reads the stream's info
+and creates the stream when it is absent, and reads and creates each declared durable, so the CI
+lane has a stream before the provisioning Job applies the table. The set holds no update of the
+stream, so the listener changes nothing of a stream the provisioning Job made, and no
+stored-message get of it. A durable's update goes on its create subject, so the set cannot refuse
+it; the listener sends none. A CI publish that
 no stream answers ("no responders") reads `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, which this set
 adds, and `$JS.API.STREAM.NAMES`, which the base entries hold. It still denies Dispatch's lane. A
 `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
@@ -6858,7 +6872,8 @@ either entry, as an entry of an unknown kind.
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS`. Its lists are built from that
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS` with its durable
+`clickhouse-ci`. Its lists are built from that
 table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
 publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
@@ -6872,8 +6887,9 @@ wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and i
 no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
 What its names do not hold back: a stream create or update carries a configuration of the caller's
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
-consumer create carries one too, so while `dispatch-ci-revisions` is absent a holder can create it
-as a push consumer that delivers each revision to a subject of its choosing. NATS checks no
+consumer create carries one too, so while `dispatch-ci-revisions` or `clickhouse-ci` is absent a
+holder can create it as a push consumer that delivers each revision or CI-lane message to a subject
+of its choosing. NATS checks no
 request's body, so only the provisioning Job's service account holds the kind, and its token
 reaches no serving process; on a hub with no auth callout the same reach is a static user's
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds

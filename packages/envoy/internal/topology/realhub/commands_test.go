@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the six items an initial fixed-mode apply must report, in table order.
+// madeLines are the seven items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
@@ -26,6 +26,7 @@ var madeLines = []string{
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
 	"made stream ENVOY_CI_EVENTS",
+	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -93,7 +94,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -192,7 +193,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		names = append(names, stream.name)
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}}, durables,
+	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}, "ENVOY_CI_EVENTS": {"clickhouse-ci"}}, durables,
 		"the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
@@ -558,7 +559,8 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream, and the durable if withConsumer, holds settled copies.
+// settle waits until each declared stream and ClickHouse's durable, which an apply makes in both
+// consumer-name modes, and Dispatch's durable if withConsumer, hold settled copies.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
@@ -566,6 +568,7 @@ func (h *hub) settle(t *testing.T, withConsumer bool) {
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
 	}
+	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.ClickHouseCIDurable, 3)
 	if withConsumer {
 		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
 	}
