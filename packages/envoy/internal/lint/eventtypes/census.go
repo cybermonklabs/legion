@@ -53,6 +53,19 @@ type Package struct {
 	List   []string
 	ListAt report.Site
 	Unread string
+	// Unstored is each exported field or package-level variable of the package the rule followed
+	// and found no value the package stores in: a fault unless a package the server reaches stores
+	// one (Stores), since only another package can.
+	Unstored []Unstored
+	// Stores is the Key of each sink of another package the package stores a value in, sorted.
+	Stores []string
+}
+
+// Unstored is an exported field or variable no value the package stores in reaches, by its Key
+// (sinkVar's), and the fault the rule reports where no package the server reaches stores in it.
+type Unstored struct {
+	Key   string
+	Fault Fault
 }
 
 // Write is one type a package gives an event: Into is where the value becomes the event's type, or
@@ -92,6 +105,8 @@ type SinkParam struct {
 // from becomes an event's type.
 type sinkVar struct {
 	Into report.Site
+	// Key names the field or variable across packages: its declaration's site.
+	Key string
 }
 
 func (*sinkVar) AFact() {}
@@ -167,22 +182,29 @@ func find(pass *analysis.Pass, files []*ast.File) *Package {
 	tr := newTracer(pass, files)
 	tr.followRoots()
 	tr.exportSinks()
-	pkg := &Package{Path: pass.Pkg.Path(), Writes: tr.found, Faults: tr.faults}
+	pkg := &Package{Path: pass.Pkg.Path(), Writes: tr.found, Faults: tr.faults, Unstored: tr.unstoredSinks(), Stores: tr.stores}
 	if pass.Pkg.Path() == contractsPackage {
 		readList(pass, files, pkg)
 	}
-	if len(pkg.Writes) == 0 && len(pkg.Faults) == 0 && !pkg.Listed {
+	if len(pkg.Writes) == 0 && len(pkg.Faults) == 0 && len(pkg.Unstored) == 0 && len(pkg.Stores) == 0 && !pkg.Listed {
 		return nil
 	}
 	slices.SortFunc(pkg.Writes, func(a, b Write) int {
 		return cmp.Or(compareSites(a.Into, b.Into), cmp.Compare(a.Type, b.Type), compareSites(a.From, b.From))
 	})
 	pkg.Writes = slices.Compact(pkg.Writes)
-	slices.SortFunc(pkg.Faults, func(a, b Fault) int {
-		return cmp.Or(compareSites(a.At, b.At), cmp.Compare(a.What, b.What), compareSites(a.Into, b.Into))
-	})
+	slices.SortFunc(pkg.Faults, compareFaults)
 	pkg.Faults = slices.Compact(pkg.Faults)
+	slices.SortFunc(pkg.Unstored, func(a, b Unstored) int { return cmp.Or(cmp.Compare(a.Key, b.Key), compareFaults(a.Fault, b.Fault)) })
+	pkg.Unstored = slices.CompactFunc(pkg.Unstored, func(a, b Unstored) bool { return a.Key == b.Key })
+	slices.Sort(pkg.Stores)
+	pkg.Stores = slices.Compact(pkg.Stores)
 	return pkg
+}
+
+// compareFaults orders two faults by their place, what they say, and where they become a type.
+func compareFaults(a, b Fault) int {
+	return cmp.Or(compareSites(a.At, b.At), cmp.Compare(a.What, b.What), compareSites(a.Into, b.Into))
 }
 
 // compareSites orders two sites by file, line and column.

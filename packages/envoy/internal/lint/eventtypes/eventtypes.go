@@ -27,7 +27,10 @@
 // exported function, and an exported field or package-level variable. Each one the rule followed
 // is a sink of its package: the pass of each package that imports it follows the argument of each
 // of its own calls of that function, and each value it stores in that field or variable, as it
-// follows a value an event's type is set from, and reports a function it passes as a value.
+// follows a value an event's type is set from, and reports a function it passes as a value. An
+// exported field or variable no value its own package stores reaches is a fault unless a package
+// the server reaches stores one there, so a field only a row's Scan or a decoder fills is reported
+// as an unexported one is.
 //
 // A value of any other shape is a fault the rule reports at its place, so no writer of those
 // shapes passes unseen: a call of a function of another package, of an interface method or
@@ -132,8 +135,11 @@ func run(pass *analysis.Pass, writers []Writer) error {
 		reportSite(pass, list.ListAt, "contracts.DispatchEventTypes holds %s, which is no string constant, so the rule cannot read the list", list.Unread)
 		list = nil
 	}
+	const cannot = "the rule cannot follow %s: an event's type is set from it at %s. Follow its shape in package eventtypes, or set the type from a constant"
 	written := false
+	var stores []string
 	for _, pkg := range found.Packages {
+		stores = append(stores, pkg.Stores...)
 		for _, write := range pkg.Writes {
 			written = true
 			if list != nil && !slices.Contains(list.List, write.Type) {
@@ -142,8 +148,17 @@ func run(pass *analysis.Pass, writers []Writer) error {
 			}
 		}
 		for _, fault := range pkg.Faults {
-			reportSite(pass, fault.At, "the rule cannot follow %s: an event's type is set from it at %s. Follow its shape in package eventtypes, or set the type from a constant",
-				fault.What, fault.Into)
+			reportSite(pass, fault.At, cannot, fault.What, fault.Into)
+		}
+	}
+	// An exported field or variable its own package stores no value in is a fault unless another
+	// package the server reaches stores one: a value only a row's Scan or a decoder writes there is
+	// no store the rule sees.
+	for _, pkg := range found.Packages {
+		for _, unstored := range pkg.Unstored {
+			if !slices.Contains(stores, unstored.Key) {
+				reportSite(pass, unstored.Fault.At, cannot, unstored.Fault.What, unstored.Fault.Into)
+			}
 		}
 	}
 	if !written {

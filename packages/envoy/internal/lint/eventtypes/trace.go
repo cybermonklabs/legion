@@ -84,9 +84,8 @@ func (t *traced) fault(at token.Pos, what string) {
 // tracer follows the values the package's non-test files give an event's type back to the
 // strings they can hold (the shapes the package comment names).
 type tracer struct {
-	pass  *analysis.Pass
-	files []*ast.File
-	info  *types.Info
+	pass *analysis.Pass
+	info *types.Info
 
 	// writes is every value the files store in each variable and struct field.
 	writes map[*types.Var][]located
@@ -116,15 +115,18 @@ type tracer struct {
 	found  []Write
 	faults []Fault
 	// sinkParams and sinkVars are the package's exported functions, fields and variables the rule
-	// followed, each with the first root it followed them from.
+	// followed, each with the first root it followed them from; unstored is each of those fields
+	// and variables the package stores no value in, with where the rule first read it. stores is
+	// the Key of each other package's sink the package stores a value in.
 	sinkParams map[*types.Func]map[int]token.Pos
 	sinkVars   map[*types.Var]token.Pos
+	unstored   map[*types.Var]token.Pos
+	stores     []string
 }
 
 func newTracer(pass *analysis.Pass, files []*ast.File) *tracer {
 	tr := &tracer{
 		pass:           pass,
-		files:          files,
 		info:           pass.TypesInfo,
 		writes:         map[*types.Var][]located{},
 		params:         map[*types.Var]paramPlace{},
@@ -137,6 +139,7 @@ func newTracer(pass *analysis.Pass, files []*ast.File) *tracer {
 		following:      map[types.Object]bool{},
 		sinkParams:     map[*types.Func]map[int]token.Pos{},
 		sinkVars:       map[*types.Var]token.Pos{},
+		unstored:       map[*types.Var]token.Pos{},
 	}
 	for _, file := range files {
 		tr.declare(file)
@@ -259,8 +262,7 @@ func (tr *tracer) index(file *ast.File) {
 		tr.asValues[fn] = true
 		var fact sinkParams
 		if fn.Pkg() != tr.pass.Pkg && tr.pass.ImportObjectFact(fn, &fact) && len(fact.Params) > 0 {
-			tr.rootFault(name.Pos(), name.Pos(), fmt.Sprintf("%s, used as a value, whose parameter becomes an event's type at %s: the rule does not follow the calls of a function value",
-				functionName(fn), fact.Params[0].Into))
+			tr.faults = append(tr.faults, Fault{At: tr.site(name.Pos()), What: functionName(fn) + ", used as a value, whose calls the rule does not follow", Into: fact.Params[0].Into})
 		}
 		return true
 	})
@@ -414,6 +416,7 @@ func (tr *tracer) collectRoots() {
 			if variable.Pkg() == nil || variable.Pkg() == tr.pass.Pkg || !tr.pass.ImportObjectFact(variable, &fact) {
 				continue
 			}
+			tr.stores = append(tr.stores, fact.Key)
 		}
 		for _, value := range stored {
 			tr.roots = append(tr.roots, root{value: value, into: value.expr.Pos()})
@@ -487,8 +490,23 @@ func (tr *tracer) exportSinks() {
 		tr.pass.ExportObjectFact(fn, fact)
 	}
 	for variable, into := range tr.sinkVars {
-		tr.pass.ExportObjectFact(variable, &sinkVar{Into: tr.site(into)})
+		tr.pass.ExportObjectFact(variable, &sinkVar{Into: tr.site(into), Key: tr.site(variable.Pos()).String()})
 	}
+}
+
+// unstoredSinks is each exported field and variable of the package the rule followed that the
+// package stores no value in, by its sinkVar Key, with the fault the root reports where no package
+// the server reaches stores one.
+func (tr *tracer) unstoredSinks() []Unstored {
+	var unstored []Unstored
+	for variable, at := range tr.unstored {
+		unstored = append(unstored, Unstored{Key: tr.site(variable.Pos()).String(), Fault: Fault{
+			At:   tr.site(at),
+			What: describe(variable) + ", which no package the Dispatch server reaches stores a value in",
+			Into: tr.site(tr.sinkVars[variable]),
+		}})
+	}
+	return unstored
 }
 
 // follow adds what value can hold to into, or the fault that it cannot be followed.
@@ -586,6 +604,9 @@ func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) 
 		if variable.Exported() {
 			if _, held := tr.sinkVars[variable]; !held {
 				tr.sinkVars[variable] = tr.into
+			}
+			if _, held := tr.unstored[variable]; !held && len(stored) == 0 {
+				tr.unstored[variable] = at
 			}
 		} else if len(stored) == 0 {
 			into.fault(at, describe(variable)+", which the package stores no value in")

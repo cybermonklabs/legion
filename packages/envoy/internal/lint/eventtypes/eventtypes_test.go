@@ -25,13 +25,15 @@ var testWriters = []Writer{
 // values, a concatenation, a conversion, a range over a literal, a function's result and a named
 // result, a package-level variable, a promoted method reached through an interface call alone,
 // and the parameter and the field of another package's sinks, which the pass of the package that
-// calls or stores there follows, cmd/dispatch's own among them (its // want row). Each value the
-// rule cannot follow is reported at its place (faults.go): a call of another package's function, a
-// function literal's parameter, whose store is not followed, a parameter of a function used as a
-// value, of an exported method and of a function no call reaches, a field and a variable of
-// another package, one of several values, a compound assignment, an interface method's result, a
-// read of a map, another package's sink used as a value, and a call that passes another call's
-// several results.
+// calls or stores there follows, cmd/dispatch's own among them (its // want row); the type of
+// another event adds none. Each value the rule cannot follow is reported at its place (faults.go):
+// a call of another package's function, a function literal's parameter, whose store is not
+// followed, a parameter of a function used as a value, of an exported method and of a function no
+// call reaches, a field and a variable of another package, one of several values, a compound
+// assignment, an interface method's result, a read of a map, another package's sink used as a
+// value, and a call that passes another call's several results; and (other.go) an exported field
+// and an exported variable no package stores a value in, where an exported field api stores in is
+// not reported.
 func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 	t.Parallel()
 	faults := "cmd/dispatch: internal/dispatch/api/faults.go:"
@@ -53,7 +55,7 @@ func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 		faults+"70: "+cannot+"a call of the interface method api.namer.Kind, whose result the rule cannot see"+at+"70:",
 		faults+"70: "+cannot+`kinds["x"]`+at+"70:",
 		faults+"70: "+cannot+"the variable Default of package github.com/sjawhar/envoy/internal/dispatch/other, whose stores in that package the rule cannot see"+at+"70:",
-		faults+"74: "+cannot+"other.Emit, used as a value, whose parameter becomes an event's type at internal/dispatch/other/other.go:8:",
+		faults+"74: "+cannot+"other.Emit, used as a value, whose calls the rule does not follow: an event's type is set from it at internal/dispatch/other/other.go:8:",
 		faults+"82: "+cannot+"a call that passes another call's several results to api.owner.pairEvent"+at+"78:",
 		shapes+"109: "+wrote+`"planted.named" (from internal/dispatch/api/shapes.go:104:`,
 		shapes+"109: "+wrote+`"planted.result" (from internal/dispatch/api/shapes.go:100:`,
@@ -73,6 +75,8 @@ func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 		shapes+"91: "+wrote+`"planted.concat" (from internal/dispatch/api/shapes.go:91:`,
 		shapes+"91: "+wrote+`"planted.conversion" (from internal/dispatch/api/shapes.go:90:`,
 		shapes+"93: "+wrote+`"planted.range" (from internal/dispatch/api/shapes.go:92:`,
+		"cmd/dispatch: internal/dispatch/other/other.go:41: "+cannot+"the field Kind, which no package the Dispatch server reaches stores a value in: an event's type is set from it at internal/dispatch/other/other.go:41:",
+		"cmd/dispatch: internal/dispatch/other/other.go:49: "+cannot+"the variable Fallback, which no package the Dispatch server reaches stores a value in: an event's type is set from it at internal/dispatch/other/other.go:49:",
 	)
 }
 

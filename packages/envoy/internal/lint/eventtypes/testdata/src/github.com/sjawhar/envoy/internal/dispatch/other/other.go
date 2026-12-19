@@ -25,3 +25,26 @@ var Default = "other.default"
 func listed() model.Event {
 	return Emit("other.listed")
 }
+
+// Row is a struct of the package whose exported field Kind only a scan fills: no package stores a
+// value in it, so the rule reports it.
+type Row struct {
+	Kind string
+}
+
+func scan(row *Row, fill func(*string)) {
+	fill(&row.Kind)
+}
+
+// FromRow gives an event the type a Row holds.
+func FromRow(row Row) model.Event {
+	return model.Event{Type: row.Kind}
+}
+
+// Fallback is an exported variable no package stores a value in, which the rule reports.
+var Fallback string
+
+// FromFallback gives an event the type Fallback holds.
+func FromFallback() model.Event {
+	return model.Event{Type: Fallback}
+}

@@ -59,12 +59,12 @@ type claimChange struct {
 	eventType string
 }
 
-func claimEvent(o owner, change claimChange) model.Event {
-	return o.event(change.eventType)
+func claimEvent(o owner, eventType string) model.Event {
+	return o.event(eventType)
 }
 
 func claim(o owner) model.Event {
-	return claimEvent(o, claimChange{eventType: "planted.field"})
+	return claimEvent(o, claimChange{eventType: "planted.field"}.eventType)
 }
 
 // A struct field set in an assignment of several values.
