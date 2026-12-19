@@ -28,6 +28,7 @@ import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { queuedWait } from "../conversation/delivery";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
@@ -354,7 +355,7 @@ test("three recipients get the Issue picker and send one comment in the mode pic
     });
     await screen.findByRole("region", { name: "Where your message went" });
     expect(outcomeOf(planner.session_id)).toContain("Sent");
-    expect(outcomeOf(reviewer.session_id)).toContain("Stored for later");
+    expect(outcomeOf(reviewer.session_id)).toContain("Queued.");
     expect(outcomeOf(builder.session_id)).toContain("Failed");
     await afterFrameAndTasks();
     const done = screen.getByRole("button", { name: "Done" });
@@ -1050,7 +1051,7 @@ test.each(["still out", "already refused"] as const)(
 
 // The outcomes are drawn from the answer first, and redrawn from the send's own read
 // once it answers a state the answer did not: a broadcast's from GET /api/v1/broadcasts/{id},
-// where a copy taken reads sent, one stored reads stored for later, and one refused reads failed
+// where a copy taken reads sent, one stored reads queued, and one refused reads failed
 // with its error; and a message's to one session from GET /api/v1/messages/{id}, where a session
 // the listener does not know reads failed with the listener's words and never left out.
 test("an outcome follows the delivery read after the answer", async () => {
@@ -1082,9 +1083,7 @@ test("an outcome follows the delivery read after the answer", async () => {
       ])
     );
     await waitFor(() => expect(outcomeOf("planner-session")).toContain("Sent"));
-    expect(outcomeOf("reviewer-session")).toContain(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
-    );
+    expect(outcomeOf("reviewer-session")).toContain(`Queued. ${queuedWait}`);
     expect(outcomeOf("builder-session")).toContain(`Failed: ${refusedCopy}`);
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {
@@ -1105,9 +1104,7 @@ test("an outcome follows the delivery read after the answer", async () => {
     await write(user, "Comment", body);
     await user.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("region", { name: "Where your message went" });
-    expect(outcomeOf("planner-session")).toContain(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
-    );
+    expect(outcomeOf("planner-session")).toContain(`Queued. ${queuedWait}`);
     messageRead.resolve({
       message: message("planner-session", body, [attempt("planner-session", "failed", failure)]),
       replies: [],
@@ -1140,9 +1137,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("region", { name: "Where your message went" });
     await screen.findByText(/Could not read where it went since: the read broke\./);
-    expect(outcomeOf("planner-session")).toContain(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
-    );
+    expect(outcomeOf("planner-session")).toContain(`Queued. ${queuedWait}`);
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
   } finally {
@@ -1164,9 +1159,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
     await screen.findByText(/Could not read where it went since: the read broke\./);
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
     for (const session of ["planner-session", "reviewer-session"]) {
-      expect(outcomeOf(session)).toContain(
-        "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
-      );
+      expect(outcomeOf(session)).toContain(`Queued. ${queuedWait}`);
     }
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(many.onClose).toHaveBeenCalledTimes(1);

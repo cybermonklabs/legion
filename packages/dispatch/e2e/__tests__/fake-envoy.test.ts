@@ -266,12 +266,12 @@ function publish(origin: string, role: string, fields: Record<string, unknown> =
   });
 }
 
-// The publish route for a role topic, as Dispatch uses it to keep a message for a Legion role no
-// live session holds while the role's read says its project answers
-// (packages/envoy/cmd/listener/confirmed.go roleSend): a role no live session holds keeps
-// Dispatch's publish of a post, answered 202 `kept` with the end of its hour, unless the publish
-// asked `keep: false`, which keeps nothing and is the role lookup's 404; a role a live session
-// holds takes it, answered 200 naming that holder. Every publish is recorded.
+// The publish route for a role topic, as Dispatch uses it to publish a message for a Legion role no
+// live session holds, whether or not the role's read says its project answers (unheldRoleTarget in
+// the Go API; packages/envoy/cmd/listener/confirmed.go roleSend): a role no live session holds
+// keeps Dispatch's publish of a post, answered 202 `kept` with the end of its hour, unless the
+// publish asked `keep: false`, which keeps nothing and is the role lookup's 404; a role a live
+// session holds takes it, answered 200 naming that holder. Every publish is recorded.
 test("a role publish is kept while no live session holds the role, and every publish is recorded", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {

@@ -3353,7 +3353,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
 // The answer box makes two writes, and both keep what they send for a role nobody runs: Answer
 // keeps its copy for a session that claims the role within three hours (`maxRoleKeeps` in the Go
 // outbox), and Ask back, a comment of the ask's issue, is kept for the first holder of that issue's
-// role within the listener's one-hour keep (`keptForIssueRole`). So the picker's `not told`, true of
+// role within the listener's one-hour keep (`keptForRole`). So the picker's `not told`, true of
 // a message, is false here: the role's row says what the box's writes do
 // (`REF_PICKER_ASK_ANSWER_WORDS`).
 test("the ask's @ picker says an answer and Ask back wait for a Not running role", async () => {

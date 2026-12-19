@@ -35,7 +35,7 @@ function CommentBox(): ReactNode {
 }
 
 // The box's write in comment mode is a comment of the issue, so its mention of the issue's own
-// role nobody holds is kept for the role's next session (`keptForIssueRole` in the Go API): the
+// role nobody holds is kept for the role's next session (`keptForRole` in the Go API): the
 // picker's row says so, as every box that writes a comment of the issue does.
 test("the broadcast box in comment mode says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();

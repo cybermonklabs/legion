@@ -26,12 +26,12 @@ import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import {
   type DeliveryOutcome,
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
   failureGuidance,
   isSafeRetry,
-  keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
   withGuidance,
@@ -297,10 +297,11 @@ function AskThreadFacts({
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly key: string;
-  /** The role address the attempt, read while it is queued, was kept for, where the listener kept
-   *  it for that role's next session rather than storing it for a session (`keptForRole`): its
-   *  line names the role by that address, as the Conversation tab's mention line does. */
-  readonly keptFor: string | undefined;
+  /** The role address the attempt, read while it is queued, was deferred for, where the listener
+   *  deferred it for that role's next holder rather than storing it for a session
+   *  (`deferredForRole`): its line names the role by that address, as the Conversation tab's
+   *  mention line does. */
+  readonly deferredFor: string | undefined;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
@@ -428,7 +429,7 @@ function ItemControls({
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.target}:${row.attempt}`,
-        keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+        deferredFor: deferredForRole(row.target, row.session_id) ? row.target : undefined,
         recipient: recipient(row.session_id, undefined, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -445,7 +446,7 @@ function ItemControls({
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.message_id}:${index}`,
-        keptFor: keptForRole(target, row.session_id) ? target : undefined,
+        deferredFor: deferredForRole(target, row.session_id) ? target : undefined,
         recipient: recipient(row.session_id, undefined, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -582,14 +583,14 @@ function ItemControls({
               >
                 <span>
                   <AgentParts parts={[delivery.recipient]} /> ·{" "}
-                  {/* A queued attempt waits for a session that is not running, or for its role's
-                      next session, which is what the sender acts on, so it is read before a
+                  {/* A queued attempt waits for a session's agent to start, or for its role's
+                      next holder, which is what the sender acts on, so it is read before a
                       duplicate. */}
                   {delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
-                        delivery.keptFor ?? delivery.recipient,
-                        delivery.keptFor !== undefined
+                        delivery.deferredFor ?? delivery.recipient,
+                        delivery.deferredFor !== undefined
                       )}
                     />
                   ) : delivery.duplicate === true ? (

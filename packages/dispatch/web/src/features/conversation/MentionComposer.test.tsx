@@ -2389,7 +2389,7 @@ function plannersMessage(thread?: ReplyTarget["thread"]): NonNullable<ComposerOp
 
 // Each write of an issue's composer says of a role nobody holds what that write does with its
 // mention. A comment of the issue keeps its mention of the issue's own role for the role's next
-// session within the listener's hour (`keptForIssueRole` in the Go API), and so do a reply to a
+// session within the listener's hour (`keptForRole` in the Go API), and so do a reply to a
 // comment and a suggestion's reason, which are comments of the issue. A reply to a message is a
 // message, which reaches its one target alone (`messages.go`); an ask keeps its mentions as
 // references and delivers to nobody (`asks.go`); an edit of a comment changes its words and

@@ -299,6 +299,28 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		}
 		result = append(result, entry)
 	}
+	// A session that holds a Legion role of a project the caller does not see is that project's
+	// agent, which the caller reads nothing of (hiddenSessions). The caller's projects are read
+	// only where a listed session holds a Legion role.
+	listed := make([]envoy.Session, len(result))
+	for index, entry := range result {
+		listed[index] = envoy.Session{SessionID: entry.SessionID}
+		if session, ok := registered[entry.SessionID]; ok {
+			listed[index] = session
+		}
+	}
+	if holdALegionRole(listed) {
+		viewer, err := s.callerViewer(r)
+		var hidden map[string]bool
+		if err == nil {
+			hidden, err = s.hiddenSessions(r.Context(), viewer, listed)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
+		}
+		result = slices.DeleteFunc(result, func(entry subscriber) bool { return hidden[entry.SessionID] })
+	}
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].LastSeen != result[right].LastSeen {
 			return result[left].LastSeen > result[right].LastSeen

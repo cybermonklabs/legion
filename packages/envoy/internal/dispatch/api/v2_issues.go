@@ -823,7 +823,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		reach := issueReachV2{}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
 			roster := s.routeRosterOrUnknown(r.Context())
-			reach.IssueRouteReach = roster.reach(parts.issue.Route)
+			reach.IssueRouteReach = s.seenByCaller(r, roster).reach(parts.issue.Route)
 			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}
 		answer.Reach = &reach

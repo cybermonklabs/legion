@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -112,7 +117,10 @@ func resolveThenLock[R, T any](
 
 // resolveDeliveryTarget is the listener read behind every delivery: which session a route
 // names right now, what the listener calls it, and why it cannot receive this mode. It is the
-// resolve half above, so it runs with nothing held.
+// resolve half above, so it runs with nothing held. writer is the post the delivery is of, by its
+// author as Dispatch records it (model.Comment.Author, model.Message.Author) and where it is,
+// whoever asked for this attempt: a role route reads what that author may reach
+// (unheldRoleTarget, writerSeesProject).
 //
 // Both kinds of route resolve by asking the listener about the one thing the route names - the
 // holder of a role, or a session id - and neither reads the whole live-session list. That list
@@ -139,8 +147,8 @@ func resolveThenLock[R, T any](
 // gone are "no live session <id>" (contracts.NoLiveSession, then the id), the text
 // comment_delivery.go tests the prefix of, Dispatch's own queueing reads
 // (mayQueueForUnknownSession) and the dashboard prints verbatim, unless the 404 says a Legion
-// daemon takes the send (below). Every other failure takes the error path, so an unreachable
-// listener never reads as an ended session.
+// daemon takes the send, or the route is a Legion role (below). Every other failure takes the
+// error path, so an unreachable listener never reads as an ended session.
 //
 // A session the listener holds no record of, and a role it holds no live holder for, may still be
 // answered by a Legion daemon: the listener hands a send to a stopped agent's session to that
@@ -162,41 +170,78 @@ func resolveThenLock[R, T any](
 //     role's wake, or delivers it to a live holder that took the role meanwhile, and its answer
 //     names the session the publish reached, which the attempt records (publishForRole).
 //
-// A 404 that says neither - a project whose daemon runs without `answers` or that never stated
-// anything, an edge listener, which hands nothing off, a listener that predates the two fields -
-// keeps the listener's own answer, and nothing is sent or published: a role's no-holder failure,
-// a session's "no live session", which a targeted message then takes to Dispatch's own queueing
+// Every other Legion role no live session holds is a target that names no session too: a workflow
+// role whose no-holder 404 does not say that its project answers, one whose read names a holder
+// the listener calls gone, and a project controller's role. Its target is the role itself, kept
+// for its next holder (handoffRedirect.keepForRole, keptForRole): the delivery publishes on the
+// role's topic and the listener keeps the message on the role's kept lane and hands it to Legion
+// as the role's wake, which no send to a session does for it. Before that keep Dispatch checks the
+// token against what it holds: a token that is no role of Legion's that Dispatch holds keeps the
+// listener's no-holder answer, and nothing is published.
+//
+// Before any of that, before the listener is asked anything of the role, a Legion role of a
+// project the writer may not reach (roleReach, writerSeesProject) gets the listener's no-holder
+// text (listenerwire.NoRoleHolderError), with no session and no title, and nothing of the role is
+// read, sent or published: whether the listener names a live, unresponsive, lapsed or gone holder,
+// or none, would tell the writer whether the project's issue exists and whether its agent is held,
+// and a held role would take the writer's text. A session route is held to the same rule by the
+// roles its record says it holds (sessionReach): a session that holds a Legion role of a project
+// the writer may not reach gets "no live session <id>", the text of a session the listener holds
+// no record of, with no session, so Dispatch's own queueing for an unknown session, which takes an
+// attempt that names the session alone, publishes nothing to it either, and no title.
+//
+// A session 404 that does not say the send is handed off - a project whose daemon runs without
+// `answers` or that never stated anything, an edge listener, which hands nothing off, a listener
+// that predates the field - keeps the listener's own answer, and nothing is sent: "no live
+// session", which a targeted message then takes to Dispatch's own queueing
 // (mayQueueForUnknownSession).
 //
 // The listener answers the read before the send and decides again at the send, so it may still
 // hand the send to no daemon: it refuses it, or, for a project that said it stopped answering in
 // between, only stores it for the stopped session. The target therefore keeps the listener's own
 // answer beside it (handoffRedirect.listenerAnswer), and an attempt whose send the listener
-// refuses or only stores records that answer (sendResolvedDelivery).
-func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) deliveryTarget {
+// refuses or only stores records that answer (sendResolvedDelivery). The other way round, a role
+// kept for its next holder whose project said it answers in between may be handed at the publish
+// to the daemon of the role's newest stopped agent, and the attempt records the session the
+// listener names for it (publishForRole).
+func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, route model.Route, delivery string) deliveryTarget {
 	if s.deps.Envoy == nil {
 		return deliveryTarget{resolveError: listenerNotConfiguredText}
 	}
 	var target dispatchenvoy.Session
 	var err error
+	var role legionRole
+	var known bool
 	if route.Kind == "role" {
+		var reached bool
+		role, known, reached = s.roleReach(ctx, writer, route.ID)
+		if !reached {
+			return deliveryTarget{resolveError: listenerwire.NoRoleHolderError(route.ID)}
+		}
 		target, err = s.deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-			return unheldRoleTarget(route.ID, err)
+			return s.unheldRoleTarget(ctx, role, known, deliveryTarget{resolveError: deliveryErrorText(err)}, dispatchenvoy.RoleAnswers(err))
 		}
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
 			return unknownSessionTarget(route.ID, err)
 		}
+		if err == nil && !s.sessionReach(ctx, writer, target.Roles) {
+			return deliveryTarget{resolveError: contracts.NoLiveSession + " " + route.ID}
+		}
 	}
 	if err != nil {
 		return deliveryTarget{resolveError: deliveryErrorText(err)}
 	}
 	if target.State == dispatchenvoy.StateGone {
-		return deliveryTarget{
+		answer := deliveryTarget{
 			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
 		}
+		if route.Kind == "role" {
+			return s.unheldRoleTarget(ctx, role, known, answer, false)
+		}
+		return answer
 	}
 	if !advertisesDelivery(target, delivery) {
 		return deliveryTarget{sessionID: target.SessionID, title: target.Title,
@@ -205,29 +250,36 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	return deliveryTarget{sessionID: target.SessionID, title: target.Title}
 }
 
+// postWriter is the post a delivery is of, as a role route judges who may reach the role
+// (writerSeesProject): its author as Dispatch records it, and where the post is - the issue or the
+// document it is written on, each nil where the post is not on one. A message to a session names
+// neither.
+type postWriter struct {
+	author               model.Actor
+	issueKey, artifactID *string
+}
+
 // deliveryTarget is what resolveDeliveryTarget found for a route: the session a delivery goes to,
 // what the listener calls it, and why it cannot receive this mode. redirect is set only on a
-// target the listener refused while saying a Legion daemon takes a send to it (handoffRedirect) -
-// a stopped agent's session, or a role kept for its holder, which then names no session.
-// unheldRole is the role token of a Legion role no session holds whose project states no
-// answering (unheldRoleTarget), beside the listener's answer, which the target keeps as its
-// resolve error.
+// target named in place of the listener's own answer (handoffRedirect) - a stopped agent's session
+// the listener said a Legion daemon takes a send to, or a Legion role kept for its holder, which
+// then names no session.
 type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
-	unheldRole                     string
 }
 
-// handoffRedirect is a route's target where the listener's read refused the route and said a
-// Legion daemon takes a send to it (unknownSessionTarget, unheldRoleTarget), in place of that
-// refusal. listenerAnswer is the refusal, which an attempt records when the listener refuses the
-// send or only stores it. keepForRole names the role token of a role no live session holds whose
-// project answers (unheldRoleTarget): the delivery is published on that role's topic, which the
-// listener hands to the role's stopped agent or keeps for the role's first holder. It is empty for
-// a stopped agent's session, which the target carrying the redirect names. The two are one value
-// so that no target names a role to keep for without the answer a refusal records: redirect != nil
-// is the one check a reader of either makes. A is the answer's own shape: deliveryTarget where the
-// listener is read, ResolvedMention once a mention carries it (resolvedMention).
+// handoffRedirect is a route's target in place of the listener's refusal of the route: a stopped
+// agent's session whose 404 said a Legion daemon takes a send to it (unknownSessionTarget), or a
+// Legion role no live session holds, kept for its holder whether or not its 404 said that its
+// project answers (unheldRoleTarget, keptForRole). listenerAnswer is the refusal, which an attempt
+// records when the listener refuses the send or only stores it. keepForRole names the role token
+// of such a role: the delivery is published on that role's topic, which the listener hands to the
+// role's stopped agent where its project answers, or keeps for the role's next holder. It is empty
+// for a stopped agent's session, which the target carrying the redirect names. The two are one
+// value so that no target names a role to keep for without the answer a refusal records: redirect
+// != nil is the one check a reader of either makes. A is the answer's own shape: deliveryTarget
+// where the listener is read, ResolvedMention once a mention carries it (resolvedMention).
 type handoffRedirect[A any] struct {
 	keepForRole    string
 	listenerAnswer A
@@ -245,30 +297,333 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 	return deliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[deliveryTarget]{listenerAnswer: answer}}
 }
 
-// unheldRoleTarget is the target of a role route whose read the listener answered with no live
-// holder (err, dispatchenvoy.ErrNoRoleHolder): the role itself, kept for its holder and carrying
-// the listener's no-holder answer beside it, where the refusal said the role token's project
-// answers (dispatchenvoy.RoleAnswers), and that answer alone otherwise.
+// unheldRoleTarget is the target of a role route no live session holds - the listener answered it
+// with no live holder, or named a holder it calls gone (answer) - by its token cut once and known,
+// both as roleReach answered them, and by answers, whether the listener's no-holder 404 said that
+// the role token's project answers (dispatchenvoy.RoleAnswers), false for a gone holder. The
+// writer's reach is judged before this (roleReach), so every role here is one the writer may reach:
+//
+//   - a token of no Legion role's shape keeps the listener's own answer, and so does a project
+//     controller's token of no project Dispatch holds whose daemon reports the token's project
+//     part (projectOfRole);
+//   - a role whose 404 said its project answers is the role itself, kept for its holder, with no
+//     further check: the listener hands the publish to the daemon of the role's newest stopped
+//     agent, which answers it from the agent's own conversation or wakes the agent for it, and no
+//     pod starts for it, or keeps it for the role's first holder;
+//   - every other role - a workflow role whose 404 does not say that its project answers, or whose
+//     holder the listener calls gone, and a project controller's role - is whatever keptForRole
+//     makes of it: the role itself, kept for its next holder, unless the token is no role of
+//     Legion's that Dispatch holds, which keeps the listener's own answer.
 //
 // A role kept for its holder pins no session, since none holds the role now: the delivery
 // publishes on the role's topic (publishForRole), and the listener's answer names the session the
 // publish reached, if any - the role's stopped agent whose daemon it handed the message to, or a
 // live holder that took the role meanwhile - which the attempt then records. The listener's
 // no-holder answer stays beside the target, for a delivery no keep may take (publishForRole).
-//
-// A Legion role token whose project states no answering also names that role beside the answer
-// (deliveryTarget.unheldRole), so a comment's mention of a role of its own issue is published for
-// the role's first holder (keptForIssueRole); the answer itself, which every other delivery
-// records, is the listener's.
-func unheldRoleTarget(roleToken string, err error) deliveryTarget {
-	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
-	if !dispatchenvoy.RoleAnswers(err) {
-		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
-			answer.unheldRole = roleToken
-		}
+func (s *server) unheldRoleTarget(ctx context.Context, role legionRole, known bool, answer deliveryTarget, answers bool) deliveryTarget {
+	if !known {
 		return answer
 	}
-	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
+	if answers {
+		return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: role.token, listenerAnswer: answer}}
+	}
+	return s.keptForRole(ctx, role, answer)
+}
+
+// roleReach cuts token (cutLegionRole) and judges whether writer, the post a delivery is of, may
+// reach it, before anything of the role is read. role is the token cut, and known whether it is a
+// Legion role the later checks read (unheldRoleTarget): a workflow role, or a project controller's
+// role of a project Dispatch holds whose daemon reports its token (projectOfRole). A token of no
+// Legion role's shape, and a Legion role of a project Dispatch does not hold, name no project of
+// Dispatch's, so nothing private stands behind them: writer reaches them, and the listener answers
+// them. A Legion role of a project Dispatch holds is reached only where writerSeesProject says so.
+// A read that fails reaches nothing, so a failure never lets a send through to a role the writer
+// may not reach.
+func (s *server) roleReach(ctx context.Context, writer postWriter, token string) (role legionRole, known, reached bool) {
+	role, ok := cutLegionRole(token)
+	if !ok {
+		return legionRole{}, false, true
+	}
+	project, held, err := s.projectOfRole(ctx, role)
+	if err != nil {
+		slog.Warn("dispatch: read the project of a Legion role a delivery names", "role", token, "error", err)
+		return role, false, false
+	}
+	known = held || role.issue != ""
+	if !held {
+		return role, known, true
+	}
+	return role, known, s.writerSeesProject(ctx, writer, token, project)
+}
+
+// sessionReach reports whether writer may reach a session that holds roles, the roles the
+// listener's record of the session names: every one of them that is a Legion role it may reach
+// (roleReach). A session that holds a Legion role of a project writer may not reach is that
+// project's agent, so a send to it by its id would reach the agent a send to the role may not.
+func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []string) bool {
+	for _, token := range roles {
+		if _, _, reached := s.roleReach(ctx, writer, token); !reached {
+			return false
+		}
+	}
+	return true
+}
+
+// routeReached reports whether writer may reach route, a route a write stores rather than sends
+// to - an issue's route, or a party an answer names - by the rule a send is held to: a Legion
+// role it may reach (roleReach), and a session whose listener record holds no role it may not
+// reach (sessionReach). A writer that sees every project (seesEveryProject) reaches every route,
+// and no read is made for it. A session the listener holds no record of names no role, and is
+// reached; a listener read that fails is err, which the caller refuses.
+func (s *server) routeReached(ctx context.Context, writer postWriter, route model.Route) (bool, error) {
+	if route.Kind == "role" {
+		_, _, reached := s.roleReach(ctx, writer, route.ID)
+		return reached, nil
+	}
+	if route.Kind != "session" || s.deps.Envoy == nil {
+		return true, nil
+	}
+	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
+	if err != nil {
+		return false, err
+	}
+	if seesEveryProject(viewer) {
+		return true, nil
+	}
+	session, err := s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
+	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return s.sessionReach(ctx, writer, session.Roles), nil
+}
+
+// seesEveryProject is whether viewer reads every project Dispatch holds: the server's own read, and
+// a viewer that is no restricted member's while the deployment holds no private project.
+func seesEveryProject(viewer model.Viewer) bool {
+	return viewer.All || (viewer.Open && !viewer.AnyPrivate)
+}
+
+// holdALegionRole is whether some session of listed holds a role token of a Legion role's shape
+// (cutLegionRole): the only sessions hiddenSessions can name, so a read that lists none of them
+// reads nothing of its caller's projects.
+func holdALegionRole(listed []dispatchenvoy.Session) bool {
+	for _, session := range listed {
+		for _, token := range session.Roles {
+			if _, ok := cutLegionRole(token); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hiddenSessions is the ids of the sessions of listed that hold a Legion role of a project
+// Dispatch holds and viewer does not read, which no read answers viewer with: a list of agents,
+// a page of their states, an issue's route reach, a route_status listing, the titles of the
+// sessions a page references and the subscribers of an issue or a document each leave such a
+// session out, so viewer learns nothing of the project's agents. A role's project is its issue's,
+// or for a project controller the project whose daemon reports its token
+// (legion.ControllerProject). Nil where viewer sees every project, with no read made; otherwise
+// one read of the held projects, and one for each controller's token named. A read that fails is
+// err.
+func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed []dispatchenvoy.Session) (map[string]bool, error) {
+	if seesEveryProject(viewer) {
+		return nil, nil
+	}
+	byProject := map[string][]string{}
+	controllers := map[string]string{}
+	for _, session := range listed {
+		for _, token := range session.Roles {
+			role, ok := cutLegionRole(token)
+			if !ok {
+				continue
+			}
+			if role.issue == "" {
+				project, read := controllers[role.project]
+				if !read {
+					found, held, err := legion.ControllerProject(ctx, s.deps.Store.Pool, role.project)
+					if err != nil {
+						return nil, err
+					}
+					if held {
+						project = found
+					}
+					controllers[role.project] = project
+				}
+				if project != "" && !viewerReads(viewer, project) {
+					byProject[project] = append(byProject[project], session.SessionID)
+				}
+				continue
+			}
+			if project, ok := contracts.IssueProject(role.issue); ok && !viewerReads(viewer, project) {
+				byProject[project] = append(byProject[project], session.SessionID)
+			}
+		}
+	}
+	if len(byProject) == 0 {
+		return nil, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select key from projects where key = any($1)`, slices.Collect(maps.Keys(byProject)))
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the sessions' Legion roles: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the sessions' Legion roles: %w", err)
+	}
+	hidden := map[string]bool{}
+	for _, project := range held {
+		for _, id := range byProject[project] {
+			hidden[id] = true
+		}
+	}
+	return hidden, nil
+}
+
+// legionRole is a role token of a Legion role's shape, as cutLegionRole cut it: the Legion project
+// token it names (project), and for a workflow role's token the issue key it names (issue, upper
+// case) and its role, both empty for a project controller's token.
+type legionRole struct {
+	token, project, issue, role string
+}
+
+// cutLegionRole cuts token, the one place a role route's token is parsed: a project controller's
+// token (legionclaim.CutControllerToken), or a workflow role's token, the claim token of an agent
+// of an issue (legionclaim.CutClaimToken). ok is false for every token of another shape.
+func cutLegionRole(token string) (legionRole, bool) {
+	if project, ok := legionclaim.CutControllerToken(token); ok {
+		return legionRole{token: token, project: project}, true
+	}
+	project, issue, role, ok := legionclaim.CutClaimToken(token)
+	if !ok {
+		return legionRole{}, false
+	}
+	return legionRole{token: token, project: project, issue: issue, role: role}, true
+}
+
+// projectOfRole is the Dispatch project role works for, and whether Dispatch holds one: a workflow
+// role's issue's project (contracts.IssueProject) where Dispatch holds a project of that key, or
+// the project whose daemon reports the project token a controller's token names
+// (legion.ControllerProject). A token of a project Dispatch does not hold names none, and so does
+// a controller's token of a project that names no daemon or whose daemon reports another token or
+// none. Each is one statement on the pool. A read that fails is err, apart from "none".
+func (s *server) projectOfRole(ctx context.Context, role legionRole) (string, bool, error) {
+	if role.issue == "" {
+		return legion.ControllerProject(ctx, s.deps.Store.Pool, role.project)
+	}
+	project, ok := contracts.IssueProject(role.issue)
+	if !ok {
+		return "", false, nil
+	}
+	var held bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, project).Scan(&held); err != nil {
+		return "", false, fmt.Errorf("read whether Dispatch holds project %s: %w", project, err)
+	}
+	return project, held, nil
+}
+
+// writerSeesProject reports whether writer, the post a delivery is of, may reach a Legion role of
+// project (projectOfRole): its author sees the project, or the post is in it. The author sees what
+// access.RecordedViewer answers for a stored text's author, every project in its Sees, so a
+// restricted member reaches a public project only where the project lists it, as for every other
+// read of a project, and a comment's creation and every later resolve of its delivery, a Retry
+// another caller asks for among them, answer alike. The post's own project is reached whoever the
+// author is, since the write's own check let the author write there: an author that records no
+// person, such as a job's session, sees only the public projects, and still reaches the roles of the
+// private project it writes in (postProject). A read that fails is logged and reads as not
+// reached, so nothing is read or published for the role.
+//
+// It is part of the resolve half and runs with nothing held: each read is one statement on the
+// pool, in no transaction of the caller's.
+func (s *server) writerSeesProject(ctx context.Context, writer postWriter, roleToken, project string) bool {
+	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
+	if err != nil {
+		slog.Warn("dispatch: read what the writer of a post to a Legion role sees",
+			"role", roleToken, "writer", writer.author.ID, "error", err)
+		return false
+	}
+	if viewer.All || slices.Contains(viewer.Sees, project) {
+		return true
+	}
+	posted, err := s.postProject(ctx, writer)
+	if err != nil {
+		slog.Warn("dispatch: read the project of a post to a Legion role",
+			"role", roleToken, "writer", writer.author.ID, "error", err)
+		return false
+	}
+	return posted == project
+}
+
+// postProject is the project writer's post is in: its issue's (contracts.IssueProject) or its
+// document's (artifacts.project_key, one read), and "" for a post in none, a message to a session
+// among them, or a document of no project.
+func (s *server) postProject(ctx context.Context, writer postWriter) (string, error) {
+	switch {
+	case writer.issueKey != nil:
+		project, _ := contracts.IssueProject(*writer.issueKey)
+		return project, nil
+	case writer.artifactID != nil:
+		var project *string
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select project_key from artifacts where id = $1`,
+			*writer.artifactID).Scan(&project); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		return deref(project), nil
+	}
+	return "", nil
+}
+
+// keptForRole is the target of a role route with no live holder whose 404 did not say that its
+// project answers: a project controller's role, or a workflow role (unheldRoleTarget). A token that
+// is no role of Legion's that Dispatch holds (roleKnown) keeps answer, the listener's own no-holder
+// failure, and nothing is published. That is, in every project, a token that names an issue
+// Dispatch does not hold or a role that is neither one of Legion's six nor one the daemon recorded
+// a claim of on the issue, and, where the issue's project names a Legion daemon, a token whose
+// project part is not the project token that daemon reports, which is every project part while it
+// has reported none. Every other role is kept for its next holder (keepForRole), with answer beside
+// it.
+func (s *server) keptForRole(ctx context.Context, role legionRole, answer deliveryTarget) deliveryTarget {
+	if !s.roleKnown(ctx, role) {
+		return answer
+	}
+	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: role.token, listenerAnswer: answer}}
+}
+
+// roleKnown reads whether a Legion role is a role of Legion's that Dispatch holds.
+//
+// A project controller's role is one: its project is one Dispatch holds whose daemon reports the
+// token's project part (projectOfRole), and the daemon writes no claim of it on the state lane. A
+// workflow role is one only where Dispatch holds its issue, its role is one of Legion's six
+// (legionclaim.Roles) or one the daemon's state lane recorded a claim of on the issue, and, where
+// the issue's project names a Legion daemon, its token's project part is the Legion project token
+// that daemon reports (legion.ClaimRecord.DaemonToken), the one rule legion.ControllerProject reads
+// a controller's token by. That daemon spells each of its claims' role tokens with its own token,
+// so a token whose project part is another - a misspelt one, or any one while the daemon has
+// reported no token - names no claim Dispatch holds. A project that names no daemon gets no
+// project-part check, as Dispatch reads no Legion state of it: the issue and the role are checked
+// in every project. The issue, the daemon, the claim and the project's token come from one read
+// (legion.ReadClaimRecord).
+//
+// A read that fails is logged and reads as known, so the send is kept: its worst case is the
+// keep's own end, the failure the listener's notice settles when no session took the copy within
+// its hour.
+//
+// It is part of the resolve half and runs after the listener calls, with nothing held: each read
+// is one statement on the pool, in no transaction of the caller's.
+func (s *server) roleKnown(ctx context.Context, role legionRole) bool {
+	if role.issue == "" {
+		return true
+	}
+	record, err := legion.ReadClaimRecord(ctx, s.deps.Store.Pool, role.issue, role.role)
+	if err != nil {
+		slog.Warn("dispatch: read the claim of a role with no live holder", "role", role.token, "error", err)
+		return true
+	}
+	return record.IssueHeld && (!record.DaemonNamed || record.DaemonToken == role.project) &&
+		(record.Claimed || slices.Contains(legionclaim.Roles, role.role))
 }
 
 // advertisesDelivery reports whether target takes this delivery mode, by the rule the listener
@@ -443,13 +798,14 @@ func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func
 	return nil
 }
 
-// resolveThroughTakeover resolves one target as resolveMentionTarget does, with nothing held,
-// and, when wait is set, waits out a listener take-over the way a sender does: a resolution whose
-// outcome is a take-over's (retryableDeliveryFailure) is taken again after takeoverRetry's backoff
-// until the listener answers otherwise or the window closes. A comment resolves this way the
-// mentions and the route its transaction decides suppress_route and the payload's mentions from,
-// which the outbox's session routes skip, so those are decided on what the listener answered
-// rather than on its silence.
+// resolveThroughTakeover resolves one target as resolveMentionTarget does for writer, the comment
+// by its author and where it is, with nothing held, and, when wait is set, waits out a listener
+// take-over the way a sender does: a resolution whose outcome is a take-over's
+// (retryableDeliveryFailure) is taken again after takeoverRetry's backoff until the listener
+// answers otherwise or the window closes. A comment resolves this way the mentions and the route
+// its transaction decides suppress_route and the payload's mentions from, which the outbox's
+// session routes skip, so those are decided on what the listener answered rather than on its
+// silence.
 //
 // It returns the pacing with the resolution, and the mention's sender after the commit carries on
 // in it (deliverResolvedCommentMention) rather than opening a window of its own: a resolution that
@@ -458,12 +814,12 @@ func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func
 // waits on a held lane starts a window of its own at its delivery, as that wait has no bound
 // (mentionSend.takeover).
 func (s *server) resolveThroughTakeover(
-	ctx context.Context, target, delivery string, wait bool,
+	ctx context.Context, writer postWriter, target, delivery string, wait bool,
 ) (ResolvedMention, takeoverRetry) {
 	takeover := s.newTakeoverRetry()
 	var resolved ResolvedMention
 	resolve := func() string {
-		resolved = s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target))
+		resolved = s.resolveMentionTarget(ctx, writer, target, delivery, s.commentLookupBound(target))
 		return resolved.ResolveError
 	}
 	if !wait {
@@ -540,7 +896,8 @@ type attemptClaim struct {
 // message it keeps for the role's next holder (dispatchenvoy.RolePublishResult.Kept). The send's
 // answer decides it, not the registry read before it, so a session whose read showed it live and
 // whose process had gone by the send - one that crashed with its registry entry still in place -
-// is recorded queued too, and a role a live session claimed by the publish is recorded sent.
+// is recorded queued too, and a role a live session claimed by the publish, or whose publish the
+// listener handed to the daemon of the role's stopped newest agent, is recorded sent.
 func deliveryOutcome(deliveryError string, queued bool) (string, *string) {
 	switch {
 	case deliveryError != "":
@@ -591,8 +948,9 @@ func receiptError(failure *string) string {
 // first. Every row the transaction can leave is of the same attempt, so its receipt has that owner
 // too. A delivery's settle (completeCommentDelivery, completeMessageDelivery) first reads, under
 // the owner lock, whether the outbox already read the listener's notice that the copy it kept for
-// a role ended (keptDeliveryExpired), and finding it writes the attempt failed in place of queued,
-// in its one guarded update, so the receipt states that failure.
+// a role ended or reached the role's session (keptDeliveryEnded), and finding it writes the attempt
+// failed, or sent to that session, in place of queued, in its one guarded update, so the receipt
+// states that outcome.
 //
 // stated queues what the attempt states in the node and tuple store in the batch that appends the
 // receipt, right after the receipt: the node of the session a sent attempt reached
@@ -663,32 +1021,68 @@ func settleDeliveryAttempt[T any](
 	return attempt, nil
 }
 
-// keptDeliveryExpired is the state, error and envelope an attempt of post records, given the ones
-// its send reported: state, failure and envelopeID as they are, or, when the send reported the
-// copy the listener kept for a role (target, "role:" and the role, routeRole) as queued under
-// envelopeID and the outbox has already read the listener's notice that that copy ended with no
-// session taking it (store.ReadKeptDeliveryExpiry, kept_delivery_expiries), failed, the failure
-// that says whether the copy's forward may have reached the role's holder
-// (model.KeptDeliveryExpiredError), and no envelope - what the outbox's own settle would have left
-// had it found the attempt queued. It reads, in tx, under the post's owner lock, which is what
-// orders it against the outbox's record of the notice, and answers any other attempt as reported
-// without a read: one that is not queued, names no envelope, or is not to a role. The record names
-// the role the attempt targets, so a notice stored for another role's copy is never found for it.
-func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, state string, failure, envelopeID *string,
-) (string, *string, *string, error) {
+// keptDeliveryEnd is what an attempt of a post records once keptDeliveryEnded has read whether the
+// copy the listener kept for its role ended or reached the role's session: its state, its error
+// and its envelope; expiryEnvelopeID, the envelope of the copy whose expiry failed it, which
+// kept_expiry_envelope_id holds in place of its envelope (model.KeptExpiryMoveSQL), nil for any
+// other end; and session, the session the copy reached, empty where the attempt names the one its
+// send reported.
+type keptDeliveryEnd struct {
+	state            string
+	failure          *string
+	envelopeID       *string
+	expiryEnvelopeID *string
+	session          string
+}
+
+// keptDeliveryEnded is what an attempt of post records, given the state, error and envelope its
+// send reported: those as they are, or, when the send reported the copy the listener kept for a
+// role (target, "role:" and the role, routeRole) as queued under envelopeID and the outbox has
+// already read the listener's notice of that copy, what the outbox's own settle would have left had
+// it found the attempt queued:
+//
+//   - the copy reached the role's session (store.ReadKeptDeliveryForward, kept_delivery_forwards):
+//     sent, naming that session, with the envelope kept (settleKeptForward in
+//     internal/dispatch/outbox). A copy recorded as forwarded is answered so even where its end was
+//     recorded too, since the session has the message;
+//   - the copy ended with no session taking it (store.ReadKeptDeliveryExpiry,
+//     kept_delivery_expiries): failed, with the failure that says why (model.KeptDeliveryFailure:
+//     whether the copy's forward may have reached the role's holder, and the cause the outbox
+//     recorded, with delivery, the attempt's own delivery mode, where a delivery mode drop
+//     recorded none), and no public envelope, so Retry remains available. Its private expiry
+//     envelope preserves the exact copy if the outbox later reads a confirmed forward.
+//
+// It reads, in tx, under the post's owner lock, which is what orders it against the outbox's record
+// of either notice, and answers any other attempt as reported without a read: one that is not
+// queued, names no envelope, or is not to a role. Each record names the role the attempt targets,
+// so a notice stored for another role's copy is never found for it.
+func keptDeliveryEnded(
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target, delivery, state string, failure, envelopeID *string,
+) (keptDeliveryEnd, error) {
+	reported := keptDeliveryEnd{state: state, failure: failure, envelopeID: envelopeID}
 	role := routeRole(target)
 	if role == "" || state != model.DeliveryStateQueued || envelopeID == nil {
-		return state, failure, envelopeID, nil
+		return reported, nil
 	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
-		store.KeptDeliveryExpiry{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
+	kept := store.KeptDeliveryCopy{EnvelopeID: *envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID}
+	session, forwarded, err := store.ReadKeptDeliveryForward(ctx, tx, kept)
 	if err != nil {
-		return "", nil, nil, err
+		return keptDeliveryEnd{}, err
 	}
-	if !found {
-		return state, failure, envelopeID, nil
+	if forwarded {
+		return keptDeliveryEnd{state: model.DeliveryStateSent, envelopeID: envelopeID, session: session}, nil
 	}
-	expired := model.KeptDeliveryExpiredError(forwardUnconfirmed)
-	return model.DeliveryStateFailed, &expired, nil, nil
+	end, expired, err := store.ReadKeptDeliveryExpiry(ctx, tx, kept)
+	if err != nil {
+		return keptDeliveryEnd{}, err
+	}
+	if !expired {
+		return reported, nil
+	}
+	mode := end.Mode
+	if mode == "" {
+		mode = delivery
+	}
+	failed := model.KeptDeliveryFailure(role, end.ForwardUnconfirmed, end.Cause, mode)
+	return keptDeliveryEnd{state: model.DeliveryStateFailed, failure: &failed, expiryEnvelopeID: envelopeID}, nil
 }

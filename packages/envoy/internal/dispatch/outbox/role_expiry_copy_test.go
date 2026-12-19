@@ -189,7 +189,7 @@ func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
 // since, which numbers its notices from its own first message - is set back to this stream's
 // start: the notice this stream holds below the old cursor is recorded and kept again, and the
 // cursor then stands at that notice and names this stream. With the identity check taken away
-// (keptExpiryStart), the read starts past the old cursor and the notice is never recorded.
+// (keptNoticeStart), the read starts past the old cursor and the notice is never recorded.
 func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -235,7 +235,7 @@ type noIdentity struct{ KeptLaneReader }
 func (noIdentity) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }
 
 // A stream with no identity cannot be told from one created again, so the outbox reads no notice
-// from it (keptExpiryStart): the pass fails, the notice records nothing and the cursor is not
+// from it (keptNoticeStart): the pass fails, the notice records nothing and the cursor is not
 // written. A pass whose reader answers the stream's identity then records the same notice and
 // keeps the event again, which is the control that the notice is one a pass records. With the
 // missing identity taken as "" - the answer bus.Client.StreamID gave before - the first pass

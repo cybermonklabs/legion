@@ -652,6 +652,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
 	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
+	"kept_delivery_forwards.post_kind": {meets: "kept_delivery_forwards_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},

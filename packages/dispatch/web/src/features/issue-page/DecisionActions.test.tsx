@@ -695,7 +695,7 @@ test("the Change's box is the shared field, in the page's shape inside NoTooltip
 
 // The Change is a comment of the issue the decision is on (`createCommentRequest`), so its
 // mention of the issue's own role nobody holds is kept for the role's next session
-// (`keptForIssueRole` in the Go API): the picker's row says so, as every box that writes a comment
+// (`keptForRole` in the Go API): the picker's row says so, as every box that writes a comment
 // of the issue does.
 test("the Change's box says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();

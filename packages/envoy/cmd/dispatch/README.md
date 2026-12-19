@@ -5077,9 +5077,38 @@ The row has one reader: Dispatch's write of `queued` after the listener's `202 k
 Dispatch can be down between the listener's notice and that write.
 The long bound keeps the row through such an outage.
 The rows are small.
-The outbox's expiry pass deletes a row past the bound (`pruneKeptDeliveryExpiries` in `internal/dispatch/outbox/role_expiry.go`, `store.KeptDeliveryExpiryRetention`), on its first pass and at most every 30 seconds after, on the publisher hold's holder.
+The outbox's expiry pass deletes a row past the bound (`pruneKeptDeliveryRecords` in `internal/dispatch/outbox/role_expiry.go`, `store.KeptDeliveryExpiryRetention`), on its first pass and at most every 30 seconds after, on the publisher hold's holder; the same prune deletes the `kept_delivery_forwards` rows past the same bound, one statement for each table (`store.PruneKeptDeliveryExpiries`, `store.PruneKeptDeliveryForwards`).
 The migration names no existing table, so a plain `create table` in the runner's transaction locks nothing a request takes, and the release before it neither reads nor writes the table, so that release runs over the new schema unchanged.
 That release passes a delivery's notice over with one Error line, since its source event id is no number, so it writes no row while it serves, and nothing needs draining before a rollback past `20261127073000`: a row is only the record of a notice, and the release before has no settle that would read it.
+
+Migration `20261202061008_kept_delivery_forwards` creates `kept_delivery_forwards`, one row for each copy of Dispatch's delivery of a post that a listener kept for a role and then forwarded to the session that holds the role, or found that session had taken already, as its forward notice names it (`recordKeptForward` and `settleKeptForward` in `internal/dispatch/outbox/role_forward_notices.go`), keyed as `kept_delivery_expiries` is and naming the session the copy reached; and `outbox_kept_forward_cursor`, the one row holding the stream sequence of the last forward notice the outbox read and the identity of the stream it counts in.
+The outbox records the notice whether or not an attempt is queued under its envelope yet.
+Under the post's owner lock, it settles each unanswered queued attempt, or an expiry failure of that same copy, `sent` to that session.
+The API's settle reads the notice under the same owner lock (`keptDeliveryEnded` in `internal/dispatch/api`) and records the attempt `sent` in place of `queued`.
+The attempt ends settled whichever arrives first, the notice or the send's report.
+A row is kept and pruned with the expiry rows, under the same bound.
+The migration names no existing table and changes no row, and the release before it neither reads nor writes the two tables, so that release runs over the new schema unchanged.
+That release reads no forward notice: an attempt kept for a role stays `queued` after the listener forwarded it, as it did before this release, and the notices the listeners store meanwhile wait in the stream, which this release reads past its cursor once it serves again, as long as the stream still holds them.
+Nothing needs draining before a rollback past `20261202061008`: a row is only the record of a notice.
+
+Migration `20261202123931_kept_delivery_expiry_causes` adds two nullable columns with no default to `kept_delivery_expiries`: `cause`, the cause the listener's expiry notice named (`expired`, `delivery_mode` or `key_conflict`, `bus.KeptCopyExpiry.Cause`), and `delivery_mode`, the mode the role's holder does not advertise, for a delivery mode cause.
+The outbox writes both when it records the end of a copy, and keeps those of the first record on a repeat (`store.RecordKeptDeliveryExpiry`), and the API's late settle reads them, so an attempt whose send reported after the notice was read names the same cause (`keptDeliveryEnded` in `internal/dispatch/api`, `model.KeptDeliveryFailure`).
+A row stored before the migration, or from a notice of an earlier listener, holds neither, and its attempt's error names the end of the copy's hour.
+The statement writes the catalog alone and takes `kept_delivery_expiries` `ACCESS EXCLUSIVE` for that write, which holds the outbox's record and the API's settle of a kept delivery for that moment; it refuses and rewrites no row.
+The release before it names neither column, so it runs over the new schema unchanged, and nothing needs draining before a rollback past `20261202123931`.
+
+Migrations `20261213033931_kept_expiry_envelope_comments` and `20261213145446_kept_expiry_envelope_messages` add nullable `kept_expiry_envelope_id text` to `comment_deliveries` and `message_deliveries`, respectively, with no default, index or backfill.
+The API's completion writers and the outbox's expiry settlement write the copy's envelope there atomically with the expiry failure, while keeping the public `envelope_id` null so the page still offers Retry.
+A confirmed forward corrects an unanswered expiry failure only when this internal marker names that same copy, and clears the marker when it records the attempt `sent`.
+It cannot reopen another failure, another role's attempt, a reply or another copy.
+The marker stays on the attempt independently of the notice records' 73-hour retention.
+Each migration takes `ACCESS EXCLUSIVE` on its one table for the catalog change and rewrites no row.
+They run in separate transactions: no migration holds one attempt table while it waits for the other.
+`GET /api/v1/agents/known` reads `message_deliveries` and then `comment_deliveries` in one statement, so holding the two locks across a wait would let that read and the migration deadlock.
+The previous release names its columns and ignores the new marker, so it can serve the migrated schema during a roll.
+An expiry settled by that earlier release has no marker and cannot be safely matched to a later forward after its public envelope was cleared.
+Rollback is an image rollback alone: leave both columns and the migration version in place, with no drain or data removal.
+The earlier image resumes its previous settlement behavior; rolling forward preserves any markers this build wrote.
 
 Migration `20261101144855_block_pointer_links` gives `block_refs` a nullable `to_types text[]`, the types a typed block's `block[]` pointer may point at (null:
 any), creates the function `block_ref_listed(to_types, to_id)`, true when `to_types` is null or no current `document_blocks` row of the target has a type outside it, and re-states `graph_edges` with `0142`'s arms, its `block_refs` arm listing a row only while `block_ref_listed` holds ("Reference graph" below states the typed block rules).

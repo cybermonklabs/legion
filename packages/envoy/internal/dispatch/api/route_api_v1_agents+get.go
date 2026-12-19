@@ -12,7 +12,8 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Description: fmt.Sprintf("Live sessions with roles, capabilities, open asks, and last activity, from "+
 		"Dispatch's shared copy of the Envoy listener's session list, at most %d s old. "+
-		"The response includes live and unresponsive Envoy sessions. Each row has session_id, title, dir, "+
+		"The response includes live and unresponsive Envoy sessions, but no session that holds a Legion role of a "+
+		"project the caller does not see. Each row has session_id, title, dir, "+
 		"machine_id, roles, capabilities, and last_seen. Rows sort by latest heartbeat first, then by "+
 		"session_id. If the listener's session list is still refilling, the route returns 503 ENVOY_REFILLING. "+
 		"Retry-After is the listener's value, or %s seconds if it did not send one. If the listener is "+

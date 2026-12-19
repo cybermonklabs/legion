@@ -1725,7 +1725,7 @@ async function boxStoppedReviewerDetail(aim: BoxAim): Promise<string> {
 // The box says of a role nobody holds what the line's write does with its mention, as the
 // issue's other composer does. A comment of the issue, a reply to a comment among them, keeps its
 // mention of the issue's own role for the role's next session within the listener's hour
-// (`keptForIssueRole` in the Go API): `stopped_role_kept`. A reply to a message is a message,
+// (`keptForRole` in the Go API): `stopped_role_kept`. A reply to a message is a message,
 // which reaches its one target alone, in a thread aimed at a session or at nobody, and a question
 // keeps its mentions as references and delivers to nobody: `stopped_role`, not told.
 for (const [write, aim, words] of [

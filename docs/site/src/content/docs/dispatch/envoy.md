@@ -538,6 +538,28 @@ of the role has run. Each field is left out when it is false, and the send and p
 `404`s never carry it. An edge listener, which hands nothing off, sets neither, and Dispatch reads
 a field that a listener of an earlier release leaves out as false.
 
+Before it asks the listener anything of a Legion role, Dispatch checks that the writer may reach
+the role: a writer reaches a role of the project of the post it writes, and a role of any other
+project only where the writer sees that project. A role of a project the writer may not reach
+fails at once with `no holder for role <role>`, whether the listener would name a live,
+unresponsive, lapsed or gone holder or none, and Dispatch reads, sends and publishes nothing for
+it: the attempt names no session, no title and no holder state. A Legion role of a project
+Dispatch does not hold is no project's role, so it goes to the listener. A send to a session by
+its id is held to the same rule by the roles the listener's record of the session names: a
+session that holds a role the writer may not reach fails with `no live session <id>`, naming no
+session, and nothing is sent or queued for it. An answer to an ask is sent to no role, and no
+session that holds one, that its text names and the answerer may not reach: the answer is taken,
+and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
+the issue being the post: a route to such a role or session is refused `400 ROUTE_INVALID`, as a
+route that does not parse is, so the outbox sends no event of the issue to that agent.
+
+The reads of the listener's sessions answer each caller with no session that holds a Legion role
+of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,
+`GET /api/v2/agents/states` and an issue's or a document's subscriber list leave such a session
+out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, and an
+issue's or an ask's route reach, and a `route_status` listing in either order, read its holder as
+no holder (`route_status` `no_holder`, `route_holder` null).
+
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
 when the listener hands the message off, and the reply the daemon posts as that session answers
@@ -547,16 +569,41 @@ attempt records what the listener's answer names: `sent` to the session a `200` 
 stopped session the listener handed the message to (`recipient`) or a live session that took the
 role meanwhile (`holder`), or `queued` with no session for a `202`, while the listener keeps the
 copy for the role's first holder. Dispatch chooses no stopped session itself, and names the
-session the listener returns by its own record of session titles. When the listener's expiry
-notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
-session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
-targeted message's card warns beside its Retry that sending it in a different mode delivers it
-again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
-Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
-when its send reports. A target whose lookup carries neither field, and a send the listener then
-refuses or only stores for the stopped session, keeps the answer the listener gave. No Legion
-daemon writes an answering record yet, so until one does no lookup carries either field.
+session the listener returns by its own record of session titles.
+
+A Legion role whose `404` does not carry `answering`, and a project controller's role
+(`legion-<project>-controller`), are kept for the role's next holder too. A token that is no
+Legion role Dispatch holds fails at once with the listener's no-holder answer, and Dispatch
+publishes nothing: a token of no Legion role's shape, a role of an issue Dispatch does not hold, a
+role that is neither one of Legion's six nor one the daemon recorded a claim of on that issue, a
+controller of a project Dispatch does not hold, and, in a project whose Dispatch settings name a
+Legion daemon, a token whose project part is not the project token that daemon reports. Dispatch
+publishes every other such send on the role's topic as it does for a role whose `404` carries
+`answering`, the listener keeps it and wakes the role, and the attempt reads `queued` while the
+listener keeps the copy.
+
+When a listener forwards a kept copy to the session that holds the role, or finds that the
+session had it already, it stores a forward notice on `notifications.envoy.kept.forwarded.<role>`,
+and Dispatch records each queued or expiry-failed attempt the copy carried as `sent` to that session.
+This confirmation takes precedence over an expiry of the same copy, even when Dispatch recorded
+the expiry in an earlier batch.
+It corrects only that copy's expiry failure, not another failure, another copy or an answered attempt.
+When the listener's expiry notice of a kept copy reaches Dispatch without a confirmed forward,
+Dispatch records each unanswered attempt the copy carried as `failed`, with no public envelope,
+so a person can retry it.
+The notice names its cause (`cause`): `expired`, the end of the copy's hour; `delivery_mode`, with
+the mode (`mode`), where the session that holds the role now does not advertise the copy's
+delivery mode; or `key_conflict`, where the hub already stores a message for another role under
+the copy's id. The attempt's error says which, and a notice with no cause, from a listener of an
+earlier release, reads as the end of the hour. When the notice says `forward_unconfirmed`, the
+attempt's error says the holder may already have the message, and the targeted message's card
+warns beside its Retry that sending it in a different mode delivers it again. A notice that
+reaches Dispatch before it has recorded the attempt settles it all the same: Dispatch records the
+forward of the copy (`kept_delivery_forwards`) or its end and its cause
+(`kept_delivery_expiries`), and records the attempt `sent` or `failed` when its send reports. A
+session whose lookup carries no `handoff`, and a send the listener then refuses or only stores for
+the stopped session, keeps the answer the listener gave. No Legion daemon writes an answering
+record yet, so until one does no lookup carries either field.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event

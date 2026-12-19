@@ -372,7 +372,7 @@ test("a write the reader stopped draws the words the tab drew on main", async ()
 
 // The Change is a comment of the decision's issue (`change-anchor.ts`'s `createCommentRequest`),
 // so its mention of the issue's own role nobody holds is kept for the role's next session
-// (`keptForIssueRole` in the Go API): the picker's row says so, as every box that writes a comment
+// (`keptForRole` in the Go API): the picker's row says so, as every box that writes a comment
 // of the issue does.
 test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();

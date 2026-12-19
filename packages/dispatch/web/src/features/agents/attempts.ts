@@ -1,15 +1,19 @@
 import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
-  keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type { TargetedMessageAttempt } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
-/** Dispatch lists attempts in ascending order. Only the latest one to this session can mark the message. */
+/** Whether a stop withdrew the message from the session `sessionId`: the newest attempt that names
+ *  it decides, by whether it carries `withdrawn_at` (Dispatch lists attempts in ascending order).
+ *  A mark does not say whose stop set it: `recordWithdrawals` (Go API) marks a queued attempt that
+ *  names no session for whichever stopping session holds the role, so reading it could offer Send
+ *  again on another's withdrawal; a holder's own shows only once the forward's settle names it. */
 export function withdrawnFromSession(
   deliveries: readonly MessageDelivery[] | null | undefined,
   sessionId: string
@@ -25,8 +29,8 @@ export function withdrawnFromSession(
 /** A message's delivery attempts as `TargetedMessageCard` shows them. Each names the session it
  *  reached (an agent part, drawn by `AgentName`), so an earlier attempt keeps naming that session
  *  after a role hands off; an attempt that recorded none names `targetName`. `target` is the
- *  message's address, which says whether a queued attempt that recorded no session was kept for
- *  a role (`keptForRole`). */
+ *  message's address, which says whether a queued attempt that recorded no session was deferred
+ *  for a role (`deferredForRole`). */
 export function deliveryAttempts(
   deliveries: readonly MessageDelivery[],
   targetName: AgentPart,
@@ -46,7 +50,7 @@ export function deliveryAttempts(
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       duplicate: attempt.duplicate,
       error: attempt.error,
-      keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
+      deferredForRole: state === "queued" && deferredForRole(target, attempt.session_id),
       state,
       targetName:
         attempt.session_id === ""

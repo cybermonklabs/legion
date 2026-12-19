@@ -112,10 +112,9 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 // first holder, queued with the kept copy's envelope and no session; its 200 naming the role's
 // stopped agent as recipient, or a live holder that claimed the role meanwhile, sent to that
 // session, the message's receipt naming no title where Dispatch's own read has none; its 404,
-// failed with the listener's no-holder answer. A role whose read leaves answering out keeps that
-// answer, and nothing is published, but for one case: a comment's mention of a
-// Legion role of the comment's own issue and project is kept for the role's first holder
-// (keptForIssueRole) and published once, while the message to that role still keeps the answer.
+// failed with the listener's no-holder answer. A Legion role whose read leaves answering out is
+// published for the role all the same, and kept for its next holder (keptForRole): the listener
+// hands nothing to the daemon of a project that does not answer.
 func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -128,37 +127,26 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 		// The outcome both the message's attempt and the mention's record: the state, the session
 		// ("" for none), the failure ("" for none), and the prefix of the envelope ("" for none).
 		wantState, wantSession, wantFailure, wantEnvelope string
-		// published says the message and the mention were each published on the role's topic.
-		published bool
-		// mentionKept says the mention, unlike the message, was published on the role's topic and
-		// kept for its first holder, queued with the kept copy's envelope and no session: the
-		// decision's case, a mention of a role of the comment's own issue whose project does not
-		// answer.
-		mentionKept bool
 	}{
 		{
 			name: "the listener kept it for the role (its 202)", role: unstartedRole,
-			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-",
 		},
 		{
 			name: "the listener handed it to the role's stopped agent", role: handedOffRole,
-			wantState: model.DeliveryStateSent, wantSession: stoppedNewest, wantEnvelope: "handed-off-", published: true,
+			wantState: model.DeliveryStateSent, wantSession: stoppedNewest, wantEnvelope: "handed-off-",
 		},
 		{
 			name: "a live session claimed the role by the publish", role: unstartedRole, publishAnswer: http.StatusOK,
-			wantState: model.DeliveryStateSent, wantSession: "woken", wantEnvelope: "delivered-", published: true,
+			wantState: model.DeliveryStateSent, wantSession: "woken", wantEnvelope: "delivered-",
 		},
 		{
 			name: "the listener kept nothing", role: unstartedRole, publishAnswer: http.StatusNotFound,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + unstartedRole, published: true,
+			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + unstartedRole,
 		},
 		{
-			name: "control: its project not answering, a role of another issue", role: "legion-test-test-2-planner", notAnswering: true,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role legion-test-test-2-planner",
-		},
-		{
-			name: "its project not answering, a role of the comment's own issue", role: handedOffRole, notAnswering: true,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + handedOffRole, mentionKept: true,
+			name: "its project not answering, so kept for its next holder", role: handedOffRole, notAnswering: true,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,24 +157,18 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			handler, database := newTargetedMessageHandler(t, listener.URL)
 			issue := createInteractionIssue(t, handler, "TEST", "Unheld role", "before")
 			roleTarget := "role:" + tc.role
-			envelopeLike := func(envelope *string, prefix string) bool {
-				if prefix == "" {
+			envelopeLike := func(envelope *string) bool {
+				if tc.wantEnvelope == "" {
 					return envelope == nil
 				}
-				return envelope != nil && strings.HasPrefix(*envelope, prefix)
-			}
-			// The mention records what the message records, but in the decision's case, where it
-			// is kept for the role's first holder.
-			mentionState, mentionFailure, mentionEnvelope := tc.wantState, tc.wantFailure, tc.wantEnvelope
-			if tc.mentionKept {
-				mentionState, mentionFailure, mentionEnvelope = model.DeliveryStateQueued, "", "kept-"
+				return envelope != nil && strings.HasPrefix(*envelope, tc.wantEnvelope)
 			}
 
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
 			}, "alice")
 			if got := message.Deliveries; len(got) != 1 || got[0].State != tc.wantState || got[0].SessionID != tc.wantSession ||
-				deref(got[0].Error) != tc.wantFailure || !envelopeLike(got[0].EnvelopeID, tc.wantEnvelope) {
+				deref(got[0].Error) != tc.wantFailure || !envelopeLike(got[0].EnvelopeID) {
 				t.Fatalf("the role message's deliveries = %#v, want one %s attempt to %q failing %q with an envelope %q",
 					got, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
 			}
@@ -199,29 +181,24 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				"mentions": []map[string]any{{"target": roleTarget}},
 			}))
 			settled := settledCommentDeliveries(t, database, comment.ID)
-			if len(settled) != 1 || settled[0].State != mentionState || deref(settled[0].SessionID) != tc.wantSession ||
-				deref(settled[0].Error) != mentionFailure || !envelopeLike(settled[0].EnvelopeID, mentionEnvelope) {
+			if len(settled) != 1 || settled[0].State != tc.wantState || deref(settled[0].SessionID) != tc.wantSession ||
+				deref(settled[0].Error) != tc.wantFailure || !envelopeLike(settled[0].EnvelopeID) {
 				t.Fatalf("the role mention's attempts = %#v, want one %s attempt to %q failing %q with an envelope %q",
-					settled, mentionState, tc.wantSession, mentionFailure, mentionEnvelope)
+					settled, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
 			}
 			if row, want := commentAttemptRow(t, database, comment.ID, roleTarget, 1),
-				mentionState+"/"+mentionFailure+"//"+tc.wantSession; row != want {
+				tc.wantState+"/"+tc.wantFailure+"//"+tc.wantSession; row != want {
 				t.Fatalf("the role mention's attempt row = %q, want %q", row, want)
 			}
 
-			type wantPublish struct{ key, expectsReply, mode, postKind, postID string }
-			var wants []wantPublish
-			if tc.published {
-				wants = append(wants, wantPublish{key: message.ID + ":aside", expectsReply: "optional", mode: "aside", postKind: "message", postID: message.ID})
-			}
-			if tc.published || tc.mentionKept {
-				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw"), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID})
-			}
 			published := listener.published()
-			if len(published) != len(wants) {
-				t.Fatalf("listener publishes = %#v, want %d: %+v", published, len(wants), wants)
+			if len(published) != 2 {
+				t.Fatalf("listener publishes = %#v, want the message's and the mention's", published)
 			}
-			for i, want := range wants {
+			for i, want := range []struct{ key, expectsReply, mode, postKind, postID string }{
+				{key: message.ID + ":aside", expectsReply: "optional", mode: "aside", postKind: "message", postID: message.ID},
+				{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw"), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID},
+			} {
 				got := published[i]
 				if got["topic"] != contracts.RoleTopicPrefix+tc.role || got["keep"] != true || got["source"] != "dispatch" ||
 					got["idempotency_key"] != want.key || got["expects_reply"] != want.expectsReply {

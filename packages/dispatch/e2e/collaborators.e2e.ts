@@ -2,7 +2,7 @@
 import {
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
-  issueRoleToken,
+  getPublishedMessages,
   listedSession,
   liveTester,
   newReviewer,
@@ -13,7 +13,7 @@ import {
   setListsState,
   setLiveSessions,
 } from "./agents";
-import { createComment, createIssue, listComments } from "./api";
+import { createComment, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
@@ -479,14 +479,16 @@ test("an inline conversation reply keeps the active picker option visible as its
 });
 
 // What a stopped role's mention does once it is sent. The reader links the role, because the
-// issue's collaborators record it (`role-holders.ts`). A stopped session holds no role, so the
-// listener has no holder for it; but the role is one of the comment's own issue, so Dispatch
-// publishes the mention for the role's first holder (`keptForIssueRole` in the Go API), the
-// listener keeps it for an hour, and the comment's card says so and offers no Retry. The picker's
-// row says the same before the send. A role of another issue keeps the no-holder failure (below).
-// The words are spelt out here rather than imported from the SPA, so a change to the SPA's wording
-// fails this row rather than passing with it.
-test("a stopped role's mention is stored as a link to the role and kept for its next session", async ({
+// issue's collaborators record it (`role-holders.ts`). No live session holds the implementer, and
+// the role read's no-holder 404 does not say that its project answers (the fake's answering flag
+// is false), so the Go API queues the mention for the role (`unheldRoleTarget`, `keptForRole`): it
+// publishes it on the role's topic, where the listener defers it for the role's next holder and
+// reports the role's wake to Legion, and records the attempt queued, naming no session. The
+// comment's card says it is queued for the role, with no Retry: the listener stored it, and a
+// second copy would add nothing. The picker's row says before the send that a mention waits for
+// the role. The words are spelt out here rather than imported from the SPA, so a change to the
+// SPA's wording fails this row rather than passing with it.
+test("a stopped role's mention is stored as a link to the role and queued for the role, with no Retry", async ({
   browser,
 }) => {
   const { issueKey, tokens } = await seedCollaboratorsFixture();
@@ -523,53 +525,29 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
     await expect(role).toHaveText(`@${tokens.implementer}`);
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
 
-    // The mention reached no session yet: the role has no holder, so the listener keeps it for the
-    // role's next session, and the card says so with no Retry, since a second copy is what the kept
-    // one makes unnecessary.
+    // The mention is queued for the role: its card says the listener defers it for the role's
+    // next holder, offers no Retry, and does not read as failed.
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText(
-      `role:${tokens.implementer} · Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
+      `Queued for role:${tokens.implementer}. No live session is its holder. The listener defers the message for its next holder, for one hour.`
     );
+    await expect(deliveries).not.toContainText("failed");
     await expect(deliveries).not.toContainText("no holder");
     await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
     const stored = (await listComments(issueKey)).find((comment) =>
       comment.body.endsWith("please take the fix")
     );
     expect(stored?.deliveries).toMatchObject([
-      { state: "queued", target: `role:${tokens.implementer}` },
+      { error: null, session_id: null, state: "queued", target: `role:${tokens.implementer}` },
     ]);
-  } finally {
-    await alice.close();
-  }
-});
-
-// The other half of the rule: a role that is not one of the comment's own issue, here the
-// implementer of another issue of the same project, is not kept for anyone, so its mention keeps
-// the listener's no-holder failure at once, and the card offers Retry.
-test("a mention of another issue's stopped role fails at once, with Retry", async ({ browser }) => {
-  const { issueKey } = await seedCollaboratorsFixture();
-  const other = (await createIssue({ project: "E2E", title: "Another issue's roles" })).key;
-  const token = issueRoleToken(other, "implementer");
-  const body = "Can the other issue's implementer take this?";
-  await createComment(issueKey, { body, delivery: "btw", mentions: [{ target: `role:${token}` }] });
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/conversation`);
-    const card = page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li")
-      .filter({ hasText: body });
-    const deliveries = card.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(`role:${token} · failed`);
-    await expect(deliveries).toContainText(`no holder for role ${token}`);
-    await expect(deliveries).not.toContainText("Kept for");
-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-    const stored = (await listComments(issueKey)).find((comment) => comment.body === body);
-    expect(stored?.deliveries).toMatchObject([
-      { error: `no holder for role ${token}`, state: "failed" },
-    ]);
+    const published = await getPublishedMessages();
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      dispatch_post: { id: stored?.id, kind: "comment" },
+      keep: true,
+      source: "dispatch",
+      topic: `notifications.role.${tokens.implementer}`,
+    });
   } finally {
     await alice.close();
   }

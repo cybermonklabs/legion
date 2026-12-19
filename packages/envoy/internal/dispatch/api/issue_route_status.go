@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -269,6 +272,76 @@ func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 		roster.reason = model.RouteReasonUnreachable
 	}
 	return roster
+}
+
+// rosterSeenBy is roster as viewer reads it: every session that holds a Legion role of a project
+// viewer does not read is left out (hiddenSessions), so a route such a session holds reaches
+// nobody for viewer, and a list of agents names no such session. A roster the listener did not
+// answer is answered as it stands.
+func (s *server) rosterSeenBy(ctx context.Context, viewer model.Viewer, roster routeRoster) (routeRoster, error) {
+	if !roster.answered {
+		return roster, nil
+	}
+	hidden, err := s.hiddenSessions(ctx, viewer, roster.sessions)
+	if err != nil || len(hidden) == 0 {
+		return roster, err
+	}
+	return buildRouteRoster(slices.DeleteFunc(slices.Clone(roster.sessions), func(session envoy.Session) bool {
+		return hidden[session.SessionID]
+	})), nil
+}
+
+// callerRoster is roster as the caller of r reads it (rosterSeenBy, callerViewer), for a read that
+// answers the roster's sessions themselves: a failed read of what the caller sees is err. The
+// caller's projects are read only where a session of an answered roster holds a Legion role
+// (holdALegionRole), the only sessions rosterSeenBy can leave out.
+func (s *server) callerRoster(r *http.Request, roster routeRoster) (routeRoster, error) {
+	if !roster.answered || !holdALegionRole(roster.sessions) {
+		return roster, nil
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return roster, err
+	}
+	return s.rosterSeenBy(r.Context(), viewer, roster)
+}
+
+// seenByCaller is roster as the caller of r reads it (seenBy, callerViewer).
+func (s *server) seenByCaller(r *http.Request, roster routeRoster) routeRoster {
+	return s.seenBy(r.Context(), roster, func() (model.Viewer, error) { return s.callerViewer(r) })
+}
+
+// seenBy is roster as the reader whose projects viewerOf reads sees it (rosterSeenBy), for a read
+// that only shows a route: a failed read of what the reader sees is logged, and every route reads
+// unknown, as routeRosterOrUnknown reads a failed read of the stored answer. viewerOf is called
+// only where a session of an answered roster holds a Legion role (holdALegionRole). A route's
+// reach reads it; the claim's liveness reads the roster whole, since the claim names its holder
+// whoever reads it.
+func (s *server) seenBy(ctx context.Context, roster routeRoster, viewerOf func() (model.Viewer, error)) routeRoster {
+	if !roster.answered || !holdALegionRole(roster.sessions) {
+		return roster
+	}
+	viewer, err := viewerOf()
+	if err == nil {
+		roster, err = s.rosterSeenBy(ctx, viewer, roster)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("dispatch: routes read unknown", "error", err)
+		}
+		return routeRoster{reason: model.RouteReasonUnreachable}
+	}
+	return roster
+}
+
+// readerViewer is the projects who, the caller of a read, sees: the request's own read of them
+// where ctx carries it (requestViewer), else what who's person sees (access.RecordedViewer), the
+// one read a caller recorded with no credential has.
+func (s *server) readerViewer(ctx context.Context, who model.Actor) (model.Viewer, error) {
+	if viewer, err := s.requestViewer(ctx); !errors.Is(err, errNoRequestViewer) {
+		return viewer, err
+	}
+	return access.RecordedViewer(ctx, s.deps.Store.Pool, who)
 }
 
 // routeRosterQuery reads the stored answer and the database's now() in one statement, which

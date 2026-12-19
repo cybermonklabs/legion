@@ -1566,12 +1566,15 @@ func (s *server) finishIssueListing(
 			// A filter for a judged state cannot be cut from an answer it could not read: a failed
 			// read of the stored answer is the database's failure and is answered as one, and only
 			// a listener that did not answer is the listener's.
-			if roster, err = s.readRouteRoster(r.Context()); err != nil {
+			if roster, err = s.readRouteRoster(r.Context()); err == nil {
+				roster, err = s.callerRoster(r, roster)
+			}
+			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return nil, false
 			}
 		} else {
-			roster = s.routeRosterOrUnknown(r.Context())
+			roster = s.seenByCaller(r, s.routeRosterOrUnknown(r.Context()))
 		}
 		if judged && !roster.answered {
 			// No route can be judged, so a filter for a judged state refuses rather than answer
@@ -2136,7 +2139,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
 		roster := s.routeRosterOrUnknown(r.Context())
-		read.IssueRouteReach = roster.reach(read.Route)
+		read.IssueRouteReach = s.seenByCaller(r, roster).reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
 	WriteJSON(w, http.StatusOK, read)

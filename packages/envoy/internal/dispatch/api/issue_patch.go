@@ -333,7 +333,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
 	if input.Route != nil && *input.Route != "" {
-		if _, err := model.ParseRoute(*input.Route); err != nil {
+		// A route the writer may not reach - a Legion role of a project it does not see, or a
+		// session that holds one (routeReached), the issue being the post - is refused as a route
+		// that names nobody is, so the writer learns nothing of that project's agents, and the
+		// outbox sends no event of this issue to them.
+		route, err := model.ParseRoute(*input.Route)
+		if err != nil {
+			return issueWriteResult{}, errorf(apicode.RouteInvalid, "invalid route")
+		}
+		key := call.key
+		reached, err := s.routeReached(ctx, postWriter{author: actor, issueKey: &key}, route)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if !reached {
 			return issueWriteResult{}, errorf(apicode.RouteInvalid, "invalid route")
 		}
 	}

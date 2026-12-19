@@ -482,7 +482,7 @@ const REF_PICKER_STOPPED_ROLE = "not running, not told";
  *  the same words). Every role such a box offers as not running is one of the issue's own
  *  (`stoppedRoleOptions`), and Dispatch keeps a comment's mention of an unheld role of the
  *  comment's own issue for the role's first holder, whom the listener hands it within its one-hour
- *  keep (`keptForIssueRole` in the Go API's comment_delivery.go), as the ask card's answer box says
+ *  keep (`keptForRole` in the Go API's envoy_resolve.go), as the ask card's answer box says
  *  of an answer. */
 export const REF_PICKER_COMMENT_STOPPED_ROLE = "not running: a mention waits an hour for it";
 
@@ -537,7 +537,7 @@ export const REF_PICKER_DEFAULT_WORDS: RefPickerWords = {
 
 /** The writes Dispatch keeps a mention of: a comment of the issue, and a suggestion, which it
  *  takes as one. Its mention of a role of its own issue that no session holds is kept for the
- *  role's next session (`keptForIssueRole`). Every other write tells such a role nothing. A reply
+ *  role's next session (`keptForRole`). Every other write tells such a role nothing. A reply
  *  to a message is a message, which reaches its one target alone (`messages.go` in the Go API). An
  *  ask keeps its mentions as references and delivers to nobody (`asks.go`). An edit of a comment
  *  changes its words and delivers nothing (`editCommentAs`). */
@@ -575,7 +575,7 @@ export function pickerWordsFor(
  *  claims the role within three hours is handed it (`maxRoleKeeps` in outbox/role_expiry.go, of
  *  the listener's one-hour `roleKeepWindow`). Ask back is a comment of the ask's issue, and every
  *  role the box offers as not running is one of that issue's own, so its mention is kept for the
- *  role's first holder within the listener's one-hour keep (`keptForIssueRole`). So `not told`
+ *  role's first holder within the listener's one-hour keep (`keptForRole`). So `not told`
  *  would be false of both. */
 export const REF_PICKER_ASK_ANSWER_WORDS: RefPickerWords = {
   ...REF_PICKER_DEFAULT_WORDS,

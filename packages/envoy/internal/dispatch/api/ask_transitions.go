@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -273,13 +275,15 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
 	// beside whoever asked and each follower, read from the text as the ask stores it, with its
-	// line feeds. Nothing they name refuses the answer. An approve-only token's answer names
-	// nobody: Dispatch serves that token no comment and no message (approveList), so its text
-	// reaches whoever asked and the followers alone.
+	// line feeds. Nothing they name refuses the answer, but a Legion role the answerer may not
+	// reach is left out of them (answerPartiesReached), so the answer goes to no agent of a project
+	// the answerer does not see. An approve-only token's answer names nobody: Dispatch serves that
+	// token no comment and no message (approveList), so its text reaches whoever asked and the
+	// followers alone.
 	approveOnly := approveOnlyRequest(r)
 	var named []string
 	if input.Text != nil && !approveOnly {
-		named = answerPartiesOf(*input.Text, s.deps.Origins)
+		named = s.answerPartiesReached(r.Context(), actor, r.PathValue("id"), answerPartiesOf(*input.Text, s.deps.Origins))
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
@@ -392,6 +396,39 @@ func answerPartiesOf(answer string, origins text.Origins) []string {
 	var parties commentParties
 	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(answer, origins))
 	return parties.targets
+}
+
+// answerPartiesReached is named, the routes an answer's text names, less each Legion role, and each
+// session that holds one, that actor, who answers the ask askID names, may not reach
+// (routeReached) by the rule a message or a mention is held to, the answer read as a post where the
+// ask is: on its issue or its document. It reads the ask once, before the answer's transaction,
+// with nothing held. An ask the read does not find, or a read that fails, is a post in no project,
+// so a role is reached only where actor sees its project; the answer's own transaction then refuses
+// an ask it does not find. A party whose reach cannot be read is left out: the answer still stands,
+// and its text reaches no agent it may not reach.
+func (s *server) answerPartiesReached(ctx context.Context, actor model.Actor, askID string, named []string) []string {
+	if len(named) == 0 {
+		return named
+	}
+	writer := postWriter{author: actor}
+	if ask, err := s.loadAsk(ctx, s.deps.Store.Pool, askID); err == nil {
+		writer.issueKey, writer.artifactID = ask.IssueKey, ask.ArtifactID
+	}
+	reached := slices.DeleteFunc(named, func(target string) bool {
+		route, err := model.ParseRoute(target)
+		if err != nil {
+			return false
+		}
+		reached, err := s.routeReached(ctx, writer, route)
+		if err != nil {
+			slog.Warn("dispatch: read whether an answer's party is one its answerer may reach", "party", target, "error", err)
+		}
+		return !reached
+	})
+	if len(reached) == 0 {
+		return nil
+	}
+	return reached
 }
 
 // resolveAskInput is the body of POST /api/v1/asks/{id}/resolve.

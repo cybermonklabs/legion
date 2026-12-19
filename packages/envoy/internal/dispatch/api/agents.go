@@ -181,8 +181,9 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	return rows, true
 }
 
-// rosterSessions returns the shared listener roster in the listener's order. Callers must copy
-// it before sorting or changing it.
+// rosterSessions returns the shared listener roster in the listener's order, as the caller reads
+// it: a session that holds a Legion role of a project the caller does not see is left out
+// (rosterSeenBy). Callers must copy it before sorting or changing it.
 func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
@@ -207,6 +208,11 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 			return nil, false
 		}
 		s.writeEnvoyError(w, r, roster.err)
+		return nil, false
+	}
+	roster, err = s.callerRoster(r, roster)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
 	return roster.sessions, true

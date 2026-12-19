@@ -34,13 +34,14 @@ func routeStatusPredicate(parameter int) string {
 			else '` + model.RouteNoHolder + `' end) = ` + roster + `->>'status')`
 }
 
-// routeStatusRoster reads the roster a route_status page is judged against, and answers it with
-// its encoding as the statement's argument; the listing fills each row's reach from the same
-// roster, so a row's route state is the one its membership was judged by. Where a judged state's
-// roster cannot be read or the listener gave no answer, it answers no roster: the listing then
-// reads every candidate and judges them as before (finishIssueListing), which refuses only when a
-// candidate has a route, and answers an empty or unrouted listing. route_status=unknown reads
-// whatever answer is stored. It writes a refusal itself and answers false.
+// routeStatusRoster reads the roster a route_status page is judged against, as the caller reads it
+// (seenByCaller), and answers it with its encoding as the statement's argument; the listing fills
+// each row's reach from the same roster, so a row's route state is the one its membership was
+// judged by, and a route a session the caller does not read holds is no_holder in both. Where a
+// judged state's roster cannot be read or the listener gave no answer, it answers no roster: the
+// listing then reads every candidate and judges them as before (finishIssueListing), which refuses
+// only when a candidate has a route, and answers an empty or unrouted listing. route_status=unknown
+// reads whatever answer is stored. It writes a refusal itself and answers false.
 func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string) (*routeRoster, []byte, bool) {
 	var roster routeRoster
 	if routeStatus != model.RouteUnknown {
@@ -48,8 +49,13 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
 			return nil, nil, true
 		}
+		roster, err = s.callerRoster(r, roster)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, nil, false
+		}
 	} else {
-		roster = s.routeRosterOrUnknown(r.Context())
+		roster = s.seenByCaller(r, s.routeRosterOrUnknown(r.Context()))
 	}
 	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}}
 	if roster.answered {
