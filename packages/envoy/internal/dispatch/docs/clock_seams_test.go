@@ -130,6 +130,61 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
 }
 
+// A created document that owes a settlement is settled on Deps.Clock as an edited one is: the
+// create's ScheduleSettlement arms the settle delay ahead of the fake's present, the settlement is
+// still pending a nanosecond short of it, and it starts once the fake reaches it.
+func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
+	t.Parallel()
+	const settle = time.Hour
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
+	`); err != nil {
+		t.Fatalf("create the test project: %v", err)
+	}
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Clock = settle, fake
+	service := newSeamService(t, deps)
+	project := "DOC"
+	var created model.Artifact
+	var written WrittenText
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		var err error
+		created, written, err = CreateDocument(ctx, service, NewArtifact{
+			Project: &project, RefPrefix: project, Slug: "asking-md", Name: "asking-md.md",
+			CreatedBy: model.Actor{Kind: "user", ID: "alice"},
+		}, "# Asks\n\n:::ask{#ship urgency=\"med\"}\nShip it?\n:::\n")
+		return err
+	}); err != nil {
+		t.Fatalf("create the document: %v", err)
+	}
+	if !written.OwesSettlement {
+		t.Fatal("CreateDocument answered that the document holding an ask block owes no settlement: this test is for one that owes one")
+	}
+	// Set after the create, whose commit starts no settlement, so only the one the timer starts reads it.
+	started := make(chan struct{}, 1)
+	service.beforeSettleStart = func(room string) {
+		if room != created.ID {
+			return
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+
+	service.ScheduleSettlement(created.ID)
+	requireDueAt(t, fake, "the created document's settlement", fake.Now().Add(settle))
+	select {
+	case <-started:
+		t.Fatal("the created document's settlement started before the fake reached its timer")
+	default:
+	}
+	fake.Advance(time.Nanosecond)
+	testwait.Receive(t, "the created document's settlement to start once the fake reached its timer", started)
+}
+
 // A socket write deadline left zero hands ygo production's write bound, peerWriteTimeout, and a
 // close-frame deadline left zero hands it zero, its own bound; no end hands each the longest span a
 // duration holds. Shutdown's drain keeps the deadline it was given, zero for ShutdownDrainBudget.

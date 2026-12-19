@@ -28,17 +28,16 @@ import (
 // moves that page's ETag and leaves the second page's: an ETag that hashed the page's place in its
 // list and not its rows would keep both. With no relation the read is of members.
 //
-// The test sets no referencesBound, so its server reads references under
-// testReferencesClosureBound, a bound past any run: no wall time a loaded machine spends between
-// the read's statements ends the read. The server also runs on a clock that stands still
-// (clocktest.New), as the closure bound's own tests' server does, so that under the production 2 s
-// bound (referencesClosureBound) inClosureRead would read the read's start and what is left of the
-// bound on that clock, and the bound would be each statement's statement_timeout. The bound's own
-// tests hold it (TestIssueReferencesRefuseAtTheClosureBound,
+// The test's server reads references under production's 2 s bound (referencesClosureBound) on a
+// clock that stands still (clocktest.New), as the closure bound's own tests' server does: then
+// inClosureRead reads the read's start and what is left of the bound on that clock, so no wall time
+// a loaded machine spends between the read's statements ends the read, and the bound is each
+// statement's statement_timeout. The bound's own tests hold it
+// (TestIssueReferencesRefuseAtTheClosureBound,
 // TestIssueReferencesRefuseWhenALaterStatementReachesTheBound).
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.New(time.Now())})
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.New(time.Now()), referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createReferenceAPIIssue(t, handler, "CORE")

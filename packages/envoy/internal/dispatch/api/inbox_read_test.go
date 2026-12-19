@@ -949,3 +949,75 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 			response.Code, response.Body.String())
 	}
 }
+
+// A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
+// bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
+// threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
+// it marks nothing. The test holds the row until the press has answered, so only the bound can end
+// the wait, and its server runs on production's bound, so the bound it proves is the one production
+// runs. It reads how that statement ended from a tracer once the press has answered, rather than
+// watching the press queue, so none of its own reads has to land inside that bound.
+func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
+	t.Parallel()
+	locking := &statementEnds{sql: inboxReadLockThreads}
+	seed := seedInboxReadOn(t, testServerOptions{tracer: locking})
+	awaitSettledDocuments(t, seed.database)
+	unread := []string{seed.first, seed.second, seed.other, seed.document, seed.agent}
+	slices.Sort(unread)
+	if before := unreadThreads(t, seed.handler, "alice"); !slices.Equal(before, unread) {
+		t.Fatalf("still unread before the press = %#v, want the seed's five threads %#v", before, unread)
+	}
+	held := holdGateThread(t, seed.database, seed.first)
+	through := seed.cutoff.UTC().Format(time.RFC3339Nano)
+	press := startRequest(func() *httptest.ResponseRecorder {
+		return postInboxRead(t, seed.handler, "alice", map[string]any{"read_through": through})
+	})
+	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.done)
+	// pgx hands TraceQueryEnd Postgres's own error, whose text names its SQLSTATE: 57014 with this
+	// message is a statement_timeout, where a cancel of the request would read "due to user request".
+	if ends := locking.ended(); len(ends) != 1 || ends[0] == nil ||
+		!strings.HasSuffix(ends[0].Error(), "canceling statement due to statement timeout (SQLSTATE 57014)") {
+		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (57014)", ends)
+	}
+	if press.response.Code != http.StatusInternalServerError {
+		t.Fatalf("the press whose wait outlasted its statement bound answered %s, want 500", press)
+	}
+	held.release()
+	if after := unreadThreads(t, seed.handler, "alice"); !slices.Equal(after, unread) {
+		t.Fatalf("still unread after the cancelled press = %#v, want the seed's five threads %#v", after, unread)
+	}
+}
+
+// statementEnds is a tracer that keeps how each run of one statement ended. pgx hands
+// TraceQueryEnd the context TraceQueryStart answered, so the mark on that context matches each end
+// to a start of this statement and not to another statement on the same connection.
+type statementEnds struct {
+	sql  string
+	mu   sync.Mutex
+	ends []error
+}
+
+type statementEndsKey struct{}
+
+func (s *statementEnds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL != s.sql {
+		return ctx
+	}
+	return context.WithValue(ctx, statementEndsKey{}, s)
+}
+
+func (s *statementEnds) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if marked, _ := ctx.Value(statementEndsKey{}).(*statementEnds); marked != s {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ends = append(s.ends, data.Err)
+}
+
+// ended is each run's error, nil for a run that succeeded, in the order the runs ended.
+func (s *statementEnds) ended() []error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ends)
+}
