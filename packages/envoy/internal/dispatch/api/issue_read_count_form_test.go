@@ -24,7 +24,7 @@ func issueCountStatement(statement string) bool {
 // counts among them. The read with no form is the control: it sends the count statement and
 // answers the count, which the fixture's citing issue makes more than zero, so the check of the
 // statements would see one sent.
-// Executed SET command tags also catch a trailing setting that no later plan can expose.
+// The settings the batches executed also catch a trailing setting that no later plan can expose.
 func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -35,18 +35,18 @@ func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {
 
 	counted := countedGet(t, handler, path)
 	_, countedStatements := counter.takeBatched()
-	countedSettings := counter.takeSetCommands() + batchLocalSettings(countedStatements)
+	countedLocal, countedSet := counter.takeSettings()
 	uncounted := countedGet(t, handler, path+"?referenced_by_count=none")
 	_, uncountedStatements := counter.takeBatched()
-	uncountedSettings := counter.takeSetCommands() + batchLocalSettings(uncountedStatements)
+	uncountedLocal, uncountedSet := counter.takeSettings()
 	if counted.Code != http.StatusOK || uncounted.Code != http.StatusOK {
 		t.Fatalf("read the issue: status %d with no form and %d with none: %s %s",
 			counted.Code, uncounted.Code, counted.Body.String(), uncounted.Body.String())
 	}
-	t.Logf("batch-local settings applied: counted=%d no-count=%d", countedSettings, uncountedSettings)
-	if countedSettings != 2 || uncountedSettings != 0 {
-		t.Errorf("the counted read applied %d batch-local settings and the no-count read applied %d; want 2 and 0",
-			countedSettings, uncountedSettings)
+	t.Logf("settings executed: counted=%d (SET %d) no-count=%d (SET %d)", countedLocal, countedSet, uncountedLocal, uncountedSet)
+	if countedLocal != 2 || countedSet != 0 || uncountedLocal != 0 || uncountedSet != 0 {
+		t.Errorf("the counted read ran %d queued local settings and %d SETs, and the no-count read %d and %d; want 2 and 0, then 0 and 0",
+			countedLocal, countedSet, uncountedLocal, uncountedSet)
 	}
 	if !slices.ContainsFunc(countedStatements, issueCountStatement) {
 		t.Fatalf("the read with no form sent no count of the issue's backlinks, so this check cannot see one: %v",
@@ -99,16 +99,4 @@ func TestTheIssueReadRefusesAnyCountFormButNone(t *testing.T) {
 			t.Errorf("GET ?%s answered %d %s; want 400 INVALID_QUERY", query, response.Code, response.Body.String())
 		}
 	}
-}
-
-// batchLocalSettings counts the batch-local settings queueBatchLocalSetting queued among a
-// batch's statements, which apply a setting as a SET LOCAL does but end in no SET command tag.
-func batchLocalSettings(statements []string) int {
-	count := 0
-	for _, statement := range statements {
-		if statement == batchLocalSetting {
-			count++
-		}
-	}
-	return count
 }

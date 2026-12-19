@@ -108,8 +108,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
 		// A replay applies a stored message through the handlers a live delivery runs, on the
-		// consumers' pool and spec, so it is judged as the same message delivered now would be.
-		replays, err := intake.NewGiveUps(workflow.consumers.Records(), workflow.handlers...)
+		// consumers' pool and spec, so it is judged as the same message delivered now would be. A
+		// replay of an issue admission holds a newer row of waits for the release (HoldsIssue).
+		replayRecords := workflow.consumers.Records()
+		replayRecords.Held = workflow.admission.HoldsIssue
+		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}

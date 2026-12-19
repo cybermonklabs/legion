@@ -87,13 +87,14 @@ func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schem
 	return answer, nil
 }
 
-// readinessTree is the tree of artifactID the text routes read (readDocumentForAsks), which
-// refuses a document outside the schema or holding an element this build does not know exactly
-// as a socket's admission does (admitDocument). The read keeps a tree beside its rendering only
-// for a document holding an ask block, so one holding none is read as the admission reads it
-// (loadTree), with no preload offered. A document with no stored state has no tree.
+// readinessTree is the tree of artifactID the text routes read with its blocks (heldDocument with
+// readRenderedWithAsks, then the cold read), which refuses a document outside the schema or
+// holding an element this build does not know exactly as a socket's admission does
+// (admitDocument). The read keeps a tree beside its rendering only for a document holding an ask
+// block, so one holding none is read as the admission reads it (loadTree), with no preload
+// offered. A document with no stored state has no tree.
 func (s *Service) readinessTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	read, tree, err := s.readDocumentForAsks(ctx, artifactID)
+	read, tree, err := s.readDocumentMode(ctx, artifactID, readRenderedWithAsks)
 	if err != nil || tree != nil || read == nil {
 		return tree, err
 	}

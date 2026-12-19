@@ -2238,16 +2238,24 @@ is the consumer's to delete.
 
 `oidcAudience` (plain) turns on the other direction, Dispatch verifying a caller's own projected
 ServiceAccount token: `DISPATCH_OIDC_AUDIENCE` is the audience such a token must carry and
-`DISPATCH_OIDC_ISSUER` the issuer that signed it, which is this component's cluster
+`DISPATCH_OIDC_ISSUER` the issuers that sign one, which is this component's cluster
 (`https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster name>`,
-the `serviceAccountIssuer` output) unless `oidcIssuer` names another cluster's. Dispatch refuses
+the `serviceAccountIssuer` output) unless `oidcIssuer` replaces it: one https issuer URL, another
+cluster's, or comma-separated `<name>=<https issuer URL>` entries, one for each cluster Dispatch
+trusts, which render as given. Beside named entries, each entry of Dispatch's
+`DISPATCH_PROJECT_REPOSITORY_READERS` names its issuer, `<subject>=<issuer name>`, so a service
+account of a listed name in another trusted cluster is refused. The resolver refuses an
+`oidcIssuer` Dispatch would refuse at boot (a name that is not lowercase letters, digits and
+hyphens, at most 64; two entries of one name or one URL; a bare URL beside named entries) and an
+issuer URL that is not https or holds a user, a query or a fragment. Dispatch refuses
 to boot holding one of the pair alone, so the component renders both or neither, and an
 `oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
-Dispatch with its own pod's token. Turning it on opens Dispatch to every workload that can get a
-token for that audience under that issuer — such a caller reaches every one of Dispatch's
-`authAny` routes as a service actor, the writes among them (an issue's create and status, a
-message), and that actor holds no scope and has a subject Dispatch does not check against any
-list, so the audience is the whole of the bound. Pick one no other workload of the cluster asks the
+Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispatch to every
+workload that can get a token for that audience under that issuer — while no subject list names an
+entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
+among them (an issue's create and status, a message), and that actor holds no scope, so the
+audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
+of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
 kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
 behaves today: neither variable renders and no token is verified.
 
@@ -2421,10 +2429,11 @@ token minted for one would be spendable at the other, or to `oidcIssuer`, whose 
 server of its cluster takes as an audience on GKE, each naming `natsAudience`, the second also
 naming the other: `agentSecretsAudience`, the
 listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`),
-`oidcAudience`, `oidcIssuer`, or the keyless Azure form's (`azureFederationAudience`, or
-`api://AzureADTokenExchange` while that is unset); it
+`oidcAudience`, `oidcIssuer` or any issuer URL of its named entries, or the keyless Azure form's
+(`azureFederationAudience`, or `api://AzureADTokenExchange` while that is unset); it
 refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, an
-`oidcIssuer` with no `oidcAudience`, an `outsideOrigin` that breaks the rule the paragraph on it
+`oidcIssuer` with no `oidcAudience`, an `oidcIssuer` that is neither one https issuer URL nor
+named entries of such URLs that Dispatch reads, an `outsideOrigin` that breaks the rule the paragraph on it
 above states, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
 tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),
@@ -5918,8 +5927,11 @@ below 2 s moves it earlier). Measured on the hub's image of that time (nats-serv
 under an authorization timeout of 5 s, an answer after 3.5 s failed the client at 2.1 s. The
 TypeScript client the plugins use (nats.js 2.29.3) waits that PING out: on nats-server 2.15.1 it
 was admitted on answers at 1.0 s and 1.8 s under the default timeout and at 3.5 s under 5 s, while
-nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 still rejects an
-unexpected first protocol response during connection initialization (`nats.go:2942-3306`). So the
+nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
+reject an unexpected first protocol response during connection initialization (v1.55.0
+`nats.go:2942-3306`). The nats.go this repository pins, v1.56.1-0.20261214110948-3817e088bf1f,
+answers a PING that comes before the CONNECT's answer and keeps waiting (nats-io/nats.go#2301),
+but a Go client built on an earlier nats.go still fails at about 2 s. So the
 1.5 s budget is the Go client's. Without a callout the text is byte for byte what it was before callouts existed. With a
 `noAuthUser`, `no_auth_user` follows the authorization block, naming that user's key.
 
@@ -6687,16 +6699,23 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
-with the auth callout, none of those entries configures a static user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
+user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
 `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one account of the
 OSS Verify find-index runner and of the Job that makes its consumer. List `topology/-/*=<account>`
 once for each account of the provisioning Job that runs `envoy-infra topology apply`; that account
-holds no other entry for the user `service`, so the Job runs under an account of its own. List at
-most one `proof-frontier` entry for the dedicated Kubernetes workload below. A client asks for a
+holds no other entry for the user `service`, so the Job runs under an account of its own. List
+`consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
+ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
+most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
+reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
+that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
+answered with `natsgrant.ClickHouse`. A client asks for a
 `stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
 `natscred.StepDown` presents) and for an entry of every other kind with the user `service`. The
 user selects one entry when an account has both a `stepdown` entry and one entry of another kind.
