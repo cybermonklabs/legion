@@ -61,26 +61,28 @@ const peerWriteQueueBytes = 70 << 20
 const syncFrameTargetBytes = 64 << 10
 
 // peerWriteQueueFrames is the frames ygo may queue for one socket whatever their size
-// (Server.PeerWriteQueueSize): what peerWriteQueueBytes allows at syncFrameTargetBytes each, and
-// one more, 1,121. The count, not the budget, closes a socket whose answer to a SyncStep1 does
-// not fit in it: ygo checks the budget once for the whole answer, then queues the answer's frames
-// one at a time and closes the socket when the queue is full ("peer write queue full during
-// direct send; closing peer", writeSeries, write_budget.go). So a socket that asks for a room's
-// whole state is closed without its answer where the room holds more than about 70 MiB of it,
-// 1,121 frames of the target, and where it holds less if the answer arrives while the queue holds
-// other frames. ygo's default, 512 (defaultPeerWriteQueueSize, server.go), puts that limit at
-// about 32 MiB of state. No bound in Dispatch holds a room's state under the limit, so a larger
-// room still cannot be answered. What the count costs is the answer it lets through: a socket
-// under the budget takes a whole answer of up to 1,121 frames, about 70 MiB at the target, even
-// where the answer carries it past the budget. Frames offered one at a time reach the budget
-// before they fill the count only where they average about the target or more, and the budget
-// then closes the socket at the next one.
+// (Server.PeerWriteQueueSize): what peerWriteQueueBytes allows at syncFrameTargetBytes each,
+// 1,120, and two more, the answer-start message that heads each answer to a SyncStep1
+// (Server.StateAnswerStateless, set in New) and the SyncStep2 that closes it: 1,122. The count,
+// not the budget, closes a socket whose answer to a SyncStep1 does not fit in it: ygo checks the
+// budget once for the whole answer, then queues the answer's frames one at a time and closes the
+// socket when the queue is full ("peer write queue full during direct send; closing peer",
+// writeSeries, write_budget.go). So a socket that asks for a room's whole state is closed without
+// its answer where the room holds more than about 70 MiB of it, 1,120 Update frames of the
+// target, and where it holds less if the answer arrives while the queue holds other frames. ygo's
+// default, 512 (defaultPeerWriteQueueSize, server.go), puts that limit at about 32 MiB of state.
+// No bound in Dispatch holds a room's state under the limit, so a larger room still cannot be
+// answered. What the count costs is the answer it lets through: a socket under the budget takes a
+// whole answer of up to 1,122 frames, about 70 MiB at the target, even where the answer carries
+// it past the budget. Frames offered one at a time reach the budget before they fill the count
+// only where they average about the target or more, and the budget then closes the socket at the
+// next one.
 //
 // No frame count bounds bytes, and no byte budget bounds a queue's length: frames far under the
 // target, such as keystrokes relayed into a busy room, fill the count while the budget holds
 // little, and the count closes that socket. Either close leaves the browser to reconnect and sync
 // again (Server.PeerWriteQueueSize).
-const peerWriteQueueFrames = peerWriteQueueBytes/syncFrameTargetBytes + 1
+const peerWriteQueueFrames = peerWriteQueueBytes/syncFrameTargetBytes + 2
 
 // slowestReaderBytesASecond is the slowest reader the write queue's bounds are written to keep, in
 // bytes a second: one taking a frame of the sync target every 250 ms, 262,144 bytes a second.
@@ -100,7 +102,7 @@ const slowestReaderBytesASecond = syncFrameTargetBytes * 4
 //
 //	73,400,320 / 262,144 = 280 s
 //
-// and the frame count says the same, 1,121 frames at 250 ms each being 280.25 s. The deadline is
+// and the frame count says the same, 1,122 frames at 250 ms each being 280.5 s. The deadline is
 // armed on each write, and no frame of one browser's own structs is larger than the budget: the
 // largest, a relayed message at the floor, takes 256 s at that rate, inside the deadline with 24 s
 // over. A relayed drain or a guarded landing's commit can be larger and take longer
