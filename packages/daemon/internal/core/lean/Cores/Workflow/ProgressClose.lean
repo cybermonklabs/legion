@@ -215,10 +215,9 @@ def TesterMissingAttestationHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ t.state = TaskPassed ∧ implements t = false ∧ merges t = false ∧
     containsAttestationHeads s t = false
 
-/-- **SHARED stall (p-after-cutover's item, decided 2026-12-18 19:41Z).** The open attesting task that merges and
-implements nothing, whose joined head does not hold the head an input was attested at by an attester that does not
-read it (`containsAttestationHeads` false): #10082's finish and gate wait for it, and only a task that implements is
-returned for it (`readLacksInput`). After-cutover PR: the merge task whose read lacks an attestation head rejoins. -/
+/-- An open attesting merge task implements nothing and its joined head lacks an attestation head.
+A task at the merge gate with a standing read rejoins; the passed-task case needs a separate
+invariant. -/
 def MergeMissingAttestationHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ implements t = false ∧ merges t = true ∧ containsAttestationHeads s t = false
 

@@ -680,8 +680,11 @@ theorem returnsLacking_read {s : State} {t : Task} (hc : readStands s t = true)
   have hu : unreadable s t = false := by
     unfold unreadable
     simp [hc]
+  have hg : gateReadLacksHead s t = false := by
+    unfold gateReadLacksHead
+    simp [containsAttestationHeads_of_noInputs hi]
   unfold returnsLacking rejoinsUnread
-  simp [hl, hu]
+  simp [hl, hu, hg]
 
 /-- The return pass changes nothing where it returns and rejoins no task. -/
 theorem returnLacking_none {st : Stepping}

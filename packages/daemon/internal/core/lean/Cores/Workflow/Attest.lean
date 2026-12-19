@@ -876,6 +876,11 @@ def finishAttested (st : Stepping) : Stepping :=
 def merges (t : Task) : Bool :=
   t.line.any fun step => step.phase == Merging
 
+/-- A standing read missing an attestation head cannot change without a new join. -/
+def gateReadLacksHead (s : State) (t : Task) : Bool :=
+  t.state == TaskRunning && t.wait == WaitAttestation && merges t && inputsDone s.tasks t && readStands s t &&
+    !containsAttestationHeads s t
+
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 

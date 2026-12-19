@@ -138,7 +138,9 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing"
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.GateLackRules",
+      "Cores.Workflow.Faults.MergeMissingWaits"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -6376,6 +6378,16 @@
       "test": "TestLean_GateUnreadRules_merged_stays"
     },
     {
+      "name": "Workflow.GateLackRules.gate_lacking_rejoins",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_gate_lacking_rejoins"
+    },
+    {
+      "name": "Workflow.GateLackRules.gate_lacking_joins",
+      "module": "Cores.Workflow.GateLackRules",
+      "test": "TestLean_GateLackRules_gate_lacking_joins"
+    },
+    {
       "name": "Workflow.Witnesses.GateUnreadable.close_rejoins",
       "module": "Cores.Workflow.Witnesses.GateUnreadable",
       "test": "TestLean_Witnesses_GateUnreadable_close_rejoins"
@@ -7956,9 +7968,9 @@
       "test": "TestLean_Witnesses_ReachFinishedOnMain_control_flag_drops"
     },
     {
-      "name": "Workflow.Witnesses.ReachMergeMissing.route_stalls",
+      "name": "Workflow.Witnesses.ReachMergeMissing.r2_moves",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
-      "test": "TestLean_Witnesses_ReachMergeMissing_route_stalls"
+      "test": "TestLean_Witnesses_ReachMergeMissing_r2_moves"
     },
     {
       "name": "Workflow.Witnesses.ReachMergeMissing.acts1_ok",
@@ -10380,6 +10392,16 @@
       "test": "TestLean_Faults_GateUnreadableWaits_refutes",
       "valid": "Workflow.Faults.GateUnreadableWaits.control",
       "valid_test": "TestLean_Faults_GateUnreadableWaits_control"
+    },
+    {
+      "id": "merge-missing-head-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeMissingWaits",
+      "refutes": "Workflow.GateLackRules.gate_lacking_rejoins",
+      "witness": "Workflow.Faults.MergeMissingWaits.refutes",
+      "test": "TestLean_Faults_MergeMissingWaits_refutes",
+      "valid": "Workflow.Faults.MergeMissingWaits.control",
+      "valid_test": "TestLean_Faults_MergeMissingWaits_control"
     },
     {
       "id": "held-release-early",

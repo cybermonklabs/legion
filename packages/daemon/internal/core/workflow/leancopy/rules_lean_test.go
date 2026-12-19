@@ -2835,3 +2835,27 @@ func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
 func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
 	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
 }
+
+var gateLackRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateLackRules",
+	"Workflow.GateLackRules.gate_lacking_rejoins",
+	"Workflow.GateLackRules.gate_lacking_joins")
+
+func TestLean_GateLackRules_gate_lacking_rejoins(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.gate_lacking_rejoins")
+}
+
+func TestLean_GateLackRules_gate_lacking_joins(t *testing.T) {
+	gateLackRules.Check(t, "Workflow.GateLackRules.gate_lacking_joins")
+}
+
+var faultsMergeMissingWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeMissingWaits",
+	"Workflow.Faults.MergeMissingWaits.control",
+	"Workflow.Faults.MergeMissingWaits.refutes")
+
+func TestLean_Faults_MergeMissingWaits_control(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.control")
+}
+
+func TestLean_Faults_MergeMissingWaits_refutes(t *testing.T) {
+	faultsMergeMissingWaits.Check(t, "Workflow.Faults.MergeMissingWaits.refutes")
+}

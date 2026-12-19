@@ -19,8 +19,8 @@ task that cannot be read, because its place has no run in the current generation
 ordinary start (`unreadable`). At 08:05Z: so does such a task that merges and waits for attestation at the merge's
 gate, and such a passed task that implements nothing is rejoined (`rejoinsUnread`, `rejoinAttester`), a second action
 of the pass. On 2026-12-18 at 08:34Z (#10082): so is such a task that implements nothing, merges, and waits for
-attestation at the merge's gate. `UnreadRules.lean` and `GateUnreadRules.lean` state those cases and that the pass is
-otherwise as before.
+attestation at the merge's gate. A merge task that implements nothing also rejoins when its standing read lacks a
+required attestation head. `UnreadRules.lean`, `GateUnreadRules.lean`, and `GateLackRules.lean` state those cases.
 
 - `returnLacking_spec`: the settle's last pass (`returnLacking`) returns each task `returnsLacking` names to its last
   implementation step, its count of returns raised, entered with its start owed or held; rejoins each task
@@ -270,9 +270,9 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
 /-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: each task it returns
 (`returnsLacking`: its own head's read lacks an input, or it implements and cannot be read in the current generation,
 passed or at the merge's gate) stands returned to its last implementation step, its start owed or held; each task it
-rejoins (`rejoinsUnread`: a task that implements nothing and cannot be read, passed, LEGION's decision of 2026-12-17
-08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z) stands rejoined (`RejoinedBy`); every other
-task is as it was; no start is removed. -/
+rejoins (`rejoinsUnread`: a task that implements nothing and cannot be read, passed or waiting at the gate, or a
+merge task whose standing read lacks an attestation head) stands rejoined (`RejoinedBy`); every other task is as it
+was; no start is removed. -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
