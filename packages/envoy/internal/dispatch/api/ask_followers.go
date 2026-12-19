@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -140,9 +141,10 @@ func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) 
 // itself, or a person holding the person scope acting on another session. A body that names no
 // session it refuses itself (bearerSessionActor) and answers false. person is whether the
 // credential holds the person scope. A credential that acts as another session without it never
-// reaches here: the follower rule of the route's caller gate refuses it (gateCallerRuleLate). The
-// follower routes of an ask and of a comment thread take it through followerActor, and /api/v2's
-// ask follower routes call it themselves (changeAskFollowerV2).
+// reaches here: the follower rule of the route's caller gate refuses it (gateCallerRuleLate), and
+// one that does is answered 500, as subscriptionRemover answers its own
+// (errFollowerOfAnotherSession). The follower routes of an ask and of a comment thread take it
+// through followerActor, and /api/v2's ask follower routes call it themselves (changeAskFollowerV2).
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
@@ -165,14 +167,24 @@ func (s *server) askFollowerActor(
 	}
 	// Every other credential acts as the session bearerSessionActor answers, which the follower
 	// rule of the route's caller gate has held to the path's session before the handler ran
-	// (gateCallerRuleLate). The body still has to name a session, so a bearer that names none is
-	// told that, as it always was (400 ACTOR_KIND).
-	if sessionErr != nil {
+	// (gateCallerRuleLate), so another session here is the server's own fault. The body still has
+	// to name a session, so a bearer that names none is told that, as it always was (400
+	// ACTOR_KIND).
+	switch {
+	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	case asTheSession.ID != sessionID:
+		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
 		return model.Actor{}, false
 	}
 	return asTheSession, true
 }
+
+// errFollowerOfAnotherSession is the fault of a follower write whose handler meets a caller that
+// holds no person scope and acts as a session other than the path's, which the route's caller rule
+// refused before the handler (callerFollower, gatePathSession).
+var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 // writeAskFollower puts sessionID on the ask askID's followers, or with follow false takes it off,
 // recorded as actor: one ask.follower_added or ask.follower_removed event for a change, and none

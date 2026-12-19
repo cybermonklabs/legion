@@ -103,6 +103,35 @@ func projectDaemon(actor model.Actor, credential *model.Credential, callerProjec
 		callerProject == key && credential.Holds(model.ScopeLegionStatus)
 }
 
+// controllerPublicationRefusal is the refusal of a publication by a writer that is not the
+// project's daemon: a person's, which the handler refuses, and every other writer's, which the
+// caller rule refuses (refuseControllerWriter).
+const controllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
+
+// controllerSession is the session a controller write's body names in session, nil for null, and
+// whether that member decodes as one.
+func controllerSession(raw json.RawMessage) (session *string, decoded bool) {
+	decoded = len(raw) > 0 && json.Unmarshal(raw, &session) == nil
+	return session, decoded
+}
+
+// refuseControllerWriter is callerProjectController's refusal of a writer that is neither the
+// project's daemon nor a person (gateProjectController), in the words of the write its body asks
+// for: a clear's where the body the decoder read clears the session, null, and a publication's
+// otherwise.
+func refuseControllerWriter(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
+	message := controllerPublicationRefusal
+	if decoded, ok := decodedV2(r); ok && decoded.bodyRead {
+		if input, ok := decoded.body.(projectControllerInput); ok {
+			if session, read := controllerSession(input.Session); read && session == nil {
+				message = "only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the " +
+					model.ScopePerson + " scope, can clear its controller"
+			}
+		}
+	}
+	writeError(w, r, rule.refusalCode(), message)
+}
+
 // putProjectController answers PUT /projects/{key}/controller at both versions. Its caller rule
 // (callerProjectController) has admitted only the project's daemon and a credential that holds
 // person before the handler runs; a publication, a session that is not null, is the daemon's
@@ -115,8 +144,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var session *string
-	decoded := len(input.Session) > 0 && json.Unmarshal(input.Session, &session) == nil
+	session, decoded := controllerSession(input.Session)
 	if decoded && session != nil {
 		warnOfALoneCR(r, "session", *session)
 	}
@@ -128,8 +156,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	daemon := projectDaemon(writer.actor, writer.credential, writer.callerProject, key)
 	if session != nil && !daemon {
-		writeError(w, r, apicode.RoleHolderForbidden,
-			"only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status")
+		writeError(w, r, apicode.RoleHolderForbidden, controllerPublicationRefusal)
 		return
 	}
 	// Only the project's daemon can advance the revision. A manual clear ignores it.

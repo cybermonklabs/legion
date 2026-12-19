@@ -1289,7 +1289,7 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	} {
 		request := brokerRequest(t, http.MethodPost, "/api/v1/projects/"+specResultsProject+"/results", passOf(probeCheck), "", "")
 		request.SetPathValue("key", specResultsProject)
-		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, caller))
+		request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, caller))
 		response := httptest.NewRecorder()
 		withAPIVersion(apiV1, rig.served.recordSpecCheckResult)(response, request)
 		rig.refusedWith(t, response, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")

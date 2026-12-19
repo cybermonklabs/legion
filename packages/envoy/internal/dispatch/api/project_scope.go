@@ -508,8 +508,10 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// CI run of one project, and that run writes the results of its own project alone
 			// (routeDecl.ResultsScope, spec_results.go). A restricted member's token narrows them so
 			// too, as its person reads the projects it is listed on alone. Any other named token's
-			// list narrows the private projects alone, as the file comment says.
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted}
+			// list narrows the private projects alone, as the file comment says. caller is the one
+			// the route's caller gate admitted, as callerProject read it (brokerCredentialActor).
+			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)

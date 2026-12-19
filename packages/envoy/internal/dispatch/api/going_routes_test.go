@@ -962,7 +962,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 // request's own context already holds one of the pool's connections, which is the one thing
 // ForConcurrentRead refuses (poolguard.ErrNestedAcquire). Its caller is resolved before the hold, as
 // the route's caller gate resolves the caller before the handler and carries it on the request
-// (gateCallerRule, resolvedCallerKey): resolving alice reads the people table, which the held mark
+// (gateCallerScopes, admittedCallerKey): resolving alice reads the people table, which the held mark
 // would refuse first, and the row would then prove only the identity lookup's refusal. The same
 // mark refuses the record too, so this row cannot tell which of the two comes first: it proves
 // that the refusal is answered as the failure it is, never a 201, and that nothing is recorded or
@@ -977,7 +977,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve alice before the hold: %v", err)
 	}
-	resolved := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+	resolved := context.WithValue(context.Background(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human})
 	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 

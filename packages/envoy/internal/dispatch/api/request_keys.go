@@ -418,9 +418,10 @@ func keepKeyedFailure(ctx context.Context) {
 
 // resolvedCallerKey carries a caller already decided to the layers behind it, so optionalActor
 // neither verifies one bearer twice in a request nor presents one DPoP proof twice:
-// decideBrokerToken decides a DPoP presentation before any of them (broker_token.go), and the
-// route's caller gate (gateCallerScopes) carries the caller it admitted to every layer behind it,
-// which reads it there (admittedCaller).
+// decideBrokerToken decides a DPoP presentation before any of them (broker_token.go), the
+// limited-token gate a personal token (resolvePersonalToken), and the route's caller gate
+// (gateCallerScopes) any other caller it admits. The caller the gate admitted rides a key of its
+// own (admittedCallerKey), which no layer outside the gate sets.
 type resolvedCallerKey struct{}
 
 // resolvedCaller is that decision. err is the refusal where the credential did not resolve,
@@ -435,8 +436,10 @@ type resolvedCaller struct {
 // resolvedCredential is the credential of the caller ctx carries (resolvedCallerKey) where that
 // caller resolved, and nil otherwise: for a context that carries no caller, for a caller whose
 // credential did not resolve (resolvedCaller.err), and for a caller with no credential. It is the
-// one read of the caller the limited-token gate's three checks share (refuseLimitedToken):
-// readOnlyCredential, approveOnlyRequest and resultsOnlyRequest.
+// one read of the caller decided before the route's caller gate, which the limited-token gate's
+// checks share (refuseLimitedToken): readOnlyCredential, approveOnlyRequest, resultsOnlyRequest and
+// signInApproveRequest. Every layer behind the caller gate reads the caller the gate admitted
+// instead (admittedCredential), which fails closed.
 func resolvedCredential(ctx context.Context) *model.Credential {
 	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if caller.err != nil {
@@ -446,9 +449,8 @@ func resolvedCredential(ctx context.Context) *model.Credential {
 }
 
 // readOnlyCredential is the credential of the caller ctx carries where that caller resolved and
-// its credential is read-only (model.Credential.ReadOnly), and nil otherwise (resolvedCredential).
-// The read-only gate (refuseLimitedToken) and a results read (newComparisonReader) both read the
-// caller by it: the one the gate found decided or resolved itself.
+// its credential is read-only (model.Credential.ReadOnly), and nil otherwise (resolvedCredential):
+// the read-only gate's read (refuseLimitedToken), the one the gate found decided or resolved itself.
 func readOnlyCredential(ctx context.Context) *model.Credential {
 	if credential := resolvedCredential(ctx); credential != nil && credential.ReadOnly {
 		return credential

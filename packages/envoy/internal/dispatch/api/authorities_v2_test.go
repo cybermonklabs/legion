@@ -203,7 +203,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 }
 
 // The gate resolves the caller once a request, at the first of the route's rules that holds, and
-// carries it on the request (resolvedCallerKey) as the route's caller gate does (gateCallerRule): a
+// reads the caller the route's caller gate admitted (admittedCallerKey, gateCallerScopes): a
 // second rule that holds, the layers behind the gate and the handler read that caller rather than
 // look a personal token up again.
 func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
@@ -218,8 +218,8 @@ func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 	}
 	var carried atomic.Bool
 	inbox.Handler = func(w http.ResponseWriter, r *http.Request) {
-		caller, resolved := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-		carried.Store(resolved && caller.err == nil && caller.actor.Owner != nil && *caller.actor.Owner == "alice")
+		caller, _, admitted := admittedCallerOf(r)
+		carried.Store(admitted && caller.Owner != nil && *caller.Owner == "alice")
 		WriteJSON(w, http.StatusOK, map[string]bool{"ran": true})
 	}
 	mux := http.NewServeMux()

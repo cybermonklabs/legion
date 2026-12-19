@@ -496,8 +496,8 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 }
 
 // withAdmittedCaller is request carrying the caller served resolves its credential to, as the
-// route's caller gate carries the caller it admits to every layer behind it (gateCallerRule,
-// resolvedCallerKey), for a test that calls a handler, or code a handler runs, with no route's
+// route's caller gate carries the caller it admits to every layer behind it (gateCallerScopes,
+// admittedCallerKey), for a test that calls a handler, or code a handler runs, with no route's
 // chain in front of it: that code reads the caller the gate admitted (admittedCaller) and answers
 // 500 to a request that carries none. A credential that does not resolve fails t, since the gate
 // would have refused the request before that code ran.
@@ -507,7 +507,7 @@ func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *ht
 	if err != nil {
 		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
 	}
-	return request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 }
 
 // testEnvoyAccountTokenFile is a file holding a stand-in for Dispatch's projected token at the

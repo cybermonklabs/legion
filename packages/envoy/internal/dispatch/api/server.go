@@ -2229,10 +2229,10 @@ func missingScopeError(scope, message string) *apiError {
 // (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
 // token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
 // (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
-// whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
-// and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
-// and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
-// such a row holds no answer at a past time, and it must not answer the token with the present.
+// whose credential is read-only (readOnlyCredential) and carries a cut (model.Credential.Cut) is
+// answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on GET /ws/live and on every
+// read of kind asOfNoHistory, and next does not run: such a row holds no answer at a past time,
+// and it must not answer the token with the present.
 // The reads of several records (asOfMemberReads) admit that token, so each single read they run
 // answers it through its own limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
@@ -2297,7 +2297,10 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	}
 }
 
-// signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
+// signInApproveRequest reports whether the caller decided before the route's caller gate
+// (resolvedCredential) holds a confirmed box sign-in token: the limited-token gate's read
+// (refuseLimitedToken). The state gate behind the caller gate reads the caller the gate admitted
+// (gateCredentialCreationStates, admittedCredential).
 func signInApproveRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.SignInApprove
@@ -2309,11 +2312,12 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 		"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route")
 }
 
-// resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results
-// credential (model.Credential.ResultsOnly), read as approveOnlyRequest reads an approve-only
-// one. The limited-token gate admits such a caller on routes that state ResultsScope or
-// CallerIntrospection (refuseLimitedToken). On a results write, the project check holds it to
-// the one project its run writes the results of (withinProjectScope).
+// resultsOnlyRequest reports whether the caller decided before the route's caller gate
+// (resolvedCredential) holds a results credential (model.Credential.ResultsOnly), read as
+// approveOnlyRequest reads an approve-only one: the limited-token gate's read (refuseLimitedToken),
+// which admits such a caller on routes that state ResultsScope or CallerIntrospection. On a
+// results write, the project check holds it to the one project its run writes the results of, from
+// the caller the route's caller gate admitted (withinProjectScope).
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
@@ -2417,7 +2421,10 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // the reads of several records. The last run with no cut themselves, so each member's own gates
 // answer the token as its single read does.
 // The caller is already resolved: only a broker-issued token carries a cut, and decideBrokerToken
-// resolves it before the limited-token gate.
+// resolves it before the limited-token gate. The layer reads it as the route's caller gate admitted
+// it (admittedCredential), and answers 500 a request that never passed that gate; on a row of the
+// kind that admits no credential, where no caller gate runs (callerKindFacts.noCredential), it
+// reads the caller decided before the gate (resolvedCredential).
 //
 // A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
 // tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
@@ -2461,8 +2468,17 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 	answers := route.Read.AsOf == asOfAnswers
 	queryDecoded := route.decoded()
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
+	gated := !route.Caller.Kind.facts().noCredential
 	return func(w http.ResponseWriter, r *http.Request) {
-		if credential := readOnlyCredential(r.Context()); credential != nil && !credential.Cut.IsZero() {
+		credential := resolvedCredential(r.Context())
+		if gated {
+			admitted, ok := s.admittedCredential(w, r)
+			if !ok {
+				return
+			}
+			credential = admitted
+		}
+		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {
 				serveAtCut(w, r, name, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return

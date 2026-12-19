@@ -276,7 +276,11 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	// line feeds. Nothing they name refuses the answer. An approve-only token's answer names
 	// nobody: Dispatch serves that token no comment and no message (approveList), so its text
 	// reaches whoever asked and the followers alone.
-	approveOnly := approveOnlyRequest(r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return model.Ask{}, false
+	}
+	approveOnly := credential.ApproveOnly
 	var named []string
 	if input.Text != nil && !approveOnly {
 		named = answerPartiesOf(*input.Text, s.deps.Origins)

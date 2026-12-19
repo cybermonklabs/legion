@@ -888,7 +888,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
 			// carries an Idempotency-Key was refused before this, ahead of its key
 			// (gateApproveOnlyAskAnswer); this is the same rule for the request that carries none.
-			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
+			credential, ok := s.admittedCredential(w, r)
+			if !ok {
+				return
+			}
+			if err := approveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}

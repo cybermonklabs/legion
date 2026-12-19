@@ -231,7 +231,11 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
 			return
 		}
-		if approveOnlyRequest(r) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if credential.ApproveOnly {
 			if state, outside := decoded.stateOutside(states); outside {
 				writeError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
 					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
@@ -251,7 +255,11 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 	}
 	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
 	return func(w http.ResponseWriter, r *http.Request) {
-		if signInApproveRequest(r) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if credential.SignInApprove {
 			decoded, ok := decodedV2(r)
 			if !ok || !decoded.bodyRead {
 				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
@@ -311,7 +319,15 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
+		if _, keyed, _ := requestKeyHeader(r); !keyed {
+			next(w, r)
+			return
+		}
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if !credential.ApproveOnly {
 			next(w, r)
 			return
 		}
@@ -357,23 +373,25 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	return kind, nil
 }
 
-// approveOnlyRequest reports whether decideBrokerToken resolved r's caller to an approve-only
-// credential (model.Credential.ApproveOnly), read as readOnlyCredential reads a read-only one
-// (resolvedCredential). The person actor a handler acts as (actingPerson) carries no credential,
-// so a handler that holds such a token to less than its route reads it here: the answer of an ask,
-// which holds it to approval requests alone.
+// approveOnlyRequest reports whether the caller decided before the route's caller gate
+// (resolvedCredential) holds an approve-only credential (model.Credential.ApproveOnly): the
+// limited-token gate's read (refuseLimitedToken), which runs outside the caller gate. Every layer
+// and handler behind the caller gate reads the caller the gate admitted instead
+// (admittedCredential): the person actor a handler acts as (actingPerson) carries no credential,
+// so a handler that holds such a token to less than its route reads it there, as the answer of an
+// ask does, which holds it to approval requests alone.
 func approveOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ApproveOnly
 }
 
 // approveOnlyAnswerRefusal is the refusal of an answer to an ask of kind sent under an approve-only
-// token (approveOnly, from approveOnlyRequest), and nil for any other credential and for an
-// approval request: the token answers an approval request and no other ask, 403 APPROVE_ONLY_TOKEN
-// under the approve-only checks' own code. recordAnswer holds every answer to it inside its
-// transaction, PUT /api/v2/asks/{id}/state holds the answer it would answer as it stands to it
-// (putAskStateV2), so that no-op tells the token nothing about an ask it may not answer, and
-// gateApproveOnlyAskAnswer holds a keyed answer to it before any key is judged.
+// token (approveOnly, of the caller the route's caller gate admitted: admittedCredential), and nil
+// for any other credential and for an approval request: the token answers an approval request and
+// no other ask, 403 APPROVE_ONLY_TOKEN under the approve-only checks' own code. recordAnswer holds
+// every answer to it inside its transaction, PUT /api/v2/asks/{id}/state holds the answer it would
+// answer as it stands to it (putAskStateV2), so that no-op tells the token nothing about an ask it
+// may not answer, and gateApproveOnlyAskAnswer holds a keyed answer to it before any key is judged.
 func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {
 	if approveOnly && kind != "approval" {
 		return errorf(apicode.ApproveOnlyToken,
