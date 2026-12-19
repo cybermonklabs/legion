@@ -67,6 +67,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	h := startMergeBotRuntime(t, "print", runtimeScenario{Name: "results-snapshot", Pulls: pulls, OneIssue: true,
 		Verification: runtimeResultsVerification, ExtraChecks: extra}, true)
 	records := mergebotstore.New(h.database.Pool)
+	t.Cleanup(func() { t.Logf("diag server output:\n%s", h.process.Output.String()) })
 	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
 		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
 		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
