@@ -2,6 +2,7 @@ package bus
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,6 +33,36 @@ func TestKeeperFiltersAreAcceptedAndOverlappingControlIsRefused(t *testing.T) {
 	keeper := AddressedDurableConfig()
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatalf("create keeper: %v", err)
+	}
+}
+
+// An older stream read must not remove a filter a newer build already added to the keeper.
+func TestKeeperUpdatePreservesNewerFilters(t *testing.T) {
+	t.Parallel()
+	_, js := startClusterJetStream(t)
+	cfg := *streamCfg
+	cfg.Replicas = 1
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	const future = "notifications.envoy.future.>"
+	keeper := AddressedDurableConfig()
+	keeper.FilterSubjects = slices.DeleteFunc(keeper.FilterSubjects, func(subject string) bool {
+		return subject == "notifications.dispatch.>"
+	})
+	keeper.FilterSubjects = append(keeper.FilterSubjects, future)
+	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
+		t.Fatalf("create newer keeper: %v", err)
+	}
+	if _, err := ensureAddressedDurable(testwait.Context(t), js, streamCarriedSubjects); err != nil {
+		t.Fatalf("older build's keeper update: %v", err)
+	}
+	info, err := js.ConsumerInfo(Stream, AddressedDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(info.Config.FilterSubjects, future) || !slices.Contains(info.Config.FilterSubjects, "notifications.dispatch.>") {
+		t.Fatalf("keeper filters after older update = %v; want both %s and notifications.dispatch.>", info.Config.FilterSubjects, future)
 	}
 }
 
