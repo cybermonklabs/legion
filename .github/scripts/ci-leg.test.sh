@@ -1599,6 +1599,19 @@ check "names the run's FAIL" "$(contains "$err" "the ordinary run is FAIL, compl
 check "names the flaky test and its failed attempt" "$(contains "$err" "//:flaky_test: FAIL, complete true: .*attempt 1 reports FAILED")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" FAIL)"
 
+for bazel_exit in 1 3; do
+  new_case "a Bazel exit $bazel_exit still fails the leg and names the failed target"
+  select_leg test-arm64 2 '["//:flaky_test"]'
+  leg validate test-arm64 2
+  leg service test-arm64 2
+  export STUB_ORDINARY_BEP="$shapes/flaky/bep.json" STUB_ORDINARY_EXIT="$bazel_exit"
+  leg ordinary test-arm64 2
+  check "records Bazel's exit" "$(is "$(cat "$temp/leg/ordinary/status")" "$bazel_exit")"
+  leg verdict test-arm64 2
+  check "verdict exits 1" "$(is "$status" 1)"
+  check "names the failed target" "$(contains "$err" "//:flaky_test: FAIL, complete true: .*attempt 1 reports FAILED")"
+done
+
 # ---------------------------------------------------------------------------- the daily pair
 
 ready() {
