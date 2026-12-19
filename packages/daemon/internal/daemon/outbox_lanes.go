@@ -201,8 +201,9 @@ func (r *outbox) sweepInterval() time.Duration {
 }
 
 // sweep reads the project's pause into the daemon's flag (refreshPause, decision 18 of
-// dispatch://INFRA-3759) and wakes every lane of the project with a row still in the outbox
-// (wakeUnfinished). A pause read that fails is logged and the flag keeps what it held: the next
+// dispatch://INFRA-3759), wakes every lane of the project with a row still in the outbox
+// (wakeUnfinished), and forgets each close read it remembers that is gone from the outbox
+// (forgetGoneReads). A pause read that fails is logged and the flag keeps what it held: the next
 // sweep reads it again, and the outbox's own claim reads the pause from the store at every row
 // regardless (record's outboxPauseFree).
 func (r *outbox) sweep(ctx context.Context) {
@@ -212,6 +213,7 @@ func (r *outbox) sweep(ctx context.Context) {
 		}
 	}
 	r.wakeUnfinished(ctx)
+	r.forgetGoneReads(ctx)
 }
 
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
@@ -241,6 +243,13 @@ func (r *outbox) wake(issue string, kind record.OutboxKind) {
 	r.wakeLane(record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)})
 }
 
+// runsLane is whether this outbox runs lane: every lane but where runs says otherwise, which the
+// boot's own runner of the gateway-class lane and the outbox attach builds beside it say, so each
+// runs the lanes the other leaves (workflowRuntime.startGatewayClassLane).
+func (r *outbox) runsLane(lane record.OutboxLane) bool {
+	return r.runs == nil || r.runs(lane)
+}
+
 // wakeLane wakes the lane key names, starting it if it is not running. The wake is sent under the
 // registry lock, where it never blocks (nudge), because a lane decides to exit under the same lock
 // after finding no wake pending: a wake sent after that decision would be a wake to a lane that is
@@ -248,8 +257,12 @@ func (r *outbox) wake(issue string, kind record.OutboxKind) {
 // already deleted and starts a new one. A new lane's wake is sent before its goroutine starts, so
 // it is pending when the lane first looks: a lane that looked first would make a pass no wake asked
 // for and then a second for the wake that came after, re-arming its timer and retrying a row whose
-// claim just failed.
+// claim just failed. A lane this runner leaves to another (runsLane) is not started here: the
+// other runner's own sweep and wakes run it.
 func (r *outbox) wakeLane(key record.LaneKey) {
+	if !r.runsLane(key.Lane) {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.running {
@@ -463,10 +476,11 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // (outboxSettleTimeout) rather than left to run again at the next boot.
 //
 // The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
-// and takes no lease, so a held row that no other runner has leased since the list still waits: a
-// read ask made while it is held finds it (record.Store.OutboxWaiting) and reuses it rather than
-// queue a second read (workflow's askCloseRead). The hold's retry fences on the listed token,
-// empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
+// and takes no lease, and its retry clears the listed token, so a held row that no other runner has
+// claimed since the list waits: a read ask made while it is held finds it
+// (record.Store.OutboxWaiting) and reuses it rather than queue a second read (workflow's
+// askCloseRead). The hold's retry fences on the listed token, empty or a lapsed lease's, so a lease
+// another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
 		now := r.now().UTC()
@@ -660,6 +674,9 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 //     or DropCatchUps for a catch-up naming no kept decisions — a catch-up naming kept decisions is
 //     kept while its claim stands), as well as finished by another lane after this lease lapsed, at
 //     Warn, and the line names both;
+//   - a read of an issue's checks found gone may have been folded into another read of its issue
+//     after this lease lapsed (record's FoldCloseReads), or dropped by its issue's leave (workflow's
+//     dropUnreadRows), as well as finished by another lane, at Warn, and the line names all three;
 //   - any other row found gone, the idle release's check included, which never finishes its own
 //     row, was finished by another lane after this lease lapsed, at Warn.
 func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {
@@ -690,6 +707,8 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
 		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
+	case row.Kind == record.OutboxKindCloseRead:
+		r.log.Warn("outbox row gone while its run goes on: after this lease lapsed, another read of its issue may have folded it (FoldCloseReads), its issue's leave may have dropped it, or another lane finished it; the run's finish or retry fences on the token", attrs...)
 	default:
 		r.log.Warn("outbox row gone while its run goes on: another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	}

@@ -1,7 +1,7 @@
 name: Quality Report Post
 
 # Posts the quality-report check run on a pull request's head, from the `quality-report` artifact
-# the `pr-title` job of that pull request's CI run uploaded. No job of ci.yaml holds
+# the `quality` job of that pull request's CI run uploaded. No job of ci.yaml holds
 # `checks: write`, so the check is posted here, after the run, by a workflow_run job that runs from
 # main: this file and the scripts it runs are main's copies, and nothing of the pull request's
 # tree is checked out or run. The artifact is data the pull request's run wrote, so it is read and

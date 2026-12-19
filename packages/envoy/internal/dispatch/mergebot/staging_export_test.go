@@ -115,8 +115,8 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 
 type stagingRequestTestTokens struct{}
 
-func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "contents-write", nil
+func (stagingRequestTestTokens) StagingAccess(context.Context, string, bool) (StagingAccess, error) {
+	return StagingAccess{Token: "contents-write"}, nil
 }
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
@@ -133,7 +133,7 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 		{"missing_lower_head", []Member{{Number: 1}, {Number: 2, Head: "two", Lower: 1}}, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := Bot{Tokens: stagingRequestTestTokens{}}
+			b := Bot{Tokens: stagingRequestTestTokens{}, StagingGitHub: memberChanges{}}
 			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
 			if ok != tc.ok {
 				t.Fatalf("staging request accepted=%t, want %t: %+v", ok, tc.ok, request)
@@ -185,17 +185,21 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
-		"Download this run's selection", "Pull the test container images",
+		"Download the targets job's checkout", "Check out this run's commit from the targets job's checkout",
+		"Download this run's selection", "Pull the test container images", "Wait for the test container images",
 		"Run ./.github/actions/install-model-tools",
+		"Set up Go for the graph checks", "Set up Bazel for the graph checks",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
 		"Run docker/setup-buildx-action",
 		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
+		"Lay out Oh My Pi from Bazel's repository",
 	} {
 		if !StagingSetupStep(name) {
 			t.Errorf("setup identity %q not recognized", name)
 		}
 	}
-	for _, name := range []string{"Validate this leg's selection", "Prepare this leg's tests", "Run this leg's ordinary bazel test", "Judge this leg"} {
+	for _, name := range []string{"Validate this leg's selection", "Prepare this leg's tests", "Run this leg's ordinary bazel test", "Judge this leg",
+		"Check the graph, its inputs, the image triggers and the Go test name lists"} {
 		if StagingSetupStep(name) {
 			t.Errorf("member-controlled step %q recognized as setup", name)
 		}
