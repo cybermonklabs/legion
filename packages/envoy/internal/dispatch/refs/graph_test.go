@@ -34,10 +34,11 @@ import (
 // release before the change that keyed them, which is what those pairs measure against.
 //
 // The four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end
-// of an edge are held at main 18d523222b3c, this branch's merge base, whose loader statements are
-// the text of the deployed build 8f73174a too (the two builds' graph.go differ only in
-// TargetName's project column, which no loader statement carries). They are current main's rather
-// than b459fa923705's because a loader's pair must measure like against like: b459fa923705's
+// of an edge are held at main 18d523222b3c, captured from that build's code. Main 4032c7a72b41,
+// this branch's merge base, sends the same four texts letter for letter, and so does the deployed
+// build 8f73174a (its graph.go differs from 18d523222b3c's only in TargetName's project column,
+// which no loader statement carries). They are current main's rather than b459fa923705's
+// because a loader's pair must measure like against like: b459fa923705's
 // loaders read no row of graph_nodes at all, so a pair against them charged this build the whole
 // cost of the visibility every build has read since, and the block loader's pair failed on it
 // (3.521 ms against a 3.013 ms bound at --scale 1) while reading the same rows through the same

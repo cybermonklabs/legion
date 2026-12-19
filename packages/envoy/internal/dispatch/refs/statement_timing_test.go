@@ -91,12 +91,13 @@ import (
 //     side.
 //   - The four loaders an earlier change keyed and this change rewrites again, loadCommentNodes,
 //     loadAskNodes, loadMessageNodes and loadBlockNodes, are bounded pairs (PairWithin): main's
-//     statement at this branch's merge base, 18d523222b3c, held in graph_test.go letter for letter
-//     and bound as that build binds it (mainLoaderArgs), against the head's, recorded as the
-//     loader sent it for the same ids (timedLoader.statement). Their before text is current
-//     main's, and not the b459fa923705 text the edges pairs measure against, because that build's
-//     loaders read no row of graph_nodes: a pair against them charged this build the visibility
-//     every build has read since, and the block loader at 256 ids failed on it. They are bounded
+//     statement at 18d523222b3c, which main 4032c7a72b41, this branch's merge base, sends letter
+//     for letter, held in graph_test.go and bound as that build binds it (mainLoaderStatement),
+//     against the head's, recorded as the loader sent it for the same ids (timedLoader.statement).
+//     Their before text is current main's, and not the b459fa923705 text the edges pairs measure
+//     against, because that build's loaders read no row of graph_nodes: a pair against them
+//     charged this build the visibility every build has read since, and the block loader at 256
+//     ids failed on it. They are bounded
 //     although this change rewrites them, because their gain is no constant of the statement: it
 //     grows with the list, from nothing at 1 id to the store's probes of every node at 10,581,
 //     and at a few ids
