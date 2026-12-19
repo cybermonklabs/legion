@@ -35,7 +35,8 @@ const (
 )
 
 // depthWorld is one database of a depth fixture with its server: the readable comments its reader
-// reads, and each comment that reader may not read on it now.
+// reads, each comment that reader may not read on it now, and its searches counted by the path
+// each read its keywords on.
 type depthWorld struct {
 	side     string
 	handler  http.Handler
@@ -46,6 +47,7 @@ type depthWorld struct {
 	hidden   map[string]bool
 	// crowd is the comments of each crowd the fixture holds, by name.
 	crowd map[string][]string
+	paths map[string]int
 }
 
 // depthFilled is a depth fixture's base: HOME with its host issue and the readable comments, PRIV
@@ -76,7 +78,8 @@ func newDepthWorld(t *testing.T, side string, filled storetest.Filled) *depthWor
 	t.Helper()
 	database := storetest.OpenFilled(t, filled)
 	handler, _, deps, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, database))
-	w := &depthWorld{side: side, handler: handler, database: database, served: served, deps: deps, hidden: map[string]bool{}, crowd: map[string][]string{}}
+	w := &depthWorld{side: side, handler: handler, database: database, served: served, deps: deps, hidden: map[string]bool{}, crowd: map[string][]string{},
+		paths: map[string]int{}}
 	w.readable = w.comments(t, `select 'comment ' || id::text from comments where strpos(body, 'harbour log') > 0 order by id`)
 	if len(w.readable) != depthReadings {
 		t.Fatalf("%s holds %d readable comments, want %d", side, len(w.readable), depthReadings)
@@ -143,7 +146,7 @@ func (w *depthWorld) hide(items []string) {
 	}
 }
 
-// depthAnswer is a keywords_only search's answer: its hits and its counts.
+// depthAnswer is a search's answer: its hits and its counts.
 type depthAnswer struct {
 	hits                []string
 	total, reachable    int
@@ -151,12 +154,15 @@ type depthAnswer struct {
 	degraded, rendering string
 }
 
-func depthSearch(t *testing.T, handler http.Handler, side, target string) depthAnswer {
+// search is bob's answer to target on w, whose record must name target's path for its keywords'
+// read.
+func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	t.Helper()
-	response := wantStatus(t, side+": GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, hiddenRowsReader), http.StatusOK)
+	what := w.side + ": GET " + target.target
+	response := wantStatus(t, what, dispatchRequest(t, w.handler, http.MethodGet, target.target, nil, hiddenRowsReader), http.StatusOK)
 	var answer depthAnswer
 	var results []displaymodel.SearchResult
-	if strings.HasPrefix(target, "/api/v2/") {
+	if strings.HasPrefix(target.target, "/api/v2/") {
 		page := decodeBody[searchResultsV2](t, response)
 		results, answer.total, answer.reachable, answer.capped, answer.degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
 	} else {
@@ -167,15 +173,26 @@ func depthSearch(t *testing.T, handler http.Handler, side, target string) depthA
 		answer.hits = append(answer.hits, result.Kind+" "+result.ID)
 	}
 	answer.rendering = fmt.Sprintf("total=%d total_capped=%t reachable=%d degraded=%q", answer.total, answer.capped, answer.reachable, answer.degraded)
+	path := searchReadPath(t, w.database, w.served, what, response)
+	if path != target.path {
+		t.Errorf("%s read its keywords on the path %q, want %q", what, path, target.path)
+	}
+	w.paths[path]++
 	return answer
 }
 
-// depthTargets are the keywords_only searches of the query on each route, each page as long as a
-// page may be.
-func depthTargets(query string) []string {
-	var targets []string
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		targets = append(targets, fmt.Sprintf("%s?q=%s&keywords_only=true&limit=%d", path, query, searchMaxLimit))
+// depthTarget is a search of a depth fixture and the path its keywords must be read on.
+type depthTarget struct{ target, path string }
+
+// depthTargets are bob's searches of query on each route, each page as long as a page may be,
+// with suffix after the query (keywords_only=true, or nothing for a full search): of every
+// project, which an open reader's search reads on the wide path, and of the items updated since
+// 2000, every item of the fixtures, which a date filter takes to the narrow path.
+func depthTargets(query, suffix string) []depthTarget {
+	var targets []depthTarget
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, searchMaxLimit)
+		targets = append(targets, depthTarget{every, hiddenRowsWide}, depthTarget{every + hiddenRowsSince(route), hiddenRowsNarrow})
 	}
 	return targets
 }
@@ -191,25 +208,25 @@ type depthStep struct {
 }
 
 // runDepthWalk walks steps on a fixture and its twin, both copies of filled, reading every
-// search before the search items worker takes each step and after.
+// search, on each path, before the search items worker takes each step and after.
 func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 	fixture, twin := newDepthWorld(t, "fixture", filled), newDepthWorld(t, "twin", filled)
 	read := func(phase string, below bool) {
 		t.Run(phase, func(t *testing.T) {
-			for _, target := range depthTargets(depthQuery) {
-				got, want := depthSearch(t, fixture.handler, fixture.side, target), depthSearch(t, twin.handler, twin.side, target)
+			for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
+				got, want := fixture.search(t, target), twin.search(t, target)
 				for _, side := range []struct {
 					w      *depthWorld
 					answer depthAnswer
 				}{{fixture, got}, {twin, want}} {
 					for _, hit := range side.answer.hits {
 						if side.w.hidden[hit] {
-							t.Errorf("%s: %s answered %s, which the reader may not read", side.w.side, target, hit)
+							t.Errorf("%s: %s answered %s, which the reader may not read", side.w.side, target.target, hit)
 						}
 					}
 				}
 				if got.total != want.total || got.capped != want.capped || got.degraded != want.degraded {
-					t.Errorf("%s answered %s where the twin answered %s", target, got.rendering, want.rendering)
+					t.Errorf("%s answered %s where the twin answered %s", target.target, got.rendering, want.rendering)
 				}
 				if !below {
 					continue
@@ -217,10 +234,10 @@ func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 				readable := slices.Sorted(slices.Values(fixture.readable))
 				if hits := slices.Sorted(slices.Values(got.hits)); !slices.Equal(hits, readable) || got.reachable != want.reachable || got.reachable != len(readable) {
 					t.Errorf("%s answered %v, %s, below the depth; want the readable comments %v and reachable %d, the twin's %s",
-						target, hits, got.rendering, readable, len(readable), want.rendering)
+						target.target, hits, got.rendering, readable, len(readable), want.rendering)
 				}
 				if hits := slices.Sorted(slices.Values(want.hits)); !slices.Equal(hits, readable) {
-					t.Errorf("the twin's %s answered %v, want the readable comments %v", target, hits, readable)
+					t.Errorf("the twin's %s answered %v, want the readable comments %v", target.target, hits, readable)
 				}
 			}
 		})
@@ -243,6 +260,7 @@ func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 		}
 		read(step.name+", after the search items worker takes it", below)
 	}
+	requireBothPaths(t, "the fixture's searches", fixture.paths)
 }
 
 // seedConversationCrowd stores, on a conversation's file, depthCrowd comments of no project that
@@ -272,7 +290,11 @@ func (w *depthWorld) seedConversationCrowd(t *testing.T) {
 // of each, beside depthReadings weak readable comments: the readable comments and reachable are the
 // twin's, and the readable comments themselves, at each step at which the comment kind holds fewer
 // readable matches than its depth, and total and total_capped are the twin's at every step, before
-// the search items worker takes each step and after.
+// the search items worker takes each step and after. Each path scans each kind through an index
+// of its own and applies the reader's access in that scan, so every read runs on both: bob's
+// search of every project on the wide path and his search of the items updated since 2000 on the
+// narrow one, each asserting the path its record names, and each subtest fails unless its
+// searches read both.
 //
 //   - Another project, no project and access taken away: REVK's crowd is readable until the step
 //     that makes REVK private, which the twin deletes through the route at that step; PRIV's crowd
@@ -342,22 +364,24 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 		})
 		awaitBackgroundWrites(t, w.served)
 		drainSearchItems(t, t.Context(), w.database)
-		for _, target := range depthTargets(depthQuery) {
-			answer := depthSearch(t, w.handler, w.side, target)
+		for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
+			answer := w.search(t, target)
 			if want := depthReadings + 2*depthCrowd; answer.total != want || answer.reachable != contracts.SearchKindDepth {
-				t.Errorf("%s answered %s once the crowds are readable, want total %d and reachable %d", target, answer.rendering, want, contracts.SearchKindDepth)
+				t.Errorf("%s answered %s once the crowds are readable, want total %d and reachable %d", target.target, answer.rendering, want, contracts.SearchKindDepth)
 			}
 			for _, item := range w.readable {
 				if slices.Contains(answer.hits, item) {
-					t.Errorf("%s answered the weak readable comment %s on its first page beside %d stronger crowd comments: the crowds do not match the query more strongly", target, item, 2*depthCrowd)
+					t.Errorf("%s answered the weak readable comment %s on its first page beside %d stronger crowd comments: the crowds do not match the query more strongly", target.target, item, 2*depthCrowd)
 				}
 			}
 		}
+		requireBothPaths(t, "the control's searches", w.paths)
 	})
 	t.Run("deleted while readable", func(t *testing.T) {
 		t.Parallel()
 		handler, database, _, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, storetest.Open(t)))
-		w := &depthWorld{side: "fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{}}
+		w := &depthWorld{side: "fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
+			paths: map[string]int{}}
 		host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 		for index := range depthReadings {
 			w.readable = append(w.readable, "comment "+createThreadComment(t, handler, host, map[string]any{"body": fmt.Sprintf(depthReadable, index+1)}, "alice").ID)
@@ -366,9 +390,9 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 		awaitBackgroundWrites(t, served)
 		drainSearchItems(t, t.Context(), database)
 		readable := slices.Sorted(slices.Values(w.readable))
-		for _, target := range depthTargets(depthQuery) {
-			if crowded := depthSearch(t, handler, w.side, target); crowded.total != depthReadings+depthCrowd || crowded.reachable != contracts.SearchKindDepth {
-				t.Fatalf("%s answered %s before the deletes, want total %d and reachable %d: the readable crowd fills the depth", target, crowded.rendering, depthReadings+depthCrowd, contracts.SearchKindDepth)
+		for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
+			if crowded := w.search(t, target); crowded.total != depthReadings+depthCrowd || crowded.reachable != contracts.SearchKindDepth {
+				t.Fatalf("%s answered %s before the deletes, want total %d and reachable %d: the readable crowd fills the depth", target.target, crowded.rendering, depthReadings+depthCrowd, contracts.SearchKindDepth)
 			}
 		}
 		w.deleteCrowd(t, w.crowd["withdrawn"])
@@ -377,14 +401,15 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 			if phase != "before the search items worker takes the deletes" {
 				drainSearchItems(t, t.Context(), database)
 			}
-			for _, target := range depthTargets(depthQuery) {
-				answer := depthSearch(t, handler, w.side, target)
+			for _, target := range depthTargets(depthQuery, "&keywords_only=true") {
+				answer := w.search(t, target)
 				if hits := slices.Sorted(slices.Values(answer.hits)); !slices.Equal(hits, readable) || answer.total != depthReadings ||
 					answer.reachable != depthReadings || answer.capped {
-					t.Errorf("%s, %s answered %v, %s; want the readable comments %v alone, total and reachable %d", phase, target, hits, answer.rendering, readable, depthReadings)
+					t.Errorf("%s, %s answered %v, %s; want the readable comments %v alone, total and reachable %d", phase, target.target, hits, answer.rendering, readable, depthReadings)
 				}
 			}
 		}
+		requireBothPaths(t, "the fixture's searches", w.paths)
 	})
 }
 
@@ -424,9 +449,10 @@ func pastDepthFilled(t *testing.T) storetest.Filled {
 // holds more readable matches than its depth, in its titles and in its bodies apart, to the twin's
 // while hidden issues matching the word more strongly are added and changed: issues of PRIV, and
 // author-only issues of alice's in HOME. Each read names none of them, and total and
-// total_capped are the twin's, before the search items worker takes each step and after; past
-// the depth, which readable hits it reaches may follow word statistics, so the hits and reachable
-// are not held.
+// total_capped are the twin's, before the search items worker takes each step and after, on the
+// wide path and on the narrow one, each read asserting the path its record names; past the depth,
+// which readable hits it reaches may follow word statistics, so the hits and reachable are not
+// held.
 func TestHiddenRowsChangeNoCountPastAKindsKeywordDepth(t *testing.T) {
 	t.Parallel()
 	filled := pastDepthFilled(t)
@@ -472,23 +498,24 @@ func TestHiddenRowsChangeNoCountPastAKindsKeywordDepth(t *testing.T) {
 				drainSearchItems(t, t.Context(), twin.database)
 			}
 			t.Run(step.name+", "+phase, func(t *testing.T) {
-				for _, target := range depthTargets("lighthouse") {
-					got, want := depthSearch(t, fixture.handler, fixture.side, target), depthSearch(t, twin.handler, twin.side, target)
+				for _, target := range depthTargets("lighthouse", "&keywords_only=true") {
+					got, want := fixture.search(t, target), twin.search(t, target)
 					for _, hit := range got.hits {
 						if fixture.hidden[hit] {
-							t.Errorf("%s answered %s, which the reader may not read", target, hit)
+							t.Errorf("%s answered %s, which the reader may not read", target.target, hit)
 						}
 					}
 					if got.total != want.total || got.capped != want.capped || got.degraded != want.degraded {
-						t.Errorf("%s answered %s where the twin answered %s", target, got.rendering, want.rendering)
+						t.Errorf("%s answered %s where the twin answered %s", target.target, got.rendering, want.rendering)
 					}
 					if want.total < 2*pastDepthReadable {
-						t.Errorf("the twin's %s answered %s, want a total of at least %d: the fixture must hold more readable matches than the depth", target, want.rendering, 2*pastDepthReadable)
+						t.Errorf("the twin's %s answered %s, want a total of at least %d: the fixture must hold more readable matches than the depth", target.target, want.rendering, 2*pastDepthReadable)
 					}
 				}
 			})
 		}
 	}
+	requireBothPaths(t, "the fixture's searches", fixture.paths)
 }
 
 // capReadable is the decided count cap, as a number here so that a change of the constant fails
@@ -500,10 +527,16 @@ const capReadable = decidedSearchCountCap
 // capReadable+1 that he may not, in PRIV and kept to alice in HOME, every route answers total
 // capReadable and total_capped false, keywords_only and with its meaning arms; with one more
 // readable match it answers total_capped true. A count that read capReadable+1 rows and then
-// applied access would answer total_capped true at the first count.
+// applied access would answer total_capped true at the first count. The count is one statement on
+// either path of the keyword read (searchParameters.bm25Count, over the GIN index
+// search_items_search), so the path does not change what this holds; each search still runs on
+// both, asserting the path its record names, so that a count a later change splits by path is held
+// on each.
 func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{embedder: hiddenRowsEmbedder{}})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: hiddenRowsEmbedder{}})
+	w := &depthWorld{side: "the cap fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
+		paths: map[string]int{}}
 	host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 	private := createInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "").Key
 	makeProjectPrivate(t, database, deps, "PRIV")
@@ -534,13 +567,10 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	drainThenAnalyze(t, t.Context(), database, "analyze search_items")
 	check := func(state string, capped bool) {
 		t.Helper()
-		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-			for _, keywordsOnly := range []string{"&keywords_only=true", ""} {
-				target := path + "?q=sextant" + keywordsOnly
-				got := depthSearch(t, handler, "the cap fixture", target)
-				if got.total != capReadable || got.capped != capped {
-					t.Errorf("%s, %s answered %s, want total %d and total_capped %t", state, target, got.rendering, capReadable, capped)
-				}
+		for _, target := range append(depthTargets("sextant", "&keywords_only=true"), depthTargets("sextant", "")...) {
+			got := w.search(t, target)
+			if got.total != capReadable || got.capped != capped {
+				t.Errorf("%s, %s answered %s, want total %d and total_capped %t", state, target.target, got.rendering, capReadable, capped)
 			}
 		}
 	}
@@ -548,4 +578,5 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	seedSextantMessagesBySQL(t, database, host, 1)
 	drainSearchItems(t, t.Context(), database)
 	check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
+	requireBothPaths(t, "the cap fixture's searches", w.paths)
 }

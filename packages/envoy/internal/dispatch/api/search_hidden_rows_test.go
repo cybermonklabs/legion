@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,9 @@ const (
 	// hiddenRowsScopedReader may read HOME and PRIV, and is the reader who searches HOME alone while
 	// PRIV's rows change.
 	hiddenRowsScopedReader = "carol@example.com"
+	// hiddenRowsRestrictedReader is a restricted member on the lists of HOME and SIDE alone, whose
+	// search of every project reads its keywords on the narrow path (searchBM25PathFor).
+	hiddenRowsRestrictedReader = "rita@example.com"
 
 	hiddenRowsHostTitle  = "Neutral thread"
 	hiddenRowsIssueTitle = "Aurora survey ledger"
@@ -74,6 +78,24 @@ const (
 	hiddenRowsRefusedTitle = "Zephyr turbine bearing seizes after a cold start"
 	hiddenRowsRefusedSpec  = "The zephyr turbine's main bearing seizes whenever the nacelle cools below freezing, so every restart after a cold night trips the vibration alarm. Preheat the bearing housing before the first spin of the rotor."
 )
+
+// The path a compared search's record names for its bm25 read (searchStep.Path), written in each
+// request's row: wide or narrow, and none for a search at a cut, which runs no bm25 read.
+const (
+	hiddenRowsWide   = "wide"
+	hiddenRowsNarrow = "narrow"
+	hiddenRowsNoRead = ""
+)
+
+// hiddenRowsSince is a date filter every item of the hidden-rows fixtures is newer than, on each
+// search route: it narrows a search by more than its projects, which reads the narrow path, and
+// leaves out no row.
+func hiddenRowsSince(route string) string {
+	if strings.HasPrefix(route, "/api/v2/") {
+		return "&from=2000-01-01T00:00:00Z"
+	}
+	return "&updated_since=2000-01-01T00:00:00Z"
+}
 
 // hiddenRowsVectors is what hiddenRowsEmbedder answers for a document text: the vector of the
 // first marker the text holds, in this order, or defaultVector, cosine 0 with every query and so
@@ -219,8 +241,9 @@ func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 //   - PRIV, private to alice with carol on its list: its host issue alone;
 //   - LIKE, newDuplicateVocabulary's project, whose candidate the likely create is nudged at.
 //
-// Then bob and carol are members, every window is embedded, and bob makes each keyed write of
-// hiddenRowsKeyedWrites, whose kept answers name readable items alone.
+// Then bob and carol are full members, rita a restricted member on the lists of HOME and SIDE,
+// every window is embedded, and bob makes each keyed write of hiddenRowsKeyedWrites, whose kept
+// answers name readable items alone.
 func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps Deps, served *server) {
 	t.Helper()
 	host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
@@ -250,6 +273,8 @@ func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Sto
 
 	seedMember(t, database, deps, hiddenRowsReader, "full", "")
 	seedMember(t, database, deps, hiddenRowsScopedReader, "full", "PRIV")
+	seedMember(t, database, deps, hiddenRowsRestrictedReader, "restricted", "HOME")
+	seedMember(t, database, deps, hiddenRowsRestrictedReader, "restricted", "SIDE")
 	awaitBackgroundWrites(t, served)
 	windowOwedOwners(t, deps)
 	processAllPending(t, database, hiddenRowsEmbedder{})
@@ -356,7 +381,8 @@ func newHiddenRowsWorld(t *testing.T, side string) *hiddenRowsWorld {
 	handler, _, deps, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, database))
 	w := &hiddenRowsWorld{
 		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
-		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}}, labels: map[string]string{},
+		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
+		labels: map[string]string{},
 	}
 	b := w.base
 	for item, label := range map[string]string{
@@ -376,20 +402,30 @@ func newHiddenRowsWorld(t *testing.T, side string) *hiddenRowsWorld {
 		w.labels[item] = label
 	}
 	w.hide(hiddenRowsReader, "hidden: PRIV's host issue", "issue "+b.privateHost)
+	// REVK's list never names rita, so she may read none of its rows from the start; bob reads them,
+	// under the labels above, until a step takes REVK away.
+	for _, item := range []string{"issue " + b.relayHost, "comment " + b.relayComment, "message " + b.relayMessage} {
+		w.hidden[hiddenRowsRestrictedReader][item] = true
+	}
 	return w
 }
 
-// hide records items as rows reader may not read on this database from now on, under label.
+// hide records items as rows reader may not read on this database from now on, under label. A row
+// bob may not read rita may not read either: her projects are some of his, and the reservations
+// and deletes hold for her alike.
 func (w *hiddenRowsWorld) hide(reader, label string, items ...string) {
 	for _, item := range items {
 		w.hidden[reader][item] = true
+		if reader == hiddenRowsReader {
+			w.hidden[hiddenRowsRestrictedReader][item] = true
+		}
 		if _, named := w.labels[item]; !named || strings.HasPrefix(label, "hidden") {
 			w.labels[item] = label
 		}
 	}
 }
 
-// hideFromBoth records items as rows neither reader may read.
+// hideFromBoth records items as rows neither bob nor carol may read.
 func (w *hiddenRowsWorld) hideFromBoth(label string, items ...string) {
 	w.hide(hiddenRowsReader, label, items...)
 	w.hide(hiddenRowsScopedReader, label, items...)
@@ -659,6 +695,9 @@ type hiddenRowsAnswer struct {
 	// pair is the order of the reversal pair in a keyword list, which must equal the twin's once a
 	// rewrite of search_items leaves the statistics counting live rows alone.
 	pair string
+	// path is the path a search's record names for its bm25 read, hiddenRowsNoRead for a search
+	// that ran none and for every read that is no search.
+	path string
 }
 
 // hiddenRowsRead is one read the walk holds: compared says whether its answer is compared with
@@ -683,9 +722,12 @@ const (
 	hiddenRowsMeaningList
 )
 
-func (w *hiddenRowsWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape) hiddenRowsAnswer {
+// searchAnswer is login's answer to the search target, which must have read its keywords on path
+// as its record names it.
+func (w *hiddenRowsWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenRowsAnswer {
 	t.Helper()
-	response := wantStatus(t, w.side+": GET "+target+" as "+login, dispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
+	what := w.side + ": GET " + target + " as " + login
+	response := wantStatus(t, what, dispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
 	var results []displaymodel.SearchResult
 	var total, reachable int
 	var capped bool
@@ -697,7 +739,10 @@ func (w *hiddenRowsWorld) searchAnswer(t *testing.T, target, login string, shape
 		found := decodeBody[displaymodel.SearchResponse](t, response)
 		results, total, reachable, capped, degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded
 	}
-	var answer hiddenRowsAnswer
+	answer := hiddenRowsAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
+	if answer.path != path {
+		t.Errorf("%s read its keywords on the path %q, want %q", what, answer.path, path)
+	}
 	ranked := make([]string, len(results))
 	for index, result := range results {
 		item := result.Kind + " " + result.ID
@@ -874,35 +919,51 @@ const (
 	hiddenRowsAuthorOnlyState
 )
 
-// hiddenRowsReads is every read a step walk makes of a side, in each state.
+// hiddenRowsReads is every read a step walk makes of a side, in each state. Each search names the
+// path its keywords must be read on: bob's searches of every project read wide, an open reader's
+// search narrowed by its projects alone; a search with a status, author or date filter, rita's
+// searches of every project, a restricted member's, and a search naming projects read narrow. A
+// named project reads narrow here because search_items holds no statistics in these databases
+// (every storetest template turns its autovacuum off, and nothing analyzes it), so the project's
+// share of the items reads as none.
 func hiddenRowsReads(state hiddenRowsState) []hiddenRowsRead {
 	main := state == hiddenRowsMainState
 	query := url.QueryEscape(hiddenRowsQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
-	search := func(name, target string, shape hiddenRowsSearchShape, login string) hiddenRowsRead {
+	search := func(name, target string, shape hiddenRowsSearchShape, login, path string) hiddenRowsRead {
 		return hiddenRowsRead{name: name, reader: login, compared: main || shape == hiddenRowsKeywords,
 			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
-				return w.searchAnswer(t, target, login, shape)
+				return w.searchAnswer(t, target, login, shape, path)
 			}}
 	}
 	var reads []hiddenRowsRead
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		since := hiddenRowsSince(route)
 		reads = append(reads,
-			search(path+", keywords_only", path+"?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader),
-			search(path+", full", path+"?q="+query+limit, hiddenRowsFused, hiddenRowsReader),
-			search(path+", the meaning list of every project", path+"?q="+meaning+limit, hiddenRowsMeaningList, hiddenRowsReader),
+			search(route+", keywords_only", route+"?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsWide),
+			search(route+", full", route+"?q="+query+limit, hiddenRowsFused, hiddenRowsReader, hiddenRowsWide),
+			search(route+", the meaning list of every project", route+"?q="+meaning+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsWide),
+			search(route+", keywords_only, of the items updated since 2000", route+"?q="+query+"&keywords_only=true"+since+limit,
+				hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
+			search(route+", full, of the items updated since 2000", route+"?q="+query+since+limit, hiddenRowsFused, hiddenRowsReader, hiddenRowsNarrow),
+			search(route+", rita's keywords_only search of every project", route+"?q="+query+"&keywords_only=true"+limit,
+				hiddenRowsKeywords, hiddenRowsRestrictedReader, hiddenRowsNarrow),
+			search(route+", rita's full search of every project", route+"?q="+query+limit, hiddenRowsFused, hiddenRowsRestrictedReader, hiddenRowsNarrow),
 		)
 	}
 	results := "/api/v1/search/results?q="
 	reads = append(reads,
-		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader),
-		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader),
-		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader),
-		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList, hiddenRowsReader),
-		search("the meaning list of two projects", "/api/v2/search-results?q="+meaning+"&project=HOME&project=SIDE"+limit, hiddenRowsMeaningList, hiddenRowsReader),
-		search("keywords_only, one project", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader),
-		search("keywords_only, two projects", "/api/v2/search-results?q="+query+"&project=HOME&project=SIDE&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader),
+		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList,
+			hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list of two projects", "/api/v2/search-results?q="+meaning+"&project=HOME&project=SIDE"+limit, hiddenRowsMeaningList,
+			hiddenRowsReader, hiddenRowsNarrow),
+		search("keywords_only, one project", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
+		search("keywords_only, two projects", "/api/v2/search-results?q="+query+"&project=HOME&project=SIDE&keywords_only=true"+limit, hiddenRowsKeywords,
+			hiddenRowsReader, hiddenRowsNarrow),
 	)
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
 	checkQuery := url.Values{"title": {hiddenRowsCheckTitle}, "text": {hiddenRowsCheckText}}.Encode()
@@ -929,9 +990,9 @@ func hiddenRowsReads(state hiddenRowsState) []hiddenRowsRead {
 	if main {
 		scoped := hiddenRowsScopedReader
 		reads = append(reads,
-			search("carol's keywords_only search of HOME", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, scoped),
-			search("carol's full search of HOME", results+query+"&project=HOME"+limit, hiddenRowsFused, scoped),
-			search("carol's meaning list of HOME", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, scoped),
+			search("carol's keywords_only search of HOME", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, scoped, hiddenRowsNarrow),
+			search("carol's full search of HOME", results+query+"&project=HOME"+limit, hiddenRowsFused, scoped, hiddenRowsNarrow),
+			search("carol's meaning list of HOME", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, scoped, hiddenRowsNarrow),
 		)
 	}
 	for _, write := range hiddenRowsKeyedWrites() {
@@ -966,14 +1027,15 @@ func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
 }
 
 // hiddenRowsPastReads are the searches at the cut a walk takes after its first step: the
-// fixture's and the twin's differ only in the hidden rows written before the cut.
+// fixture's and the twin's differ only in the hidden rows written before the cut. A search at a
+// cut reads its keywords from the past's own statements, so its record names no bm25 read.
 func hiddenRowsPastReads(cut func(w *hiddenRowsWorld) asof.Cut) []hiddenRowsRead {
 	query := url.QueryEscape(hiddenRowsQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	past := func(name, target string, shape hiddenRowsSearchShape) hiddenRowsRead {
 		return hiddenRowsRead{name: "at the cut, " + name, reader: hiddenRowsReader, compared: true,
 			read: func(t *testing.T, w *hiddenRowsWorld) hiddenRowsAnswer {
-				return w.searchAnswer(t, withAsOf(t, target, cut(w)), hiddenRowsReader, shape)
+				return w.searchAnswer(t, withAsOf(t, target, cut(w)), hiddenRowsReader, shape, hiddenRowsNoRead)
 			}}
 	}
 	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
@@ -1023,12 +1085,14 @@ func namesID(text, id string) bool {
 	}
 }
 
-// hiddenRowsWalk is one fixture and its twin, and the reads it compares at each step.
+// hiddenRowsWalk is one fixture and its twin, and the reads it compares at each step. paths counts
+// the compared searches of the fixture by the path each read its keywords on.
 type hiddenRowsWalk struct {
 	state         hiddenRowsState
 	fixture, twin *hiddenRowsWorld
 	reads         []hiddenRowsRead
 	pastReads     []hiddenRowsRead
+	paths         map[string]int
 }
 
 // read makes every read on both sides and holds each answer of the fixture to the twin's. settled
@@ -1044,6 +1108,9 @@ func (walk *hiddenRowsWalk) read(t *testing.T, phase string, reads []hiddenRowsR
 			walk.twin.requireNoHiddenItem(t, read, want)
 			if !read.compared {
 				continue
+			}
+			if got.path != hiddenRowsNoRead {
+				walk.paths[got.path]++
 			}
 			if got.exact != want.exact {
 				t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", read.name, got.exact, want.exact)
@@ -1153,7 +1220,8 @@ func (w *hiddenRowsWorld) deleteReadablePosts(t *testing.T) {
 // sides, after every step; and after the delete step both sides rewrite search_items with VACUUM
 // FULL, the rewrite a repack makes, and the reversal pair's keyword order must then be the twin's.
 func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
-	walk := &hiddenRowsWalk{state: state, fixture: newHiddenRowsWorld(t, "fixture"), twin: newHiddenRowsWorld(t, "twin"), reads: hiddenRowsReads(state)}
+	walk := &hiddenRowsWalk{state: state, fixture: newHiddenRowsWorld(t, "fixture"), twin: newHiddenRowsWorld(t, "twin"), reads: hiddenRowsReads(state),
+		paths: map[string]int{}}
 	walk.read(t, "before the steps", walk.reads, true)
 	for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
 		b := w.base
@@ -1193,6 +1261,7 @@ func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 		}
 		walk.read(t, step.name+", a search at the cut taken after the first step", walk.pastReads, false)
 	}
+	requireBothPaths(t, "the walk's compared searches", walk.paths)
 	if stopped {
 		return
 	}
@@ -1210,12 +1279,17 @@ func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 // owner's rule admits no open reader while a project is private; REVK's comment and message,
 // readable until the step that makes REVK private, which the twin deletes at that step; and a
 // readable comment and message deleted on both sides. Every read names no row bob may not read
-// on either side. Present search on /api/v1/search, /api/v1/search/results and /api/v2 answers
-// the twin's counts, and the twin's hits as a set where no kind reaches its depth; the meaning
-// list of every meaning statement the head chooses (no project, one, two, status, author,
-// updated_since) is the twin's, item for item, in order and rank. The present has meaning arms
-// for issues, asks and messages alone, so a document or a comment is held through the keyword and
-// full searches, whose hits of each kind the walk checks before its steps (requireSearchesHold);
+// on either side, nor rita, a restricted member on the lists of HOME and SIDE alone. Each search
+// asserts the path its record names for its keywords' read: bob's searches of every project read
+// wide; his searches of the items updated since 2000, rita's searches of every project and the
+// searches naming projects read narrow; and the walk fails unless its compared searches read each
+// path at least once (requireBothPaths). Present search on /api/v1/search, /api/v1/search/results
+// and /api/v2 answers the twin's counts, and the twin's hits as a set where no kind reaches its
+// depth; the meaning list of every meaning statement the head chooses (no project, one, two,
+// status, author, updated_since) is the twin's, item for item, in order and rank. The present has
+// meaning arms for issues, asks and messages alone, so a document or a comment is held through
+// the keyword and full searches, whose hits of each kind the walk checks before its steps
+// (requireSearchesHold);
 // the related-item check's related items are the twin's as a set and its other-project offers the
 // twin's exactly; the answerer's search answers the twin's hits; both pickers choose the twin's
 // terms with the twin's idf; the gate answers the twin's verdicts, through the gate and through
@@ -1264,35 +1338,78 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsAnswers(t *testing.T) {
 }
 
 // requireSearchesHold fails t unless each keywords_only and full search of the query on every
-// route answers each of matched, and each meaning list each of near, in state. The present runs
-// no document or comment meaning arm: it reads a document's or a comment's own windows only for
-// the candidates its keyword arms keep (searchMeaningUnindexedKinds, searchOwnWindowLegs), so a
+// route, of every project on the wide path and of the items updated since 2000 on the narrow one,
+// answers each of matched, and each meaning list each of near, in state. The present runs no
+// document or comment meaning arm: it reads a document's or a comment's own windows only for the
+// candidates its keyword arms keep (searchMeaningUnindexedKinds, searchOwnWindowLegs), so a
 // meaning list of words no row holds answers no document and no comment, and those two kinds are
 // held through the keyword and full searches. Before the steps it is the walk's proof that each
-// kind's no-leak assertion reads hits of that kind; on a control copy, that the searches see the
-// rows the walk holds them to leave out.
+// kind's no-leak assertion reads hits of that kind on each path; on a control copy, that the
+// searches of each path see the rows the walk holds them to leave out.
 func requireSearchesHold(t *testing.T, w *hiddenRowsWorld, state string, matched, near []string) {
 	t.Helper()
 	query := url.QueryEscape(hiddenRowsQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		since := hiddenRowsSince(route)
 		for _, search := range []struct {
 			target string
 			shape  hiddenRowsSearchShape
+			path   string
 			want   []string
 		}{
-			{path + "?q=" + query + "&keywords_only=true" + limit, hiddenRowsKeywords, matched},
-			{path + "?q=" + query + limit, hiddenRowsFused, matched},
-			{path + "?q=" + meaning + limit, hiddenRowsMeaningList, near},
+			{route + "?q=" + query + "&keywords_only=true" + limit, hiddenRowsKeywords, hiddenRowsWide, matched},
+			{route + "?q=" + query + limit, hiddenRowsFused, hiddenRowsWide, matched},
+			{route + "?q=" + meaning + limit, hiddenRowsMeaningList, hiddenRowsWide, near},
+			{route + "?q=" + query + "&keywords_only=true" + since + limit, hiddenRowsKeywords, hiddenRowsNarrow, matched},
+			{route + "?q=" + query + since + limit, hiddenRowsFused, hiddenRowsNarrow, matched},
 		} {
-			answer := w.searchAnswer(t, search.target, hiddenRowsReader, search.shape)
+			answer := w.searchAnswer(t, search.target, hiddenRowsReader, search.shape, search.path)
 			for _, item := range search.want {
 				if !slices.Contains(answer.named, item) {
 					t.Errorf("%s: %s answers %s %s, want %s among them", w.side, search.target, w.labelled(answer.named), state, w.label(item))
 				}
 			}
 		}
+	}
+}
+
+// searchReadPath is the path the bm25 read of the search that answered response took, as the
+// search's record names it (searchStep.Path), or hiddenRowsNoRead where the record holds no
+// bm25_read step. It waits for the server's detached work, which stores the record.
+func searchReadPath(t *testing.T, database *store.Store, served *server, what string, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	id := searchIDOf(t, what, response)
+	served.detached.Wait()
+	var raw []byte
+	if err := database.Pool.QueryRow(t.Context(), `select steps from search_records where id = $1::uuid`, id).Scan(&raw); err != nil {
+		t.Fatalf("%s: read the steps of its record %s: %v", what, id, err)
+	}
+	var steps []struct{ Name, Path string }
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		t.Fatalf("%s: decode the steps of its record %s: %v", what, raw, err)
+	}
+	path, reads := hiddenRowsNoRead, 0
+	for _, step := range steps {
+		if step.Name == searchStepBM25Read {
+			path, reads = step.Path, reads+1
+		}
+	}
+	if reads > 1 {
+		t.Errorf("%s: its record holds %d bm25_read steps, want one at most: %s", what, reads, raw)
+	}
+	return path
+}
+
+// requireBothPaths fails t unless paths, the compared searches counted by the path each read its
+// keywords on, holds the wide path and the narrow path at least once each, so no change to either
+// path's scans can pass on the other path's coverage.
+func requireBothPaths(t *testing.T, searches string, paths map[string]int) {
+	t.Helper()
+	if paths[hiddenRowsWide] == 0 || paths[hiddenRowsNarrow] == 0 {
+		t.Errorf("%s read their keywords on the wide path %d times and on the narrow path %d times, want each path at least once",
+			searches, paths[hiddenRowsWide], paths[hiddenRowsNarrow])
 	}
 }
 
@@ -1305,10 +1422,12 @@ func requireSearchesHold(t *testing.T, w *hiddenRowsWorld, state string, matched
 // the twin's: the keywords_only searches with their counts, the terms both pickers choose with
 // their idf, the gate's verdicts on both creates (let in naming nothing, refused naming the
 // readable copies alone), the refused create's refusal, and the replays of what the gate kept.
+// Each search asserts the path its record names for its keywords' read, as the main state's walk
+// does, and the walk fails unless its compared keywords_only searches read each path at least once.
 // The walk runs with the worker taking each step and with it stopped. The control makes the
-// author-only rows readable on a copy: they then appear in each search, the related-item check
-// offers them, the check's pick counts them, and the gate refuses the create they copy, naming
-// them.
+// author-only rows readable on a copy: they then appear in each search of either path, the
+// related-item check offers them, the check's pick counts them, and the gate refuses the create
+// they copy, naming them.
 func TestAuthorOnlyRowsChangeNoneOfAReadersAnswersWithoutAMeaningResult(t *testing.T) {
 	t.Parallel()
 	t.Run("the search items worker takes each step", func(t *testing.T) {

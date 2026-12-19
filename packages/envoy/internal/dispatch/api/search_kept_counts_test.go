@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -1158,7 +1159,9 @@ func (w *wordCountWorld) walk(t *testing.T, pause func([]wordCountCursor) []func
 	defer func() {
 		cancel()
 		if !returned {
-			_ = <-done
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("walk search_items for the listed projects after the test stopped it: %v", err)
+			}
 		}
 	}()
 	for {
