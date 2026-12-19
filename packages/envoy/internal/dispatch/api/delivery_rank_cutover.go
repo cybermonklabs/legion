@@ -194,10 +194,7 @@ func DeliveryRankCutover(deps Deps, commit string) func(ctx context.Context, tx 
 
 func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit string) (committed func(), err error) {
 	var made bool
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&made) }, deliveryRankCutoverMade); err != nil {
-		if errors.Is(err, store.ErrRowsBusy) {
-			return nil, &deliveryRankCutoverHeld{pool: s.deps.Store.Pool, table: err}
-		}
+	if err := tx.QueryRow(ctx, deliveryRankCutoverMade).Scan(&made); err != nil {
 		return nil, fmt.Errorf("read whether the delivery rank cutover is made: %w", err)
 	}
 	if made {
