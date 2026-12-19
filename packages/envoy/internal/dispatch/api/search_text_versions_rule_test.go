@@ -222,14 +222,13 @@ type r3World struct {
 	firstComments, messages, asks []string
 }
 
-// newR3World starts the server, its search bounds past the run (r3RoutesUnbounded), on a new
-// database whose keyword table computes its reach with asOfReachMargin.
+// newR3World starts the server on a new database whose keyword table computes its reach with
+// asOfReachMargin.
 func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database})
-	r3RoutesUnbounded(served)
 	count := len(r3Issues)
 	return &r3World{searchAtCutWorld: searchAtCutWorld{handler: handler, database: database, served: served}, deps: deps,
 		keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
@@ -641,22 +640,11 @@ func r3Strip(t *testing.T, database *store.Store) {
 	}
 }
 
-// r3Served starts a server on database for the route's own requests, its search bounds past the
-// run (r3RoutesUnbounded).
+// r3Served starts a server on database for the route's own requests.
 func r3Served(t *testing.T, database *store.Store) *searchAtCutWorld {
 	t.Helper()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database})
-	r3RoutesUnbounded(served)
 	return &searchAtCutWorld{handler: handler, database: database, served: served}
-}
-
-// r3RoutesUnbounded sets served's search bounds, the statements' (which a search at a cut splits
-// too) and the keyword half's, past the run, as r3AnswersAt lifts its reads' bounds: an answer
-// test, whose route requests a loaded machine must not end at production's bound. It sets them
-// as the server starts, before any request whose work reads them, and the server ends with the
-// test, so nothing sets them back.
-func r3RoutesUnbounded(served *server) {
-	served.searchBound, served.searchKeywordHalf = pastTheRun, pastTheRun
 }
 
 // r3ReadQueries reads each query of r3Queries as the route reads it at a cut (runSearch): the keys
@@ -730,81 +718,60 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 // for, as they are prepared on a database's connection.
 var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
 
-// r3AnswersAt runs each query's statement of bound (by its ranksFirst) on database, each in a
-// read-only transaction of its own, as the route runs one search at a cut, under the route's
-// settings at a cut (searchScanSettings over searchKeywordScan), each in an Exec of its own, with
-// both of their bounds lifted after them (searchReferenceUnbounded), as the oracle tests' reference
-// reads lift them (r3Answer). This is a test of answers: on a loaded machine one plan of a cut's
-// statement can outlast the statement bound, at which production answers 503 SEARCH_TIMEOUT. The
-// route's own requests run past it the same way: their servers' search bounds, the statements' and
-// the keyword half's, lie past the run (r3RoutesUnbounded).
-// TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck and
-// TestSearchReportsAStatementAtACutTheServerEnded hold production's bounds.
+// r3AnswersAt runs each query's statement of bound (by its ranksFirst) on database, all of them in
+// one read-only transaction under the settings the route runs its statement under
+// (searchScanSettings over searchKeywordScan), each setting in an Exec of its own as at a cut.
 //
 // The text holds its cut, so each statement is planned for its own cut, and the planning is the
 // statement's cost here: on the pod's PostgreSQL 18.7, EXPLAIN (ANALYZE, SUMMARY) of
 // a cut's statement on B read 37 to 66 ms of planning and 1.3 to 8.7 ms of execution, and the
 // test, sending each statement as the store sends a bound one (pgx.QueryExecModeCacheDescribe,
 // planned at each run), ran its statements for 6 m 29 s. So each of the cut's two statements is
-// prepared once on a connection the cut holds, which keeps a prepared statement across its
-// transactions, and runs under its generic plan (searchGenericPlanSetting), planned once for all
-// the cut's queries; both are deallocated before the connection goes back to the pool, so it
-// keeps no plan of a cut it has passed. An answer does not depend on the plan, and the four
-// databases run under the same one. A cut costs its two prepares once, and each statement its
-// transaction's settings' round trips and its own.
+// prepared once on the transaction's connection and runs under its generic plan
+// (searchGenericPlanSetting), planned once for all the cut's queries, and both are deallocated
+// before the next cut, so a connection keeps no plan of a cut it has passed. An answer does not
+// depend on the plan, and the four databases run under the same one. A cut costs its settings'
+// round trips and its two prepares once, and each statement one.
 func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]*statementAnswer, error) {
-	conn, err := database.Pool.Acquire(ctx)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, fmt.Errorf("take a connection for the cut: %w", err)
+		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
-	defer conn.Release()
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, setting := range append(searchScanSettings(searchKeywordScan, searchStatementBound), searchGenericPlanSetting) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return nil, fmt.Errorf("%s: %w", setting, err)
+		}
+	}
 	for ranksFirst, statement := range bound {
-		if _, err := conn.Conn().Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
+		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
 			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
 		}
-		defer func() { _ = conn.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
+		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
 	answers := make([]*statementAnswer, len(queries))
 	for index, query := range queries {
 		if !query.sent {
 			continue
 		}
-		answer, err := r3Answer(ctx, conn.Conn(), r3Statements[query.ranksFirst], query.arguments)
+		rows, err := tx.Query(ctx, r3Statements[query.ranksFirst], query.arguments...)
 		if err != nil {
+			return nil, fmt.Errorf("the query %q: %w", query.text, err)
+		}
+		answer := &statementAnswer{rows: []string{}}
+		for rows.Next() {
+			if err := answer.read(rows); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("the query %q: read a row: %w", query.text, err)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("the query %q: %w", query.text, err)
 		}
 		answers[index] = answer
 	}
 	return answers, nil
-}
-
-// r3Answer runs the statement prepared on conn as name, with arguments, in a read-only transaction
-// of its own under the route's settings at a cut with their bounds lifted and
-// searchGenericPlanSetting, and answers its rows.
-func r3Answer(ctx context.Context, conn *pgx.Conn, name string, arguments []any) (*statementAnswer, error) {
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("begin its transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	settings := slices.Concat(searchScanSettings(searchKeywordScan, searchStatementBound), searchReferenceUnbounded, []string{searchGenericPlanSetting})
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			return nil, fmt.Errorf("%s: %w", setting, err)
-		}
-	}
-	rows, err := tx.Query(ctx, name, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	answer := &statementAnswer{rows: []string{}}
-	for rows.Next() {
-		if err := answer.read(rows); err != nil {
-			return nil, fmt.Errorf("read a row: %w", err)
-		}
-	}
-	return answer, rows.Err()
 }
 
 // r3RankOnStored is statement with each keyword arm's match ranked on the vector its row stores
