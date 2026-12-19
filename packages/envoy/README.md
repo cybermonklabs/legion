@@ -177,6 +177,14 @@ that linux builds under some tags. It starts from an empty `GOCACHE` under its o
 `TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
 root).
 
+The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
+of the repository's four Go modules by its syntax, and `.github/scripts/check-test-sleeps.sh`
+runs it (the Bazel test `//.github/scripts:check_test_sleeps`). A sleep that stays is a line of
+`internal/lint/testsleep/sleeps.txt` with its reason; a change that removes one lowers or deletes
+its line. Run it from the repository root with `CI_COMPARISON_KIND=none
+.github/scripts/check-test-sleeps.sh`, or with `TEST_SLEEPS_BASE=<commit>` to compare the list
+with that commit's.
+
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
 vet `infra/` too (`infra/README.md`, "Changing the module").
