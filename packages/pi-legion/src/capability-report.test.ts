@@ -16,6 +16,7 @@ import { LegionCapabilityReport } from "@legion/contracts/legion-api";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   CAPABILITY_CHECK_TIMEOUT_MS,
   CAPABILITY_REPORT_TIMEOUT_MS,
@@ -655,16 +656,16 @@ describe("mcp", () => {
     // The manager exists only once the report has settled, which aborts every check's signal —
     // the command checks', read here — and the report settles once the mcp check's own 20 ms
     // budget has aborted it. A listener the check adds after that never hears the abort.
-    const settled = Promise.withResolvers<void>();
+    const reportSettled = Promise.withResolvers<void>();
     const report = await measureCapabilities(
       fakeHost({
         loadMCPConfigs: configured,
         discoverMCPServers: async () => {
-          await settled.promise;
+          await reportSettled.promise;
           return { manager: stuck, errors: [] };
         },
         run: async (_command, _args, options) => {
-          options.signal.addEventListener("abort", () => settled.resolve(), { once: true });
+          options.signal.addEventListener("abort", () => reportSettled.resolve(), { once: true });
           return { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
         },
       }),
@@ -675,7 +676,7 @@ describe("mcp", () => {
     expect(mcp).toEqual({ name: "mcp", ok: false, detail: "did not finish within 20 ms" });
     // The check found its signal already aborted and tore the clients down before waiting on a
     // connection that never finishes; the finally that never runs would have.
-    await tornDown.promise;
+    await settled("the check to disconnect the late-made MCP manager", tornDown.promise);
     expect(fake.calls).toEqual(["disconnectAll", "wait"]);
   });
 });
