@@ -57,9 +57,9 @@ func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
 					t.Fatalf("read the stale room's rendering = %p, %p, %v; want no resident document or rendering", live, rendered, err)
 				}
 			case "schema verdict":
-				verdict, err := room.service.residentVerdict(context.Background(), room.artifactID)
-				if err != nil || verdict != verdictUnknown {
-					t.Fatalf("read the stale room's schema verdict = %v, %v; want unknown", verdict, err)
+				verdict, rendered, err := room.service.residentVerdict(context.Background(), room.artifactID)
+				if err != nil || verdict != verdictUnknown || rendered != nil {
+					t.Fatalf("read the stale room's schema verdict = %v, %p, %v; want unknown and no rendering", verdict, rendered, err)
 				}
 			}
 		})

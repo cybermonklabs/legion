@@ -88,19 +88,23 @@ type schemaAdmissionKey struct {
 }
 
 // schemaAdmission is one document socket's admission: what its page presented, the documentSince
-// it was admitted against, whether it was admitted writable, and the cancel of the socket's own
-// context, which ygo serves it on. revoked is set once a re-check has closed the socket
-// (revokeUnless). It travels on the socket's own context (connectionState), which is how the
-// answer to that socket's token finds it and no other's.
+// it was admitted against, whether it was admitted writable, the connection id authorize gave it,
+// and the cancel of the socket's own context, which ygo serves it on. revoked is set once a
+// re-check (revokeUnless) or a raise of the document's read version (revokeBelow) has closed the
+// socket. It travels on the socket's own context (connectionState), which is how the answer to
+// that socket's token finds it and no other's. key and page are set before it is registered and
+// never change; documentSince, writable, connection and revoked are written under the admissions'
+// lock.
 type schemaAdmission struct {
 	key           schemaAdmissionKey
 	page          schemaPage
 	documentSince int
 	writable      bool
 	revoked       bool
-	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
-	// the peer that cause's close frame and close the connection (sjawhar/ygo
-	// provider/websocket/server.go, ServeHTTP's context watcher).
+	connection    uint64
+	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked or
+	// errStaleAdmission makes ygo send the peer that cause's close frame and close the connection
+	// (sjawhar/ygo provider/websocket/server.go, ServeHTTP's context watcher).
 	cancel context.CancelCauseFunc
 	// end is the connection's end decision state. ServeHTTP passes it to the connection's
 	// writer/reader filter; tests read framesWrittenBeforeEnd after the revoke.
@@ -109,13 +113,17 @@ type schemaAdmission struct {
 	end *socketEnd
 }
 
-// schemaAdmissions is the admission of every document socket this process serves, from authorize
-// until ServeHTTP returns. Its zero value is ready to use. A token's answer never looks in here -
-// it reads the admission its own socket's context carries - so this is the set a re-check walks
-// (revokeUnless), and the lock is what orders a re-check's revoke against that answer.
+// schemaAdmissions is the admission of every document socket this process serves, from its
+// registration in ServeHTTP, before the socket's admission reads the document, until ServeHTTP
+// returns, indexed by room too. Its zero value is ready to use. A token's answer never looks in
+// here - it reads the admission its own socket's context carries - so this is the set a re-check
+// and a raise of a room's read version walk (revokeUnless, revokeBelow), and the lock is what
+// orders a revoke against that answer. Its lock is taken after a room's document lock, never
+// before: the room's commit note revokes under the document lock.
 type schemaAdmissions struct {
 	mu      sync.Mutex
 	sockets map[*schemaAdmission]struct{}
+	rooms   map[string]map[*schemaAdmission]struct{}
 }
 
 func (a *schemaAdmissions) admit(admission *schemaAdmission) {
@@ -123,14 +131,41 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	defer a.mu.Unlock()
 	if a.sockets == nil {
 		a.sockets = make(map[*schemaAdmission]struct{})
+		a.rooms = make(map[string]map[*schemaAdmission]struct{})
 	}
 	a.sockets[admission] = struct{}{}
+	room := a.rooms[admission.key.room]
+	if room == nil {
+		room = make(map[*schemaAdmission]struct{})
+		a.rooms[admission.key.room] = room
+	}
+	room[admission] = struct{}{}
 }
 
 func (a *schemaAdmissions) remove(admission *schemaAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.sockets, admission)
+	if room := a.rooms[admission.key.room]; room != nil {
+		delete(room, admission)
+		if len(room) == 0 {
+			delete(a.rooms, admission.key.room)
+		}
+	}
+}
+
+// read records the documentSince admission's socket was admitted against.
+func (a *schemaAdmissions) read(admission *schemaAdmission, documentSince int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission.documentSince = documentSince
+}
+
+// decide records whether admission's socket is writable and its connection id.
+func (a *schemaAdmissions) decide(admission *schemaAdmission, writable bool, connection uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission.writable, admission.connection = writable, connection
 }
 
 func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token string) bool {
@@ -166,6 +201,45 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 		admission.cancel(errSchemaRevoked)
 	}
 	return revoked
+}
+
+// revokeBelow closes every socket of room not yet revoked whose page is below the room's read
+// version: a writable one whose page reads below required, the room's required version, and one
+// of any kind, a socket whose authorization has not decided it among them, whose page reads below
+// contentSince, the highest since among the content shapes the room holds, since a page that holds
+// a shape it cannot read, even read-only, can carry it to a process whose room lags. A page
+// admitted read-only below any other newer element stays open. It cancels each socket's own
+// context with errStaleAdmission, which ends the socket as revokeUnless's cancel does, and answers
+// a copy of each admission it revoked, as it stood. It takes only the admissions' own lock and calls
+// nothing of the document, and cancelling a standard context runs nothing on the caller's
+// goroutine, so the room's commit note calls it under the document's write lock, before ygo fans
+// the commit out.
+func (a *schemaAdmissions) revokeBelow(room string, required, contentSince int) []schemaAdmission {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var revoked []*schemaAdmission
+	for admission := range a.rooms[room] {
+		if !admission.revoked && (admission.writable && admission.page.version < required || admission.page.version < contentSince) {
+			admission.revoked = true
+			revoked = append(revoked, admission)
+		}
+	}
+	closed := make([]schemaAdmission, 0, len(revoked))
+	for _, admission := range revoked {
+		admission.cancel(errStaleAdmission)
+		closed = append(closed, *admission)
+	}
+	return closed
+}
+
+// revokeBelow closes each socket of room admitted below its read version
+// (schemaAdmissions.revokeBelow), and logs each it closed.
+func (s *Service) revokeBelow(room string, required, contentSince int) {
+	for _, admission := range s.schemaAdmissions.revokeBelow(room, required, contentSince) {
+		s.log().Info("dispatch: close a document socket admitted below the document's read version; the provider reconnects",
+			"room", room, "connection", admission.connection, "schema_version", admission.page.version,
+			"writable", admission.writable, "required", required, "content_since", contentSince)
+	}
 }
 
 // RunSchemaAdmission checks, every live window of the registry (processes.LiveWindow), each
@@ -223,5 +297,24 @@ func (schemaRevoked) Error() string {
 // CloseCode is the close frame ygo sends the peer: the Dispatch code on which the provider
 // reconnects, and the reconnect is admitted again.
 func (schemaRevoked) CloseCode() (int, string) {
+	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+}
+
+// errStaleAdmission is the cause revokeBelow cancels a socket's own context with: the document's
+// read version rose above what the socket's page reads. ygo sends its close frame as it sends
+// errSchemaRevoked's, and a socket revoked before ygo serves it is refused with the same close
+// (refuseStaleAdmission).
+var errStaleAdmission error = staleAdmission{}
+
+// staleAdmission is that cause's type: an error whose CloseCode ygo sends.
+type staleAdmission struct{}
+
+func (staleAdmission) Error() string {
+	return "the document now holds what this document socket's page cannot read: its read version rose above the page's schema version"
+}
+
+// CloseCode is the close frame ygo sends the peer: the Dispatch code on which the provider
+// reconnects, and the reconnect is admitted against the document as it now stands.
+func (staleAdmission) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }

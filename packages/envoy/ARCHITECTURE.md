@@ -25,6 +25,10 @@ The three share one module, which pins their dependency versions, and one image;
 - The server installs the block schema's typed blocks from the store's type nodes, which only a migration writes, and reads each element of the schema from its `since` and creates it from its `creatable_since` (`cmd/dispatch/README.md`, "Two builds at once").
   A wider content rule of a type (`content_versions`) is read from its own `since` and created by no build while its `creatable_since` is null, whatever the schema's version: a raise of the version for another element never makes it creatable, and every type migration that rewrites a block type's whole attributes carries the entry forward ("The type migrations of the block schema").
 
+- No page below a content shape's read version holds it or writes against it, on any process (`docs/site/src/content/docs/dispatch/server/processes.md`, "Stored documents: the document's read version").
+  Each document's read floor (`document_read_floors`) is stored before any write that introduces a content shape commits, by the room's apply check or in the server write's own transaction, and never falls; every process refuses a page below the floor or below a content shape its room holds, also a process whose room lags.
+  A room's commit note keeps its required version under the document's lock and closes, before the commit's fan-out, every socket the commit leaves below it; the apply check refuses a frame of a page admitted below it.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

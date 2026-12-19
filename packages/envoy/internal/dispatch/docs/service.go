@@ -136,7 +136,8 @@ type Deps struct {
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
-	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
+	// write's loss check (publishedLossTimeout, recordPublishedLoss), the page apply check's store of
+	// a document's read floor (readFloorWriteTimeout, raiseReadFloor), VerifyMark's wait for a mark
 	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
 	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
 	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
@@ -547,6 +548,11 @@ type Service struct {
 	// closes it (holdDocumentSocket). Nil outside tests; tests run a switch there, the gap the
 	// count of switches covers (schemaSwitches).
 	afterSocketAdmitted func(room string)
+	// beforePeerApply runs in onPeerUpdate once a page's frame has passed the refusal of a closed
+	// socket and before its apply takes the document's write lock. Nil outside tests; tests use it
+	// to know a frame is past that refusal while a commit that raises the room's required version
+	// holds the lock.
+	beforePeerApply func(room string)
 	// afterSocketPreload runs in a cold document socket's admission (ServeHTTP) once it has offered
 	// the durable state it loaded to the room's load (offerPreload), and before it hands the socket
 	// to ygo. Nil outside tests; tests use it to hold two cold sockets of one room until both have

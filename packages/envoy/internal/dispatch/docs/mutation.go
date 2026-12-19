@@ -119,6 +119,10 @@ type liveOperation struct {
 	//
 	// kept for one release: decisions-step
 	decisionsStep bool
+	// floor is the read version of the content shape the operation's change introduces, which
+	// raises the document's content since (pmdoc.ContentSince), 0 where it introduces none: the
+	// read floor its record raises in its transaction (recordLiveOperation).
+	floor int
 	// logger is the logger of the service that opened the operation (Service.logger), which a
 	// panic of its change is logged to (recoverMutation).
 	logger *slog.Logger
@@ -200,12 +204,14 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // version it writes later, and refreshes the document's anchors against the tree in the same
 // transaction (writeVersionTx). An upload (liveOperation.upload), or a write of the decisions step
 // (applyDecisionsStep), whose live state refuseUndecodable refuses is stored as a fresh history in
-// place of the append, unless a room of the document may be open (rebuildUpload). Only once all of
-// that is done is op recorded, so a refusal anywhere in it leaves abandon to drop the fork and the
-// rendering. rendering is recorded beside the update, index for index (liveWrite.renderings), so
-// the two cannot fall out of step: it is what the room's commit note may take in place of
-// rendering the room after the update (publishedRendering), the zero value for a fork read cold
-// and for a margin write.
+// place of the append, unless a room of the document may be open (rebuildUpload). A change that
+// introduces a content shape (liveOperation.floor) raises the document's read floor after its
+// append or rebuild, in the same transaction (RaiseReadFloorTx), so the update and its floor commit
+// together or not at all. Only once all of that is done is op recorded, so a refusal anywhere in it
+// leaves abandon to drop the fork and the rendering. rendering is recorded beside the update, index
+// for index (liveWrite.renderings), so the two cannot fall out of step: it is what the room's
+// commit note may take in place of rendering the room after the update (publishedRendering), the
+// zero value for a fork read cold and for a margin write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
 	// that decodes a whole second copy of the document, except an upload or the decisions step's
@@ -236,6 +242,11 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		}
 		if version, err = s.persistence.AppendUpdateTx(ctx, op.tx, op.write.artifactID, update, contentChanged); err != nil {
 			return fmt.Errorf("append transactional live document update: %w", err)
+		}
+	}
+	if op.floor > 0 {
+		if err := s.persistence.RaiseReadFloorTx(ctx, op.tx, op.write.artifactID, op.floor); err != nil {
+			return fmt.Errorf("raise the read floor of a live document write: %w", err)
 		}
 	}
 	if len(op.write.versions) == 0 {
@@ -476,6 +487,12 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}}, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, opts.refuse)
 	if err != nil {
 		return err
+	}
+	// A write that raises the document's content since introduces a content shape, whose read
+	// floor its record raises (recordLiveOperation); one over a tree outside the schema introduces
+	// every shape it leaves.
+	if introduced := pmdoc.ContentSince(tree.Node()); introduced > 0 && introduced > pmdoc.ContentSince(before.Node()) {
+		op.floor = introduced
 	}
 	// The tree before the write has served every use it has, so it is let go before the record's
 	// decode check (LEGION-504).
@@ -1015,6 +1032,13 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
 		return "", fmt.Errorf("seed live document: %w", err)
+	}
+	// A seed that holds a content shape introduces it: the document's read floor is raised in the
+	// same transaction, so the seed and its floor commit together or not at all.
+	if since := pmdoc.ContentSince(seeded.tree); since > 0 {
+		if err := s.persistence.RaiseReadFloorTx(ctx, tx, artifactID, since); err != nil {
+			return "", fmt.Errorf("seed live document: %w", err)
+		}
 	}
 	// The seeding actor is the caller's own first version author (written directly by the
 	// caller, never through writeVersionTx), so it must not join `pending` - only the

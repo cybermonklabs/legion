@@ -1005,12 +1005,14 @@ const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASO
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
 // close a browser whose update the document refuses. The server sends only the update-refused
 // reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
-// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
-// It does not send that refusal for a deletion, a child count or order rule, an update that only
-// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
-// part closes no page. No server sends the other reasons yet.
-// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
-// Dispatch cannot serve for now. No server sends that code yet.
+// never admits at its place, including the node-depth and decoded attribute-value nesting bounds,
+// or introduces a content shape this build reads but does not create into a document that holds
+// none. It does not send that refusal for a deletion, a child count or order rule, an update that
+// only waits for a predecessor, or a value the decoder could not decode. A later refusal of a
+// parked part closes no page. No server sends the other reasons yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it closes a browser
+// Dispatch cannot serve for now. The server sends it only for a page update that introduces a
+// content shape whose document's read floor could not be stored first; the page sends it again.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -1044,8 +1046,9 @@ const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAG
 const DocumentUpdateRefusedMessagePrefix = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
-// whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
-// reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
+// whose room holds an element this build cannot read, or whose page reads below the document's
+// read version (a content shape it holds, or its stored read floor), before any sync. The
+// Hocuspocus provider reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
 // DOCUMENT_NEWER_CONTENT_CLOSE_REASON in packages/contracts so the server's close and the
 // dashboard's reading of it cannot drift apart.
 const DocumentNewerContentCloseCode = ${DOCUMENT_NEWER_CONTENT_CLOSE_CODE}
@@ -1053,8 +1056,10 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired. The Hocuspocus provider reconnects on the code, and the reconnect is admitted again.
+// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
+// expired, and, before any peer hears the commit, a socket whose page reads below the required
+// version a room's commit raised, or whose frame reached the room after it. The Hocuspocus
+// provider reconnects on the code, and the reconnect is admitted again.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.

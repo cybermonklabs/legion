@@ -128,7 +128,8 @@ func checkedPageChild(t *testing.T, doc *crdt.Doc, parent, child string) []byte 
 
 // checkedPageParking is a page edit U that parks on an edit P the room lacks. P creates a
 // requirement with a paragraph; invalid, by checkedPageInvalidClient, puts a bullet list in that
-// requirement, which no state of a requirement admits, and so needs P to integrate. valid, by
+// requirement, the requirement's widened shape, which this build creates in no state and which the
+// room holds in none, so the room's check refuses it, and so needs P to integrate. valid, by
 // another client, appends checkedPageValidPart to the base's first text, which integrates at once,
 // and mixed is valid and invalid in one update: the mixed frame.
 type checkedPageParking struct {

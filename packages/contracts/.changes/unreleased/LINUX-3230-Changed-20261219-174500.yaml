@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The document socket's close codes name the read version's new causes. `4425`
+  (`DOC_NEWER_CONTENT`) also refuses a page below the document's read version: the highest `since`
+  among the content shapes it holds, or its stored read floor. `4412` (`DOC_ADMISSION_REVOKED`)
+  also ends, before any peer hears the commit, a socket whose page reads below the required version
+  a room's commit raised, and a writable page whose frame reached the room after such a commit.
+  `4413` with `DOC_UPDATE_REFUSED` also refuses an update that introduces a content shape this
+  build reads but does not create into a document that holds none. `4503` (`DOC_BUSY`) has its
+  first sender: a page whose update introduces a content shape whose read floor could not be
+  stored first. The generated Go comments say the same.
+time: 2026-12-19T17:45:00Z
+custom:
+    Issue: LINUX-3230

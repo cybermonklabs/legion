@@ -589,7 +589,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Stored documents: the document socket.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
   each process registers V, the schema version it reads, and R, the highest `since` among the elements it may create, in `server_processes` (migration `20261101030537_server_processes_schema`).
-  A page presents its own V and R as `schema_version` and `schema_creatable`, and is writable on an open issue when its R is at most every live process's V and at most the highest R among the live processes, and its V is at least every live process's R and the highest `since` among the elements the document holds; otherwise it is read-only.
+  A page presents its own V and R as `schema_version` and `schema_creatable`, and is writable on an open issue when its R is at most every live process's V and at most the highest R among the live processes, and its V is at least every live process's R and the highest `since` among the elements the document holds; otherwise it is read-only, except a page below the document's read version, which is refused (Stored documents: the document's read version, below).
   The bound on the highest R makes a page of a newer build read-only after a rollback: no live process creates what that page creates.
   A page that sends no `schema_creatable` predates the manifest, so its R is 1, and a process of a build that predates the fleet columns counts as reading version 0, which no page's R is at or under.
   At each interval of the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) each process checks its open document sockets again and closes each writable one the fleet no longer admits with `4412` (reason `DOC_ADMISSION_REVOKED`; `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE` and `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON` in `packages/contracts`);
@@ -601,6 +601,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
   If the socket's read filter (`internal/dispatch/docs/awareness_limit.go`) read a message's first frame before an end that sends a close frame, but ygo requests that message's last byte after the end, the filter abandons the message and discards everything the page sends, its close reply included.
   This can happen even before the filter hands any payload to ygo; the socket then waits for ygo's five-second closing handshake, unless EOF, a transport error or server shutdown ends the read first.
   A whole message first read after the end is instead refused while the close reply remains readable.
+
+- **Stored documents: the document's read version.**
+  A document that holds a content shape (Content shapes, above) also has a read version: the highest `since` among the content shapes it holds, or its stored read floor (`document_read_floors`), whichever is higher.
+  The floor is stored before the write that introduces a content shape commits: by the room's apply check, for a page's update or a guarded landing, on the rooms pool within five seconds (`readFloorWriteTimeout` in `internal/dispatch/docs`), and by a server write in its own transaction.
+  It only rises, so a document that held a shape and lost it keeps its floor.
+  A page below the document's read version is closed with `4425` before any sync, on every process, also on one whose room has not yet received the shape, and the process logs `dispatch: refuse a page below the document's read version`; below any other newer element a page is admitted read-only, as above.
+  The commit that raises a room's required version, the highest `since` among the blocks it holds, closes with `4412`, under the document's lock and before any peer hears that commit, every writable socket of the room whose page reads below it and every socket whose page reads below a content shape the room holds.
+  The room's apply check refuses a frame of a page admitted below the room's required version that was already on its way, with `4412`, and an update that introduces a content shape this build does not create into a document that holds none, with `4413` (`DOC_UPDATE_REFUSED`).
+  A page whose update introduces a content shape whose floor the store did not take is closed with `4503` (`DOC_BUSY`), keeps its edit and sends it again when it reconnects.
 
 - **Stored documents: ygo's encoding.**
   A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.

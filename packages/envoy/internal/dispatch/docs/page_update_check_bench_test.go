@@ -118,7 +118,7 @@ func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, cou
 	writer := doc.Clone(crdt.WithClientID(costBenchPageClient))
 	testcleanup.Add(b, writer.Destroy)
 	if check {
-		service.installPageUpdateCheck(room, doc)
+		service.installPageUpdateCheck(room, doc, &roomRendering{})
 	}
 	// typed is a requirement (costBenchMarkdown) and typed+1 a plain paragraph.
 	typed := blocks/10*5 + 1
@@ -538,7 +538,7 @@ func (f *durableFixture) probeLoadGuarded(b *testing.B) {
 	}
 	f.probe(b, func() {}, func() {
 		doc := f.loadOnce(b)
-		f.service.installPageUpdateCheck(f.artifactID, doc)
+		f.service.installPageUpdateCheck(f.artifactID, doc, &roomRendering{})
 		f.service.onRoomReady(f.artifactID, doc)
 	})
 	if f.service.roomFailed(f.artifactID) {
@@ -638,7 +638,7 @@ func (f *durableFixture) loadMarked(b *testing.B) {
 		doc = f.loadOnce(b)
 		// A room's load installs the check once its observers exist, and ygo then calls
 		// OnRoomReady (onLoadDocument, onRoomReady).
-		f.service.installPageUpdateCheck(f.artifactID, doc)
+		f.service.installPageUpdateCheck(f.artifactID, doc, &roomRendering{})
 		f.service.onRoomReady(f.artifactID, doc)
 	}
 	b.StopTimer()
@@ -917,4 +917,43 @@ func costBenchTexts(tb testing.TB, doc *crdt.Doc) []*crdt.YXmlText {
 		texts = append(texts, text)
 	}
 	return texts
+}
+
+// BenchmarkAdmitDocumentOnAResidentRoom is one socket's admission of a resident room's document
+// (admitDocument) by a page of this build: the rendering state's verdict and required version, the
+// tree the room holds, and the document's stored read floor, one primary-key read. Neither the
+// merge base nor any earlier benchmark measures it, so a run records its ns/op and allocs/op alone.
+func BenchmarkAdmitDocumentOnAResidentRoom(b *testing.B) {
+	ctx := context.Background()
+	database := storetest.Open(b)
+	room := createIssueDocument(b, database, 1, pageCheckSeed)
+	tree, err := pmdoc.Parse(pageCheckSeed)
+	if err != nil {
+		b.Fatal(err)
+	}
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := NewPgVersioned(database).AppendUpdate(ctx, room, update); err != nil {
+		b.Fatal(err)
+	}
+	service := New(testServiceDeps(database))
+	service.srv.RoomIdleTimeout = heldRoomIdleTimeout
+	testcleanup.Add(b, func() {
+		if err := service.Shutdown(ctx); err != nil {
+			b.Errorf("shutdown document service: %v", err)
+		}
+	})
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		b.Fatalf("load the room: %v", err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		withdraw, _, err := service.admitDocument(ctx, room, pmdoc.SchemaVersion())
+		if err != nil {
+			b.Fatal(err)
+		}
+		withdraw()
+	}
 }

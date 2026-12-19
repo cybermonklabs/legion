@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,11 +26,13 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rowDeadline is the deadline every wait of these rows takes: the test binary's, less
@@ -1561,4 +1565,176 @@ func slowPageDocumentSize(t *testing.T, grant int) int {
 			grant, size)
 	}
 	return size
+}
+
+// The commit that raises a room's required version revokes, under the document's lock and before
+// ygo fans the commit out, every writable socket of the room whose page reads below it: a page at
+// 18 receives no frame of a published write that adds a list to a requirement and is closed with
+// DOC_ADMISSION_REVOKED, and a page at 19 receives the list. A page admitted read-only below a
+// newer attribute, which is no content shape, stays open through the revocation the room's load
+// makes.
+func TestTheCommitThatRaisesTheRequiredVersionRevokesItsStalePagesBeforeAnyPeerHearsIt(t *testing.T) {
+	// Not parallel: the published write creates the list (stageCreation), which is the whole
+	// process's.
+	t.Run("a published write adds a list", func(t *testing.T) {
+		s, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)
+		stale := dialPageAt(t, serverURL, room, belowList, true)
+		requireAdmitted(t, stale, true)
+		current := dialPageAt(t, serverURL, room, listVersion, true)
+		requireAdmitted(t, current, true)
+		stageCreation(t)
+		insertListOp(t, s, room, "requirement", "Listed by the published write.")
+		current.readUntil("the published write's list", func() bool {
+			return findElement(current.doc.GetXmlFragment(fragmentName), "bullet_list") != nil
+		})
+		if answered := stale.barrier("the page at 18's barrier after the published write"); answered ||
+			!closedWith(stale, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
+			t.Errorf("the page at %d was answered %t and ended with %v, want it closed with %d", belowList, answered, stale.ended, contracts.DocumentAdmissionRevokedCloseCode)
+		}
+		if findElement(stale.doc.GetXmlFragment(fragmentName), "bullet_list") != nil {
+			t.Fatalf("the page at %d received the published write's list", belowList)
+		}
+	})
+	t.Run("a read-only page below a newer attribute through the room's load", func(t *testing.T) {
+		s, room, serverURL, _ := gateRoom(t, attributeSeed, slog.LevelWarn, nil)
+		// The page's connect loads the room, whose load revokes every socket registered below what
+		// it loaded (onLoadDocument).
+		reader := dialPageAt(t, serverURL, room, belowAttribute, true)
+		requireAdmitted(t, reader, false)
+		if required, contentSince, _ := roomFactsOf(t, s, room); required != belowAttribute+1 || contentSince != 0 {
+			t.Fatalf("the loaded room's required version is %d and its content since %d, want %d and 0", required, contentSince, belowAttribute+1)
+		}
+	})
+}
+
+// requireRefusedBelow dials a page at version and fails t unless the room closes it with
+// DOC_NEWER_CONTENT before it sends the page any message.
+func requireRefusedBelow(t *testing.T, serverURL, room string, version int, what string) {
+	t.Helper()
+	p := dialStatusFramePage(t, serverURL, room, page(version, min(version, pmdoc.SchemaCreatable())))
+	requireNeverServed(t, p, contracts.DocumentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, what)
+}
+
+// requireNeverServed asks the room for the document on p's socket, as a provider does once its
+// socket opens, and reads until the room sends the document or the socket ends: a wait that ends
+// either way. It reports a close other than code and reason with t.Errorf, and fails t if the room
+// sent the page any message. A write that fails because the socket has ended counts as that end.
+func requireNeverServed(t *testing.T, p *statusFramePage, code int, reason, what string) {
+	t.Helper()
+	_ = p.connection.WriteMessage(gws.BinaryMessage, hocuspocusSyncMessage(p.artifactID, ygsync.EncodeSyncStep1(p.doc)))
+	for p.step2s == 0 && p.ended == nil {
+		p.readOne(what)
+	}
+	if !closedWith(p, code, reason) {
+		t.Errorf("%s ended with %v, want it closed with %d %s", what, p.ended, code, reason)
+	}
+	if len(p.reads) != 0 {
+		t.Fatalf("%s was sent %d messages, the document's among them (%d SyncStep2), want none before its close", what, len(p.reads), p.step2s)
+	}
+}
+
+// A page below a content shape its document holds is never served the document. A page at 18
+// connecting to a document that holds a list is closed with DOC_NEWER_CONTENT before any message,
+// and a page at 19 is admitted; once the list is deleted, a page at 18 is still closed so, by the
+// document's stored read floor, which the page of this release that introduced the list stored. A
+// page below a newer attribute, which is no content shape, is admitted read-only, as before. A
+// read-only page joined before a published write adds a list is revoked before that write's
+// fan-out reaches it; and a page whose registration precedes a commit that adds a list, made once
+// its admission has read the document, is closed with DOC_ADMISSION_REVOKED before ygo serves it,
+// not refused the upgrade.
+func TestAPageBelowAHeldContentShapeIsNeverServedTheDocument(t *testing.T) {
+	// Not parallel: pages of this release and a published write introduce the list, which this
+	// process creates (stageCreation), and that is the whole process's.
+	t.Run("below a held list, and below the floor once the list is gone", func(t *testing.T) {
+		stageCreation(t)
+		s, room, serverURL, logs := gateRoom(t, pageCheckSeed, slog.LevelInfo, nil)
+		current := dialPageAt(t, serverURL, room, listVersion, true)
+		requireAdmitted(t, current, true)
+		current.sendSync(ygsync.EncodeUpdate(listInto("requirement", "Listed by a page of this release.")(t, current.doc)))
+		current.readUntil("the room's answer to the page's list", func() bool { return len(current.statuses) == 3 })
+		if current.statuses[2] != 1 {
+			t.Fatalf("the page at %d's list was answered %v", listVersion, current.statuses)
+		}
+		requireReadFloor(t, s.persistence, room, listVersion, "once a page introduced the list")
+		requireRefusedBelow(t, serverURL, room, belowList, "a page at 18 on a document that holds the list")
+		requireAdmitted(t, dialPageAt(t, serverURL, room, listVersion, true), true)
+		requirement := elementOfType(t, current.doc.GetXmlFragment(fragmentName), "requirement")
+		deletion := docspeer.Transact(current.doc, func(tx *crdt.Transaction) { requirement.Delete(tx, 1, 1) })
+		current.sendSync(ygsync.EncodeUpdate(deletion))
+		current.readUntil("the room's answer to the list's deletion", func() bool { return len(current.statuses) == 4 })
+		if current.statuses[3] != 1 {
+			t.Fatalf("the list's deletion was answered %v", current.statuses)
+		}
+		if _, contentSince, holdsList := roomFactsOf(t, s, room); contentSince != 0 || holdsList {
+			t.Fatalf("once the list is deleted the room's content since is %d and it holds a list %t, want 0 and false", contentSince, holdsList)
+		}
+		requireRefusedBelow(t, serverURL, room, belowList, "a page at 18 once the list is deleted")
+		lines := strings.Split(strings.TrimSpace(logs.Lines("dispatch: refuse a page below the document's read version")), "\n")
+		held := fmt.Sprintf("schema_version=%d room_version=%d read_floor=%d", belowList, listVersion, listVersion)
+		if len(lines) != 2 || !strings.Contains(lines[0], held) || strings.Contains(lines[1], fmt.Sprintf("room_version=%d", listVersion)) ||
+			!strings.Contains(lines[1], fmt.Sprintf("read_floor=%d", listVersion)) {
+			t.Fatalf("the refusals of the pages at %d logged %q, want one while the room holds the list (%s) and one by the floor alone", belowList, lines, held)
+		}
+	})
+	t.Run("below a newer attribute", func(t *testing.T) {
+		_, room, serverURL, _ := gateRoom(t, attributeSeed, slog.LevelWarn, nil)
+		requireAdmitted(t, dialPageAt(t, serverURL, room, belowAttribute, true), false)
+	})
+	t.Run("a read-only page below a list a later published write adds", func(t *testing.T) {
+		stageCreation(t)
+		s, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)
+		reader := dialPageAt(t, serverURL, room, belowList, false)
+		requireAdmitted(t, reader, false)
+		insertListOp(t, s, room, "requirement", "Listed by the published write.")
+		if answered := reader.barrier("the read-only page's barrier after the published write"); answered ||
+			!closedWith(reader, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
+			t.Errorf("the read-only page at %d was answered %t and ended with %v, want it closed with %d", belowList, answered, reader.ended, contracts.DocumentAdmissionRevokedCloseCode)
+		}
+		if findElement(reader.doc.GetXmlFragment(fragmentName), "bullet_list") != nil {
+			t.Fatalf("the read-only page at %d received the published write's list", belowList)
+		}
+	})
+	t.Run("revoked between its admission's read and ygo's authorization", func(t *testing.T) {
+		var armed atomic.Bool
+		committed, noted := make(chan error, 1), make(chan struct{})
+		giveUp := testwait.Context(t)
+		s, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, func(service *Service) {
+			holdRoomsResident(t, service)
+			service.afterSocketAdmitted = func(room string) {
+				if !armed.CompareAndSwap(true, false) {
+					return
+				}
+				// The commit's own goroutine makes it; the admission waits for its note, which
+				// revokes the socket under the document's lock, and not for what runs after it.
+				go func() {
+					committed <- commitListInRoom(service, room, "requirement", "Listed once the page's admission read the document.")
+				}()
+				select {
+				case <-noted:
+				case <-giveUp.Done():
+				}
+			}
+		})
+		if err := s.warmLiveDocument(context.Background(), room); err != nil {
+			t.Fatalf("load the room: %v", err)
+		}
+		rendering := roomRenderingOf(t, s, room)
+		s.OnCommitNoteForTest(func(string, []byte) {
+			if rendering.holdsShape(widenedShape("requirement")) {
+				select {
+				case <-noted:
+				default:
+					close(noted)
+				}
+			}
+		})
+		testcleanup.Add(t, func() { s.OnCommitNoteForTest(nil) })
+		armed.Store(true)
+		// mustDialPage fails the row on a refused upgrade, which a browser reads as no status.
+		p := dialStatusFramePage(t, serverURL, room, page(belowList, min(belowList, pmdoc.SchemaCreatable())))
+		if err := testwait.Receive(t, "the commit made once the page's admission read the document", committed); err != nil {
+			t.Fatalf("commit the list: %v", err)
+		}
+		requireNeverServed(t, p, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason, "the page revoked before ygo served it")
+	})
 }

@@ -248,7 +248,13 @@ func admittedRequest(t *testing.T, service *Service, request *http.Request) *htt
 	if err != nil {
 		t.Fatalf("read the document's issue as the socket's admission does: %v", err)
 	}
-	connection := &connectionState{issue: issue, admission: &schemaAdmission{cancel: cancel}}
+	// As serveSocket does, the admission carries what the page presents and is registered before
+	// authorize decides it.
+	query := request.URL.Query()
+	admission := &schemaAdmission{key: schemaAdmissionKey{room: request.PathValue("room"), token: query.Get("schema_version")}, page: schemaPageOf(query), cancel: cancel}
+	service.schemaAdmissions.admit(admission)
+	testcleanup.Add(t, func() { service.schemaAdmissions.remove(admission) })
+	connection := &connectionState{issue: issue, admission: admission}
 	return request.WithContext(context.WithValue(ctx, connectionContextKey{}, connection))
 }
 
