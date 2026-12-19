@@ -985,6 +985,7 @@ CAPABILITY = [
     "TestCapabilityMatrixDocuments",
     "TestCapabilityMatrixIssues",
     "TestCapabilityMatrixMessages",
+    "TestCapabilityMatrixUploads",
     "TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction",
     "TestJudgeStepRunsTheChecksInTheCallsOrder",
     "TestThePatchStillLocksTheControllerBindingItRechecks",

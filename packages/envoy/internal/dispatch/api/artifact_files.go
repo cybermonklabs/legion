@@ -34,7 +34,7 @@ import (
 // The object goes first: the bytes (up to maxArtifactBlobSize) cross the network to a store whose
 // wait nothing here bounds, and the transaction takes a pooled connection and the owner's lock,
 // which every other writer of that issue queues behind. So the refusals that transaction makes are
-// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, and refuseFileBase
+// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, with fileBaseRefusal
 // for a token the upload names, against the version newestFileVersion reads; an issue that is
 // closed or missing is refused before the body is spooled or parsed, refuseUploadToAClosedIssue):
 // nothing deletes an object, and one a refused upload left would be named by no row. Deleting it on
@@ -48,20 +48,9 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	if kind == "doc" || s.deps.Files == nil {
 		return true
 	}
-	artifactID, err := s.refuseUploadBeforeItsObject(r.Context(), target, input.name, kind, input.precondition != nil)
-	if err != nil {
+	if err := s.refuseUploadBeforeItsObject(r.Context(), s.deps.Store.Pool, target, input, kind); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
-	}
-	if artifactID != "" && input.precondition != nil {
-		standing, err := newestFileVersion(r.Context(), s.deps.Store.Pool, kind, artifactID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
-			return false
-		}
 	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
 		// A request its client closed while the store wrote is no fault of the store's: its line
@@ -75,72 +64,74 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	return true
 }
 
-// refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
-// storeArtifact's transaction would make of a file or image upload to target under name, in that
-// transaction's order: a project that does not exist; for an artifact the name or slug finds, a
-// deleted document (artifactDeletedError), an issue's role document's name or slug
-// (fileUnderRoleNameRefusal), then a retired one (readRetiredDocumentRefusal), then one whose kind
-// is not kind; for a new artifact, a name past its bound, a name on an issue that is a decisions
-// document's (decisionsAreNodes), a role document's slug (fileUnderRoleNameRefusal), or a reference
-// key past its bound; and last a first upload naming a token (namesToken), which storeArtifact's
-// one statement of that rule refuses (uploadNoTokenRefusal). A new artifact takes the slug
-// nextArtifactSlug gives it, so a file named verification.md, whose slug is that of the issue's
-// Verification document, is refused here as a file under a role document's name before its object
-// is written. It reads as that transaction reads, so the two refuse alike whenever nothing writes
-// the owner's artifacts between them; the transaction's checks still decide, under the owner's
-// lock. With no refusal it answers the id of the artifact the upload writes a version of, "" for a
-// new one, for the check of the token the upload names (refuseFileBase).
-func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifactTarget, name, kind string, namesToken bool) (string, error) {
-	pool := s.deps.Store.Pool
+// refuseUploadBeforeItsObject answers, from q and locking nothing, the refusal storeArtifact's
+// transaction would make of a file or image upload of kind to target, in that transaction's order:
+// a project that does not exist; for an artifact the name or slug finds, a deleted document
+// (artifactDeletedError), an issue's role document's name or slug (fileUnderRoleNameRefusal), then
+// a retired one (readRetiredDocumentRefusal), then one whose kind is not kind, then a token that is
+// not its newest version's (fileBaseRefusal, that version read by newestFileVersion); for a new
+// artifact, a name past its bound, a name on an issue that is a decisions document's
+// (decisionsAreNodes), a role document's slug (fileUnderRoleNameRefusal), or a reference key past
+// its bound, and then a token named at all, which storeArtifact's one statement of that rule
+// refuses (uploadNoTokenRefusal). A new artifact takes the slug nextArtifactSlug gives it, so a
+// file named verification.md, whose slug is that of the issue's Verification document, is refused
+// here as a file under a role document's name before its object is written. It reads as that
+// transaction reads, so the two refuse alike whenever nothing writes the owner's artifacts between
+// them; the transaction's checks still decide, under the owner's lock. putUploadedFile asks it on
+// the pool, and a capability check of the upload on its transaction (judgeUpload).
+func (s *server) refuseUploadBeforeItsObject(ctx context.Context, q queryer, target artifactTarget, input artifactUploadInput, kind string) error {
+	name := input.name
 	if target.IssueKey == nil && target.Session == "" {
-		if _, err := s.loadProject(ctx, pool, target.Project); err != nil {
-			return "", err
+		if _, err := s.loadProject(ctx, q, target.Project); err != nil {
+			return err
 		}
 	}
-	artifact, err := lookupArtifactByNameOrSlug(ctx, pool, target, name)
-	created := false
+	artifact, err := lookupArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case err == nil:
 		if refusal := artifactDeletedError(artifact); refusal != nil {
-			return "", refusal
+			return refusal
 		}
 		if refusal := fileUnderRoleNameRefusal(target, kind, name, &artifact, ""); refusal != nil {
-			return "", refusal
+			return refusal
 		}
 		if artifact.Retired {
-			return "", readRetiredDocumentRefusal(ctx, pool, artifact, name)
+			return readRetiredDocumentRefusal(ctx, q, artifact, name)
 		}
 		if artifact.Kind != kind {
-			return "", artifactKindMismatch(name, artifact, kind)
+			return artifactKindMismatch(name, artifact, kind)
 		}
-	case !errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	default:
-		if refusal := newArtifactNameRefusal(name); refusal != nil {
-			return "", refusal
+		if input.precondition == nil {
+			return nil
 		}
-		if refusal := decisionsAreNodes(target, name); refusal != nil {
-			return "", refusal
-		}
-		slug, err := s.nextArtifactSlug(ctx, pool, target, name)
+		standing, err := newestFileVersion(ctx, q, kind, artifact.ID)
 		if err != nil {
-			return "", err
+			return err
 		}
-		if refusal := fileUnderRoleNameRefusal(target, kind, name, nil, slug); refusal != nil {
-			return "", refusal
-		}
-		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
-			return "", refusal
-		}
-		created = true
+		return fileBaseRefusal(kind, name, input.precondition, standing)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
 	}
-	if !created {
-		return artifact.ID, nil
+	if refusal := newArtifactNameRefusal(name); refusal != nil {
+		return refusal
 	}
-	if namesToken {
-		return "", uploadNoTokenRefusal(name)
+	if refusal := decisionsAreNodes(target, name); refusal != nil {
+		return refusal
 	}
-	return "", nil
+	slug, err := s.nextArtifactSlug(ctx, q, target, name)
+	if err != nil {
+		return err
+	}
+	if refusal := fileUnderRoleNameRefusal(target, kind, name, nil, slug); refusal != nil {
+		return refusal
+	}
+	if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
+		return refusal
+	}
+	if input.precondition != nil {
+		return uploadNoTokenRefusal(name)
+	}
+	return nil
 }
 
 // fleetServesFilesFromRows reports whether any live server process (processes.Bucketless, read in

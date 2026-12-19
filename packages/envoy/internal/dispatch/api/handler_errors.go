@@ -195,6 +195,14 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, duplicate.body(code))
 		return
 	}
+	// A file's or a picture's upload naming a token its newest version does not carry names that
+	// version's token and number (fileBaseRefusal, artifacts.go).
+	var fileBase *fileBaseMismatch
+	if errors.As(err, &fileBase) {
+		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
+		WriteJSON(w, status, body)
+		return
+	}
 	// A request refused for a deleted document names who deleted it and when
 	// (artifactDeletedError, artifact_removal.go). A browser keeps a 410 that carries no
 	// Cache-Control as fresh for ever, so without no-store a restored document would keep reading

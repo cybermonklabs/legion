@@ -539,9 +539,12 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 		"docs.Service.NamedVersion":   {reason: "the accepted suggestion's named version, which the write reaches only after AcceptSuggestion, named at-call", atCall: "docs.Service.AcceptSuggestion"},
 		"docs.Service.SuggestionKind": {reason: "stored state: both branches ignore its ErrAnchorMissing, and its other refusals are DOC_SCHEMA and the document read's own, which no write of this server produces"},
 	},
-	"POST /api/v2/issues/{key}/messages":        censusMessageCreateStops,
-	"POST /api/v2/agents/{session_id}/messages": censusMessageCreateStops,
-	"POST /api/v2/messages/{id}/replies":        censusMessageReplyStops,
+	"POST /api/v2/issues/{key}/messages":         censusMessageCreateStops,
+	"POST /api/v2/agents/{session_id}/messages":  censusMessageCreateStops,
+	"POST /api/v2/messages/{id}/replies":         censusMessageReplyStops,
+	"POST /api/v2/issues/{key}/artifacts":        censusUploadStops,
+	"POST /api/v2/projects/{key}/artifacts":      censusUploadStops,
+	"POST /api/v2/agents/{session_id}/artifacts": censusUploadStops,
 }
 
 // censusApprovalRequestStops are the entries POST /api/v2/artifacts/{id}/approval-requests
@@ -713,6 +716,42 @@ const (
 var censusAfterProvedByCI = routeStop{
 	reason: "the handler runs it only after refuseCheckProvedByCI, which the judge names at-call on every result",
 	atCall: "api.refuseCheckProvedByCI",
+}
+
+// censusUploadStops are the entries and rules of an upload (storeArtifact) that no input of a step
+// can make refuse, on each of its three routes: the new artifact's node, which the server builds;
+// the answer's read of the row, which reads no text and no blocks; and a document's work past
+// docs.WriteDocumentText, which the judge names at-call on every upload that sends text or
+// replaces a document, the move and the carry of its approval among it.
+var censusUploadStops = map[string]routeStop{
+	"docs.QueueNewArtifact": {reason: "the new artifact's node, which the server builds from the owner the path names, the slug it mints and the writer it resolves: " +
+		"dispatch_artifact sets no visibility"},
+	"graphstore.QueueCaused": {reason: "the new artifact's node the server builds (docs.QueueNewArtifact), and the block index of the text the upload writes: " +
+		"none for a file or an empty document, and a document with text reaches it only past docs.WriteDocumentText, which the judge names at-call"},
+	"docs.Ledger.CommitReading": {reason: "it commits the document writes the upload queued: none for a file, an empty document's seed, which it cannot refuse, " +
+		"and a document with text reaches it only past docs.WriteDocumentText, which the judge names at-call"},
+	"docs.Service.Blocks":            {reason: censusUploadAnswerReason},
+	"docs.Service.KeptText":          {reason: censusUploadAnswerReason},
+	"docs.Service.TextWithAsks":      {reason: censusUploadAnswerReason},
+	"docs.Service.VersionAskedText":  {reason: censusUploadAnswerReason},
+	"docs.MoveApprovalAsk":           censusAfterUploadText,
+	"docs.CarryUploadedApproval":     censusAfterUploadText,
+	"api.SpecForm.approvedSpecTexts": censusAfterUploadText,
+	"api.specFormMarkdown":           censusAfterUploadText,
+	"api.specFormResult.refusal":     censusAfterUploadText,
+	"specform.ExtractDocument":       censusAfterUploadText,
+}
+
+const censusUploadAnswerReason = "the upload's answer reads its row with no include (answerUploadV2), so it reads no document text and no blocks"
+
+// censusAfterUploadText is an entry or a rule of a replaced document's upload that the write
+// reaches only after docs.WriteDocumentText, which the judge names at-call on every upload that
+// replaces a document, or before it, where the check sends no content, the rule of an upload with
+// none (blankUploadRefusal).
+var censusAfterUploadText = routeStop{
+	reason: "a replaced document's work, which the write reaches only after docs.WriteDocumentText, named at-call on every replacement whose content the check sends " +
+		"(and on one whose content it does not send, blankUploadRefusal before it)",
+	atCall: "docs.WriteDocumentText",
 }
 
 // censusCode is one code a refusal answers, read from apicode/codes.go, which declares each code
