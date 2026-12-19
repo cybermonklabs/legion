@@ -1,6 +1,7 @@
 package record
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -235,7 +236,9 @@ func TestTheReadablePredicateRaisesNoErrorOnAnyPayload(t *testing.T) {
 	t.Logf("predicate returned without error for %d malformed payloads", checked)
 }
 
-func TestRequiredKeysAreWitnessedWithinTheirDiscriminatorBranch(t *testing.T) {
+// requiredKeysAreWitnessedWithinTheirDiscriminatorBranch is the required-key inventory, which
+// TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread runs as its subtest.
+func requiredKeysAreWitnessedWithinTheirDiscriminatorBranch(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -303,4 +306,84 @@ func TestRequiredKeysAreWitnessedWithinTheirDiscriminatorBranch(t *testing.T) {
 		t.Fatal("no required-key branch was exercised")
 	}
 	t.Logf("checked %d required-key fixture removals across %d branches", checked, len(requiredKeys))
+}
+
+// A payload that is JSON null holds no key, so for every kind that requires a key the decoder
+// refuses it and the predicate of readable rows leaves it out.
+func TestANullPayloadOfAKindWithRequiredKeysIsNotReadable(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	checked := 0
+	inTx(t, st, func(tx pgx.Tx) {
+		for scope, keys := range requiredKeys {
+			if scope.Discriminator != "" {
+				continue
+			}
+			row := OutboxRow{Kind: scope.Kind, Issue: exampleRowIssue(scope.Kind), Payload: json.RawMessage(`null`)}
+			if _, unreadable := DecodeOutboxPayload(row); unreadable == nil {
+				t.Errorf("the decoder reads a null %s payload, which holds none of the keys %v it requires", scope.Kind, keys)
+			}
+			if sqlReadable(t, tx, row) {
+				t.Errorf("the predicate admits a null %s payload, which holds none of the keys %v it requires", scope.Kind, keys)
+			}
+			checked++
+		}
+	})
+	if checked == 0 {
+		t.Fatal("no kind requires a key, so no null payload was judged")
+	}
+}
+
+// readablePlanMemoryLimit bounds the server memory one prepared statement that carries the
+// predicate of readable rows holds once it has run seven times. Written as SQL expressions, the
+// predicate made that statement hold 3.3 MB.
+const readablePlanMemoryLimit = 1 << 20
+
+// pgx prepares each statement under a name on each connection that runs it, and the server keeps
+// the statement and its plans for the life of that connection, so a large plan of the predicate is
+// held once per statement that carries it, on every connection of the pool.
+func TestAPlanOfTheReadablePredicateHoldsLittleServerMemory(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	config := st.Pool().Config().ConnConfig.Copy()
+	if config.DefaultQueryExecMode != pgx.QueryExecModeCacheStatement {
+		t.Fatalf("the pool runs statements in pgx mode %v, not the named prepared statements this test measures", config.DefaultQueryExecMode)
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	held := func() int64 {
+		t.Helper()
+		var bytes int64
+		if err := conn.QueryRow(ctx, `select sum(total_bytes)::bigint from pg_backend_memory_contexts`).Scan(&bytes); err != nil {
+			t.Fatal(err)
+		}
+		return bytes
+	}
+	// Load the catalog entries of outbox and of jsonpath first, so the measure holds the plan alone.
+	if _, err := conn.Exec(ctx, `select count(*) from outbox where payload @@ '$.a == 1'`, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
+	before := held()
+	statement := `select id from outbox where id = $1 and ` + string(outboxReadable)
+	for range 7 {
+		if _, err := conn.Exec(ctx, statement, int64(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	added := held() - before
+	var prepared int
+	if err := conn.QueryRow(ctx, `select count(*) from pg_prepared_statements where statement = $1`, statement).Scan(&prepared); err != nil {
+		t.Fatal(err)
+	}
+	if prepared != 1 {
+		t.Fatalf("the connection holds %d prepared statements of the predicate, want 1: the measure would see no plan", prepared)
+	}
+	t.Logf("one prepared statement of the predicate added %d bytes of server memory", added)
+	if added > readablePlanMemoryLimit {
+		t.Errorf("one prepared statement of the predicate added %d bytes of server memory, over the limit of %d", added, readablePlanMemoryLimit)
+	}
 }

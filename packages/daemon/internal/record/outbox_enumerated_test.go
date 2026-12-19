@@ -247,6 +247,6 @@ func TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread(t *tes
 	if leavesChecked == 0 {
 		t.Fatal("no rejecting string leaves were exercised")
 	}
-	t.Run("required-key-inventory", TestRequiredKeysAreWitnessedWithinTheirDiscriminatorBranch)
+	t.Run("required-key-inventory", requiredKeysAreWitnessedWithinTheirDiscriminatorBranch)
 	t.Logf("exercised %d rejecting string leaves and %d enumerated field paths", leavesChecked, len(seen))
 }
