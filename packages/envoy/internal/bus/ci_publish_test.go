@@ -1,10 +1,13 @@
 package bus
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +16,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -292,5 +297,92 @@ func TestStoredCIReadsTheCopyAtItsSequenceWithEveryHeader(t *testing.T) {
 	}
 	if _, err := client.StoredCI(rowWait(t), ack.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("a read past the last sequence = %v, want nats.ErrMsgNotFound", err)
+	}
+}
+
+// nats.go decodes a header block only up to its first blank line, while nats-server reads a
+// Nats-Msg-Id anywhere in the block and writes a direct get's four headers after the ones the
+// message was stored with. So a user who publishes a message whose block is
+// "NATS/1.0\r\nNats-Msg-Id: <id>\r\n\r\n\r\n" and has a direct get of it answered on the lane stores a
+// copy the stream counts under <id> and whose Nats-Stream a Go reader cannot see. StoredCI reads
+// such a block as one that does not decode, with no headers and no message id, so the copy is not
+// the publisher's own even where its body is the publisher's envelope, and SettleCIDuplicate
+// publishes again. Control: the stream answers the publish under <id> as a duplicate of that copy,
+// so the plant took. Mutant: the block taken as nats.go decodes it (the settle takes the copy as its
+// own and publishes nothing).
+func TestAHeaderBlockWithABlankLineBeforeItsEndIsNoCopyOfThePublishersOwn(t *testing.T) {
+	t.Parallel()
+	client := ciStreamClient(t)
+	source := nats.StreamConfig{Name: "PLANT_SOURCE", Subjects: []string{"plant.>"}, AllowDirect: true, Storage: nats.MemoryStorage, MaxBytes: 1 << 20}
+	if _, err := client.JS().AddStream(&source, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("make %s: %v", source.Name, err)
+	}
+	body, err := json.Marshal(ciTestEnvelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawHeaderPublish(t, testnats.URL(t), "plant.copy", "NATS/1.0\r\nNats-Msg-Id: "+ciTestEnvelope.SourceEventID+"\r\n\r\n\r\n", body)
+	conn := client.Connection()
+	if err := conn.PublishRequest("$JS.API.DIRECT.GET."+source.Name, ciTestEnvelope.Topic, []byte(`{"seq":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, topology.CIEventsStream+" to store the direct get's copy", func() (error, bool) {
+		info, err := client.JS().StreamInfo(topology.CIEventsStream, nats.Context(rowWait(t)))
+		return err, err == nil && info.State.Msgs == 1
+	})
+	ack, err := client.PublishCI(rowWait(t), ciTestEnvelope)
+	if err != nil || !ack.Duplicate {
+		t.Fatalf("the publish = %+v, %v, want a duplicate of the planted copy", ack, err)
+	}
+	if stored, err := client.StoredCI(rowWait(t), ack.Sequence); err != nil || stored.MsgID != "" || stored.Header != nil {
+		t.Errorf("the planted copy read back with id %q and headers %v (%v), want neither", stored.MsgID, stored.Header, err)
+	}
+	if settled, republished, err := client.SettleCIDuplicate(rowWait(t), ciTestEnvelope, ack); err != nil || !republished || settled.Duplicate {
+		t.Fatalf("the settle = %+v, %t, %v, want a republish stored anew", settled, republished, err)
+	}
+}
+
+// rawHeaderPublish connects to address, a nats:// URL with its user and password, over plain TCP,
+// and publishes body on subject with header as its header block, written byte for byte, which a
+// nats.go client cannot send: it builds a block from a map.
+func rawHeaderPublish(t *testing.T, address, subject, header string, body []byte) {
+	t.Helper()
+	parsed, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", parsed.Host, 10*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", parsed.Host, err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "INFO ") {
+		t.Fatalf("the server's first line = %q, %v, want its INFO", line, err)
+	}
+	password, _ := parsed.User.Password()
+	connect, err := json.Marshal(map[string]any{"user": parsed.User.Username(), "pass": password, "headers": true, "verbose": false, "pedantic": false, "protocol": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, "CONNECT %s\r\nHPUB %s %d %d\r\n%s%s\r\nPING\r\n", connect, subject, len(header), len(header)+len(body), header, body); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		line, err := reader.ReadString('\n')
+		switch {
+		case err != nil:
+			t.Fatalf("read the server's answer to the raw publish: %v", err)
+		case strings.HasPrefix(line, "-ERR"):
+			t.Fatalf("the server refused the raw publish: %s", strings.TrimSpace(line))
+		case line == "PONG\r\n":
+			return
+		}
 	}
 }

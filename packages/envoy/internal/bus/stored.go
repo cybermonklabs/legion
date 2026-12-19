@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -333,7 +334,7 @@ func (c *Client) storedMessage(ctx context.Context, apiSubject string, request a
 	// the key of the frame it was taken from, and the only reader is cmd/listener's walk, which names
 	// the message by that key in an exception about the copy (takenFrameOriginal); no reader judges a
 	// copy's owner, wake or dead letter by it.
-	if len(message.Header) > 0 {
+	if len(message.Header) > 0 && headerBlockEndsAtItsFirstBlankLine(message.Header) {
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.Header = header
 			stored.MsgID = header.Get(nats.MsgIdHdr)
@@ -341,6 +342,17 @@ func (c *Client) storedMessage(ctx context.Context, apiSubject string, request a
 		}
 	}
 	return stored, nil
+}
+
+// headerBlockEndsAtItsFirstBlankLine reports whether block, a stored message's header block, ends
+// at its first blank line, as every block a client or the server writes does. nats.go decodes a
+// block only up to that line, while nats-server reads a Nats-Msg-Id anywhere in it and writes a
+// direct get's four headers (directGetHeaders) after the ones the message was stored with, so a
+// block a user wrote with a blank line before its end would hide those headers from the decode;
+// storedMessage reads such a block as one that does not decode.
+func headerBlockEndsAtItsFirstBlankLine(block []byte) bool {
+	end := bytes.Index(block, []byte("\r\n\r\n"))
+	return end >= 0 && end+len("\r\n\r\n") == len(block)
 }
 
 // requestStoredMessage decodes the fields the caller needs from the reply to request, sent to
