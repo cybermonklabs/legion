@@ -93,10 +93,11 @@ func TestANewPullRequestOfATaskAtItsMergeStartsItsMerger(t *testing.T) {
 // merger reports, as its role says (prompts/roles/merger.md, steps 2 and 8 and "Working with
 // Legion"): it calls handoff_complete before the merge, naming #45 and the head it merges, with no
 // report and no verdict (merging writes no handoff, phase.Handoff), and then merges #45, here into
-// LEGION-209's branch, after which it only tells the architect. The merger's report at the merge
-// ends its merge run in that same step (LEGION 2026-12-18 23:57Z). So after the report no merger
-// run is open, and the open of #60 then starts the merger on #60: one merger start of M queued,
-// which names #60, and at most one open merger run.
+// LEGION-209's branch, after which it only tells the architect. handoff_complete ends nothing, so
+// the merge run stays open after it; the merge of the task's own pull request into another
+// issue's branch ends that run (LEGION 2026-12-19 00:08:46Z). So after the merge no merger run is
+// open, and the open of #60 then starts the merger on #60: one merger start of M queued, which
+// names #60, and at most one open merger run.
 func TestANewPullRequestOfATaskAtItsMergeWithNoMergerRunStartsItsMergerOnIt(t *testing.T) {
 	t.Parallel()
 	f := mergeTaskAtItsMerge(t)
@@ -114,11 +115,15 @@ func TestANewPullRequestOfATaskAtItsMergeWithNoMergerRunStartsItsMergerOnIt(t *t
 	report.HandoffRecord, report.HandoffVersion = "", 0
 	report.Summary = fmt.Sprintf("Merging %s#%d at %s.", own.Repo, own.Number, own.HeadSHA)
 	mustTake(t, "M's merger's report before its merge", apply("merger-report", report))
-	if runs := newPullMergerRuns(t, f.pool, f.issue.Key); len(runs) != 0 {
-		t.Fatalf("M's merger's report at the merge ended no run: merger runs open %v (M = %+v)", runs, tasksOf(t, f.pool, f.engine, f.issue.Key)["m"])
+	if runs := newPullMergerRuns(t, f.pool, f.issue.Key); len(runs) != 1 || runs[0] != int64(run.Entry.Entry) {
+		t.Fatalf("M's merger's handoff_complete before its merge changed its merge run: merger runs open %v, want only entry %d", runs, run.Entry.Entry)
 	}
 	mustTake(t, "M's pull request merged into LEGION-209's branch", apply("merged-into-209", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
 		HeadSHA: own.HeadSHA, MergeSHA: "merge-m", Base: claim.IssueBranch("LEGION-209"), MergedAt: stepClock.Add(time.Hour)}))
+	if runs := newPullMergerRuns(t, f.pool, f.issue.Key); len(runs) != 0 {
+		t.Fatalf("the merge of M's own pull request into LEGION-209's branch ended no merge run: merger runs open %v (M = %+v)",
+			runs, tasksOf(t, f.pool, f.engine, f.issue.Key)["m"])
+	}
 	queuedBefore := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m"))
 	mustTake(t, "a new pull request of M's branch onto main", apply("opened-new", intake.PullRequestOpened{Repo: own.Repo, Number: 60, Branch: own.Branch,
 		Base: "main", HeadSHA: "head-m2", UpdatedAt: stepClock.Add(2 * time.Hour)}))
