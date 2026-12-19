@@ -5,21 +5,26 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
 // Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
 // reading summary into the full report, its markers and ACME keys mapped back, with the
-// consumer's concurrent CI changes, and posts it to the consumer's issue when asked.
+// consumer's concurrent CI changes, and attaches it to the consumer's issue when asked, with a
+// comment that links it and fits Dispatch's bounds.
 
 //go:embed train-classify.py
 var trainClassify []byte
@@ -244,18 +249,210 @@ func qualificationLabel(s readingSummary) string {
 	return ""
 }
 
+// commentBlockUnits is the most UTF-16 units Dispatch takes in one block of a comment's body (a
+// paragraph, a list, a table, a heading). It refuses a comment with a longer block, as it refused a
+// seven-day reading's whole report: "CAP_EXCEEDED: body block 34 (text) is 184711 characters over
+// the 32000-character block limit (216711/32000)".
+const commentBlockUnits = 32000
+
+// commentRows is how many rows of a table, and how many items of a list (at any depth), the
+// comment carries; the attached report holds them all. Dispatch reads a body that weighs more than
+// 65,536 elements as no markdown and cuts it at its blank lines into "(text)" blocks, as in that
+// refusal: it weighed the report at 91,393 elements, 76,870 of them in its table of 1,670 rows.
+// Cut to 100 rows, that report's comment is 77,411 units, weighs 12,390 elements by Dispatch's own
+// count, and its longest block is 15,877 units.
+const commentRows = 100
+
+// What makes a line of the report a table's delimiter row, a list item or a heading, and
+// --post-issue an issue key.
+var (
+	tableDelimiter = regexp.MustCompile(`^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$`)
+	listItem       = regexp.MustCompile(`^([-*+]|[0-9]{1,9}[.)])( |$)`)
+	heading        = regexp.MustCompile(`^#{1,6} `)
+	postIssueKey   = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+)
+
+// reportBlocks cuts the report's lines into its top-level blocks as markdown reads them: at empty
+// lines, except where a list runs on past one into an item with its marker or into an indented
+// line, or an indented block runs on into another indented line, which markdown reads as one block.
+func reportBlocks(report []string) [][]string {
+	var blocks [][]string
+	var chunk []string
+	for _, l := range append(slices.Clip(report), "") {
+		if l != "" {
+			chunk = append(chunk, l)
+			continue
+		}
+		if len(chunk) == 0 {
+			continue
+		}
+		if n := len(blocks); n > 0 && runsOn(blocks[n-1][0], chunk[0]) {
+			blocks[n-1] = append(append(blocks[n-1], ""), chunk...)
+		} else {
+			blocks = append(blocks, chunk)
+		}
+		chunk = nil
+	}
+	return blocks
+}
+
+func runsOn(first, next string) bool {
+	indented := func(l string) bool { return l[0] == ' ' || l[0] == '\t' }
+	marker := func(l string) string {
+		m := listItem.FindStringSubmatch(l)
+		if m == nil {
+			return ""
+		}
+		return m[1][len(m[1])-1:]
+	}
+	list := marker(first) != ""
+	if indented(next) {
+		return list || indented(first)
+	}
+	return list && marker(next) == marker(first)
+}
+
+// cutBlock is block as the comment carries it: whole, or, for a table or a list longer than
+// commentRows, its header and first commentRows rows or its first commentRows items, then a line
+// that says how many the report holds and links it at ref.
+func cutBlock(block []string, ref string) [][]string {
+	if len(block) > 1 && block[0][0] == '|' && tableDelimiter.MatchString(block[1]) {
+		if rows := len(block) - 2; rows > commentRows {
+			return [][]string{block[:2+commentRows], {fmt.Sprintf("This table shows the first %d of its %d rows; the report holds them all: %s.", commentRows, rows, ref)}}
+		}
+		return [][]string{block}
+	}
+	var items []int
+	if listItem.MatchString(block[0]) {
+		for i, l := range block {
+			if listItem.MatchString(strings.TrimLeft(l, " \t")) {
+				items = append(items, i)
+			}
+		}
+	}
+	if len(items) <= commentRows {
+		return [][]string{block}
+	}
+	kept := block[:items[commentRows]]
+	for kept[len(kept)-1] == "" {
+		kept = kept[:len(kept)-1]
+	}
+	return [][]string{kept, {fmt.Sprintf("This list shows the first %d of its %d items; the report holds them all: %s.", commentRows, len(items), ref)}}
+}
+
+// utf16Units is text's length as Dispatch counts it, in UTF-16 code units.
+func utf16Units(text string) int {
+	n := 0
+	for _, r := range text {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// readingComment is the comment that stands for a reading's report on the consumer's issue: a line
+// that links the whole report at ref, then the report's blocks, each table and list longer than
+// commentRows cut by cutBlock. It refuses a comment any block of which passes commentBlockUnits,
+// naming the block, so no section too long for Dispatch is ever posted.
+func readingComment(report []string, ref string) (string, error) {
+	blocks := [][]string{{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". Each table and list cut below says how many rows the report holds."}}
+	for _, block := range reportBlocks(report) {
+		blocks = append(blocks, cutBlock(block, ref)...)
+	}
+	under := "the report's start"
+	parts := make([]string, len(blocks))
+	for i, block := range blocks {
+		for _, l := range block {
+			if heading.MatchString(l) {
+				under = fmt.Sprintf("%q", l)
+			}
+		}
+		parts[i] = strings.Join(block, "\n")
+		if units := utf16Units(parts[i]); units > commentBlockUnits {
+			opening := []rune(block[0])
+			if len(opening) > 60 {
+				opening = append(opening[:60], '…')
+			}
+			return "", fmt.Errorf("the comment's block %d, under %s, opening %q, is %d UTF-16 units, past Dispatch's %d-unit block bound; nothing is posted", i+1, under, string(opening), units, commentBlockUnits)
+		}
+	}
+	return strings.Join(parts, "\n\n") + "\n", nil
+}
+
+// readingArtifactName names the report's artifact after the reading's Actions run, read from the
+// invocation.json that inventoried the summary's exact bytes, so an artifact never carries another
+// reading's run. A pod qualification ran in no Actions run: its artifact is named after the
+// summary's digest instead.
+func readingArtifactName(invocationRaw, summaryRaw []byte) (string, error) {
+	var inv struct {
+		RunID string         `json:"run_id"`
+		Files []fileIdentity `json:"files"`
+	}
+	if err := json.Unmarshal(invocationRaw, &inv); err != nil {
+		return "", fmt.Errorf("invocation: %w", err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(summaryRaw))
+	if !slices.Contains(inv.Files, fileIdentity{Kind: "reading-summary", Member: "reading.json", SHA256: digest, Bytes: int64(len(summaryRaw))}) {
+		return "", fmt.Errorf("the invocation inventories no reading.json of the summary's sha256 %s and %d bytes", digest, len(summaryRaw))
+	}
+	if inv.RunID == "" {
+		return "ci-reading-pod-" + digest[:12] + ".txt", nil
+	}
+	run, err := strconv.ParseUint(inv.RunID, 10, 64)
+	if err != nil || run == 0 {
+		return "", fmt.Errorf("the invocation's run_id %q is no Actions run", inv.RunID)
+	}
+	return fmt.Sprintf("ci-reading-%d.txt", run), nil
+}
+
+// postReading attaches the report at output to the issue as the file name, then posts body, the
+// comment built to link it at ref. Dispatch names the file by its own answer, which differs from
+// ref only where ref's slug is taken; the comment is then built and checked again with the
+// reference the answer names.
+func postReading(ctx context.Context, issue, name, output string, report []string, ref, body string) error {
+	var answer bytes.Buffer
+	upload := exec.CommandContext(ctx, "dispatch", "artifact", "--issue", issue, "--name", name, "--path", output)
+	upload.Stdout, upload.Stderr = io.MultiWriter(os.Stdout, &answer), os.Stderr
+	if err := upload.Run(); err != nil {
+		return fmt.Errorf("dispatch artifact --issue %s --name %s: %w; no comment is posted", issue, name, err)
+	}
+	named := regexp.MustCompile(`dispatch://` + regexp.QuoteMeta(issue) + `/artifact/[a-z0-9]+(-[a-z0-9]+)*`).FindString(answer.String())
+	if named == "" {
+		return fmt.Errorf("dispatch artifact's answer names no dispatch://%s/artifact/ reference for %s; no comment is posted", issue, name)
+	}
+	if named != ref {
+		var err error
+		if body, err = readingComment(report, named); err != nil {
+			return err
+		}
+	}
+	comment := exec.CommandContext(ctx, "dispatch", "comment", "--issue", issue, "--body-file", "-")
+	comment.Stdin = strings.NewReader(body)
+	comment.Stdout, comment.Stderr = os.Stdout, os.Stderr
+	if err := comment.Run(); err != nil {
+		return fmt.Errorf("dispatch comment --issue %s: %w; the report is attached as %s", issue, err, named)
+	}
+	return nil
+}
+
 func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("reading-report", flag.ContinueOnError)
 	summaryPath := flags.String("summary", "", "the public reading.json of the reading")
 	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each citation marker and ACME key, and what it stands for")
 	concurrentPath := flags.String("concurrent", "", "the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line")
 	output := flags.String("output", "", "new file for the full private report")
-	post := flags.String("post-issue", "", "the consumer's issue key: post the report there as a comment")
+	post := flags.String("post-issue", "", "the consumer's issue key: attach the report there as a .txt file, then post a comment that links it")
+	invocationPath := flags.String("invocation", "", "with --post-issue, the invocation.json of the run that wrote the summary, whose run names the attached file")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
 	if flags.NArg() != 0 || *summaryPath == "" || *keysPath == "" || *concurrentPath == "" || *output == "" {
 		return 2, fmt.Errorf("reading-report needs --summary, --keys, --concurrent and --output")
+	}
+	if (*post == "") != (*invocationPath == "") {
+		return 2, fmt.Errorf("reading-report takes --post-issue and --invocation together")
+	}
+	if *post != "" && !postIssueKey.MatchString(*post) {
+		return 2, fmt.Errorf("--post-issue %q is no issue key", *post)
 	}
 	raw, err := os.ReadFile(*summaryPath)
 	if err != nil {
@@ -277,16 +474,33 @@ func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if err := writeNew(*output, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
-		return 1, err
-	}
+	report := []byte(strings.Join(lines, "\n") + "\n")
 	if *post == "" {
+		if err := writeNew(*output, report); err != nil {
+			return 1, err
+		}
 		return 0, nil
 	}
-	cmd := exec.CommandContext(ctx, "dispatch", "comment", "--issue", *post, "--body-file", *output)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return 1, fmt.Errorf("dispatch comment --issue %s: %w", *post, err)
+	invocationRaw, err := os.ReadFile(*invocationPath)
+	if err != nil {
+		return 1, err
+	}
+	name, err := readingArtifactName(invocationRaw, raw)
+	if err != nil {
+		return 1, err
+	}
+	// Dispatch spells an artifact's slug as its name with each run of characters other than a
+	// lower-case letter or a digit written as one dash, so of this name only the "." changes.
+	ref := "dispatch://" + *post + "/artifact/" + strings.ReplaceAll(name, ".", "-")
+	body, err := readingComment(lines, ref)
+	if err != nil {
+		return 1, err
+	}
+	if err := writeNew(*output, report); err != nil {
+		return 1, err
+	}
+	if err := postReading(ctx, *post, name, *output, lines, ref, body); err != nil {
+		return 1, err
 	}
 	return 0, nil
 }

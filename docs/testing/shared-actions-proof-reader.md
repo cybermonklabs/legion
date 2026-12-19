@@ -118,7 +118,10 @@ In the issue pod:
 - `train-lines --issue <key> --comments <file> --output <file>` reduces the train's comments, as `dispatch api` gives them, to the public file, as above, or writes nothing and names each comment that refuses it.
 
 - `reading-report --summary <reading.json> --keys <keys.json> --concurrent <file> --output <file>` maps the copy's markers and keys back and adds the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line, each of which must have merged into `main` in the window.
-  With `--post-issue <key>` it posts the report as a comment on the consumer's issue.
+  With `--post-issue <key> --invocation <invocation.json>` it attaches the report to the consumer's issue as the file `ci-reading-<run id>.txt`, named after the run that the invocation records once the invocation inventories the summary's exact bytes; a pod qualification, which ran in no Actions run, is named `ci-reading-pod-<the summary's sha256, first 12 digits>.txt`.
+  It then posts one comment that links that file and carries the report with each table and list longer than 100 rows (list items at any depth) cut to its first 100, and a line under each cut one that says how many rows the file holds.
+  Dispatch takes at most 32,000 UTF-16 units in one block of a comment, and reads a body that weighs more than 65,536 elements as no markdown, so a seven-day reading's whole report does not fit in a comment.
+  Before it writes or attaches anything, the command refuses a comment that has a block past 32,000 units, and names the block's heading, its first words and its size.
   The report of a summary that `diagnose` wrote begins with a line that calls it a pod qualification and names the replayed session's hash and size, its frozen clock, and its differential against the Dispatch version or that it has none.
   The report of a summary that `record` wrote begins with a line that calls it a pod qualification and names only its frozen clock.
   Each such line says the reading is no Actions proof and no consumer reading; a proof summary's report has no such line.

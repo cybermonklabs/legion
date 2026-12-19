@@ -46,6 +46,7 @@ go_binary(
 go_test(
     name = "ci-test-results_test",
     srcs = [
+        "adapter_test.go",
         "measurement_test.go",
         "reading_test.go",
         "reports_test.go",
