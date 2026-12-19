@@ -3,7 +3,7 @@ name: Scratch label pair
 'on':
   push:
     branches:
-    - legion/INFRA-8857.shared-pair
+    - legion/INFRA-8857.shared-drift
 permissions:
   contents: read
 env:
@@ -463,6 +463,11 @@ jobs:
         export-go-env: 'true'
         test-docker: ${{ steps.restores.outputs.docker == 'true' }}
         repo-contents: 'true'
+    - name: Drift LEGION_ID_KERNEL in this second copy alone
+      if: steps.restores.outputs.empty != 'true'
+      run: 'echo "LEGION_ID_KERNEL=0b7a461fefbb68e518e51884369a4b88baffdb40b7e578921f3f88649ebc6494" >> "$GITHUB_ENV"
+
+        '
     - name: Check the test Docker's contract
       if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
       run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
@@ -875,6 +880,11 @@ jobs:
         export-go-env: 'true'
         test-docker: ${{ steps.restores.outputs.docker == 'true' }}
         repo-contents: 'true'
+    - name: Drift LEGION_ID_KERNEL in this second copy alone
+      if: steps.restores.outputs.empty != 'true'
+      run: 'echo "LEGION_ID_KERNEL=0b7a461fefbb68e518e51884369a4b88baffdb40b7e578921f3f88649ebc6494" >> "$GITHUB_ENV"
+
+        '
     - name: Check the test Docker's contract
       if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
       run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
@@ -1073,6 +1083,11 @@ jobs:
         export-go-env: 'true'
         test-docker: ${{ steps.restores.outputs.docker == 'true' }}
         repo-contents: 'true'
+    - name: Drift LEGION_ID_KERNEL in this second copy alone
+      if: steps.restores.outputs.empty != 'true'
+      run: 'echo "LEGION_ID_KERNEL=0b7a461fefbb68e518e51884369a4b88baffdb40b7e578921f3f88649ebc6494" >> "$GITHUB_ENV"
+
+        '
     - name: Validate this leg's selection
       run: bash .github/scripts/ci-leg.sh validate "test-browser" "${{ matrix.leg }}"
     - name: Prepare this leg's tests
