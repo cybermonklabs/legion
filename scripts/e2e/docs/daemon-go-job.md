@@ -47,28 +47,21 @@ The session defaults to `OMP_SESSION_ID`, and the title defaults to the session 
 When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--dry-run` renders and server-validates the Job without creating it.
 It uploads nothing, so its manifest names the generation of `config.json` as `none`.
-`--no-skips` makes a skipped test fail the verdict, for a run whose every named test must run.
 
 `--out` must name a new or empty directory.
 The output directory holds the Job manifest, `config.json`, `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 `config.json` is the run configuration: the steps, the environment and the options.
 The client uploads it, and the manifest carries only its generation and SHA-256, which the Job checks after it fetches the file.
 The same run data, except the manifest, is copied to the bucket.
-The client prints `RESULT <name> pass|fail|skip|missing packages=<packages>` for each name.
+The client prints `RESULT <name> pass|fail|skip|missing packages=<packages>` for each name and a final `VERDICT pass|fail`.
 The runner reads the top-level test events from `go test -json`.
 For each name, it reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that appears in no listed package is missing.
 The package list names the packages that emitted a result for that name.
+A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
+A skip fails the verdict, as a failure or a missing name does: `VERDICT pass` needs every named test to run and pass.
 For a skip, `verdict.tsv` also holds what the test said in the packages where it skipped: its last five output lines there, the `t.Skip` message among them, or `no message`.
-The client prints `SKIPPED <name> packages=<packages>: <message>` for each skipped name, then one final verdict:
-
-- `VERDICT pass` when every named test passed and none skipped.
-
-- `VERDICT skipped: <n> skipped, none failed` when some skipped and none failed or went missing; with `--no-skips` this is `VERDICT fail: <n> skipped under --no-skips`.
-
-- `VERDICT fail` when a named test failed or is missing, or a `go test` command exited nonzero, even if every named test emitted a pass.
-
-- `VERDICT unknown: no requested test ran to a result` when every named test is missing, so the run judged nothing.
+The client prints `SKIPPED <name> packages=<packages>: <message>` for each skipped name before the verdict.
 
 The client waits for the Job to complete before it reports the final failed-pod count.
 The client prints the final failed-pod count and records it in `run.json`.
@@ -77,4 +70,4 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for `VERDICT pass` and for `VERDICT skipped` without `--no-skips`, 1 for `VERDICT fail`, 2 for invalid input, and 3 for `VERDICT unknown` or when the Job cannot provide evidence.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.

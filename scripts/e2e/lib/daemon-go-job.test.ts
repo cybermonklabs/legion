@@ -951,12 +951,13 @@ esac
   expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
   expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
-  // Each verdict over two named tests, as the runner writes it, with what the client must print and
-  // exit; the skipped verdict's control is the same rows under --no-skips, which must fail.
+  // Each verdict, as the runner writes it, with what the client must print and exit. A skip fails
+  // the verdict, as a failure or a missing name does: a run passes only when every named test ran
+  // and passed. The step is two named tests unless a row names its own.
   const verdicts: ReadonlyArray<{
     readonly name: string;
+    readonly step?: string;
     readonly rows: string;
-    readonly flags?: readonly string[];
     readonly exit: number;
     readonly says: readonly string[];
     readonly never: readonly string[];
@@ -966,50 +967,52 @@ esac
       rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tFAIL\t./internal/intake\t\n",
       exit: 1,
       says: ["RESULT TestOther fail", "VERDICT fail"],
-      never: ["VERDICT pass", "VERDICT skipped"],
+      never: ["VERDICT pass"],
     },
     {
       name: "missing",
       rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tMISSING\tnone\t\n",
       exit: 1,
       says: ["RESULT TestOther missing packages=none", "VERDICT fail"],
-      never: ["VERDICT pass", "VERDICT unknown"],
+      never: ["VERDICT pass"],
+    },
+    {
+      name: "every-test-missing",
+      rows: "1\tTestArtifact\tMISSING\tnone\t\n1\tTestOther\tMISSING\tnone\t\n",
+      exit: 1,
+      says: ["RESULT TestArtifact missing", "VERDICT fail"],
+      never: ["VERDICT pass"],
     },
     {
       name: "skipped",
       rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tSKIP\t./internal/intake\tintake_test.go:12: no database here\n",
-      exit: 0,
+      exit: 1,
       says: [
         "RESULT TestOther skip packages=./internal/intake",
         "SKIPPED TestOther packages=./internal/intake: intake_test.go:12: no database here",
-        "VERDICT skipped: 1 skipped, none failed",
+        "VERDICT fail",
       ],
-      never: ["VERDICT pass", "VERDICT fail"],
+      never: ["VERDICT pass"],
     },
     {
-      name: "skipped-under-no-skips",
-      rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tSKIP\t./internal/intake\tintake_test.go:12: no database here\n",
-      flags: ["--no-skips"],
+      // One named test across a package pattern, as a release check's single case runs, that
+      // skipped everywhere.
+      name: "the-one-named-test-skipped",
+      step: "packages/daemon:./internal/dispatch/...:TestEveryContentWriteNamesItsDeleteCount",
+      rows: "1\tTestEveryContentWriteNamesItsDeleteCount\tSKIP\t./internal/dispatch/api\tevery_content_write_test.go:30: no database here\n",
       exit: 1,
       says: [
-        "SKIPPED TestOther packages=./internal/intake: intake_test.go:12: no database here",
-        "VERDICT fail: 1 skipped under --no-skips",
+        "SKIPPED TestEveryContentWriteNamesItsDeleteCount packages=./internal/dispatch/api: every_content_write_test.go:30: no database here",
+        "VERDICT fail",
       ],
-      never: ["VERDICT pass", "VERDICT skipped"],
+      never: ["VERDICT pass"],
     },
     {
       name: "skipped-and-failed",
       rows: "1\tTestArtifact\tFAIL\t./internal/intake\t\n1\tTestOther\tSKIP\t./internal/intake\tintake_test.go:12: no database here\n",
       exit: 1,
       says: ["SKIPPED TestOther", "VERDICT fail"],
-      never: ["VERDICT pass", "VERDICT skipped"],
-    },
-    {
-      name: "unknown",
-      rows: "1\tTestArtifact\tMISSING\tnone\t\n1\tTestOther\tMISSING\tnone\t\n",
-      exit: 3,
-      says: ["RESULT TestArtifact missing", "VERDICT unknown: no requested test ran to a result"],
-      never: ["VERDICT pass", "VERDICT fail"],
+      never: ["VERDICT pass"],
     },
     {
       name: "skip-without-a-message",
@@ -1024,11 +1027,10 @@ esac
     const answered = client(
       repo,
       [
-        ...(verdict.flags ?? []),
         "--ref",
         "HEAD",
         "--step",
-        "packages/daemon:./internal/intake:TestArtifact,TestOther",
+        verdict.step ?? "packages/daemon:./internal/intake:TestArtifact,TestOther",
         "--session",
         "abc",
         "--session-title",

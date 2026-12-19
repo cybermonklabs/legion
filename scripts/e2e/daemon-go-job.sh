@@ -4,12 +4,12 @@
 # A step's test list is comma-separated, or @<file> for a file of test names, one per line: the kernel refuses
 # any one argument or environment string over 128 KiB (MAX_ARG_STRLEN), which a whole package's names exceed,
 # so no list of test names travels as one argument here or into the Job.
-# The verdict is pass (exit 0) when every named test passed, skipped (exit 0, each skip named with its
-# message) when some skipped and none failed, fail (exit 1) on a failure, a missing name or a nonzero
-# go test exit, and unknown (exit 3) when no named test ran to a result. --no-skips fails a skip.
+# The verdict is pass (exit 0) only when every named test passed and every go test command exited 0,
+# and fail (exit 1) otherwise: a failure, a skip, a missing name or a nonzero go test exit. Each skip
+# is named with what the test said.
 set -euo pipefail
 ref='' out='' patch='' image=''
-timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false no_skips=false
+timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false
 wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
@@ -19,7 +19,6 @@ while [ "$#" -gt 0 ]; do
     --race) race=true; shift ;;
     --no-nats) nats=false; shift ;;
     --dry-run) dry=true; shift ;;
-    --no-skips) no_skips=true; shift ;;
     --ref|--step|--patch|--image|--timeout|--deadline|--cpu|--memory|--env|--session|--session-title|--out)
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
       case "$1" in
@@ -251,34 +250,20 @@ jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and len
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
-ran=false failed=false
-if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then failed=true; fi
+result=0
+if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 skips=()
 while IFS=$'\t' read -r number name job_verdict packages message || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in
-    PASS) ran=true ;;
-    FAIL) ran=true failed=true ;;
-    SKIP) [ -n "$message" ] || exit 3; ran=true; skips+=("SKIPPED $name packages=$packages: $message") ;;
-    MISSING) failed=true ;;
+    PASS|FAIL|MISSING) ;;
+    SKIP) [ -n "$message" ] || exit 3; skips+=("SKIPPED $name packages=$packages: $message") ;;
     *) exit 3 ;;
   esac
   printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
+  [ "$job_verdict" = PASS ] || result=1
 done < "$out/verdict.tsv"
 [ "${#skips[@]}" -eq 0 ] || printf '%s\n' "${skips[@]}"
+if [ "$result" = 0 ]; then echo 'VERDICT pass'; else echo 'VERDICT fail'; fi
 finished=true
-if [ "$ran" = false ]; then
-  echo 'VERDICT unknown: no requested test ran to a result'
-  exit 3
-elif [ "$failed" = true ]; then
-  echo 'VERDICT fail'
-  exit 1
-elif [ "${#skips[@]}" -gt 0 ] && [ "$no_skips" = true ]; then
-  echo "VERDICT fail: ${#skips[@]} skipped under --no-skips"
-  exit 1
-elif [ "${#skips[@]}" -gt 0 ]; then
-  echo "VERDICT skipped: ${#skips[@]} skipped, none failed"
-  exit 0
-fi
-echo 'VERDICT pass'
-exit 0
+exit "$result"
