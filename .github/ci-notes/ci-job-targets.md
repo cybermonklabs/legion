@@ -97,7 +97,8 @@ Its one step, `.github/scripts/ci-targets/gate.sh`, reads the pull request as Gi
 | Any other | `test` | `ci-ok` | Tests as the selection chose. |
 
 A run that tested nothing never passes a plain `ci-ok`: it posts one only to fail it, for an older head and for a hold over a pass, so that pass does not admit the head to the queue while held.
-Every other untested head has no `ci-ok` rather than a failed one, because it did not fail: main's ruleset and the merge queue read a missing required check as no pass ("Expected"), while a failed `ci-ok` would read as a failure everywhere a failure is read, since Dispatch derives a fail for each Verification check whose `ci_check` names it (`deriveCIResults` in `packages/envoy/internal/dispatch/api/results_ci.go`) and a Legion reviewer holds its approval on a red required check, while the approval is what starts the tests.
+Every other untested head has no `ci-ok` rather than a failed one, because it did not fail: main's ruleset and the merge queue read a missing required check as no pass ("Expected"), while a failed `ci-ok` would read as a failure where a failure is read: a Legion reviewer holds its approval on a red required check, while the approval is what starts the tests.
+Dispatch derives no result for a Verification check from a `ci-ok` run that started at or after 2026-12-19T02:00:00Z (`CIOKEvidenceEnd` in `packages/envoy/internal/contracts/ci_ok.go`), since a pull request's run tests nothing from then; the newest `ci-ok` run from before then still decides such a check.
 GitHub keeps the newest run of each check name, workflow and event on a head ([the evidence](../../docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md)), so a draft's run, a hold lifted from an unapproved head, or a run cancelled before its gate would otherwise leave a failed `ci-ok` that no later untested run replaces; a run whose gate gave no decision (cancelled before it, or failed) posts `ci-ok (not decided: the gate gave no decision)`.
 
 A head's standing verdict is the newest plain `ci-ok` of this pull request's runs at the head, one for each run, the newest attempt's (`filter=latest`), leaving out each one the gate failed itself (`held`, `stale`); a test run older than the head's newest `held` run counts as cancelled, since that hold cancelled it, so `testing-now` never names it.
@@ -201,7 +202,8 @@ The repository-cache fill still fetches it, and no target carries it yet.
 
 ## The check-state targets
 
-A Verification check whose proof is `ci-ok` can require that a check-state target ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
+A check-state target is proved where it ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
+A Verification check names the job that runs it, never `ci-ok`, which Dispatch refuses in a new check and reads as no run from 2026-12-19T02:00:00Z on.
 Dispatch reads the check run, not those artifacts.
 Each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
 So a change to the contract reaches each of them through the graph, with no rule of the selector's own.
