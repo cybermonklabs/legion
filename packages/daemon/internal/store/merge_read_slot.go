@@ -60,23 +60,23 @@ func (s *MergeReadSlot) Transact(ctx context.Context, write func(ctx context.Con
 // logs a WARN that the lock ended before the request did and another holder may have taken the
 // slot, and closes the connection, which gives the lock back.
 func (s *MergeReadSlot) Release(ctx context.Context) {
-	if s.session == nil {
+	session := s.session
+	if session == nil {
 		return
 	}
+	s.session = nil
 	if ctx.Err() != nil {
-		s.session.Close(ctx)
-		s.session = nil
+		session.Close(ctx)
 		return
 	}
-	unlocked, err := s.session.Unlock(ctx, pg.KeyMergeRead)
+	unlocked, err := session.Unlock(ctx, pg.KeyMergeRead)
 	if err != nil || !unlocked {
 		slog.Warn("store: the merge read's slot did not unlock, so its connection is closed, which gives the lock back; where the session had ended, the lock ended before the request did and another holder may have taken the slot",
 			"unlocked", unlocked, "error", err)
-		s.session.Close(ctx)
-	} else {
-		s.session.Release(ctx)
+		session.Close(ctx)
+		return
 	}
-	s.session = nil
+	session.Release(ctx)
 }
 
 // CheckpointMergeRead writes progress, a merge read's saved progress (the record's

@@ -36,8 +36,6 @@ func Dial(ctx context.Context, config *pgx.ConnConfig, class Class, counts *Coun
 	return &Conn{conn: conn, counter: counter}, nil
 }
 
-// release counts the connection out of its class, once, whichever of Close and IsClosed sees it
-// closed first.
 func (c *Conn) release() {
 	c.once.Do(func() {
 		if c.counter != nil {

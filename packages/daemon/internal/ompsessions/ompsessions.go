@@ -159,9 +159,9 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // and where the login or the database defaults to read-only it rolls back and returns
 // *ReadOnlyDefaultError, keeping its connection; then fn runs its statements on the pinned it is
 // handed, and the try is marked past its commit before the helper sends COMMIT itself
-// (TestEveryTransactionPinsBeforeItsWork holds that order). Each try runs through platform/pg's one
-// retry loop (pg.UntilCommitted, RetrySessionStore), and pg.DecideSessionStep says what each outcome
-// of a try leads to (TestEachFailureOfATransactionIsClosedRetriedOrReturned holds it row by row):
+// (TestEveryTransactionPinsBeforeItsWork holds that order). pg.DecideSessionStep says what each
+// outcome of a try leads to (TestEachFailureOfATransactionIsClosedRetriedOrReturned holds it row
+// by row):
 //
 //   - A server connection the client cannot repair, one that refused the opening, answered the
 //     read-only check or fn with 25006 or 42501, or ended before COMMIT was sent, is closed with no
@@ -283,8 +283,6 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 			}
 			return commitFailed(err, s.Closed)
 		}
-		// SessionTryAgain, or SessionGiveUp on the last try: the loop opens a new connection in place
-		// of this one, or, on the last, answers ErrTriesSpent.
 		drop()
 		last = err
 		return &pg.TryAgainError{Err: err}
@@ -487,11 +485,8 @@ func Connect(ctx context.Context, dsnFile string) (*Conn, error) {
 	return ConnectURL(ctx, dsn)
 }
 
-// ConnectURL opens the session database at dsn, a URL ReadDSN read, and is the one place the
-// package builds a Conn: inTransaction opens another connection only in place of one that ended,
-// from this one's configuration, inside the same Conn. The connection counts in no daemon pool:
-// the CLI and the launcher, its callers, hold none. A refusal names the database's address, never
-// the URL's password (pgdsn.ConnectError).
+// ConnectURL opens the session database at dsn, a URL ReadDSN read. A refusal names the
+// database's address, never the URL's password (pgdsn.ConnectError).
 func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {

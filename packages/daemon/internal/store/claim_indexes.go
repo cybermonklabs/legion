@@ -79,9 +79,7 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 //
 // It dials a connection of its own from a copy of the pool's configuration, with no tracer, since
 // pgx's ConnConfig.Copy keeps the pool's, and closes it when it returns: a build can wait for
-// hours, and a pooled connection held that long is one the claim writes and reads share. The
-// connection counts in class hold, outside the pool, as the project hold's does: each holds a
-// session-level key of the registry on a connection of its own. On it:
+// hours, and a pooled connection held that long is one the claim writes and reads share. On it:
 //
 //  1. It takes pg.KeyClaimIndexBuild, session-level, with pg_try_advisory_lock. Where another session
 //     holds it, it builds nothing and answers ErrClaimIndexBuildHeld; it never waits for the key.

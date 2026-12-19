@@ -63,8 +63,8 @@ type ProjectLockOptions struct {
 	// back.
 	pid  int
 	host string
-	// serverVersion reads the server's version off a session, serverVersionOf where it is nil. A
-	// test replaces it to stand for an older server.
+	// serverVersion reads the server's version off a session, pg.Conn.ServerVersion where it is
+	// nil. A test replaces it to stand for an older server.
 	serverVersion func(*pg.Conn) string
 }
 
@@ -152,7 +152,7 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 		hold.host = host
 	}
 	if hold.serverVersion == nil {
-		hold.serverVersion = serverVersionOf
+		hold.serverVersion = (*pg.Conn).ServerVersion
 	}
 	taken, err := hold.take(ctx)
 	if err != nil {
@@ -563,12 +563,6 @@ func parseHoldName(name string) (project string, boot int64, pid int, host strin
 	}
 	pid, _ = strconv.Atoi(pidText)
 	return project, boot, pid, host
-}
-
-// serverVersionOf is the server's version as it reported it at the session's start, its
-// server_version parameter, such as "18.7 (Debian 18.7-1.pgdg13+5)".
-func serverVersionOf(conn *pg.Conn) string {
-	return conn.ServerVersion()
 }
 
 // idleBoundSupported reports whether a server of version has idle_session_timeout, which
