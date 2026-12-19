@@ -1,6 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 go_library(
@@ -82,8 +81,10 @@ go_library(
         "delivery_live_hub_worker.go",
         "delivery_measures.go",
         "delivery_pipeline.go",
+        "delivery_rank_cutover.go",
         "delivery_session_groups.go",
         "delivery_sweep.go",
+        "design_gate_changes.go",
         "display_trees.go",
         "doc.go",
         "document_as_of.go",
@@ -184,6 +185,7 @@ go_library(
         "merge_bot_staging.go",
         "merge_bot_tell.go",
         "merge_bot_tree_checks.go",
+        "merge_window_decisions.go",
         "merge_window_tail.go",
         "message_corrections.go",
         "message_delivery.go",
@@ -594,12 +596,14 @@ go_library(
         "route_api_v2_dashboard-builds+get.go",
         "route_api_v2_definitions+post.go",
         "route_api_v2_definitions_{id}+get.go",
+        "route_api_v2_delivery-rank+post.go",
         "route_api_v2_delivery_measures+get.go",
         "route_api_v2_delivery_pipeline+get.go",
         "route_api_v2_delivery_timeline+get.go",
         "route_api_v2_deploy-runs_{id}+get.go",
         "route_api_v2_deploys+get.go",
         "route_api_v2_deploys+post.go",
+        "route_api_v2_design-gate-changes+get.go",
         "route_api_v2_events+get.go",
         "route_api_v2_events_pages+get.go",
         "route_api_v2_going-actions+get.go",
@@ -680,6 +684,7 @@ go_library(
         "route_api_v2_merge-bot_shadow+get.go",
         "route_api_v2_merge-bot_staging+get.go",
         "route_api_v2_merge-bot_tree-checks+get.go",
+        "route_api_v2_merge-window_decisions+get.go",
         "route_api_v2_messages_{id}+delete.go",
         "route_api_v2_messages_{id}+get.go",
         "route_api_v2_messages_{id}+patch.go",
@@ -935,18 +940,6 @@ go_library(
     ],
 )
 
-# The tests that read the whole repository's sources (repositoryRoot, the runfiles' root under
-# Bazel): readProjectionWriters parses every non-test Go file of it, and declaredGateNames reads
-# every .go, .ts and .tsx file. Neither opens a database. They run in api_repository_walk_test,
-# whose data is //:tree; api_test skips them, so a change outside this package's data reaches that
-# part alone. The database tests beside them (TestAProjectionRowCommitsOnlyWithItsNode, and
-# TestTheStoreAddsNoReachAndNoReadChangesShape, which reads the contracts' documents api_test
-# declares) run in api_test.
-REPOSITORY_WALKS = [
-    "TestEveryGateNameACommentNamesExists",
-    "TestNoProjectionRowIsWrittenWithoutTheStore",
-]
-
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
 # publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
@@ -973,14 +966,6 @@ NORACE_COUNTED = [
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
-# The untagged module-wide source scans (moduleSources in module_source_test.go) that walk
-# packages/envoy: run in api_source_guards_test beside the //go:build !race source guards so
-# api_test and its race legs do not carry //packages/envoy:tree.
-MODULE_SOURCE_GUARDS = [
-    "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
-    "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
-]
-
 # The environment of api_test and of every part that runs one of its binaries: each test that
 # holds an inner carries the inner's env (bazel/test-inventory.sh), so a part that adds a variable
 # adds it to this.
@@ -998,13 +983,13 @@ go_test(
     # Every _test.go file of the directory: a test file added, renamed or removed later is in
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # Every test of the package but the repository walks, module-wide source guards, tests that
-    # need no database, the dispatch command's test and the access-plan check, each a part of its
-    # own below, dealt over the shards by rules_go's test main (shards): a test added later lands in
-    # a shard with no edit, and api_test_shards_test holds each test to exactly one shard.
+    # Every test of the package but the tests that need no database, the dispatch command's test
+    # and the access-plan check, each a part of its own below, dealt over the shards by rules_go's
+    # test main (shards): a test added later lands in a shard with no edit, and
+    # api_test_shards_test holds each test to exactly one shard.
     args = [
         "-test.skip",
-        anchored(REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1040,12 +1025,8 @@ go_test(
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The Go source the tests read: the cipher-refgen below parses the broker's packages,
-        # following imports to every non-test Go file; module_source_test.go parses every one
-        # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
-        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery,
-        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts,
-        # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
-        # Hold the module's go_tree so none of those directories needs a hand-kept list.
+        # following imports to every non-test Go file of the module. Hold the module's go_tree so
+        # none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
         # readBrokerReference runs this cipher-refgen (CIPHER_REFGEN, in env below).
         "//packages/envoy/cmd/cipher-refgen",  # keep
@@ -1203,7 +1184,6 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
-        "//packages/envoy/internal/dispatch/routefile",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
@@ -1226,6 +1206,15 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/lint/approvalreaders",
+        "//packages/envoy/internal/lint/askedofexpr",
+        "//packages/envoy/internal/lint/gatenames",
+        "//packages/envoy/internal/lint/issueroute",
+        "//packages/envoy/internal/lint/itemwriters",
+        "//packages/envoy/internal/lint/keyedwrite",
+        "//packages/envoy/internal/lint/projectionwrites",
+        "//packages/envoy/internal/lint/searchlabel",
+        "//packages/envoy/internal/lint/threadwrites",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -1320,7 +1309,10 @@ go_test_part(
 # test_groups.bzl, whose header names the one that reads /proc/net/tcp), on api_test's race binary
 # (shared), sandboxed with no service: their result is cached until an input changes. Both
 # database variables name a port nothing listens on, so a test that comes to need a database fails
-# instead of skipping.
+# instead of skipping. TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
+# gatenames.TSGateNames names, from the runfiles' root (repositoryRoot): an entry's file goes into
+# api_test's data, which this part inherits (data set here would replace api_test's), and none is
+# named.
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -1366,24 +1358,6 @@ go_test_part(
     deadline = 480,
     shared_inner = True,
     tags = _API_PART_TAGS,
-)
-
-# The repository walks (REPOSITORY_WALKS) on the plain binary (shared), sandboxed over the whole
-# tree in their data: every change selects them, and they start no database, so keeping them in a
-# part of their own keeps unrelated changes off the parts that do.
-# keep
-go_test_part(
-    name = "api_repository_walk_test",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored(REPOSITORY_WALKS),
-    ],
-    data = ["//:tree"],
-    deadline = 900,
-    services = [],
-    shared = True,
-    tags = [],
 )
 
 # The rows the race build cannot judge, alone (exclusive) on the plain binary (shared): the
@@ -1478,10 +1452,10 @@ go_test_part(
     ],
 )
 
-# The source guards on the plain binary (shared): the //go:build !race guards and the untagged
-# module-wide source scans (MODULE_SOURCE_GUARDS): they list and type-check packages with the
-# declared go and module proxy in the tree of the module's files (source_tree). Carrying
-# //packages/envoy:tree here alone keeps unrelated edits under packages/envoy/ off the other parts.
+# The text guards on the plain binary (shared), in //go:build !race files: they read the module's
+# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
+# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
+# keeps unrelated edits under packages/envoy/ off the other parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -1489,50 +1463,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestCopyLockComesBeforeEveryPendingRowAndEvent",
-            "TestCopyLockOrderGuardFollowsTheLockTakers",
-            "TestEveryEnvoyReviewHolderIsInTheApprovalInventory",
-            "TestEveryEnvoyReviewSelectIsInTheApprovalInventory",
-            "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
-            "TestEveryReviewReadOrdersByReviewOrder",
-            "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
-            "TestNoForUpdateOnOwnerTables",
-            "TestNoServerPackageImportsTheFixtureWriters",
-            "TestNoV2HandlerReadsTheRawQuery",
-            "TestNothingMovesASearchItemToAnotherProject",
-            "TestOneExpressionDecidesWhoWaitsInOneSpelling",
-            "TestOnlyQueueReviewWritesReviews",
-            "TestOnlyTheBrokerInsertsEvents",
-            "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval",
-            "TestOnlyTheIssuePatchWritesTheRoute",
-            "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
-            "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered",
-            "TestTheDecisionBlockGuardSeesWhatItGuards",
-            "TestTheGuardReadsABodyStringOffARequestType",
-            "TestTheJudgedWriterGuardSeesAPlantedWriter",
-            "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes",
-            "TestTheKeyedWriteGuardSeesWhatItGuards",
-            "TestTheReviewOrderGuardReadsBothOrders",
-            "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
-            "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable",
-            "TestTheRouteWriterGuardSeesAPlantedWriter",
-            "TestTheSearchLabelGuardSeesAPlantedMove",
-        ] + MODULE_SOURCE_GUARDS),
+            "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
+            "TestNoMigrationOrScriptWritesTheIssueRoute",
+            "TestNoMigrationSpellsWhoWaits",
+            "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
+            "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
+        ]),
     ],
     data = [
-        ":commands_go_srcs",
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
     deadline = 900,
     services = [],
     shared = True,
-    # Its `go list` and type-check compiles reached 2,610 MB beside its own 749 MB in run 50191670816.
-    tags = ["resources:memory:5000"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    tags = [],
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
@@ -1582,15 +1527,6 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
-)
-
-# The command the source guards list and type-check with the host go (cmd/dispatch via `go list`),
-# as its sources (bazel/go:srcs.bzl): they run no binary Bazel built, so a run of them compiles
-# none.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = ["//packages/envoy/cmd/dispatch"],
 )
 
 # keep
