@@ -31,6 +31,7 @@ import {
   type CodexDeliveries,
   type CodexInboxItem,
   codexInboxDirectory,
+  HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
   NO_DELIVERIES,
@@ -2645,21 +2646,21 @@ test("shows two Sends one hook context delivered as two rows, though the first q
   ])
 })
 
-/** One hook context of `main`'s plugin that carried an agent's card and then a person's Dispatch
- *  message, and the files its hook left in `taken/`, each made by that plugin's own code
- *  (`fixtures/codex/main-hook-context`). */
+/** The commit of `main` whose own `putInbox` and `takeInbox` wrote the fixture
+ *  `fixtures/codex/main-hook-context`: the files its hook left in `taken/` for one hook context
+ *  that carried an agent's card and then a person's Dispatch message, and that context. */
+const MAIN_COMMIT = "b29a7d9a77a56035638243b50edeec6829a8f2cc"
 const MAIN_CONTEXT = join(FIXTURES, "main-hook-context")
 const BOTH_SESSION = "01a1d759-0000-7000-8000-0000000c0de5"
 const BOTH_PEER = "01a1d759-1111-7000-8000-00000000a6e7"
 const BOTH_MESSAGE = "01a1d759-2222-7000-8000-00000000d15c"
 const BOTH_WORDS = "Hold the merge until the release notes are in."
 
-/** The rows a context that carried the agent's card and then the person's message shows, each
- *  under its own sender. */
-const BOTH_ROWS = [
-  {
+/** The row of the agent's card as the item `id` of a hook context, under its sender. */
+function cardRow(id: string) {
+  return {
     dispatchMessageId: undefined,
-    id: "e:wrapper:0",
+    id,
     parts: [
       {
         type: "text" as const,
@@ -2667,7 +2668,13 @@ const BOTH_ROWS = [
       },
       { type: "text" as const, text: "Build 41 is green; merge it when you are ready." },
     ],
-  },
+  }
+}
+
+/** The rows a context that carried the agent's card and then the person's message shows, each
+ *  under its own sender. */
+const BOTH_ROWS = [
+  cardRow("e:wrapper:0"),
   {
     dispatchMessageId: BOTH_MESSAGE,
     id: "wrapper:1",
@@ -2675,13 +2682,34 @@ const BOTH_ROWS = [
   },
 ]
 
-test("shows one hook context of main's plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by main's taken files", async () => {
+test(`shows one hook context of main's plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by the taken files main's own code at ${MAIN_COMMIT} wrote`, async () => {
   const inbox = inboxes()
   cpSync(join(MAIN_CONTEXT, "taken"), join(inbox, "taken"), { recursive: true })
   expect(await contextRows(readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8"), inbox)).toEqual(
     BOTH_ROWS,
   )
 })
+
+/** An agent's `envoy_send` to the session, as this checkout's plugin puts it in the inbox. */
+const AGENT_CARD: CodexInboxItem = {
+  content: renderInbound(
+    JSON.stringify({
+      dedupe_key: `agent.${BOTH_SESSION}.evt-agent-card`,
+      event_id: "evt-agent-card",
+      issued_at: 1_794_614_400_000,
+      payload: "Build 41 is green; merge it when you are ready.",
+      payload_summary: "Build 41 is green; merge it when you are ready.",
+      sender: { session_id: BOTH_PEER, title: "Reviewer" },
+      source: "agent",
+      source_event_id: "src-agent-card",
+      source_session: BOTH_PEER,
+      topic: `notifications.agent.${BOTH_SESSION}`,
+      trace_id: "trace-agent-card",
+    }),
+    BOTH_SESSION,
+  ).content,
+  eventId: "evt-agent-card",
+}
 
 /**
  * The context this checkout's plugin writes for an agent's card and then a person's Dispatch
@@ -2707,27 +2735,7 @@ async function headContext(): Promise<{ readonly context: string; readonly inbox
           ? true
           : undefined,
       )
-    const writes = [
-      delivery.deliver({
-        content: renderInbound(
-          JSON.stringify({
-            dedupe_key: `agent.${BOTH_SESSION}.evt-agent-card`,
-            event_id: "evt-agent-card",
-            issued_at: 1_794_614_400_000,
-            payload: "Build 41 is green; merge it when you are ready.",
-            payload_summary: "Build 41 is green; merge it when you are ready.",
-            sender: { session_id: BOTH_PEER, title: "Reviewer" },
-            source: "agent",
-            source_event_id: "src-agent-card",
-            source_session: BOTH_PEER,
-            topic: `notifications.agent.${BOTH_SESSION}`,
-            trace_id: "trace-agent-card",
-          }),
-          BOTH_SESSION,
-        ).content,
-        eventId: "evt-agent-card",
-      }),
-    ]
+    const writes = [delivery.deliver(AGENT_CARD)]
     await waiting(1)
     writes.push(
       delivery.deliver({
@@ -2799,6 +2807,42 @@ test("shows one hook context that carried an agent's card and a person's Dispatc
       },
     ])
   }
+})
+
+// A SessionStart context past Codex's cap leaves its rest waiting as lines, which a later hook takes
+// with whatever else waits: the last of them and an agent's card can share one context.
+test("shows one hook context that carried the last rest line of a SessionStart context and an agent's card as the rest under the plugin's hook and the card under its sender", async () => {
+  const inbox = inboxes()
+  const rollout = rolloutOf(inbox)
+  const text = Array.from({ length: 4_000 }, (_, index) => `- ask ${index}`).join("\n")
+  expect(Buffer.byteLength(text)).toBeGreaterThan(HOOK_CONTEXT_MAX_BYTES)
+  await startContext(inbox, text, rollout)
+  const waiting = (): string[] => readdirSync(join(inbox, "waiting"))
+  expect(waiting().length).toBeGreaterThan(1)
+  while (waiting().length > 1)
+    await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, false, rollout)
+  await putInbox(inbox, AGENT_CARD)
+  const taken = (await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, false, rollout)).map(
+    ({ item }) => item,
+  )
+  const [rest, card] = taken
+  expect(taken).toHaveLength(2)
+  if (rest === undefined) throw new Error("the hook took no rest line")
+  expect(rest.start).toBe(true)
+  expect(text.endsWith(rest.content)).toBe(true)
+  expect(card).toEqual(AGENT_CARD)
+  rmSync(join(inbox, "taken"), { recursive: true })
+  expect(await contextRows(inboxContext(taken), inbox)).toEqual([
+    {
+      dispatchMessageId: undefined,
+      id: "e:wrapper:0",
+      parts: [
+        { type: "text" as const, text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text" as const, text: rest.content },
+      ],
+    },
+    cardRow("e:wrapper:1"),
+  ])
 })
 
 test("shows an Envoy message the hook delivered that reads as no card under Envoy, apart from the Send before it", async () => {
