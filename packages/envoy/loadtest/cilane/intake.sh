@@ -160,13 +160,11 @@ fi
 DPID=""
 SAMPLER=""
 LIVE_FROM=0
-# start_dispatch: the sampler, then envoy-dispatch pinned to DCPU, admitted as Dispatch's NATS user,
-# on its own database, serving on DURL; waits for /healthz and for its first pull on dispatch-ci.
+# start_dispatch: envoy-dispatch pinned to DCPU, admitted as Dispatch's NATS user, on its own
+# database, serving on DURL, and the sampler of its intake; waits for /healthz and for its first
+# pull on dispatch-ci. Everything on the stream before it starts is LIVE_FROM's backlog.
 start_dispatch() {
   LIVE_FROM=$(($(lastseq) + 1))
-  taskset -c "$RCPU" "$BIN/intake" sample -dir "$H/cfg" -metrics "$DURL/metrics" -database "$DATABASE" -out "$OUT/intake-samples.jsonl" \
-    -every 5s -live-from-seq "$LIVE_FROM" > "$OUT/intake-sample.log" 2>&1 &
-  SAMPLER=$!
   # An empty home of its own: the server keeps its signing key under it, and reads no envoy.json.
   local home=$DATA/dispatch-home
   mkdir -p "$DATA/dispatch-web" "$DATA/dispatch-tmp" "$home/.config" "$home/.cache" "$home/.local/share"
@@ -179,6 +177,10 @@ start_dispatch() {
     ENVOY_URL=http://127.0.0.1:19020 NATS_URLS="$SERVERS" NATS_SERVICE_TOKEN_FILE="$H/cfg/dispatch-token" ${DISPATCH_ENV:-} \
     taskset -c "$DCPU" "$BIN/envoy-dispatch" > "$DATA/dispatch.log" 2>&1 &
   DPID=$!
+  # env and taskset each exec the next, so DPID is envoy-dispatch's own process.
+  taskset -c "$RCPU" "$BIN/intake" sample -dir "$H/cfg" -metrics "$DURL/metrics" -database "$DATABASE" -out "$OUT/intake-samples.jsonl" \
+    -every 5s -live-from-seq "$LIVE_FROM" -pid "$DPID" > "$OUT/intake-sample.log" 2>&1 &
+  SAMPLER=$!
   for _ in $(seq 1 600); do
     curl -fsS --max-time 2 "$DURL/healthz" > /dev/null 2>&1 && break
     kill -0 "$DPID" 2> /dev/null || break

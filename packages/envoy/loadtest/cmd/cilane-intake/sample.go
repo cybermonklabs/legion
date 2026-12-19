@@ -56,7 +56,8 @@ type dbState struct {
 // sampleLine is one line of sample's -out. T is the sample's time in Unix milliseconds;
 // OldestUnackedMS the publish time of the message just above dispatch-ci's acknowledgement floor (0
 // when every message is acknowledged), and OldestLiveUnackedMS the same for the first message at or
-// above -live-from-seq. Each read that failed leaves its part out and says why.
+// above -live-from-seq. ProcCPU and ProcRSS are -pid's CPU seconds and resident bytes, from /proc.
+// Each read that failed leaves its part out and says why.
 type sampleLine struct {
 	T                   int64              `json:"t"`
 	Metrics             map[string]float64 `json:"metrics,omitempty"`
@@ -69,6 +70,33 @@ type sampleLine struct {
 	OldestLiveUnackedMS int64              `json:"oldest_live_unacked_ms,omitempty"`
 	DB                  *dbState           `json:"db,omitempty"`
 	DBErr               string             `json:"db_err,omitempty"`
+	ProcCPU             float64            `json:"proc_cpu_s,omitempty"`
+	ProcRSS             int64              `json:"proc_rss_bytes,omitempty"`
+}
+
+// procStat is pid's user and system CPU seconds (/proc/<pid>/stat, at the kernel's 100 ticks a
+// second) and resident bytes (/proc/<pid>/status VmRSS); ok is false once the process is gone.
+func procStat(pid int) (cpu float64, rss int64, ok bool) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, 0, false
+	}
+	// The fields after the command's closing parenthesis: state is the first, utime the 12th.
+	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+	if len(fields) < 13 {
+		return 0, 0, false
+	}
+	utime, _ := strconv.ParseFloat(fields[11], 64)
+	stime, _ := strconv.ParseFloat(fields[12], 64)
+	if status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+		for _, line := range strings.Split(string(status), "\n") {
+			if v, found := strings.CutPrefix(line, "VmRSS:"); found {
+				kb, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(v), " kB"), 10, 64)
+				rss = kb * 1024
+			}
+		}
+	}
+	return (utime + stime) / 100, rss, true
 }
 
 // keptSeries reports whether sample keeps a series of Dispatch's /metrics: the CI intake's and
@@ -130,6 +158,7 @@ func sample(args []string) error {
 	outPath := fs.String("out", "", "the samples file")
 	every := fs.Duration("every", 5*time.Second, "how often")
 	liveFrom := fs.Uint64("live-from-seq", 0, "the first sequence of the live messages (0: none apart)")
+	pid := fs.Int("pid", 0, "Dispatch's process, whose CPU and memory each sample reads")
 	_ = fs.Parse(args)
 	if *metricsURL == "" || *outPath == "" {
 		return errors.New("-metrics and -out are required")
@@ -157,6 +186,11 @@ func sample(args []string) error {
 	defer tick.Stop()
 	for {
 		line := sampleLine{T: time.Now().UnixMilli()}
+		if *pid > 0 {
+			if cpu, rss, ok := procStat(*pid); ok {
+				line.ProcCPU, line.ProcRSS = cpu, rss
+			}
+		}
 		read, cancel := context.WithTimeout(ctx, *every-500*time.Millisecond)
 		if resp, err := client.Get(*metricsURL); err != nil {
 			line.MetricsErr = err.Error()

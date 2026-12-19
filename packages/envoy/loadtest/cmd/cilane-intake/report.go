@@ -286,9 +286,13 @@ func buildReport(samples []sampleLine, phases []phaseSpan, peak string, backlogL
 		if inf := math.Inf(1); len(f1) > 0 {
 			pr.FullBatches = f1[inf] - f0[inf]
 		}
-		cpu0, _ := gauge(first, cpuFamily)
-		cpu1, _ := gauge(last, cpuFamily)
-		pr.DispatchCPU = (cpu1 - cpu0) / dt
+		// Dispatch's CPU: /proc's reading of its process (sample -pid), else process_cpu_seconds_total.
+		pr.DispatchCPU = (last.ProcCPU - first.ProcCPU) / dt
+		if first.ProcCPU == 0 {
+			cpu0, _ := gauge(first, cpuFamily)
+			cpu1, _ := gauge(last, cpuFamily)
+			pr.DispatchCPU = (cpu1 - cpu0) / dt
+		}
 		if first.DB != nil && last.DB != nil {
 			pr.DBCommits = float64(last.DB.XactCommit-first.DB.XactCommit) / dt
 			pr.DBInserts = float64(last.DB.TupInserted-first.DB.TupInserted) / dt
