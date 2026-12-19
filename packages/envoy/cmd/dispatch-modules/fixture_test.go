@@ -304,18 +304,11 @@ func carryFiles() map[string]string {
 	}
 }
 
-// carryBase writes the carry fixture with files added or replaced and the modules edited, runs
-// write, and holds that the base passes check --exact with no warning.
-func carryBase(t *testing.T, files map[string]string, edit func(map[string]*moduleSpec)) string {
+// carryBase writes the carry fixture, runs write, and holds that the base passes check --exact
+// with no warning.
+func carryBase(t *testing.T) string {
 	t.Helper()
-	modules, all := carryModules(), carryFiles()
-	if edit != nil {
-		edit(modules)
-	}
-	for name, data := range files {
-		all[name] = data
-	}
-	root := writeRepo(t, moduleRepo(modules, all))
+	root := writeRepo(t, moduleRepo(carryModules(), carryFiles()))
 	mustWrite(t, root)
 	_, exact := checkBoth(t, root)
 	requirePasses(t, exact)
@@ -323,14 +316,10 @@ func carryBase(t *testing.T, files map[string]string, edit func(map[string]*modu
 }
 
 // prepare is a carry's preparation pull request, which is not a move: it makes the destination
-// package with one file that holds its package clause, adds the baseline's lines that the carry's
-// imports will need, and runs write.
-func prepare(t *testing.T, root, destination string, lines ...string) {
+// package with one file that holds its package clause, and runs write.
+func prepare(t *testing.T, root, destination string) {
 	t.Helper()
 	putFiles(t, root, map[string]string{destination + "/doc.go": "package " + path.Base(destination) + "\n"})
-	if len(lines) > 0 {
-		editText(t, root, fixtureBase, func(text string) string { return text + strings.Join(lines, "\n") + "\n" })
-	}
 	mustWrite(t, root)
 }
 
@@ -349,7 +338,7 @@ func carry(t *testing.T, root string, put map[string]string, emptied ...string) 
 // the unclaimed shared.go.
 func sharedPieceCarryHead(t *testing.T) string {
 	t.Helper()
-	root := carryBase(t, nil, nil)
+	root := carryBase(t)
 	prepare(t, root, claimPath("delivery/zzpart"))
 	carry(t, root, map[string]string{claimPath("delivery/zzpart/part.go"): "package zzpart\n\nfunc Part() {}\n"},
 		tables.EnvoyTree+"/internal/sharedpiece/part.go")

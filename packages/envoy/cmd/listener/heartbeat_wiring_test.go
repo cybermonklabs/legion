@@ -94,7 +94,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
+func TestTheListenersKnownTouchesAreTheSessionsOfItsMachineThatHaveNotGone(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Millisecond)
 	clk := clocktest.New(start)

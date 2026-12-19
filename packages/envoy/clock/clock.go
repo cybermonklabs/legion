@@ -1,11 +1,12 @@
 // Package clock provides the clock shared by the repository's Go modules.
 //
-// # Code that uses this clock
+// # One clock for the repository's Go modules
 //
 // Code that uses this package and whose timers, waits or deadlines a test asserts takes a Clock,
-// through a field that defaults to Real, and its tests supply a clocktest.Fake. A package that
-// needs only some of Clock's methods may declare an interface with those method signatures.
-// Both Real and the fake satisfy that narrower interface.
+// through a field that defaults to Real, and its tests supply a clocktest.Fake. There is one Clock
+// and one fake for the repository's Go modules: a package that needs only some of Clock's methods
+// declares a narrowing of it, an interface of its own whose methods have Clock's signatures, so
+// Real and the fake fit every one and the package needs no clock or fake of its own.
 //
 // # The fake tells the test when a timer is armed
 //

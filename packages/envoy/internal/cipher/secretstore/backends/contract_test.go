@@ -29,14 +29,18 @@ var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
 }
 
 // TestEachRegisteredStoreRunsTheContract runs the store contract on every store the registry holds,
-// on its row of storeRigs.
+// on its row of storeRigs, and fails naming a registered store that has no row.
 func TestEachRegisteredStoreRunsTheContract(t *testing.T) {
 	stores := backends.All()
 	if len(stores) == 0 {
 		t.Fatal("UNKNOWN: the registry holds no store, so no contract ran")
 	}
 	for _, b := range stores {
-		rig := storeRigs[b.ID()]
+		rig, ok := storeRigs[b.ID()]
+		if !ok {
+			t.Errorf("the %s store has no row in storeRigs: give it the rig the store contract runs it on", b.ID())
+			continue
+		}
 		secretstoretest.StoreContract(t, b.ID(), rig)
 	}
 }

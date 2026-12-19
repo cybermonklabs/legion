@@ -111,19 +111,12 @@ type roomQueries struct {
 	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production. A test
 	// of what an answer holds sets a bound of its own: roomQueryWait is a latency budget, and on a
 	// loaded machine an answer can take longer than that to cross Postgres twice.
-	wait time.Duration
-	// waitEach, where a test sets it, answers answerWait's bound in place of wait each time it is
-	// read - at each ask, and at each flush this process answers: a bound read then, such as what
-	// is left of the test's own deadline. Nil, as in production, leaves the bound to wait.
-	waitEach func() time.Duration
-	mu       sync.Mutex
-	pending  map[string]*pendingRoomQuery
+	wait    time.Duration
+	mu      sync.Mutex
+	pending map[string]*pendingRoomQuery
 }
 
 func (r *roomQueries) answerWait() time.Duration {
-	if r.waitEach != nil {
-		return r.waitEach()
-	}
 	return cmp.Or(r.wait, roomQueryWait)
 }
 

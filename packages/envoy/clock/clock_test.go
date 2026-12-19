@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// WithShownDeadline hands on a context that reports its deadline as it is. A context that reports
-// none, as a fake's deadline context does, is shown a deadline, and still ends where its own end
-// comes, here the fake reaching its deadline.
-func TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone(t *testing.T) {
+// WithShownDeadline shows a deadline to a context that reports none, as a fake's deadline context
+// does, and the shown context still ends where its own end comes, here the fake reaching its
+// deadline.
+func TestWithShownDeadlineShowsADeadlineWhereTheContextReportsNone(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC))
 	hidden, cancelHidden := fake.WithTimeout(context.Background(), time.Minute)
 	defer cancelHidden()

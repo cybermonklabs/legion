@@ -53,9 +53,8 @@ func adviceCountRun(n int, actor, kind string) []adviceCountEvent {
 
 // adviceCountWant is what the count answers over events, an issue's events in the order they
 // were appended: the calling session's events of a type sessionWriteTypes names after the last
-// event by a person, all of them where cap is false and no more than
-// contracts.SessionWritesSinceHumanMax where it is true.
-func adviceCountWant(events []adviceCountEvent, capped bool) int {
+// event by a person, up to contracts.SessionWritesSinceHumanMax.
+func adviceCountWant(events []adviceCountEvent) int {
 	count := 0
 	for _, event := range events {
 		switch {
@@ -65,10 +64,7 @@ func adviceCountWant(events []adviceCountEvent, capped bool) int {
 			count++
 		}
 	}
-	if capped {
-		return min(count, contracts.SessionWritesSinceHumanMax)
-	}
-	return count
+	return min(count, contracts.SessionWritesSinceHumanMax)
 }
 
 // adviceCountRows are the rows of events for issue key, in the columns seededEventColumns
@@ -138,13 +134,6 @@ func adviceCountShapes() []adviceCountShape {
 	}
 }
 
-// adviceCountStatement is a statement of the count and the arguments it takes for an issue.
-type adviceCountStatement struct {
-	name      string
-	sql       string
-	arguments func(key string) []any
-}
-
 // adviceCountArguments are the arguments sessionWritesSinceHumanQuery takes.
 func adviceCountArguments(key string) []any { return []any{key, adviceCountCaller} }
 
@@ -182,19 +171,15 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
 	copySeededRows(t, database, "events", seededEventColumns, rows)
 
-	check := func(t testing.TB, statement adviceCountStatement, capped bool) {
-		for index, shape := range shapes {
-			var got int
-			if err := database.Pool.QueryRow(ctx, statement.sql, statement.arguments(keys[index])...).Scan(&got); err != nil {
-				t.Fatalf("%s on %s (%s): %v", statement.name, keys[index], shape.name, err)
-			}
-			if want := adviceCountWant(shape.events, capped); got != want {
-				t.Errorf("%s answers %d on %s (%s), want %d", statement.name, got, keys[index], shape.name, want)
-			}
+	for index, shape := range shapes {
+		var got int
+		if err := database.Pool.QueryRow(ctx, sessionWritesSinceHumanQuery, adviceCountArguments(keys[index])...).Scan(&got); err != nil {
+			t.Fatalf("the count on %s (%s): %v", keys[index], shape.name, err)
+		}
+		if want := adviceCountWant(shape.events); got != want {
+			t.Errorf("the count answers %d on %s (%s), want %d", got, keys[index], shape.name, want)
 		}
 	}
-	statement := adviceCountStatement{"the count", sessionWritesSinceHumanQuery, adviceCountArguments}
-	check(t, statement, true)
 }
 
 // TestWriteAdviceCountsSessionWritesUpToTheCap holds a write's advice to the cap where the write
@@ -312,31 +297,22 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	schemas := []struct {
-		name      string
-		sql       string
-		arguments func(key string) []any
-	}{
-		{"the count", sessionWritesSinceHumanQuery, adviceCountArguments},
-	}
 	for issueNumber, issue := range []string{agentOnly, personFirst} {
-		for schemaNumber, schema := range schemas {
-			arguments := schema.arguments(issue)
-			parameters, literals := benchtime.PreparedArguments(t, schema.name, arguments...)
-			withSeqScansOff := []string{"set local enable_seqscan = off"}
-			plans := []struct {
-				name string
-				plan json.RawMessage
-			}{
-				{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
-					fmt.Sprintf("advice_count_%d_%d", issueNumber, schemaNumber), schema.sql, parameters, literals, withSeqScansOff...)},
-				{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, schema.sql, withSeqScansOff, arguments...)},
-				{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, schema.sql, nil, arguments...)},
-			}
-			for _, plan := range plans {
-				subject := fmt.Sprintf("%s on %s under %s", schema.name, issue, plan.name)
-				requireAdviceCountThroughItsIndexes(t, keys, plan.plan, subject)
-			}
+		arguments := adviceCountArguments(issue)
+		parameters, literals := benchtime.PreparedArguments(t, "the count", arguments...)
+		withSeqScansOff := []string{"set local enable_seqscan = off"}
+		plans := []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
+				fmt.Sprintf("advice_count_%d", issueNumber), sessionWritesSinceHumanQuery, parameters, literals, withSeqScansOff...)},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sessionWritesSinceHumanQuery, withSeqScansOff, arguments...)},
+			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sessionWritesSinceHumanQuery, nil, arguments...)},
+		}
+		for _, plan := range plans {
+			subject := fmt.Sprintf("the count on %s under %s", issue, plan.name)
+			requireAdviceCountThroughItsIndexes(t, keys, plan.plan, subject)
 		}
 	}
 }

@@ -36,10 +36,11 @@ func systemStepWait(*testing.T) (Clock, func(at time.Time)) {
 // the moment, and one step later the wait has returned true. A wait whose context ends returns
 // false at once, and a wait whose context has ended returns false even at its moment.
 //
-// cmd/cipherd's TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft rests on this test for the
-// claim that the broker takes no renewal before the moment its "proxy intermediate renewal" line
-// records. That test proves the moment the broker waits for, and no longer holds the broker's
-// clock a minute short of it, so a wait that returns early passes there and fails here.
+// cmd/cipherd's TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft proves the moment the broker
+// waits for but does not hold the broker's clock a minute short of it, so a wait that returns early
+// passes there. Its broker waits on OffsetFileClock.SleepUntil, which is sleepUntil with
+// offsetSleepStep on a Now that reads the offset file: this test fails a sleepUntil that returns
+// early, and runs neither OffsetFileClock's SleepUntil nor its Now.
 //
 // Returning once an hour or less is left makes the wait return at once; returning once a minute
 // or less is left makes it return while the clock is held a minute before its moment.

@@ -187,6 +187,9 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 				t.Fatalf("the fresh mode created %s, want only %s~<random> names: %v", name, r.durable, creates)
 			}
 		}
+		if len(removed) != 2 || len(creates) < 3 {
+			t.Fatalf("the spy heard %v over %d removals: it heard too little to judge", creates, len(removed))
+		}
 	})
 }
 

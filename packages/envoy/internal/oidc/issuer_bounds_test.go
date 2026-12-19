@@ -52,8 +52,9 @@ func newSilentServer(t *testing.T) *httptest.Server {
 	return server
 }
 
-// Every stage of a sign-in uses its own production bound.
-func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
+// A code flow bounds its code exchange and each refresh request by TokenTimeout, the refresh on
+// the flow's clock.
+func TestACodeFlowWaitsForItsIssuerUnderItsBounds(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	product := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake)
 	if got := product.http.Timeout; got != TokenTimeout {
@@ -153,7 +154,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	}
 }
 
-func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
+func TestALazyVerifiersKeyReadRunsUnderItsBound(t *testing.T) {
 	unarmed := &Keys{FetchTimeout: DefaultKeysFetchTimeout}
 	before := time.Now()
 	ctx, cancel := unarmed.fetchContext(context.Background())

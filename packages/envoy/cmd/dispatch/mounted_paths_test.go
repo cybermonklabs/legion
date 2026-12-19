@@ -21,7 +21,7 @@ func TestTheProbesMountedAreTheDeclaredRows(t *testing.T) {
 	}
 }
 
-func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
+func TestMountedPathsGivesEachPathAMethodAndADescription(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	if code := runSubcommand(t.Context(), []string{"mounted-paths"}, envGetter(nil), &stdout, &stderr); code != 0 {

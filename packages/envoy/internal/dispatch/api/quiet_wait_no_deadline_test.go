@@ -13,7 +13,7 @@ import (
 // no measurement, so a read of the wait over a built fixture with no deadline finds nothing busy,
 // as a read under a deadline does. A read that counts that armed settlement as work holds every
 // test that builds an xid fixture - the seeding's own wait first (seedXidTemplate) - for the whole
-// of that delay under -timeout 0, where the same test passed at the merge base in seconds.
+// of that delay under -timeout 0.
 // The read runs through testwait.Returns, so a writer that holds it gives up with the test's other
 // waits; its own context keeps no deadline, as the wait's has none under -timeout 0. It runs off
 // the test goroutine, so a failure of its own stops it through stoppingTB, which the test reports.
@@ -24,7 +24,7 @@ func TestAQuietReadWithNoDeadlineFindsABuiltXidFixtureIdle(t *testing.T) {
 	stopping := &stoppingTB{TB: t}
 	var busy string
 	testwait.Returns(t, "one read of the quiet wait with no deadline", func() {
-		busy = quietBusy(stopping, context.Background(), f.database, name, false, func(quietRead) {})
+		busy = quietBusy(stopping, context.Background(), f.database, name, false)
 	})
 	if stop := stopping.stop(); stop != "" {
 		t.Fatalf("the read of the quiet wait stopped: %s", stop)
