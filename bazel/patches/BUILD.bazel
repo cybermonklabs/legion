@@ -30,7 +30,12 @@ genrule(
         "export LC_ALL=C.UTF-8",
         "exec > $@",
     ] + [
-        "echo '=== %s %s %s'; $(BSDTAR_BIN) -xOf $(execpath %s) ./control; echo" % (cpu, entry["name"], entry["version"], entry["control"])
+        "echo '=== %s %s %s'; $(BSDTAR_BIN) -xOf $(execpath %s) ./control; echo" % (
+            cpu,
+            entry["name"],
+            entry["version"],
+            entry["control"],
+        )
         for cpu, entry in _CLOSURE_ENTRIES
     ]),
     toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
