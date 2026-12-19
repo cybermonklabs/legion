@@ -484,17 +484,21 @@ tool_harness_test(
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the lock check's harness
-# copies into each of its fixtures.
+# copies into each of its fixtures, and the worker image's azure-cli install reads.
 # keep
 exports_files(
     [
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/image:__subpackages__",
+    ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the worker
+# image ships.
 # keep
 exports_files(
     [
@@ -502,6 +506,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/image:__subpackages__",
         "//packages/daemon/internal/runtime/workerbin:__pkg__",
     ],
 )
@@ -526,19 +531,22 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the worker
+# image ships.
 # keep
 exports_files(
     [
         "docker/legion-testpg",
     ],
     visibility = [
+        "//packages/daemon/image:__subpackages__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/envoy/internal/dispatch/testlimits:__pkg__",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the worker
+# image ships.
 # keep
 exports_files(
     [
@@ -547,6 +555,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/image:__subpackages__",
     ],
 )
 
@@ -562,15 +571,53 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# Files the tests of other packages read, each named in the data of that test, and the worker
+# image ships.
 # keep
 exports_files(
     [
         "docker/git",
     ],
     visibility = [
+        "//packages/daemon/image:__subpackages__",
         "//packages/daemon/internal/workspace:__pkg__",
     ],
+)
+
+# The other sources of the worker image (//packages/daemon/image), which stay where its
+# Dockerfile, the docs and the pod name them: its wrappers and launchers, its git hooks, the Claude
+# Code lockfile it pins, the scripts its build and probes run, and GNU tar's patches and checks.
+# keep
+exports_files(
+    [
+        "docker/agent-browser/agent-browser",
+        "docker/azure-cli/az",
+        "docker/chromium/chromium",
+        "docker/chromium/chromium-install",
+        "docker/claude-code/package-lock.json",
+        "docker/claude-code/package.json",
+        "docker/githooks/pre-push",
+        "docker/githooks/prepush-work",
+        "docker/legion-carry-check/check.sh",
+        "docker/resolve-playwright-core.mjs",
+        "docker/retry-fetch.sh",
+        "docker/tar/apply-patches.sh",
+        "docker/tar/openat2-enosys.c",
+        "docker/tar/tar-check.sh",
+        "docker/tar/tar-options.sh",
+        "docker/tar/tar-stress.sh",
+        "docker/webkit-launch.mjs",
+    ],
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# The patches the worker image's GNU tar applies after Ubuntu's series, in the order of their names
+# (docker/tar/apply-patches.sh).
+# keep
+filegroup(
+    name = "image_tar_patches",
+    srcs = glob(["docker/tar/patches/*.patch"]),
+    visibility = ["//packages/daemon/image:__subpackages__"],
 )
 
 # The image's wrappers and installs, which the leak guard's tests read beside its own copies of
@@ -615,6 +662,7 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/image:all_files",
         "//packages/daemon/internal/admit:all_files",
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/alertline:all_files",
@@ -766,6 +814,7 @@ filegroup(
     srcs = [
         ":context_files",
         "//packages/daemon/cmd/legion:context_files",
+        "//packages/daemon/image:context_files",
         "//packages/daemon/internal/admit:context_files",
         "//packages/daemon/internal/agenthistory:context_files",
         "//packages/daemon/internal/alertline:context_files",

@@ -1,5 +1,5 @@
 {
-  "comment": "Debian packages unpacked without installation or maintainer scripts, for Ubuntu 24.04 on both CI architectures: the PostgreSQL 18 clients with their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; and Ubuntu's own tar and patch, the declared tools a cacheable test runs in place of the runner image's (whose bytes no key holds). Each fallback must serve the same SHA-256; an Ubuntu package's second URL is Launchpad's copy, which outlives the archive pool's. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "Debian packages unpacked without installation or maintainer scripts, for Ubuntu 24.04 on both CI architectures: the PostgreSQL 18 clients with their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; Ubuntu's own tar and patch, the declared tools a cacheable test runs in place of the runner image's (whose bytes no key holds); and the compressors and the ACL and extended-attribute tools GNU tar's test suite runs for the worker image (lzip, xz-utils, zstd, acl and attr), acl and attr each with the library of the exact version it depends on. Each fallback must serve the same SHA-256; an Ubuntu package's second URL is Launchpad's copy, which outlives the archive pool's. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
@@ -148,6 +148,162 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/patch_2.7.6-7ubuntu0.24.04.2_arm64.deb"
           ],
           "sha256": "4a553e82ea4277bdf514e45c6c3cb2fc3a467756dc8a670ca2ce7a70aad4ccfb"
+        }
+      ]
+    },
+    "lzip": {
+      "amd64": [
+        {
+          "name": "lzip",
+          "version": "1.24.1-1build1",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/l/lzip/lzip_1.24.1-1build1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/lzip_1.24.1-1build1_amd64.deb"
+          ],
+          "sha256": "51141ecbbc1ca1b1b2251e8b7754cfaf90501e86f003a5d72327f2e5a9f950bb"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "lzip",
+          "version": "1.24.1-1build1",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/l/lzip/lzip_1.24.1-1build1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/lzip_1.24.1-1build1_arm64.deb"
+          ],
+          "sha256": "03db3539fbf69db14d6f83cf76bbc59ec9b3c6d434c9d277fc57ab4e0bfd2295"
+        }
+      ]
+    },
+    "xz-utils": {
+      "amd64": [
+        {
+          "name": "xz-utils",
+          "version": "5.6.1+really5.4.5-1ubuntu0.4",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/x/xz-utils/xz-utils_5.6.1+really5.4.5-1ubuntu0.4_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/xz-utils_5.6.1+really5.4.5-1ubuntu0.4_amd64.deb"
+          ],
+          "sha256": "18ef3c30308990626cfbda8b6336ef6ef5a412d1991bdad0cdaa226fd2041ffe"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "xz-utils",
+          "version": "5.6.1+really5.4.5-1ubuntu0.4",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/x/xz-utils/xz-utils_5.6.1+really5.4.5-1ubuntu0.4_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/xz-utils_5.6.1+really5.4.5-1ubuntu0.4_arm64.deb"
+          ],
+          "sha256": "1f7132ef96fa045322084a64693e775e755db3d035cf4681865471020d1004bd"
+        }
+      ]
+    },
+    "zstd": {
+      "amd64": [
+        {
+          "name": "zstd",
+          "version": "1.5.5+dfsg2-2ubuntu0.1",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/libz/libzstd/zstd_1.5.5+dfsg2-2ubuntu0.1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/zstd_1.5.5+dfsg2-2ubuntu0.1_amd64.deb"
+          ],
+          "sha256": "b4b2eb8543555897d07fa90c7804fc697d905d6535ffdedfb622266186ab9b84"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "zstd",
+          "version": "1.5.5+dfsg2-2ubuntu0.1",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libz/libzstd/zstd_1.5.5+dfsg2-2ubuntu0.1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/zstd_1.5.5+dfsg2-2ubuntu0.1_arm64.deb"
+          ],
+          "sha256": "78287d5c8cc079b42ec29b9779f5fbe91fb5744d72005d03a7866e259b199572"
+        }
+      ]
+    },
+    "acl": {
+      "amd64": [
+        {
+          "name": "acl",
+          "version": "2.3.2-1build1.1",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/a/acl/acl_2.3.2-1build1.1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/acl_2.3.2-1build1.1_amd64.deb"
+          ],
+          "sha256": "0beec20d005bb4b3138ac9c99ab7c10a06acaf1ea1ad4e10ad760e56561edd58"
+        },
+        {
+          "name": "libacl1",
+          "version": "2.3.2-1build1.1",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/a/acl/libacl1_2.3.2-1build1.1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libacl1_2.3.2-1build1.1_amd64.deb"
+          ],
+          "sha256": "f2bfd3f8f00413d5f1f04fc723063803c56ac0f1e0efae3bc41f2d7276972ec3"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "acl",
+          "version": "2.3.2-1build1.1",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/a/acl/acl_2.3.2-1build1.1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/acl_2.3.2-1build1.1_arm64.deb"
+          ],
+          "sha256": "65584e2ffff05d774f08f4c9f01e9892f6b12e2596536f04736db10eee1e2b25"
+        },
+        {
+          "name": "libacl1",
+          "version": "2.3.2-1build1.1",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/a/acl/libacl1_2.3.2-1build1.1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libacl1_2.3.2-1build1.1_arm64.deb"
+          ],
+          "sha256": "ebc53ded654fcf4449df250cb563ff05f10d851e904e638f698dc7e921ffa47b"
+        }
+      ]
+    },
+    "attr": {
+      "amd64": [
+        {
+          "name": "attr",
+          "version": "1:2.5.2-1ubuntu0.1",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/a/attr/attr_2.5.2-1ubuntu0.1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/attr_2.5.2-1ubuntu0.1_amd64.deb"
+          ],
+          "sha256": "9242ea4780a656226ce000e0d78cbdda8dc376f9ca3bff2436aaa89b2a48aaf0"
+        },
+        {
+          "name": "libattr1",
+          "version": "1:2.5.2-1ubuntu0.1",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/a/attr/libattr1_2.5.2-1ubuntu0.1_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libattr1_2.5.2-1ubuntu0.1_amd64.deb"
+          ],
+          "sha256": "a99e2e2dfcefbc0e9c99fdc0b284c8b35eaa58744163aaed476de1c93d3c4ef4"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "attr",
+          "version": "1:2.5.2-1ubuntu0.1",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/a/attr/attr_2.5.2-1ubuntu0.1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/attr_2.5.2-1ubuntu0.1_arm64.deb"
+          ],
+          "sha256": "84f24ca932653f4548aa2e47398658ee5ee4028e4e2c218b7dac200ea5318e37"
+        },
+        {
+          "name": "libattr1",
+          "version": "1:2.5.2-1ubuntu0.1",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/a/attr/libattr1_2.5.2-1ubuntu0.1_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libattr1_2.5.2-1ubuntu0.1_arm64.deb"
+          ],
+          "sha256": "750d0f25a7e4cfbcb16efffb9ef83c099b8af75db38f77675dd8d0ad88db5ec0"
         }
       ]
     }

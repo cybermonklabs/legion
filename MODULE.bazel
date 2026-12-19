@@ -122,6 +122,19 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The debian:trixie-slim row: the worker image's base (packages/daemon/image), whose
+# //packages/daemon/image:postinst_parity_test loads it through its loader. The worker's own
+# targets read its linux/amd64 image.
+oci.pull(
+    name = "worker_base",
+    digest = "sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
@@ -129,6 +142,8 @@ use_repo(
     "ci_nats_2_15_4",
     "ci_nats_2_15_4_alpine",
     "ci_pgvector_textsearch",
+    "worker_base",
+    "worker_base_linux_amd64",
 )
 
 # The images this repository builds with rules_oci (bazel/image): rules_pkg packs the files this
@@ -159,14 +174,17 @@ single_version_override(
 # rules_distroless records each package version once, under the suite of the last source that lists
 # it (apt/private/apt_deb_repository.bzl's _add_package), and an apt.install finds only the versions
 # recorded under its suites. So a source of a pocket that repeats a release's builds, such as
-# trixie-security or trixie-updates, comes before that release's own source, or a set whose suites
-# name the release alone loses those versions.
-# The images' weekly relock (bazel/image/relock) moves this source's date, and with it every set
-# resolved here. So a fixture whose test compares bytes it holds fixed takes its package from a row
-# of its own, as cacerts_bookworm and cacerts_trixie below do: rules_distroless names a version by
-# its suite alone, whatever its source's date, so a second source of a release at a fixed date
-# cannot hold a set apart. A fixture whose tests read its versions from the set, as
-# closure_fixture's do, stays a set.
+# bookworm-security or bookworm-updates, comes before that release's own source, or a set whose
+# suites name the release alone loses those versions. It also fetches one source for each suite,
+# the first that names it (apt/extensions.bzl's _fetch_and_parse_sources), so a suite has one line
+# here. A line marked `# relock:<marker>[,<marker>...]` holds the snapshot date of the lock of each
+# shipped image whose relock entry its list names, which the weekly relock moves together
+# (bazel/image/relock), so two images of one release share its lines.
+# That move changes every set resolved from the line. So a fixture whose test compares bytes it
+# holds fixed takes its package from a row of its own, as cacerts_bookworm and cacerts_trixie below
+# do: rules_distroless names a version by its suite alone, whatever its source's date, so a second
+# source of a release at a fixed date cannot hold a set apart. A fixture whose tests read its
+# versions from the set, as closure_fixture's do, stays a set.
 apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
 apt.sources_list(
     architectures = [
@@ -174,22 +192,209 @@ apt.sources_list(
         "arm64",
     ],
     components = ["main"],
+    suites = ["bookworm-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T000000Z"],
+)
+apt.sources_list(
+    architectures = [
+        "amd64",
+        "arm64",
+    ],
+    components = ["main"],
     suites = [
+        "bookworm-updates",
         "bookworm",
-        "trixie",
     ],
     types = ["deb"],
     uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],
 )
+apt.sources_list(
+    architectures = [
+        "amd64",
+        "arm64",
+    ],
+    components = ["main"],
+    suites = ["trixie-security"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T000000Z"],  # relock:worker
+)
+apt.sources_list(
+    architectures = [
+        "amd64",
+        "arm64",
+    ],
+    components = ["main"],
+    suites = ["trixie-updates"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],  # relock:worker
+)
+apt.sources_list(
+    architectures = [
+        "amd64",
+        "arm64",
+    ],
+    components = ["main"],
+    suites = ["trixie"],
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],  # relock:worker
+)
 
 # The set //bazel/patches:rules_distroless_closure_test reads: curl, whose closure holds packages,
-# libc6 among them, that the set does not name.
+# libc6 among them, that the set does not name. A set that reads trixie lists its pocket suites too,
+# in the order of the sources above: the set's own names resolve from its suites alone, while each
+# dependency takes its newest recorded version, so a set that listed trixie alone would hold a name
+# twice, the release's build and a pocket's.
 apt.install(
     dependency_set = "closure_fixture",
     packages = ["curl"],
-    suites = ["trixie"],
+    suites = [
+        "trixie-security",
+        "trixie-updates",
+        "trixie",
+    ],
 )
 use_repo(apt, "closure_fixture")
+
+# The worker image's Debian packages (packages/daemon/image/apt): the names its Dockerfile's
+# runtime apt RUN installs, but jq, which the image takes from the jq row of .github/ci-tools.yaml,
+# and the PostgreSQL packages, which are PGDG's rows of packages/daemon/image/image.MODULE.bazel,
+# outside the resolver; with them, the Debian packages those rows' control files depend on (for an
+# alternative, the first, which apt takes when none is installed), since no resolver reads the rows.
+# Each name carries :amd64, the image's one architecture: a bare name is resolved for every
+# architecture of the source that holds it, and these sources list arm64 too.
+apt.install(
+    dependency_set = "worker_apt",
+    packages = [
+        "bind9-dnsutils:amd64",
+        "busybox:amd64",
+        "bzip2:amd64",
+        "ca-certificates:amd64",
+        "curl:amd64",
+        "debconf:amd64",
+        "fonts-liberation:amd64",
+        "gcc:amd64",
+        "git:amd64",
+        "gstreamer1.0-libav:amd64",
+        "gstreamer1.0-plugins-bad:amd64",
+        "gstreamer1.0-plugins-base:amd64",
+        "gstreamer1.0-plugins-good:amd64",
+        "init-system-helpers:amd64",
+        "libasound2t64:amd64",
+        "libatk-bridge2.0-0t64:amd64",
+        "libatk1.0-0t64:amd64",
+        "libatomic1:amd64",
+        "libatspi2.0-0t64:amd64",
+        "libavif16:amd64",
+        "libc6:amd64",
+        "libc6-dev:amd64",
+        "libcairo2:amd64",
+        "libcups2t64:amd64",
+        "libcurl4t64:amd64",
+        "libdbus-1-3:amd64",
+        "libdrm2:amd64",
+        "libegl1:amd64",
+        "libenchant-2-2:amd64",
+        "libepoxy0:amd64",
+        "libevdev2:amd64",
+        "libevent-2.1-7t64:amd64",
+        "libexpat1:amd64",
+        "libfontconfig1:amd64",
+        "libfreetype6:amd64",
+        "libgbm1:amd64",
+        "libgdk-pixbuf-2.0-0:amd64",
+        "libgles2:amd64",
+        "libglib2.0-0t64:amd64",
+        "libglx0:amd64",
+        "libgssapi-krb5-2:amd64",
+        "libgstreamer-gl1.0-0:amd64",
+        "libgstreamer-plugins-base1.0-0:amd64",
+        "libgstreamer1.0-0:amd64",
+        "libgtk-4-1:amd64",
+        "libgudev-1.0-0:amd64",
+        "libharfbuzz-icu0:amd64",
+        "libharfbuzz0b:amd64",
+        "libhyphen0:amd64",
+        "libicu76:amd64",
+        "libjpeg62-turbo:amd64",
+        "libjson-perl:amd64",
+        "liblcms2-2:amd64",
+        "libldap2:amd64",
+        "liblz4-1:amd64",
+        "libmanette-0.2-0:amd64",
+        "libnotify4:amd64",
+        "libnspr4:amd64",
+        "libnss3:amd64",
+        "libnuma1:amd64",
+        "libopengl0:amd64",
+        "libopenjp2-7:amd64",
+        "libopus0:amd64",
+        "libpam0g:amd64",
+        "libpango-1.0-0:amd64",
+        "libpng16-16t64:amd64",
+        "libproxy1v5:amd64",
+        "libreadline8t64:amd64",
+        "libsecret-1-0:amd64",
+        "libselinux1:amd64",
+        "libsoup-3.0-0:amd64",
+        "libssl3t64:amd64",
+        "libsystemd0:amd64",
+        "libudev1:amd64",
+        "liburing2:amd64",
+        "libuuid1:amd64",
+        "libvulkan1:amd64",
+        "libwayland-client0:amd64",
+        "libwayland-egl1:amd64",
+        "libwayland-server0:amd64",
+        "libwebp7:amd64",
+        "libwebpdemux2:amd64",
+        "libwoff1:amd64",
+        "libx11-6:amd64",
+        "libxcb1:amd64",
+        "libxcomposite1:amd64",
+        "libxdamage1:amd64",
+        "libxext6:amd64",
+        "libxfixes3:amd64",
+        "libxkbcommon0:amd64",
+        "libxml2:amd64",
+        "libxrandr2:amd64",
+        "libxslt1.1:amd64",
+        "libzstd1:amd64",
+        "locales:amd64",
+        "netbase:amd64",
+        "netcat-openbsd:amd64",
+        "openssh-client:amd64",
+        "patch:amd64",
+        "perl:amd64",
+        "pigz:amd64",
+        "procps:amd64",
+        "python3:amd64",
+        "python3-yaml:amd64",
+        "redis-tools:amd64",
+        "sensible-utils:amd64",
+        "socat:amd64",
+        "sqlite3:amd64",
+        "ssl-cert:amd64",
+        "systemd:amd64",
+        "sysvinit-utils:amd64",
+        "tmux:amd64",
+        "tzdata:amd64",
+        "ucf:amd64",
+        "unzip:amd64",
+        "util-linux:amd64",
+        "wget:amd64",
+        "xdg-utils:amd64",
+        "xz-utils:amd64",
+        "zlib1g:amd64",
+        "zstd:amd64",
+    ],
+    suites = [
+        "trixie-security",
+        "trixie-updates",
+        "trixie",
+    ],
+)
+use_repo(apt, "worker_apt")
 
 # ca-certificates of each Debian release an image builds on, bookworm and trixie, whose bundle
 # //bazel/image:cacerts_test holds to the one that release's update-ca-certificates writes
@@ -863,6 +1068,14 @@ bun_install(
     package_json = "//packages/daemon:docker/codegraph/package.json",
 )
 
+# The worker image's language servers (/opt/language-servers), installed from their own committed
+# lockfile, as the CodeGraph plugin and CLI are.
+bun_install(
+    name = "language_servers_deps",
+    bun = "@bun//:bun",
+    package_json = "//packages/daemon:docker/language-servers/package.json",
+)
+
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
@@ -909,6 +1122,23 @@ filegroup(
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
+
+# The worker image's three installs, archived as @bun_checkout archives the workspace's: the trees
+# its layers ship (packages/daemon/image/bun).
+bun_checkout(
+    name = "omp_plugins_checkout",
+    install = "@codegraph_plugin_deps//:package.json",
+)
+
+bun_checkout(
+    name = "codegraph_checkout",
+    install = "@codegraph_cli_deps//:package.json",
+)
+
+bun_checkout(
+    name = "language_servers_checkout",
+    install = "@language_servers_deps//:package.json",
+)
 
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
@@ -964,3 +1194,54 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+# The worker image (packages/daemon/image). rules_python fetches azure-cli's wheels by the hashes
+# of its lock, and the CPython that installs them (packages/daemon/image/azure); rules_foreign_cc
+# and toolchains_musl build GNU tar statically against musl (packages/daemon/image/tar). GNU tar's
+# build takes make and m4 through rules_foreign_cc's make_toolchain and m4_toolchain types, whose
+# toolchains rules_foreign_cc registers, so this module depends on neither.
+bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
+bazel_dep(name = "rules_python", version = "2.5.2")
+bazel_dep(name = "toolchains_musl", version = "0.2.0")
+
+# CPython 3.13.17, the release azure-cli runs on: python-build-standalone's build 20261021, held
+# to the sha256 that release's SHA256SUMS gives each file. The image runs the x86_64 build; the
+# arm64 one is here because rules_python's pip extension ignores a hub on a host that has no
+# interpreter of its version, so an arm64 machine would write other facts into MODULE.bazel.lock
+# than an x86_64 one, and CI's arm64 legs read the same lock under --lockfile_mode=error.
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(python_version = "3.13.17")
+python.single_version_override(
+    python_version = "3.13.17",
+    sha256 = {
+        "aarch64-unknown-linux-gnu": "c6857c65b996701a5da104cbb49b35249c0c026dc0664239b04f7156aa88326a",
+        "x86_64-unknown-linux-gnu": "f829adc9d888e76c8801b4799ed444188d35239fcae3a9808a99ec5cb0d8d92c",
+    },
+    strip_prefix = "python",
+    urls = ["https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-{python_version}%2B20261021-{platform}-install_only_stripped.tar.gz"],
+)
+
+# azure-cli and every wheel it installs, each fetched by the sha256 its hashed lock gives it.
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    download_only = True,
+    experimental_index_url = "https://pypi.org/simple",
+    hub_name = "azure_cli_pip",
+    python_version = "3.13.17",
+    requirements_lock = "//packages/daemon:docker/azure-cli/requirements.txt",
+)
+use_repo(pip, "azure_cli_pip")
+
+# The musl toolchain serves only a target platform that holds //packages/daemon/image:musl, which
+# GNU tar's targets alone transition to: toolchains_musl's toolchains name only a CPU and an OS, and
+# a toolchain this module registers comes before the host's own C toolchain, so without that
+# constraint every C compile of this repository would take musl.
+toolchains_musl = use_extension("@toolchains_musl//:toolchains_musl.bzl", "toolchains_musl")
+toolchains_musl.config(extra_target_compatible_with = ["//packages/daemon/image:musl"])
+use_repo(toolchains_musl, "musl_toolchains_hub")
+
+register_toolchains("@musl_toolchains_hub//:all")
+
+# The worker image's plain download rows: each a vendor's file at an address that carries its
+# version, held to its sha256.
+include("//packages/daemon/image:image.MODULE.bazel")

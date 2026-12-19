@@ -1,0 +1,33 @@
+{
+  "lock_files": ["MODULE.bazel.lock"],
+  "marker": "worker",
+  "rows": {
+    "file": "packages/daemon/image/image.MODULE.bazel",
+    "key": "bazel/image/keys/pgdg",
+    "main": {
+      "uri": "https://apt.postgresql.org/pub/repos/apt",
+      "dist": "trixie-pgdg",
+      "component": "main",
+      "architecture": "amd64"
+    },
+    "archive": {
+      "uri": "https://apt-archive.postgresql.org/pub/repos/apt",
+      "dist": "trixie-pgdg-archive",
+      "component": "main",
+      "architecture": "amd64"
+    },
+    "rows": {
+      "pgdg_postgresql_18": "major",
+      "pgdg_postgresql_client_18": "major",
+      "pgdg_postgresql_18_pgvector": "major",
+      "pgdg_postgresql_18_pg_textsearch": "upstream",
+      "pgdg_libpq5": "newest",
+      "pgdg_postgresql_common": "newest",
+      "pgdg_postgresql_client_common": "newest"
+    }
+  },
+  "refresh": {
+    "test": "//packages/daemon/image:postinst_parity_test",
+    "outputs": ["packages/daemon/image/postinst"]
+  }
+}

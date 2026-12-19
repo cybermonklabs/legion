@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "all_files")
+
+# The owner and mode overrides the worker's install scripts make, which
+# //packages/daemon/image:postinst_parity_test writes and the worker's deb_layer reads as its
+# modes_file. postinst/ holds no BUILD file, since a relock replaces that directory whole
+# (bazel/image/relock/relock.sh), so a relock rewrites this file and no line here.
+exports_files(
+    ["postinst/modes.tsv"],
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# The C library a target platform links against. The musl toolchain MODULE.bazel registers serves
+# only a platform that holds :musl, which GNU tar's targets alone transition to, so every other C
+# compile keeps the host's toolchain.
+constraint_setting(name = "libc")
+
+constraint_value(
+    name = "musl",
+    constraint_setting = ":libc",
+    visibility = ["//visibility:public"],
+)
+
+all_files()

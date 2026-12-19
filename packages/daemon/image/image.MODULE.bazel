@@ -1,0 +1,317 @@
+# The worker image's downloads that no row of .github/ci-tools.yaml, pinned_release_archive or npm
+# pin can hold, since none of their hosts is a source .github/scripts/ci-tools.sh reads: each row is
+# one vendor's file, at an address that carries its version, held to its sha256, and is the one
+# place a bump edits. MODULE.bazel includes this file. An http_file row names its file
+# <version>/<file>, from which the image derives the version; an http_archive row that a notice or
+# a probe names by version writes its VERSION file itself.
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+npm_pinned_tarball = use_repo_rule("//bazel:ci_tools.bzl", "npm_pinned_tarball")
+
+deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+# The PostgreSQL packages, from PGDG, outside the resolver: apt-archive.postgresql.org keeps no
+# dated snapshot, so a resolver reading it would take whatever build it lists that day. Each row is
+# one build's file on the archive suite, trixie-pgdg-archive, which keeps every build, with the
+# SHA-256 that suite's signed index gives it. The worker's relock entry
+# (bazel/image/relock/worker.json) moves a row within its bound by rewriting its `urls` and
+# `sha256` lines alone, the form both of its writers hold (tools/bazelci/cmd/relock-verify/
+# module.go): one line each, inside a row that ends at its first line `)`. A row's package and
+# version are its control file's, which apt_set reads, so no row writes a VERSION file and no BUILD
+# file names a version. Each deb's two tars are found by name, whatever they are compressed with.
+PGDG_DEB_BUILD = 'filegroup(name = "control", srcs = glob(["control.tar.*"]), visibility = ["//visibility:public"])\nfilegroup(name = "data", srcs = glob(["data.tar.*"]), visibility = ["//visibility:public"])'
+
+http_archive(
+    name = "pgdg_postgresql_18",
+    build_file_content = PGDG_DEB_BUILD,
+    sha256 = "c3c67b3eff04872768ba8f001dfd1c71486ec0f0c77d67afc0fe7943930ce3c7",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-18_18.7-1.pgdg13+5_amd64.deb"],
+)
+
+http_archive(
+    name = "pgdg_postgresql_client_18",
+    build_file_content = PGDG_DEB_BUILD,
+    sha256 = "7fe43472fc8eb12f7d3f376fcb2c809f659c3d5722e4d13dd8834066cd6a289b",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg13+5_amd64.deb"],
+)
+
+http_archive(
+    name = "pgdg_postgresql_18_pgvector",
+    build_file_content = PGDG_DEB_BUILD,
+    sha256 = "0f8dc6093b31aeb481f38561e7ee4079e8d2e441269a98de0af1aab6e6c34071",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_1.0.0-1.pgdg13+1_amd64.deb"],
+)
+
+http_archive(
+    name = "pgdg_postgresql_18_pg_textsearch",
+    build_file_content = PGDG_DEB_BUILD,
+    sha256 = "0ba2b3285bc4b9470b219de9949c6da0ac80e4a76cca480d13b46e729fccae4e",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg13+2_amd64.deb"],
+)
+
+http_archive(
+    name = "pgdg_postgresql_common",
+    build_file_content = PGDG_DEB_BUILD,
+    sha256 = "4a0a08e28828a1dd2545b7484ec814e656e032ff4eea6c82881f903a0cee68a7",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_297.pgdg13+1_all.deb"],
+)
+
+http_archive(
+    name = "pgdg_postgresql_client_common",
+    build_file_content = PGDG_DEB_BUILD,
+    sha256 = "450b72119c9169656a4043daca9a80c31eea60e4921f42b4657d68c3886a3d4a",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-common/postgresql-client-common_297.pgdg13+1_all.deb"],
+)
+
+http_archive(
+    name = "pgdg_libpq5",
+    build_file_content = PGDG_DEB_BUILD,
+    sha256 = "59bbd0c699f9f08567afbfe080d8db70b386a27562e0f3b47a214e7a39ee40ac",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/libpq5_19.0-2.pgdg13+1_amd64.deb"],
+)
+
+# kubectl, at the minor version of the API server of the production cluster the workers run on:
+# Kubernetes' version skew policy supports kubectl one minor version either side of its server, so
+# a bump follows that server's minor. The sha256 is the one Kubernetes publishes beside the binary
+# (kubectl.sha256), taken once the binary's keyless Sigstore signature (kubectl.sig and
+# kubectl.cert) verified for the release identity krel-staging@k8s-releng-prod.iam.gserviceaccount.com
+# issued by https://accounts.google.com. A bump repeats both checks.
+http_file(
+    name = "kubectl_linux_amd64",
+    downloaded_file_path = "1.35.9/kubectl",
+    executable = True,
+    sha256 = "3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c6eb",
+    urls = ["https://dl.k8s.io/release/v1.35.9/bin/linux/amd64/kubectl"],
+)
+
+# The AWS CLI. AWS publishes no SHA-256 for it, only a PGP signature: the sha256 is of the zip
+# whose .sig verified as a good signature from the AWS CLI Team key
+# FB5DB77FD5C118B80511ADA8A6310ACC4672475C. A bump repeats that check before it takes a hash.
+http_archive(
+    name = "aws_cli_linux_amd64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["aws/dist/**"]), visibility = ["//visibility:public"])\nexports_files(["aws/THIRD_PARTY_LICENSES", "aws/install"])\ngenrule(name = "version", outs = ["VERSION"], cmd = "echo 2.38.4 > $@", visibility = ["//visibility:public"])',
+    sha256 = "10ab32a95b27138d7cc1c1ac4ebb4d3acab60cd0a0df2fc37c4e2c440ed40bce",
+    urls = ["https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.38.4.zip"],
+)
+
+# The Google Cloud SDK's versioned archive of dl.google.com's rapid channel. Google publishes no
+# SHA-256 for a versioned archive and no signature for any archive, only a SHA-256 of each
+# platform's unversioned latest archive: the sha256 is of the versioned archive as downloaded on
+# 2026-11-18, when the unversioned latest archive was 594.0.0 too, matched its published SHA-256
+# (8cf5b2d7987e7aac008264fecda7c083423227ecfb26878707bd20c6219d7dab) and unpacked to the same files.
+# A bump repeats that comparison before it takes a hash. Its components listing is the one an
+# offline install reads in place of the channel's.
+http_archive(
+    name = "gcloud_linux_amd64",
+    build_file_content = 'filegroup(name = "sdk", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])\ngenrule(name = "version", outs = ["VERSION"], cmd = "echo 594.0.0 > $@", visibility = ["//visibility:public"])',
+    sha256 = "1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde",
+    strip_prefix = "google-cloud-sdk",
+    urls = ["https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.0-linux-x86_64.tar.gz"],
+)
+
+http_file(
+    name = "gcloud_components_json",
+    downloaded_file_path = "594.0.0/components-v594.0.0.json",
+    sha256 = "b7e357c5cafb6e4849724418dd70925f78b0d30a7b07d0e32b3bb126d184137e",
+    urls = ["https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json"],
+)
+
+# musl's release, read only for the COPYRIGHT the notices ship for the musl linked statically into
+# GNU tar and jj. The sha256 was taken after its detached signature, musl-1.2.6.tar.gz.asc,
+# verified against musl's release key 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc
+# <musl@libc.org>", https://musl.libc.org/musl.pub). A bump repeats that check. The second address
+# is Alpine's distfiles folder of the branch whose musl is this version.
+http_archive(
+    name = "musl_source",
+    build_file_content = 'exports_files(["COPYRIGHT"])\ngenrule(name = "version", outs = ["VERSION"], cmd = "echo 1.2.6 > $@", visibility = ["//visibility:public"])',
+    sha256 = "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
+    strip_prefix = "musl-1.2.6",
+    urls = [
+        "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+        "https://distfiles.alpinelinux.org/distfiles/v3.24/musl-1.2.6.tar.gz",
+    ],
+)
+
+# GNU tar's source as Ubuntu's tar 1.35+dfsg-4ubuntu0.5 ships it, the version Ubuntu 26.04's
+# security pocket, resolute-security, holds: its two files, each from Launchpad's +sourcefiles
+# address, which serves every version Ubuntu published, then from Ubuntu's snapshot service at
+# 20261213T000000Z, which serves the pool as it was then, then from the archive's pool, which drops
+# a superseded version. scripts/e2e/tar-pin.sh reads the archive's signed Sources index and prints
+# these rows' lines once resolute-security holds a newer tar.
+http_file(
+    name = "tar_source_orig",
+    downloaded_file_path = "1.35+dfsg-4ubuntu0.5/tar_1.35+dfsg.orig.tar.xz",
+    sha256 = "9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8",
+    urls = [
+        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/1.35+dfsg-4ubuntu0.5/tar_1.35+dfsg.orig.tar.xz",
+        "https://snapshot.ubuntu.com/ubuntu/20261213T000000Z/pool/main/t/tar/tar_1.35+dfsg.orig.tar.xz",
+        "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/tar_1.35+dfsg.orig.tar.xz",
+    ],
+)
+
+http_file(
+    name = "tar_source_debian",
+    downloaded_file_path = "1.35+dfsg-4ubuntu0.5/tar_1.35+dfsg-4ubuntu0.5.debian.tar.xz",
+    sha256 = "bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a7798d04c4",
+    urls = [
+        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/1.35+dfsg-4ubuntu0.5/tar_1.35+dfsg-4ubuntu0.5.debian.tar.xz",
+        "https://snapshot.ubuntu.com/ubuntu/20261213T000000Z/pool/main/t/tar/tar_1.35+dfsg-4ubuntu0.5.debian.tar.xz",
+        "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/tar_1.35+dfsg-4ubuntu0.5.debian.tar.xz",
+    ],
+)
+
+# The tools that regenerate GNU tar's build system, and the headers and library its build links:
+# GNU autoconf and automake, which no module of the Bazel Central Registry holds; Alpine's fortify
+# level 3 headers; and libacl. The build holds each archive to its sha256 alone, which was taken
+# only once the archive's upstream signature verified, once, when the row was written; a bump
+# repeats the check. A GNU row's second address is GNU's mirror redirector, which serves the same
+# bytes when ftp.gnu.org does not answer.
+# autoconf-2.72.tar.xz.sig verifies against the GNU keyring (https://ftp.gnu.org/gnu/gnu-keyring.gpg):
+# a good signature from Zack Weinberg's key 82F854F3CE73174B8B63174091FCC32B6769AA64.
+http_archive(
+    name = "autoconf_source",
+    build_file_content = 'filegroup(name = "srcs", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])',
+    sha256 = "ba885c1319578d6c94d46e9b0dceb4014caafe2490e437a0dbca3f270a223f5a",
+    strip_prefix = "autoconf-2.72",
+    urls = [
+        "https://ftp.gnu.org/gnu/autoconf/autoconf-2.72.tar.xz",
+        "https://ftpmirror.gnu.org/gnu/autoconf/autoconf-2.72.tar.xz",
+    ],
+)
+
+# automake-1.17.tar.xz.sig verifies against the GNU keyring: a good signature from Jim Meyering's
+# key 155D3FC500C834486D1EEA677FD9FCCB000BEEEE.
+http_archive(
+    name = "automake_source",
+    build_file_content = 'filegroup(name = "srcs", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])',
+    sha256 = "8920c1fc411e13b90bf704ef9db6f29d540e76d232cb3b2c9f4dc4cc599bd990",
+    strip_prefix = "automake-1.17",
+    urls = [
+        "https://ftp.gnu.org/gnu/automake/automake-1.17.tar.xz",
+        "https://ftpmirror.gnu.org/gnu/automake/automake-1.17.tar.xz",
+    ],
+)
+
+# fortify-headers 3.0.1, the version Alpine 3.24 ships, whose release publishes no signature for an
+# archive but signs its tag: `git verify-tag 3.0.1` gives a good signature from Julien Voisin's key
+# 9FCDEE9E1A381F311EA62A7404D041E8171901CC (https://github.com/jvoisin.gpg), and this archive's
+# files are that tag's tree, the commit eec2b5e06bdb01d20f1a1125074a379e0b154d80 it names.
+http_archive(
+    name = "fortify_headers_source",
+    build_file_content = 'filegroup(name = "headers", srcs = glob(["include/**"]), visibility = ["//visibility:public"])',
+    sha256 = "576ac1dc2db9a503d8458c1e9f4a6ce8b0437cfc3c507859d7601a3b8d8ac0e6",
+    strip_prefix = "fortify-headers-3.0.1",
+    urls = ["https://github.com/jvoisin/fortify-headers/archive/refs/tags/3.0.1.tar.gz"],
+)
+
+# acl 2.3.2, the version of Alpine 3.24's acl-static: acl-2.3.2.tar.xz.sig verifies against the
+# acl project's member keyring on Savannah
+# (https://savannah.nongnu.org/project/memberlist-gpgkeys.php?group=acl&download=1): a good
+# signature from Mike Frysinger's key B902B5271325F892AC251AD441633B9FE837F581.
+http_archive(
+    name = "acl_source",
+    build_file_content = 'filegroup(name = "srcs", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])\nexports_files(["doc/COPYING.LGPL"])\ngenrule(name = "version", outs = ["VERSION"], cmd = "echo 2.3.2 > $@", visibility = ["//visibility:public"])',
+    sha256 = "97203a72cae99ab89a067fe2210c1cbf052bc492b479eca7d226d9830883b0bd",
+    strip_prefix = "acl-2.3.2",
+    urls = ["https://download.savannah.nongnu.org/releases/acl/acl-2.3.2.tar.xz"],
+)
+
+# The compressors and the ACL and extended-attribute tools GNU tar's test suite runs, so its
+# compress, ACL and xattr tests run rather than skip: Ubuntu 24.04's builds, locked in
+# bazel/deb/packages.lock.json.
+deb_package(
+    name = "tar_suite_lzip",
+    executables = {"lzip": "usr/bin/lzip.lzip"},
+    package = "lzip",
+)
+
+deb_package(
+    name = "tar_suite_xz",
+    executables = {"xz": "usr/bin/xz"},
+    package = "xz-utils",
+)
+
+deb_package(
+    name = "tar_suite_zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    package = "zstd",
+)
+
+deb_package(
+    name = "tar_suite_acl",
+    executables = {
+        "getfacl": "usr/bin/getfacl",
+        "setfacl": "usr/bin/setfacl",
+    },
+    package = "acl",
+)
+
+deb_package(
+    name = "tar_suite_attr",
+    executables = {
+        "getfattr": "usr/bin/getfattr",
+        "setfattr": "usr/bin/setfattr",
+    },
+    package = "attr",
+)
+
+# The two builds Playwright's WebKit test downloads, which the probe's loopback server serves:
+# Playwright publishes no hash, so each sha256 is of the file as its CDN served it, and its mirror
+# serves the same bytes.
+http_file(
+    name = "playwright_webkit",
+    downloaded_file_path = "2370/webkit-debian-13.zip",
+    sha256 = "0e96b4bd92ea267910ae91f7c4840f0c7701dddbfd6bc3edb34607a2b7157fba",
+    urls = [
+        "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-debian-13.zip",
+        "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/webkit/2370/webkit-debian-13.zip",
+    ],
+)
+
+http_file(
+    name = "playwright_ffmpeg",
+    downloaded_file_path = "1013/ffmpeg-linux.zip",
+    sha256 = "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
+    urls = [
+        "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+        "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+    ],
+)
+
+# The package managers corepack fetches for its default pnpm and yarn, which the probe's loopback
+# registry serves beside their two committed metadata documents.
+http_file(
+    name = "corepack_pnpm",
+    downloaded_file_path = "11.24.0/pnpm-11.24.0.tgz",
+    sha256 = "d1eab2433172661cc36a18ec85fce93f771db1962717329cc01ec9c2824ca24f",
+    urls = ["https://registry.npmjs.org/pnpm/-/pnpm-11.24.0.tgz"],
+)
+
+http_file(
+    name = "corepack_yarn",
+    downloaded_file_path = "1.22.22/yarn-1.22.22.tgz",
+    sha256 = "c17d3797fb9a9115bf375e31bfd30058cac6bc9c3b8807a3d8cb2094794b51ca",
+    urls = ["https://registry.npmjs.org/yarn/-/yarn-1.22.22.tgz"],
+)
+
+# agent-browser's npm package, for the files only it ships: the skills the binary serves and the
+# licences. The version is agent-browser-pin's, which the agent-browser row's binary is held to
+# too, and the integrity the registry's dist.integrity, which is also the subject of the package's
+# SLSA provenance: vercel-labs/agent-browser's release.yml run at the commit tag v0.45.0 names.
+npm_pinned_tarball(
+    name = "agent_browser_package",
+    build_file_content = 'exports_files(["LICENSE", "cli/src/native/a11y/LICENSE-axe-core.txt", "cli/src/native/a11y/LICENSE-axe-core-THIRD-PARTY.txt"])\nfilegroup(name = "skill_data", srcs = glob(["skill-data/**"]), visibility = ["//visibility:public"])\nfilegroup(name = "skills", srcs = glob(["skills/**"]), visibility = ["//visibility:public"])',
+    integrity = {"0.45.0": "sha512-lzdtbRwTthLy/2FyxYBWpiI7rg6CGojoVjym1UP59hWwdTYDGSO13XwzQiEvYaInvDstHmNC5UBW7rXp6vMXMA=="},
+    package = "agent-browser",
+    pin = "//packages/daemon/image:agent-browser-pin",
+)
