@@ -113,12 +113,14 @@ func TestAnIssueCreateWritesOneGraphTransaction(t *testing.T) {
 	}
 }
 
-// A settle writes the node's state in a graph transaction whose seal moves the node's revision, so
-// a revision read before the settle no longer matches after it, as a proposal moved it before.
+// A settle writes the node's state in one graph transaction whose commit tail moves the node's
+// revision, so a revision read before the settle no longer matches after it, as a proposal moved
+// it before. The settlement window is an hour, so no document settlement commits a graph
+// transaction of its own beside the settle's.
 func TestASettleMovesTheNodesRevision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "SRV", "A settled revision", ":::requirement{#r1}\nEvery write is idempotent.\n:::\n")
 	address := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
 	var node string
@@ -144,10 +146,14 @@ func TestASettleMovesTheNodesRevision(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPost, statePath(issue.Key, address, "settle"), nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("settle %s: status=%d body=%s", address, response.Code, response.Body.String())
 	}
-	var settle string
-	if err := database.Pool.QueryRow(ctx, `select id::text from graph_transactions where id::text <> all($1::text[])`, before).Scan(&settle); err != nil {
-		t.Fatalf("read the settle's one graph transaction: %v", err)
+	var created []string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(id::text), '{}'::text[]) from graph_transactions where id::text <> all($1::text[])`, before).Scan(&created); err != nil {
+		t.Fatal(err)
 	}
+	if len(created) != 1 {
+		t.Fatalf("the settle committed %d graph transactions %v; want one", len(created), created)
+	}
+	settle := created[0]
 	if got := revision(); got != settle || got == proposed {
 		t.Fatalf("%s's revision after the settle = %q; want the settle's transaction %s, not the proposal's %s", address, got, settle, proposed)
 	}
