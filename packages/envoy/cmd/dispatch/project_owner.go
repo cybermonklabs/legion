@@ -79,3 +79,11 @@ func giveProject(ctx context.Context, args []string, databaseURL string, stdout,
 	fmt.Fprintf(stdout, "project-owner: project %s is owned by %s (event %d)\n", given.Project, given.Owner, event.ID)
 	return 0
 }
+
+// plantedSinkControl is control (o) of the code rule eventtypes, on the controls branch only: it
+// hands a type no contract lists to another package's sink parameter and stores one in another
+// package's sink field, which cmd/dispatch's own pass must report through the object facts.
+func plantedSinkControl() {
+	_ = access.PlantedSink("planted.sink")
+	_ = access.FromPlantedRecord(access.PlantedRecord{Kind: "planted.kind"})
+}

@@ -967,6 +967,17 @@ func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 	return nil
 }
 
+// PlantedSink, PlantedRecord and FromPlantedRecord are control (o) of the code rule eventtypes, on
+// the controls branch only: an exported function whose parameter and an exported field whose
+// value become an event's type, which cmd/dispatch hands and stores a type no contract lists.
+func PlantedSink(t string) model.Event { return model.Event{Type: t} }
+
+// PlantedRecord carries a type in its exported field Kind.
+type PlantedRecord struct{ Kind string }
+
+// FromPlantedRecord gives an event the type a PlantedRecord holds.
+func FromPlantedRecord(r PlantedRecord) model.Event { return model.Event{Type: r.Kind} }
+
 func groupChangeEvent(name, change string, by model.Actor) model.Event {
 	return model.Event{
 		Type: "access_group.changed", Actor: by.Recorded(),
