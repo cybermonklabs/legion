@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -165,7 +166,7 @@ func (request deliveryRankRequest) validate() error {
 			seen = held
 		}
 		for _, key := range part {
-			if !issueKeyPattern.MatchString(key) {
+			if !text.IsIssueKey(key) {
 				return errorf(apicode.InvalidBody, "%q is not an issue key", key)
 			}
 			if _, twice := seen[key]; twice {

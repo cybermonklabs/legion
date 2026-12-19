@@ -123,6 +123,134 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	}
 }
 
+// rlsOwnerRunPathQuery reads each function of schema public that runs as its owner (prosecdef) and
+// that no extension owns, with the value of the search_path its proconfig sets, empty where it sets
+// none.
+const rlsOwnerRunPathQuery = `
+	select p.oid::regprocedure::text, p.proname::text,
+		coalesce((select substr(c, length('search_path=') + 1) from unnest(p.proconfig) c
+			where c like 'search_path=%'), '')
+	from pg_catalog.pg_proc p
+	where p.pronamespace = 'public'::regnamespace and p.prosecdef
+		and not exists (select from pg_catalog.pg_depend d
+			where d.classid = 'pg_catalog.pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+	order by 1`
+
+// rlsOwnerRunPath is the search_path every owner-run function sets: pg_temp named last, since a
+// search_path that leaves pg_temp out searches the caller's temporary schema first, so a temporary
+// object of the caller's would run with the owner's rights.
+var rlsOwnerRunPath = []string{"pg_catalog", "public", "pg_temp"}
+
+// rlsOwnerRunPathProbe and rlsOwnerRunPinnedProbe are the owner-run functions
+// TestEveryOwnerRunFunctionPinsItsPath makes in a transaction it rolls back: the first sets the path
+// without pg_temp, the second the pinned path.
+const (
+	rlsOwnerRunPathProbe   = "rls_probe_unpinned_definer"
+	rlsOwnerRunPinnedProbe = "rls_probe_pinned_definer"
+)
+
+// unpinnedOwnerRunFunctions runs rlsOwnerRunPathQuery on from and answers each function whose
+// search_path is not rlsOwnerRunPath, with the path it sets, and the names of every function it read.
+func unpinnedOwnerRunFunctions(ctx context.Context, from Queryer) (unpinned []string, read []string, err error) {
+	rows, err := from.Query(ctx, rlsOwnerRunPathQuery)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var signature, name, setting string
+		if err := rows.Scan(&signature, &name, &setting); err != nil {
+			return nil, nil, err
+		}
+		read = append(read, name)
+		var path []string
+		for part := range strings.SplitSeq(setting, ",") {
+			if part = strings.Trim(strings.TrimSpace(part), `"`); part != "" {
+				path = append(path, part)
+			}
+		}
+		if !slices.Equal(path, rlsOwnerRunPath) {
+			if setting == "" {
+				setting = "none"
+			}
+			unpinned = append(unpinned, signature+" (search_path "+setting+")")
+		}
+	}
+	return unpinned, read, rows.Err()
+}
+
+// TestEveryOwnerRunFunctionPinsItsPath: every function of schema public that runs as its owner
+// (prosecdef) and that no extension owns sets exactly `search_path = pg_catalog, public, pg_temp`.
+// Postgres searches pg_temp first wherever a search_path leaves it out, so a function that sets
+// `pg_catalog, public` still resolves an unqualified name in the caller's temporary schema before
+// public, and a caller's temporary function of that name would run with the owner's rights. Slice
+// 1a's migrations make no owner-run function, so the test first shows its check can fail: in a
+// transaction it rolls back, it makes one owner-run function with the path `pg_catalog, public` and
+// one with the pinned path, and the same check must name the first and not the second. On a later
+// slice that makes owner-run functions, the check reads each of them.
+func TestEveryOwnerRunFunctionPinsItsPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+
+	func() {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the probe's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for name, path := range map[string]string{rlsOwnerRunPathProbe: "pg_catalog, public", rlsOwnerRunPinnedProbe: "pg_catalog, public, pg_temp"} {
+			if _, err := tx.Exec(ctx, `create function public.`+name+`() returns boolean
+				language sql stable security definer set search_path = `+path+`
+				as $$ select true $$`); err != nil {
+				t.Fatalf("make the probe %s: %v", name, err)
+			}
+		}
+		unpinned, read, err := unpinnedOwnerRunFunctions(ctx, tx)
+		if err != nil {
+			t.Fatalf("read the owner-run functions of schema public in the probe's transaction: %v", err)
+		}
+		if !slices.Contains(read, rlsOwnerRunPathProbe) || !slices.Contains(read, rlsOwnerRunPinnedProbe) {
+			t.Fatalf("the check does not read the two owner-run functions this test made (it read %v), so it cannot see an owner-run function", read)
+		}
+		if !slices.ContainsFunc(unpinned, func(function string) bool { return strings.HasPrefix(function, rlsOwnerRunPathProbe+"()") }) {
+			t.Fatalf("the check does not name %s, whose search_path leaves out pg_temp (it named %v)", rlsOwnerRunPathProbe, unpinned)
+		}
+		if slices.ContainsFunc(unpinned, func(function string) bool { return strings.HasPrefix(function, rlsOwnerRunPinnedProbe+"()") }) {
+			t.Fatalf("the check names %s, whose search_path is the pinned one (it named %v)", rlsOwnerRunPinnedProbe, unpinned)
+		}
+	}()
+
+	unpinned, _, err := unpinnedOwnerRunFunctions(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the owner-run functions of schema public: %v", err)
+	}
+	if len(unpinned) > 0 {
+		t.Errorf("%d owner-run functions of schema public do not set search_path = %s, so each searches the caller's temporary schema before public: %s",
+			len(unpinned), strings.Join(rlsOwnerRunPath, ", "), strings.Join(unpinned, ", "))
+	}
+}
+
+// TestTheRequestRolesCreateNothingInPublic: neither RequestRole nor LimitedReaderRole may create an
+// object in schema public, directly, through PUBLIC or through a role it is a member of
+// (20261219093207_request_roles_create_nothing). An owner-run function's search_path names public,
+// so a role that could create there could put a function or an operator where that function
+// resolves a name, and have it run with the owner's rights.
+func TestTheRequestRolesCreateNothingInPublic(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	for _, role := range []string{RequestRole, LimitedReaderRole} {
+		var create bool
+		if err := database.Pool.QueryRow(ctx, `select has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&create); err != nil {
+			t.Fatalf("read whether %s may create in schema public: %v", role, err)
+		}
+		if create {
+			t.Errorf("%s may create in schema public, where every owner-run function's search_path resolves names; revoke CREATE on schema public from it and from PUBLIC", role)
+		}
+	}
+}
+
 // TestThePolicyRoleHoldsNothing: after every migration, pg_shdepend holds no row of deptype a (a
 // privilege, in an ACL that is not its owner's) or o (an object it owns) whose refobjid is the
 // role LimitedReaderRole. The read login inherits each privilege of that role, its rights as an
