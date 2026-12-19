@@ -33,6 +33,7 @@ go_test(
         "auth_budget_test.go",
         "budget_test.go",
         "ci_lane_lines_test.go",
+        "ci_lane_resent_test.go",
         "ci_lane_test.go",
         "config_test.go",
         "github_delivery_key_test.go",

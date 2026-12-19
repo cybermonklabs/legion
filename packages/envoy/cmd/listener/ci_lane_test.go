@@ -193,14 +193,16 @@ func ciEventsRow(t *testing.T) topology.Store {
 // ciLaneHub is a three-member hub whose members take the topology table's byte limits, with a
 // client of its own that may do anything: what each listener test reads the hub through. A hub
 // admitted through the auth callout (startCalloutCILaneHub) also holds the platform tokens its
-// service admits: the webhook listener's and an edge listener's (ciLaneEdgeMachine).
+// service admits: the webhook listener's, an edge listener's (ciLaneEdgeMachine) and Dispatch's
+// (ciLaneDispatchMachine).
 type ciLaneHub struct {
-	cluster      *testnats.Cluster
-	url          string
-	conn         *natsgo.Conn
-	js           natsgo.JetStreamContext
-	webhookToken string
-	edgeToken    string
+	cluster       *testnats.Cluster
+	url           string
+	conn          *natsgo.Conn
+	js            natsgo.JetStreamContext
+	webhookToken  string
+	edgeToken     string
+	dispatchToken string
 }
 
 // startCILaneHub starts a hub with no authorization, whose every client may do anything.
@@ -252,18 +254,23 @@ func unsignedServiceToken(account string) string {
 }
 
 // ciLaneEdgeMachine is the machine id of the edge listener a hub admitted through the auth callout
-// lists beside the webhook listener, serving the project PRIV, and ciLaneEdgeAccount its account.
+// lists beside the webhook listener, serving the project PRIV, and ciLaneEdgeAccount its account;
+// ciLaneDispatchMachine and ciLaneDispatchAccount are Dispatch's, whose grant keeps the CI lane
+// open.
 const (
-	ciLaneEdgeMachine = "ci-lane-edge"
-	ciLaneEdgeAccount = "system:serviceaccount:envoy:ci-lane-edge-listener"
+	ciLaneEdgeMachine     = "ci-lane-edge"
+	ciLaneEdgeAccount     = "system:serviceaccount:envoy:ci-lane-edge-listener"
+	ciLaneDispatchMachine = "ci-lane-dispatch"
+	ciLaneDispatchAccount = "system:serviceaccount:envoy:ci-lane-dispatch"
 )
 
 // startCalloutCILaneHub starts a three-member hub admitted through the auth callout, whose members
 // take the table's byte limits, with an admin static user the test reads it through, its buckets
 // provisioned, and an auth service in this process that admits the webhook listener of machineID
-// with the grant the deployed service answers that kind with (natsgrant.WebhookListener), and the
-// edge listener ciLaneEdgeMachine with natsgrant.Edge. It returns the hub and the environment that
-// makes a listener present the webhook listener's token.
+// with the grant the deployed service answers that kind with (natsgrant.WebhookListener), the edge
+// listener ciLaneEdgeMachine with natsgrant.Edge and Dispatch's user ciLaneDispatchMachine with
+// natsgrant.Dispatch. It returns the hub and the environment that makes a listener present the
+// webhook listener's token.
 func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -293,7 +300,8 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 	}
 	const account = "system:serviceaccount:envoy:ci-lane-webhook-listener"
 	services, err := config.ParseNATSServices(string(config.NATSWebhookListener)+"/"+machineID+"/*="+account+" "+
-		string(config.NATSEdgeListener)+"/"+ciLaneEdgeMachine+"/PRIV="+ciLaneEdgeAccount, boot.Settings{})
+		string(config.NATSEdgeListener)+"/"+ciLaneEdgeMachine+"/PRIV="+ciLaneEdgeAccount+" "+
+		string(config.NATSDispatch)+"/"+ciLaneDispatchMachine+"/*="+ciLaneDispatchAccount, boot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +339,8 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 	}
 	webhookToken := unsignedServiceToken(account)
 	token := write("token", webhookToken)
-	return &ciLaneHub{cluster: cluster, url: url, conn: conn, js: js, webhookToken: webhookToken, edgeToken: unsignedServiceToken(ciLaneEdgeAccount)},
+	return &ciLaneHub{cluster: cluster, url: url, conn: conn, js: js, webhookToken: webhookToken,
+			edgeToken: unsignedServiceToken(ciLaneEdgeAccount), dispatchToken: unsignedServiceToken(ciLaneDispatchAccount)},
 		[]string{bus.ServiceTokenFileEnvVar + "=" + token, bus.AllowRemoteEnvVar + "=1"}
 }
 

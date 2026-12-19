@@ -260,36 +260,45 @@ func readCILane(held []*natsgo.RawStreamMsg) ciLaneRead {
 
 // A user that may not publish on the CI lane plants a delivery's GUID in the CI events stream's
 // duplicate window before the webhook listener publishes the delivery, through a pull of a message
-// of its own with the pull's reply on the lane: the copy the server stores keeps the Nats-Msg-Id the
-// user wrote. The listener's publish under the GUID is then answered as a duplicate of that copy.
-// The listener reads the copy, finds it is not its own, and publishes its envelope again under
-// <GUID>.republish.<the copy's sequence>, which the stream stores; it answers GitHub 200, counts the
-// delivery republished and logs a WARN line naming the delivery and the copy's sequence. A reader
-// applies the genuine envelope once and drops the planted copy. The planted copy is the red team's,
-// a body that is no envelope, and in the second row an envelope that names the delivery on its own
-// subject with another payload, which only the comparison of the payload tells from the listener's
-// own; what a reader makes of that forged envelope is the readers' rule's, not the listener's.
+// of its own with the pull's reply on the lane (the red team's F2 route): the copy the server stores
+// keeps the Nats-Msg-Id the user wrote, under the pulled message's own subject. The listener's
+// publish under the GUID is then answered as a duplicate of that copy. The listener reads the copy,
+// finds it is not its own, and publishes its envelope again under <GUID>.republish.<the copy's
+// sequence>, which the stream stores; it answers GitHub 200, counts the delivery republished and
+// logs a WARN line naming the delivery and the copy's sequence. A reader applies the genuine
+// envelope once and drops the planted copy, which is not stored under notifications.ci.>.
+//
+// The second row is the copy only the comparison of the payload tells from the listener's own: an
+// envelope of the delivery with another payload, under the GUID, on the delivery's own lane
+// subject, which Dispatch's user stores, since its grant keeps the lane open. The listener
+// republishes the genuine envelope there too. What a reader makes of a forged envelope a lane
+// publisher stores is the readers' rule's, not the listener's, so that row reads no reader.
 func TestAPlantedMsgIDDoesNotLoseAGenuineDelivery(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, machineID string
-		body            func(delivery, topic string) []byte
+		plant           func(t *testing.T, hub *plantingHub, delivery, topic string) uint64
 		dropped         string
 	}{
-		{"a planted body that is no envelope", "ci-lane-planted-body", func(string, string) []byte { return []byte("plant") }, "not_an_envelope"},
-		{"a planted envelope of the delivery with another payload", "ci-lane-planted-envelope", func(delivery, topic string) []byte {
-			forged, _ := json.Marshal(contracts.Envelope{
+		{"a pull delivery of the edge's own message", "ci-lane-planted-pull", func(t *testing.T, hub *plantingHub, delivery, topic string) uint64 {
+			return hub.plant(t, delivery, topic, []byte("plant"))
+		}, "not_on_the_lane"},
+		{"an envelope of the delivery with another payload on its lane subject", "ci-lane-planted-envelope", func(t *testing.T, hub *plantingHub, delivery, topic string) uint64 {
+			forged, err := json.Marshal(contracts.Envelope{
 				EventID: "forged", Source: "github", SourceEventID: delivery, Topic: topic, DedupeKey: "github." + delivery,
 				IssuedAt: 1, PayloadSummary: "forged", Payload: `{"action":"completed"}`, TraceID: "forged",
 			})
-			return forged
+			if err != nil {
+				t.Fatal(err)
+			}
+			return hub.storeAsDispatch(t, delivery, topic, forged)
 		}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startPlantingHub(t, row.machineID)
 			delivery, topic, body := jobDelivery(t)
-			planted := hub.plant(t, delivery, topic, row.body(delivery, topic))
+			planted := row.plant(t, hub, delivery, topic)
 			hub.listenerGets(t)
 			if status, answer := postSignedDelivery(t, hub.listener, contracts.GithubWorkflowJob, delivery, body); status != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", status, answer)
@@ -327,6 +336,47 @@ func TestAPlantedMsgIDDoesNotLoseAGenuineDelivery(t *testing.T) {
 			}
 		})
 	}
+}
+
+// storeAsDispatch publishes body under msgID on subject, a subject of the CI lane, as Dispatch's
+// user admitted through the auth service, whose grant keeps the lane open, and returns the
+// sequence the CI events stream stored it at.
+func (h *plantingHub) storeAsDispatch(t *testing.T, msgID, subject string, body []byte) uint64 {
+	t.Helper()
+	errs := make(chan error, 8)
+	conn, err := natsgo.Connect(h.url, natsgo.UserInfo(natscred.ServiceUser, h.dispatchToken), natsgo.Timeout(10*time.Second),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			select {
+			case errs <- err:
+			default:
+			}
+		}))
+	if err != nil {
+		t.Fatalf("connect as Dispatch's user through the auth service: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	msg := natsgo.NewMsg(subject)
+	msg.Header.Set(natsgo.MsgIdHdr, msgID)
+	msg.Data = body
+	if err := conn.PublishMsg(msg); err != nil {
+		t.Fatalf("publish as Dispatch's user: %v", err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errs:
+		t.Fatalf("the server refused Dispatch's user: %v", err)
+	default:
+	}
+	return testwait.Until(t, "the CI events stream to store Dispatch's copy under "+msgID, func() (uint64, bool) {
+		for _, stored := range streamMessages(t, h.js, ciLaneStreamName) {
+			if string(stored.Data) == string(body) && stored.Header.Get(natsgo.MsgIdHdr) == msgID && stored.Subject == subject {
+				return stored.Sequence, true
+			}
+		}
+		return 0, false
+	})
 }
 
 // The control: GitHub sends a delivery again after the stream stored the first attempt, as it does
@@ -417,20 +467,46 @@ func TestTheWebhookListenerReadsAStoredMessageOfTheCIEventsStreamAlone(t *testin
 		t.Fatalf("connect as the webhook listener through the auth service: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	answer, err := conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+ciLaneStreamName, fmt.Appendf(nil, `{"seq":%d}`, ack.Sequence))
-	if err != nil || !strings.Contains(answerBody(answer), fmt.Sprintf(`"seq":%d`, ack.Sequence)) {
-		t.Fatalf("the webhook listener's read of %s's message %d = %v %s, want the message", ciLaneStreamName, ack.Sequence, err, answerBody(answer))
+	answer, refused := askStored(t, conn, refusals, "$JS.API.STREAM.MSG.GET."+ciLaneStreamName, fmt.Appendf(nil, `{"seq":%d}`, ack.Sequence))
+	if refused != nil || !strings.Contains(answerBody(answer), fmt.Sprintf(`"seq":%d`, ack.Sequence)) {
+		t.Errorf("the webhook listener's read of %s's message %d = %v %s, want the message", ciLaneStreamName, ack.Sequence, refused, answerBody(answer))
 	}
 	other := "$JS.API.STREAM.MSG.GET." + topology.MeasureStream
-	if err := conn.PublishRequest(other, conn.NewInbox(), []byte(`{"seq":1}`)); err != nil {
+	if answer, refused := askStored(t, conn, refusals, other, []byte(`{"seq":1}`)); refused == nil {
+		t.Errorf("the webhook listener's read of %s's message 1 was answered %s, want it refused", topology.MeasureStream, answerBody(answer))
+	}
+}
+
+// askStored sends body to subject as a request on conn, whose error handler hands refusals each
+// asynchronous error, and returns the first of the request's reply and the server's refusal of a
+// publish to subject: a refused request draws no reply, and a request the grant admits draws no
+// refusal, so neither waits for the other to the test's end.
+func askStored(t *testing.T, conn *natsgo.Conn, refusals <-chan error, subject string, body []byte) (*natsgo.Msg, error) {
+	t.Helper()
+	inbox := conn.NewInbox()
+	replies := make(chan *natsgo.Msg, 1)
+	sub, err := conn.ChanSubscribe(inbox, replies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.PublishRequest(subject, inbox, body); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	refused := testwait.Receive(t, "the server's refusal of "+other, refusals)
-	if !strings.Contains(refused.Error(), `Publish to "`+other+`"`) {
-		t.Fatalf("the server answered %v, want the refusal of %s", refused, other)
+	for {
+		select {
+		case reply := <-replies:
+			return reply, nil
+		case err := <-refusals:
+			if strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
+				return nil, err
+			}
+		case <-testwait.Context(t).Done():
+			t.Fatalf("the request to %s drew neither a reply nor a refusal", subject)
+		}
 	}
 }
 
