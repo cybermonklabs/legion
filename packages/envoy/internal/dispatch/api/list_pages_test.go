@@ -613,32 +613,47 @@ func TestTheV2AgentsPageReadsFromAPositionAndRefusesAnOffset(t *testing.T) {
 	}
 }
 
-// agentsPageHeapAllowance is how many more heap rows of agent_roster a page read from a position
-// may read than the first page read after the same store. A page from a position passes the
-// sessions at that position's last_seen up to its session id, which its filter drops: two
-// sessions share each second of listseed's roster, and three where a 5 s move lands one on
-// another's second. And the share of a page's rows that lie on heap pages a store left
-// all-visible, whose entries an index-only read takes from the index alone, differs from one page
-// of 200 to another by some ten rows either way. An offset's read grows by a heap row for each
-// session before its page instead, thousands deep in a roster of 22,890.
-const agentsPageHeapAllowance = 50
+// agentsPageHeapBound is the most heap rows of agent_roster a page of limit sessions may read
+// after stores that moved sessions with no vacuum since. Until a vacuum, each store that moves a
+// session leaves its old version behind, with an entry in agent_roster_last_seen_session and one
+// in agent_roster_pkey, and a read fetches from the heap at most each entry it passes. The page
+// reads each of its rows through both indexes:
+//   - agent_roster_pkey, probed once for each row of the page, holds that session's live entry
+//     and one for each version a store left: at most limit × (1 + stores);
+//   - agent_roster_last_seen_session, read from the position, passes the page's live entries and
+//     the old versions whose last_seen falls where it reads. Each store here moves sessions by one
+//     interval, so the old versions it leaves are as dense as the roster's live ones: a span of
+//     the index that holds limit live entries holds about limit old ones per store. A page that
+//     ends short holds fewer live entries and reads on below the roster's oldest session, through
+//     the old versions within one interval of it, 180 for this roster's two sessions a second
+//     moved by 90 s, so the end page of 90 sessions passes some 270 old entries, under limit ×
+//     stores: about limit × (1 + stores) in all.
+//
+// So limit × (2 + 2 × stores), whatever the page's position. The measure counts of each
+// primary-key probe only the live row it answers (rows_read_test.go), which leaves limit × stores
+// to spare for the old entries of the other index: how many of them a read fetches depends on
+// where old versions fell, on which entries earlier scans marked dead and on what autovacuum
+// pruned, but none of it on how many sessions come before the page.
+func agentsPageHeapBound(limit, stores int) int { return limit * (2 + 2*stores) }
 
 // TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats: two stores move sessions in
 // agent_roster with no vacuum after them, as the listener's heartbeats do between vacuums: one
 // that moves 1 session in 18 by 5 s, as one 5 s store of 90 s heartbeats does, then one that moves
 // every session by 90 s, a whole heartbeat cycle. Each store updates last_seen, an indexed column,
 // so no update is HOT and each clears the all-visible bit of its rows' pages, and an index-only
-// read checks the heap for each entry it passes on such a page. After each store, the pages of GET
-// /api/v2/agents read from a position in the middle of the roster and at its end read, on either
-// plan, no more heap rows of agent_roster than its first page does, but for
-// agentsPageHeapAllowance; and the pages walked by after answer every session once, in the list's
-// order.
+// read checks the heap for each entry it passes on such a page. After each store, the first page
+// of GET /api/v2/agents and those read from a position in the middle of the roster and at its end
+// each read, on either plan, at most agentsPageHeapBound heap rows of agent_roster: 800 after the
+// first store and 1,200 after the second, wherever the page starts. A read at offset 22,800
+// instead checks the heap for the entries of the 22,800 sessions before its page, and read 16,809
+// heap rows after the first store and 22,980 after the second. The pages walked by after answer
+// every session once, in the list's order.
 func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing.T) {
 	t.Parallel()
 	database, corpus := listPagesTemplate.open(t)
 	ctx := context.Background()
 	roster := slices.Clone(corpus.Sessions)
-	for _, store := range []struct {
+	for before, store := range []struct {
 		what  string
 		moved func(index int) bool
 		by    int64
@@ -646,6 +661,8 @@ func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing
 		{"one store that moved 1 session in 18 by 5 s", func(index int) bool { return index%18 == 0 }, 5000},
 		{"a heartbeat cycle that moved every session by 90 s", func(int) bool { return true }, 90000},
 	} {
+		stores := before + 1
+		bound := agentsPageHeapBound(maxListLimit, stores)
 		for index := range roster {
 			if store.moved(index) {
 				roster[index].LastSeen += store.by
@@ -666,7 +683,6 @@ func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing
 			t.Fatalf("agent_roster holds %d sessions after %s, want the roster's %d in its order: %s", len(got), store.what, len(order), firstItemDifference(got, order))
 		}
 		rig := newRecordedRig(t, database, testServerOptions{}, roster)
-		first := map[string]int{}
 		for _, page := range []struct {
 			name string
 			from int
@@ -690,13 +706,9 @@ func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing
 			}
 			reads.log(t, what)
 			for _, plan := range reads.plans() {
-				read := plan.reads.heap(agentRosterTable)
-				switch {
-				case page.from == 0:
-					first[plan.name] = read
-				case read > first[plan.name]+agentsPageHeapAllowance:
-					t.Errorf("%s read %d heap rows of agent_roster on its %s, more than the first page's %d and %d more: the read grows with its position",
-						what, read, plan.name, first[plan.name], agentsPageHeapAllowance)
+				if read := plan.reads.heap(agentRosterTable); read > bound {
+					t.Errorf("%s read %d heap rows of agent_roster on its %s, more than its bound of %d for a page of %d after %d stores with no vacuum (an offset read here would pass the entries of the %d sessions before its page)",
+						what, read, plan.name, bound, maxListLimit, stores, page.from)
 				}
 			}
 		}
