@@ -28,12 +28,14 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // dumpDataAsCopy is the data of every ordinary table of the database's own schemas, as pg_dump
 // --data-only writes it: a "COPY <table> ..." line, then the table's rows in COPY's text format,
 // which the server writes (COPY ... TO STDOUT), so no client tool whose version must match the
-// server's is run. A bytea value is written as \x and its hex, as pg_dump writes it.
+// server's is run. A partitioned table holds no rows and COPY refuses it, so its partitions, which
+// are ordinary tables, carry its data, as in pg_dump. A bytea value is written as \x and its hex,
+// as pg_dump writes it.
 func dumpDataAsCopy(t *testing.T, ctx context.Context, database *store.Store) string {
 	t.Helper()
 	tables, err := database.Pool.Query(ctx, `select quote_ident(n.nspname) || '.' || quote_ident(c.relname)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
+		where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
 		order by 1`)
 	if err != nil {
 		t.Fatalf("list the tables to dump: %v", err)

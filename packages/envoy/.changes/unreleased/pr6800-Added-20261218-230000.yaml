@@ -11,7 +11,9 @@ body: |-
   recompute time beside a merges driver (`loadgen run -merges-per-day`), and the run's load lines
   (dump age, peak offered rate, sent share, live sessions), held to the ten-times load under
   `-floors tenfold`. Dispatch serves `envoy_dispatch_delivery_view_dirty_age_seconds` and
-  `envoy_dispatch_delivery_view_recompute_seconds`.
+  `envoy_dispatch_delivery_view_recompute_seconds`. Each Dispatch process listens on one more
+  Postgres channel, `dispatch_event_commits`, the commit times of its event writes, so it opens at
+  most 129 connections to Postgres, not 128.
 time: 2026-12-18T23:00:00Z
 custom:
     Issue: pr6800
