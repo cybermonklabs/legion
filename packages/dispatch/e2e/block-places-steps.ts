@@ -61,7 +61,9 @@ async function heldPicture(page: Page, issueKey: string, slug: string) {
  *  the row settles the editor's box. A request the page makes after `release` goes on at once.
  *  `requested` counts the reads held. `drawn` waits until the page has what the release set off:
  *  each held read answered, the answer card of each of `decisions`, and each card's own read of
- *  its ask (`GET /api/v1/asks/<id>`, by the id the card carries in `data-ask-card`). */
+ *  its ask (`/api/v1/asks/<id>`, by the id the card carries in `data-ask-card`). A card reads its
+ *  ask alone (`GET /api/v1/asks/<id>`) or as one member of the page's read of several records
+ *  (`GET /api/v1/reference-reads?read=/api/v1/asks/<id>`, `ReadTogether`), so both count. */
 async function heldAsks(page: Page, issueKey: string) {
   const { promise, resolve } = Promise.withResolvers<void>();
   let requested = 0;
@@ -69,8 +71,11 @@ async function heldAsks(page: Page, issueKey: string) {
   let released = false;
   const askReads = new Set<string>();
   page.on("response", (response) => {
-    const { pathname } = new URL(response.url());
-    if (released && /^\/api\/v1\/asks\/[^/]+$/.test(pathname)) askReads.add(pathname);
+    if (!released) return;
+    const url = new URL(response.url());
+    const reads =
+      url.pathname === "/api/v1/reference-reads" ? url.searchParams.getAll("read") : [url.pathname];
+    for (const read of reads) if (/^\/api\/v1\/asks\/[^/]+$/.test(read)) askReads.add(read);
   });
   await page.route(
     (url) => url.pathname === `/api/v1/issues/${issueKey}/asks`,
