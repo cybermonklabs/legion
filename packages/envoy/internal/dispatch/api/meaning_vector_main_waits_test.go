@@ -87,7 +87,7 @@ func TestAnIssueTitleWriteWaitsInNoTransactionForAnOwnerRepairsRow(t *testing.T)
 	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("the PATCH answered %d before it queued behind the held row: %s", response.Code, response.Body.String())
 	}
-	time.Sleep(meaningHoldPast)
+	testwait.Span(t, meaningHoldPast, "the repair's stand-in holds the issue's embeddings row this long, past a transaction's bound, the stimulus the PATCH's transactions are measured against; nothing of the PATCH shows the hold has lasted it")
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the row: %v", err)
 	}

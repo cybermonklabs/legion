@@ -77,7 +77,11 @@ func queueOwnerHolders(t *testing.T, database *store.Store, owner store.Owner) (
 				return
 			}
 			granted <- nil
-			time.Sleep(heldOwnerHolderSpan)
+			select {
+			case <-time.After(heldOwnerHolderSpan):
+			case <-t.Context().Done():
+				return
+			}
 			// This runs on a goroutine of the group, where a failure of the test must not be
 			// raised: a wait that gives up is reported and the holder rolls back.
 			if index == len(holders)-1 {

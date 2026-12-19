@@ -75,7 +75,7 @@ func TestAConnectionWhoseStatementPostgresCancelledIsClosedAtItsRelease(t *testi
 	if err != nil {
 		t.Fatalf("send the statement: %v", err)
 	}
-	time.Sleep(5 * time.Second)
+	testwait.Span(t, 5*time.Second, "the statement runs past its 4 s statement_timeout while the client reads nothing, the stimulus the server's own timer cancels; nothing reports the cancel before the rows are read")
 	for rows.Next() {
 	}
 	requireCancelled(t, rows.Err())

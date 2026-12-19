@@ -850,7 +850,7 @@ func TestAMoveGivesWayToAnEarlierPatchHoldingItsRowOutsideItsTransaction(t *test
 	}()
 	requireBlockedBy(t, database, pid, earlierPID, answered)
 	stop := storetest.SampleHeldWait(t, database, pid)
-	time.Sleep(storetest.HeldWaitSpan)
+	testwait.Span(t, storetest.HeldWaitSpan, "the earlier build's patch keeps the order's lock this long, past a transaction's bound, while the sampler reads the move's transactions; nothing of the move shows the hold has lasted it")
 	samples := stop()
 	// RequireOutside fails on a failed read of the sampler, on fewer than two samples of the move
 	// waiting across a whole try, and on a transaction as old as the bound: a move that waited for

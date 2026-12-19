@@ -87,7 +87,11 @@ func queueHolders(t *testing.T, s *Store, lock string, args ...any) {
 				return
 			}
 			granted <- nil
-			time.Sleep(queuedHolderSpan)
+			select {
+			case <-time.After(queuedHolderSpan):
+			case <-t.Context().Done():
+				return
+			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Errorf("commit holder %d: %v", index+1, err)
 			}
@@ -508,7 +512,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 			t.Fatalf("begin holding: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		time.Sleep(4500 * time.Millisecond)
+		testwait.Span(t, 4500*time.Millisecond, "the transaction stays idle this long before it locks and commits, the stimulus the hold is measured against; nothing of the hold shows the idle has lasted it")
 		if err := LockOwner(ctx, tx, owner); err != nil {
 			t.Fatalf("lock the held owner after the idle: %v", err)
 		}

@@ -127,10 +127,10 @@ func unreadResponse(t *testing.T, hold bool) []longtx.Line {
 		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Until(sent.Add(5300 * time.Millisecond)))
+		testwait.Span(t, time.Until(sent.Add(5300*time.Millisecond)), "the test keeps the observer's one connection until 5.3 s after the message was sent, so the look due before 5 s comes late; nothing of the observer shows the hold has lasted it")
 		held.Release()
 	}
-	time.Sleep(time.Until(sent.Add(6500 * time.Millisecond)))
+	testwait.Span(t, time.Until(sent.Add(6500*time.Millisecond)), "the answer is read 6.5 s after the message was sent, past its transaction's end on the server, a moment of the message's own time that no state of the run reports")
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -342,8 +342,7 @@ func TestAnOwnReadStaysIncompleteAcrossAcknowledgementsUntilItEnds(t *testing.T)
 		conn := &watchedConn{watch: watch, pid: 1, own: true, backendStart: started}
 		conn.begin()
 		defer finishCandidate(conn)
-		time.Sleep(firstLook)
-		synctest.Wait()
+		synctest.Sleep(firstLook)
 		acknowledge := func() { watch.observer.lifecycle(longtx.CoveredMessage) }
 		for range 3 {
 			acknowledge()
@@ -725,7 +724,7 @@ func scriptedRun(t *testing.T, evidenceAfter time.Duration, multi bool, ends tim
 		}
 		watch.observer.start(nil)
 		conn := scriptedCandidate(watch, multi)
-		time.Sleep(ends)
+		synctest.Sleep(ends)
 		conn.ready('I', time.Now())
 		watch.observer.stop()
 		result.text, result.started = text.String(), started
@@ -884,8 +883,7 @@ func TestARetiredOwnReadFinishesOnlyWhenItsBackendIdentityIsGone(t *testing.T) {
 				conn.begin()
 				defer finishCandidate(conn)
 				epoch := time.Now()
-				time.Sleep(firstLook)
-				synctest.Wait()
+				synctest.Sleep(firstLook)
 				conn.retire()
 				synctest.Wait()
 				watch.observer.mu.Lock()
@@ -942,7 +940,7 @@ func TestAnOwnReadErrorDoesNotProveItsBackendEnded(t *testing.T) {
 		conn := &watchedConn{watch: watch, pid: 7, own: true, backendStart: time.Now().Add(-time.Hour)}
 		conn.begin()
 		defer finishCandidate(conn)
-		time.Sleep(time.Second)
+		synctest.Sleep(time.Second)
 		conn.retire()
 		synctest.Wait()
 		open := func() bool {
@@ -1000,12 +998,16 @@ func TestTheObserverBatchesDueCandidatesWithinItsReadRate(t *testing.T) {
 			}
 			return 2 * time.Millisecond
 		}
-		observer.readBackends = func(_ context.Context, pids []int32) (map[uint32]backendView, error) {
+		observer.readBackends = func(ctx context.Context, pids []int32) (map[uint32]backendView, error) {
 			mu.Lock()
 			r := read{at: time.Now(), pids: slices.Clone(pids), took: took(len(reads))}
 			reads = append(reads, r)
 			mu.Unlock()
-			time.Sleep(r.took)
+			select {
+			case <-time.After(r.took):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			return nil, nil
 		}
 		readsSoFar := func() []read {
@@ -1016,12 +1018,11 @@ func TestTheObserverBatchesDueCandidatesWithinItsReadRate(t *testing.T) {
 		begun := time.Now()
 		observer.start(nil)
 		for i := range 40 {
-			time.Sleep(3 * time.Millisecond)
+			synctest.Sleep(3 * time.Millisecond)
 			observer.request(&watchedConn{watch: watch, pid: uint32(i + 1)})
 		}
 		lastRequest := time.Now()
-		time.Sleep(time.Second)
-		synctest.Wait()
+		synctest.Sleep(time.Second)
 		staggered := readsSoFar()
 		if len(staggered) < 6 || !staggered[0].at.Equal(begun) || len(staggered[0].pids) != 0 {
 			t.Fatalf("the reads %+v, want the warm read of no backend at the start, then reads of the requests", staggered)
@@ -1059,12 +1060,14 @@ func TestTheObserverBatchesDueCandidatesWithinItsReadRate(t *testing.T) {
 		requesting := make(chan struct{})
 		go func() {
 			defer close(requesting)
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
 			for i := range 1000 {
-				time.Sleep(time.Millisecond)
+				<-tick.C
 				observer.request(&watchedConn{watch: watch, pid: uint32(1000 + i)})
 			}
 		}()
-		time.Sleep(500 * time.Millisecond)
+		synctest.Sleep(500 * time.Millisecond)
 		stopping := time.Now()
 		observer.stop()
 		if waited := time.Since(stopping); waited > 4*time.Millisecond {
@@ -1346,7 +1349,15 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 			}
 		}
 	}
-	time.Sleep(500 * time.Millisecond)
+	testwait.Until(t, "two coverage records of the store's lifecycle", func() (int, bool) {
+		covered := 0
+		for _, line := range readLines(t, text.String(), time.Time{}, endOfTime) {
+			if line.Kind == longtx.CoveredLine {
+				covered++
+			}
+		}
+		return covered, covered >= 2
+	})
 	testwait.Returns(t, "the store's pools to close", opened.Pool.Close)
 	lines := readLines(t, text.String(), time.Time{}, endOfTime)
 	if lines[0].Kind != longtx.StartedLine || lines[len(lines)-1].Kind != longtx.StoppedLine || lines[len(lines)-1].Unresolved != 0 {
@@ -1637,17 +1648,17 @@ func TestAPipelinedBeginGetsNoLaterBoundThanItsOwnSend(t *testing.T) {
 		conn, write, answer := protocolCandidate(t)
 		defer finishCandidate(conn)
 		write(&pgproto3.Query{String: "select 1"})
-		time.Sleep(time.Second)
+		synctest.Sleep(time.Second)
 		write(&pgproto3.Query{String: "begin"})
 		sent := time.Now()
-		time.Sleep(500 * time.Millisecond)
+		synctest.Sleep(500 * time.Millisecond)
 		answer('I')
 		answer('T')
-		time.Sleep(time.Until(sent.Add(4900 * time.Millisecond)))
+		synctest.Sleep(time.Until(sent.Add(4900 * time.Millisecond)))
 		if got := readUnsettledAt(conn); got != 0 {
 			t.Errorf("4.9 s after the BEGIN's send: %d incomplete, want none", got)
 		}
-		time.Sleep(time.Until(sent.Add(5 * time.Second)))
+		synctest.Sleep(time.Until(sent.Add(5 * time.Second)))
 		if got := readUnsettledAt(conn); got != 1 {
 			t.Errorf("5 s after the BEGIN's send, 4.5 s after the 'I' came: %d incomplete, want one", got)
 		}
@@ -1662,7 +1673,7 @@ func TestAConnectionWithNoObservedIdleAnswerGetsNoClientBound(t *testing.T) {
 		conn, write, _ := protocolCandidate(t)
 		defer finishCandidate(conn)
 		write(&pgproto3.Query{String: "begin"})
-		time.Sleep(time.Second)
+		synctest.Sleep(time.Second)
 		if got := readUnsettledAt(conn); got != 1 {
 			t.Errorf("1 s after the only message, with no 'I' seen: %d incomplete, want one", got)
 		}
@@ -1693,7 +1704,7 @@ func TestAMismatchedBackendGetsNoClientBound(t *testing.T) {
 				answer('I')
 				write(&pgproto3.Query{String: "begin"})
 				answer('T')
-				time.Sleep(time.Second)
+				synctest.Sleep(time.Second)
 				view := unsettledView(conn.backendStart, time.Time{})
 				view.pid = row.pid
 				if !row.identified {

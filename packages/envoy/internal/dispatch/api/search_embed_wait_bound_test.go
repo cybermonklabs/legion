@@ -51,7 +51,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 			})
 			return "the count has not answered", counted
 		})
-		time.Sleep(held)
+		testwait.Span(t, held, "the embedder holds the query's embedding this long after the capped count answered, the stimulus the search's bounds are measured against; nothing of the search shows the hold has lasted it")
 		close(e.gate)
 	}
 	response := testwait.Receive(t, "the full search", answered)

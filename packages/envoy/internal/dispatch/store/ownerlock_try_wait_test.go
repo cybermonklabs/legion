@@ -306,7 +306,9 @@ func TestAnOwnerRowWaitBehindReadersInTurnEndsEachTryAtItsOwnBound(t *testing.T)
 			answered <- answer{err, time.Since(started)}
 		}()
 		awaitRowWaiter(t, s, name, 0)
-		readersInTurn(t, s, owners.issueA, first, time.Sleep)
+		readersInTurn(t, s, owners.issueA, first, func(span time.Duration) {
+			testwait.Span(t, span, "the readers hand the row on in turn on the clock, the stimulus the control's lock_timeout is measured against; nothing of the control's statement shows a turn has passed")
+		})
 		got := testwait.Receive(t, "the control's row statement once the last reader let go", answered)
 		if bound := SessionLockTry + 250*time.Millisecond; got.err != nil || got.took < bound {
 			t.Fatalf("the row statement under lock_timeout alone answered %v after %s; want it to take the row after %s or more, never ended by its lock_timeout, or the readers' turns do not test the try's own bound",

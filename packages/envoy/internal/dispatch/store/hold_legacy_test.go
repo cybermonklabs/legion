@@ -245,11 +245,6 @@ func watchRowWait(t *testing.T, s *Store, name string, span time.Duration, waite
 	end := time.Now().Add(span)
 	longest, waiting := time.Duration(0), false
 	for time.Now().Before(end) {
-		select {
-		case err := <-waited:
-			t.Fatalf("the row wait answered %v while the row was held", err)
-		default:
-		}
 		var age *time.Duration
 		var blocked bool
 		if err := s.Pool.QueryRow(context.Background(), `
@@ -261,7 +256,8 @@ func watchRowWait(t *testing.T, s *Store, name string, span time.Duration, waite
 			longest = max(longest, *age)
 		}
 		waiting = waiting || blocked
-		time.Sleep(50 * time.Millisecond)
+		testwait.Quiet(t, "the row wait's answer while the row is held", waited, 50*time.Millisecond,
+			"the row wait's backends are sampled at this pace while the row is held; an answer is the one sign the wait stopped, and nothing reports a wait that goes on")
 	}
 	if !waiting {
 		t.Fatal("the row wait never queued behind the held row")

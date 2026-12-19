@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -310,7 +309,7 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 	// across a whole session try and sample xact_start, so moving its wait back into the
 	// transaction cannot pass the read-phase check above.
 	stop := storetest.SampleHeldWait(t, write.database, write.pid)
-	time.Sleep(storetest.RouteHeldWaitSpan)
+	testwait.Span(t, storetest.RouteHeldWaitSpan, "the owner lock is held this long, across a whole session try, while the sampler reads the waiter's transactions; nothing of the write shows the hold has lasted it")
 	samples := stop()
 	samples.RequireOutside(t, "")
 	select {
