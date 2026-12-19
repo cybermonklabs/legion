@@ -4113,6 +4113,64 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// The copy's Witnesses/SiblingTesters.sD_finishes: w and v done, t passed with the read of its own head
+			// standing for the inputs the loader gives it, v's attestation head among them, its head holding no
+			// attestation key for v's pass of w: a tester's fence holds no sibling's head, so the settle makes t done.
+			name:   "sibling_testers_sheet_state",
+			start:  siblingTestersSheet(false),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State != workflow.TaskDone {
+					t.Fatalf("the settle left t %s; want it done: a tester holds no sibling's head", x.State)
+				}
+			},
+		},
+		{
+			// The control, ProgressStalls.sM: t is the task that merges, which keeps the fence, so it stays passed.
+			name:   "sibling_testers_merge_keeps_fence",
+			start:  siblingTestersSheet(true),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State != workflow.TaskPassed {
+					t.Fatalf("the settle left t %s; want it passed: the task that merges keeps the fence", x.State)
+				}
+			},
+		},
+	}
+}
+
+// siblingTestersSheet is the copy's Witnesses/SiblingTesters.sD, or ProgressStalls.sM where merges: w implements
+// and is done at hw; v tests w, does not read t, and is done; t passed at h, the read of its own head standing for
+// the inputs the loader gives it (record.StoredPlan.ReadInputs: its join's inputs and v's attestation of w at r),
+// its join holding no attestation:w:v:1. Where merges, t also needs v and merges after its test.
+func siblingTestersSheet(merges bool) workflow.State {
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true}
+	tester := workflow.Task{ID: "t", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskPassed,
+		Needs: []string{"w"}, PassedHead: "h", JoinedHead: "h",
+		JoinedInputs:      []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
+		ReadCompared:      []workflow.Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}},
+		ReadComparedKnown: true}
+	if merges {
+		tester.Line = append(tester.Line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"})
+		tester.At, tester.Needs = 2, []string{"w", "v"}
+		tester.JoinedInputs = []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}}
+		tester.ReadCompared = []workflow.Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"},
+			{Key: "w", Head: "hw"}}
+	}
+	return workflow.State{Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "w", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+				Implements: true}}, At: 1, State: workflow.TaskDone, PassedHead: "hw", JoinedHead: "hw",
+				JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}}},
+			{ID: "v", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskDone, Needs: []string{"w"},
+				PassedHead: "hv", JoinedHead: "hv",
+				JoinedInputs: []workflow.Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
+			tester,
+		},
+		Evidence: []workflow.Attestation{
+			{Task: "w", Attester: "t", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "rt", Verdict: workflow.VerdictPass},
+			{Task: "w", Attester: "v", Position: 1, Entry: 2, SourceHead: "hw", ReadHead: "r", Verdict: workflow.VerdictPass}},
 	}
 }
 
