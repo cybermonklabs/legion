@@ -114,6 +114,7 @@ var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindConflictConfirm}:                                                                {"number", "head", "firstReadAt"},
 	{Kind: OutboxKindForwardMergeRead}:                                                               {"id", "generation", "number", "head"},
 	{Kind: OutboxKindMergeForward}:                                                                   {"step", "role", "head", "base", "phase", "pullRequest"},
+	{Kind: OutboxKindMergeForward, Discriminator: "step", Value: string(MergeForwardAsk)}:            {"step", "why"},
 	{Kind: OutboxKindStepRecord}:                                                                     {"id", "task", "kind", "role"},
 	{Kind: OutboxKindPlanRecord}:                                                                     {"id"},
 	{Kind: OutboxKindPullRequestLinkRead}:                                                            {"repo", "number"},
@@ -128,8 +129,7 @@ var sqlCannotCheck = []string{
 	"merge_forward:$.role", "merge_read:$.issue", "phase_ended:$.to", "plan_record:$.id",
 	"state_admission:$.project", "state_boot:$.project", "state_change:$.issue", "state_change:$.project",
 	"step_record:$.id", "step_record:$.kind", "supervise:$.role",
-	"issue_bundle:$.role", "step_record:$.step", "merge_forward:$.why",
-	"supervise:$.op", "task_copy_remove:$.branch", "task_branch:$.heads.*",
+	"issue_bundle:$.role", "step_record:$.step", "task_copy_remove:$.branch", "task_branch:$.heads.*",
 }
 
 func sqlLiteral(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }

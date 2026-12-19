@@ -26,7 +26,11 @@ func TestTheStoresReadablePredicateIsRecords(t *testing.T) {
 		return
 	}
 	if outboxReadable != want {
-		t.Fatalf("store's readable predicate differs from record's: got %d bytes, want %d; regenerate it with go test ./internal/store -run '^TestTheStoresReadablePredicateIsRecords$' -update",
-			len(outboxReadable), len(want))
+		at := 0
+		for at < min(len(outboxReadable), len(want)) && outboxReadable[at] == want[at] {
+			at++
+		}
+		t.Fatalf("store's readable predicate differs from record's at byte %d of %d (record's has %d): got %q, want %q; regenerate it with go test ./internal/store -run '^TestTheStoresReadablePredicateIsRecords$' -update",
+			at, len(outboxReadable), len(want), outboxReadable[at:min(at+40, len(outboxReadable))], want[at:min(at+40, len(want))])
 	}
 }
