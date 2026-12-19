@@ -587,7 +587,8 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 	}
 	if record && made && err == nil {
 		// One that cannot be written fails each test that asks, as makeTemplate's does.
-		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
+		raw, _, _ := testdb.Server()
+		err = testservicetiming.Template(elapsed, testdb.Endpoint(raw))
 	}
 	return name, err
 }
@@ -595,14 +596,14 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 // findOrMakeOpen is resolveOpen's work: the template's name, whether it was made, and the server's
 // host and port.
 func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host string, err error) {
-	raw, set, err := serverFromEnv()
+	raw, set, err := testdb.Server()
 	if err != nil {
 		return "", false, "", err
 	}
 	if !set {
-		return "", false, "", errors.New(serverVariable() + " is unset")
+		return "", false, "", errors.New(testdb.DatabaseURLEnv + " is unset")
 	}
-	// serverFromEnv refused a URL that does not parse.
+	// testdb.Server refused a URL that does not parse.
 	server, _ := url.Parse(raw)
 	c, err := templateConnection(*server, end, bounded)
 	if err != nil {

@@ -38,8 +38,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      declare it. A change that adds, removes or edits a line of .bazelrc, or of an rc file under
      bazel/rc/ that it imports, that sets an option selects //..., every test the run can select,
      and Bazel's test cache then decides what executes: such a line can change what any test runs
-     while no test's data holds the file. A change to a comment or a blank line alone widens
-     nothing.
+     while no test's data holds the file. So does a change
+     to the program .bazelrc's --run_under runs every test under, or to the BUILD file that builds
+     it (RUN_UNDER_FILES): Bazel adds that label to a test only in its configured graph, and the
+     query graph bazel-diff hashes holds no test's edge to it. A change to a comment or a blank line
+     alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -504,6 +507,11 @@ def changed_files(base):
 BAZELRC_PATHS = (".bazelrc", "bazel/rc")
 
 
+# The program .bazelrc's --run_under runs every test under (//bazel/sh:test_path), and the BUILD
+# file that builds it: every test runs it, and no test's edge to it is in the query graph.
+RUN_UNDER_FILES = frozenset({"bazel/sh/test-path.sh", "bazel/sh/BUILD.bazel"})
+
+
 def bazelrc_options_changed(base):
     """Whether a line of .bazelrc, or of an rc file under bazel/rc/, that sets an option differs
     between base and HEAD: one added, removed or edited. Such a line can change what any test
@@ -727,6 +735,11 @@ def select(args):
         if universe is not None and bazelrc_options_changed(args.base):
             print("select: the change adds, removes or edits an option line of .bazelrc or of an rc file it imports "
                   "(bazel/rc/), which can change what any test runs, so every test is selected", file=sys.stderr)
+            universe = None
+        run_under = sorted(changed & RUN_UNDER_FILES)
+        if universe is not None and run_under:
+            print(f"select: the change touches the program every test runs under ({', '.join(run_under)}), "
+                  "so every test is selected", file=sys.stderr)
             universe = None
     else:
         # group (a merge group, the train or the merge bot's push) requests every required
