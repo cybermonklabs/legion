@@ -324,12 +324,18 @@ func awaitLaneBody(t *testing.T, js natsgo.JetStreamContext, body string) []*nat
 // a stream's republish makes. The webhook listener sets none of them on a lane envelope.
 var directGetHeaders = []string{"Nats-Stream", "Nats-Subject", "Nats-Sequence", "Nats-Time-Stamp"}
 
-// laneEnvelope reports whether data reads as an envelope of the CI lane: an envelope
-// (contracts.Envelope) whose topic is a subject of the lane and which names its source event. An
-// answer of the JetStream API reads as none, since it holds no topic.
-func laneEnvelope(data []byte) bool {
+// envelopeOf is the envelope (contracts.Envelope) data holds, and whether data decodes as one.
+func envelopeOf(data []byte) (contracts.Envelope, bool) {
 	var envelope contracts.Envelope
-	return json.Unmarshal(data, &envelope) == nil && strings.HasPrefix(envelope.Topic, contracts.CITopicPrefix) && envelope.SourceEventID != ""
+	return envelope, json.Unmarshal(data, &envelope) == nil
+}
+
+// laneEnvelope reports whether data reads as an envelope of the CI lane: an envelope whose topic
+// is a subject of the lane and which names its source event. An answer of the JetStream API reads
+// as none, since it holds no topic.
+func laneEnvelope(data []byte) bool {
+	envelope, ok := envelopeOf(data)
+	return ok && strings.HasPrefix(envelope.Topic, contracts.CITopicPrefix) && envelope.SourceEventID != ""
 }
 
 // headersHeld are the directGetHeaders header holds.
@@ -347,9 +353,9 @@ func headersHeld(header natsgo.Header) []string {
 // part refuses the answer to a direct get sent with {"no_hdr":true}, which the server sends with no
 // header at all. A reader then applies a dedupe key once.
 func laneAccepts(msg *natsgo.RawStreamMsg) bool {
-	var envelope contracts.Envelope
+	envelope, _ := envelopeOf(msg.Data)
 	return strings.HasPrefix(msg.Subject, contracts.CITopicPrefix) && len(headersHeld(msg.Header)) == 0 && laneEnvelope(msg.Data) &&
-		json.Unmarshal(msg.Data, &envelope) == nil && laneMsgID(msg.Header.Get(natsgo.MsgIdHdr), envelope.SourceEventID)
+		laneMsgID(msg.Header.Get(natsgo.MsgIdHdr), envelope.SourceEventID)
 }
 
 // laneMsgID reports whether id, a lane message's Nats-Msg-Id, is sourceEventID, the envelope's
@@ -384,10 +390,7 @@ func TestLaneMsgIDTakesTheSourceEventIDOrItsRepublish(t *testing.T) {
 
 // dedupeKeyOf is the dedupe key of the envelope data holds, empty for no envelope.
 func dedupeKeyOf(data []byte) string {
-	var envelope contracts.Envelope
-	if json.Unmarshal(data, &envelope) != nil {
-		return ""
-	}
+	envelope, _ := envelopeOf(data)
 	return envelope.DedupeKey
 }
 
@@ -447,9 +450,9 @@ func apiProbes(t *testing.T, grant natsgrant.Permissions, key string) []apiProbe
 //
 // On a real nats-server holding the CI events stream with ClickHouse's durable, the webhook
 // listener's user first publishes a lane envelope on a check_run subject of the lane, as its
-// webhook route does (bus.Client.PublishCI, publishCI): under the message id of its source event.
-// That is the control, which the rule accepts. Then each route runs, aimed at that subject or
-// another of the lane:
+// webhook route does (bus.Client.PublishCI, underSourceID): under the message id of its source
+// event. That is the control, which the rule accepts. Then each route runs, aimed at that subject
+// or another of the lane:
 //   - the user every session on a host shares (Host) and Dispatch's user each write a forged lane
 //     envelope as a key of the interest bucket, under its source event id as its Nats-Msg-Id, and
 //     send every JetStream API request of theirs the server answers (apiProbes), the direct gets
@@ -511,7 +514,9 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 	}
 
 	control := forgedEnvelope(t, "webhook listener")
-	publishCI(t, conns["webhook listener"], laneProbe, control, topology.CIEventsStream)
+	controlMsg := underSourceID(t, laneProbe, control)
+	controlMsg.Header.Set(natsgo.ExpectedStreamHdr, topology.CIEventsStream)
+	publishMsg(t, "webhook listener", conns["webhook listener"], controlMsg)
 	awaitLaneBody(t, hub.js, control)
 
 	interests := "KV_" + bus.InterestBucket
@@ -520,7 +525,7 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 		key := "$KV." + bus.InterestBucket + "." + role
 		value := forgedEnvelope(t, role)
 		answered[value] = true
-		publishCI(t, conns[role], key, value, "")
+		publishMsg(t, role, conns[role], underSourceID(t, key, value))
 		awaitStored(t, hub.js, interests, key, role+"'s write of its key")
 		for _, probe := range apiProbes(t, grants[role], key) {
 			require.NoError(t, conns[role].PublishRequest(probe.subject, laneProbe, probe.body), "%s: %s", role, probe.subject)
@@ -536,7 +541,7 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 		subject := contracts.AgentTopicPrefix + "probe-" + pull.consumer
 		value := forgedEnvelope(t, pull.writer+" pulled by "+pull.puller)
 		pulled[value] = true
-		publishCI(t, conns[pull.writer], subject, value, "")
+		publishMsg(t, pull.writer, conns[pull.writer], underSourceID(t, subject, value))
 		createConsumer(t, pull.puller, conns[pull.puller], refusals[pull.puller], pull.inbox, bus.Stream, map[string]any{
 			"durable_name": pull.consumer, "ack_policy": "none", "deliver_policy": "all", "filter_subject": subject,
 		})
@@ -607,23 +612,24 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 	require.Equal(t, len(answered), bare, "the header-less copies of the no_hdr direct gets")
 }
 
-// publishCI publishes body, a lane envelope, on subject as conn's user, as the webhook listener
-// publishes one (bus.Client.PublishCI): under the message id of its source event and, when stream
-// is not empty, expecting stream. A user that forges an envelope can set the same id. A message to
-// be pulled onto the lane names no stream: a delivered copy keeps its headers, and a stream that
-// stores it refuses one that expects another stream.
-func publishCI(t *testing.T, conn *natsgo.Conn, subject, body, stream string) {
+// underSourceID is body, a lane envelope, as a message on subject under the message id of its
+// source event, as bus.Client.PublishCI sets it. A user that forges an envelope can set the same id
+// on a message of any subject its grant publishes.
+func underSourceID(t *testing.T, subject, body string) *natsgo.Msg {
 	t.Helper()
-	var envelope contracts.Envelope
-	require.NoError(t, json.Unmarshal([]byte(body), &envelope))
+	envelope, ok := envelopeOf([]byte(body))
+	require.True(t, ok, "%s is no envelope", body)
 	msg := natsgo.NewMsg(subject)
 	msg.Header.Set(natsgo.MsgIdHdr, envelope.SourceEventID)
-	if stream != "" {
-		msg.Header.Set(natsgo.ExpectedStreamHdr, stream)
-	}
 	msg.Data = []byte(body)
-	require.NoError(t, conn.PublishMsg(msg))
-	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	return msg
+}
+
+// publishMsg publishes msg as role's connection conn and waits for the server to take it.
+func publishMsg(t *testing.T, role string, conn *natsgo.Conn, msg *natsgo.Msg) {
+	t.Helper()
+	require.NoError(t, conn.PublishMsg(msg), "%s: publish %s", role, msg.Subject)
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)), "%s: flush", role)
 }
 
 // createConsumer creates, as role's connection conn, the durable consumer config of stream, which
