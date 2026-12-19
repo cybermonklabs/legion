@@ -1,9 +1,10 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
 // source of its settings (Declared): the CI revisions stream with Dispatch's durable, the listener
 // state bucket, the measurement job's stream, the Legion task bucket and the CI events stream with
-// ClickHouse's durable. No serving program makes these stores for itself but the webhook listener,
-// which creates the CI events stream and ClickHouse's durable when the hub lacks them. Each call to
-// Declared returns fresh values that callers may change.
+// ClickHouse's and Dispatch's durables. No serving program makes these stores for itself but the
+// webhook listener, which creates the CI events stream and its two durables when the hub lacks
+// them, and raises a held CI events stream's byte limit to its row's. Each call to Declared returns
+// fresh values that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -37,18 +38,25 @@ const (
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
-	// CIEventsStream is the CI lane's stream: each GitHub workflow_job and workflow_run delivery,
-	// of every action, the webhook listener takes, GitHub's body whole in its envelope, on
-	// CIEventsSubjects. Until the provisioning Job applies this table, the webhook listener
-	// creates it when it is absent and never changes it (cmd/listener, ENVOY_CI_LANE).
+	// CIEventsStream is the CI lane's stream: every message published on CIEventsSubjects, today
+	// each workflow_job and workflow_run delivery the webhook listener takes, of every action,
+	// GitHub's body whole in its envelope. Its byte limit is sized for every kind the lane will
+	// carry (ciEventsLimit). Until the provisioning Job applies this table, the webhook listener
+	// creates it when it is absent and raises a held one's byte limit to its row's, changing
+	// nothing else of it (cmd/listener, ENVOY_CI_LANE).
 	CIEventsStream = "ENVOY_CI_EVENTS"
 	// CIEventsSubjects is CIEventsStream's one subject, the CI lane's family
 	// notifications.ci.<owner>.<repo>.<kind> (contracts.CITopicPrefix), which the notification
 	// stream does not capture.
 	CIEventsSubjects = "notifications.ci.>"
-	// ClickHouseCIDurable is ClickHouse's durable pull consumer of CIEventsStream, which the
-	// webhook listener creates when it is absent and never changes.
+	// ClickHouseCIDurable is ClickHouse's durable pull consumer of CIEventsStream, over every
+	// subject of the lane, which the webhook listener creates when it is absent and never changes.
 	ClickHouseCIDurable = "clickhouse-ci"
+	// DispatchCIDurable is Dispatch's durable pull consumer of CIEventsStream, over the six kinds
+	// its CI record reads (dispatchCISubjects), which the webhook listener creates when it is
+	// absent and never changes, so a held durable keeps the filters it was made with until
+	// `envoy-infra topology apply` updates it.
+	DispatchCIDurable = "dispatch-ci"
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
@@ -56,6 +64,17 @@ const ciRevisionsSubjects = cievidence.RevisionsSubjects
 
 // measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"
+
+func dispatchCISubjects() []string {
+	return []string{
+		"notifications.ci.*.*.check_run",
+		"notifications.ci.*.*.check_suite",
+		"notifications.ci.*.*.status",
+		"notifications.ci.*.*.workflow_run",
+		"notifications.ci.*.*.workflow_job",
+		"notifications.ci.*.*.repair",
+	}
+}
 
 // Version is the version of the table's rules, which CIRevisionsStream carries under
 // VersionMetadataKey.
@@ -90,12 +109,12 @@ const revisionsMaxBytes = 48_424 << 20
 // require a limit.
 const measureMaxBytes = 1 << 20
 
-// ciEventsMaxBytes is CIEventsStream's byte limit, ⌈259,200 × 1 × (r₁ × s₁ + r₂ × s₂) ÷ 0.7⌉
-// rounded up to a whole MiB (ciEventsLimit): workflow_job at r₁ = 27.014722222222222 messages a
-// second of s₁ = 10,615 B and workflow_run at r₂ = 3.099715531705423 messages a second of
-// s₂ = 24,963 B give 134,835,645,676.59 B, 128,589.29 MiB, so 128,590 MiB, which is
-// 134,836,387,840 bytes.
-const ciEventsMaxBytes = 128_590 << 20
+// ciEventsMaxBytes is CIEventsStream's byte limit, ⌈259,200 × 1 × Σ(rₖ × sₖ) ÷ 0.7⌉ rounded up
+// to a whole MiB (ciEventsLimit), summed over the twelve kinds the lane will carry: their rates and
+// sizes give Σ(rₖ × sₖ) = 1,038,097.12 B a second, so 384,392,533,680 B, 366,585.29 MiB, so
+// 366,586 MiB, which is 384,393,281,536 bytes. At every kind's busiest hour held for 72 hours the
+// stream holds 269.07 GB, 70% of it.
+const ciEventsMaxBytes = 366_586 << 20
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.
@@ -223,18 +242,19 @@ func ciRevisionsLimit() *ByteLimit {
 	}
 }
 
-// ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
-// workflow_job and workflow_run deliveries, of every action, each kind at its busiest hour's rate
-// and its size, fill 70% of the limit, so at those rates and sizes each message ages out (the
-// stream's 72-hour age) before the limit drops it; larger messages or a higher rate make the limit
-// drop the oldest sooner. Each load's size and rate are the readings of
-// topology/testdata/ci-events-readings.json named <kind>.size and <kind>.rate. GitHub's App is not
-// subscribed to workflow_job, so its rate is modelled from GitHub's job records, three deliveries
-// for each job that ran and two for each skipped one, and its size is GitHub's documented
-// completed example, the largest of the four actions, as the webhook route stores it. The App is
-// subscribed to workflow_run, so its rate is the busiest hour's attempts in GitHub's job records
-// times the deliveries per attempt the listener logged, and its size a completed pull request run
-// of the deployment, with its commit message, as the webhook route stores it.
+// ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of every
+// kind the lane will carry, each at its busiest hour's rate and its size, fill 70% of the limit, so
+// at those rates and sizes each message ages out (the stream's 72-hour age) before the limit drops
+// it; larger messages or a higher rate make the limit drop the oldest sooner. Each load's size and
+// rate are the readings of topology/testdata/ci-events-readings.json named <kind>.size and
+// <kind>.rate, and each rate is the reading <kind>.busiestHourDeliveries ÷ 3,600. The kinds are
+// the five GitHub delivers, then the seven Dispatch and the listener's ci-route route will write.
+// GitHub's App is not subscribed to workflow_job, so its busiest hour is modelled from GitHub's job
+// records; the busiest hours of workflow_run, check_run, check_suite and status are read from the
+// webhook listener's log of every delivery; the seven written kinds are models. workflow_job's size
+// is GitHub's documented completed example and workflow_run's a completed pull request run of the
+// deployment, as the webhook route stores each; check_run's, check_suite's and status's are models
+// from GitHub's documented examples.
 func ciEventsLimit() *ByteLimit {
 	return &ByteLimit{
 		Loads: []Load{
@@ -247,10 +267,10 @@ func ciEventsLimit() *ByteLimit {
 					EvaluatedAt: time.Unix(1797460496, 0).UTC(),
 				},
 				Rate: Reading{
-					Value:       "27.014722222222222",
-					Source:      FromModel,
-					Query:       "(3 × 15,451 jobs that ran + 2 × 25,450 jobs skipped before they ran) ÷ 3,600 s = 97,253 deliveries an hour; the counts are the busiest hour of completed jobs in `<project>.<dataset>.ci_job_times` over the 168 hours to 2026-12-16T18:00Z (2026-12-11T07:00Z: 40,901 completed, 40,415 queued, 15,451 in progress, 486 waiting), as the INFRA-3663 plan's W1-A section records them",
-					EvaluatedAt: time.Unix(1797489007, 0).UTC(),
+					Value:       "37.331944444444446",
+					Source:      FromBigQuery,
+					Query:       "workflow_job.busiestHourDeliveries ÷ 3,600 s = 134395 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797642929, 0).UTC(),
 				},
 			},
 			{
@@ -262,24 +282,175 @@ func ciEventsLimit() *ByteLimit {
 					EvaluatedAt: time.Unix(1797490951, 0).UTC(),
 				},
 				Rate: Reading{
-					Value:       "3.099715531705423",
+					Value:       "4.1325",
+					Source:      FromLogs,
+					Query:       "workflow_run.busiestHourDeliveries ÷ 3,600 s = 14877 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797647090, 0).UTC(),
+				},
+			},
+			{
+				Kind: "check_run",
+				Size: Reading{
+					Value:       "14247",
 					Source:      FromModel,
-					Query:       "workflow_run.attempts × workflow_run.logDeliveries ÷ workflow_run.logAttempts ÷ 3,600 s: 2,468 × 144,922 ÷ 32,052 ÷ 3,600 = 11,158.98 deliveries an hour",
-					EvaluatedAt: time.Unix(1797494792, 0).UTC(),
+					Query:       "GitHub's documented check_run-created.json (scripts/fixtures/github/recorded/, octokit/webhooks), compact as GitHub sends a body, 12574 B, written as the envelope's payload string, 13592 B, plus the 655 B of envelope, subject and headers the documented completed run takes on the stream (workflow_run.exampleSize 22841 B less that body as a string, 22186 B): 14247 B; no delivery of the kind is on the lane yet",
+					EvaluatedAt: time.Unix(1797643030, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "33.67",
+					Source:      FromLogs,
+					Query:       "check_run.busiestHourDeliveries ÷ 3,600 s = 121212 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797647090, 0).UTC(),
+				},
+			},
+			{
+				Kind: "check_suite",
+				Size: Reading{
+					Value:       "11056",
+					Source:      FromModel,
+					Query:       "GitHub's documented check_suite-completed.json (scripts/fixtures/github/recorded/, octokit/webhooks), compact as GitHub sends a body, 9673 B, written as the envelope's payload string, 10401 B, plus the 655 B of envelope, subject and headers the documented completed run takes on the stream (workflow_run.exampleSize 22841 B less that body as a string, 22186 B): 11056 B; no delivery of the kind is on the lane yet",
+					EvaluatedAt: time.Unix(1797643030, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "1.6783333333333332",
+					Source:      FromLogs,
+					Query:       "check_suite.busiestHourDeliveries ÷ 3,600 s = 6042 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797647090, 0).UTC(),
+				},
+			},
+			{
+				Kind: "status",
+				Size: Reading{
+					Value:       "14247",
+					Source:      FromModel,
+					Query:       "taken as check_run.size, an upper bound: a status body holds a repository, a sender and a commit, and no App object",
+					EvaluatedAt: time.Unix(1797643030, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "0.02861111111111111",
+					Source:      FromLogs,
+					Query:       "status.busiestHourDeliveries ÷ 3,600 s = 103 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797647090, 0).UTC(),
+				},
+			},
+			{
+				Kind: "repair",
+				Size: Reading{
+					Value:       "4000",
+					Source:      FromModel,
+					Query:       "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: repairs Dispatch publishes: overdue repairs negligible, the backfill's one burst of about 1 GB inside 72 hours, taken as 4,000 B a second",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "1",
+					Source:      FromModel,
+					Query:       "repair.busiestHourDeliveries ÷ 3,600 s = 3600 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+			},
+			{
+				Kind: "hook_deliveries",
+				Size: Reading{
+					Value:       "26000",
+					Source:      FromModel,
+					Query:       "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-D's delivery-log pages: 4,588 an hour (the plan's 1.2745 a second in whole deliveries) of 100 attempts of about 250 B and the 655 B envelope",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "1.2744444444444445",
+					Source:      FromModel,
+					Query:       "hook_deliveries.busiestHourDeliveries ÷ 3,600 s = 4588 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+			},
+			{
+				Kind: "cancel_cause",
+				Size: Reading{
+					Value:       "3000",
+					Source:      FromModel,
+					Query:       "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-E's cancel causes: the busiest hour's cancelled attempts of both owners, 283, of 3,000 B",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "0.07861111111111112",
+					Source:      FromModel,
+					Query:       "cancel_cause.busiestHourDeliveries ÷ 3,600 s = 283 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+			},
+			{
+				Kind: "repository_rules",
+				Size: Reading{
+					Value:       "12000",
+					Source:      FromModel,
+					Query:       "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's daily rules reads: 19 an hour (the plan's 0.0052 a second in whole deliveries) of 12,000 B",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "0.005277777777777778",
+					Source:      FromModel,
+					Query:       "repository_rules.busiestHourDeliveries ÷ 3,600 s = 19 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+			},
+			{
+				Kind: "workflow_timeouts",
+				Size: Reading{
+					Value:       "6000",
+					Source:      FromModel,
+					Query:       "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's workflow timeouts at the busiest default-branch push hour and the daily pass: 192 an hour (the plan's 0.0533 a second in whole deliveries) of 6,000 B",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "0.05333333333333334",
+					Source:      FromModel,
+					Query:       "workflow_timeouts.busiestHourDeliveries ÷ 3,600 s = 192 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+			},
+			{
+				Kind: "pull_request_files",
+				Size: Reading{
+					Value:       "20000",
+					Source:      FromModel,
+					Query:       "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-F's proof repositories' changed files: 104 an hour (the plan's 0.0289 a second in whole deliveries) of 20,000 B",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "0.028888888888888888",
+					Source:      FromModel,
+					Query:       "pull_request_files.busiestHourDeliveries ÷ 3,600 s = 104 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+			},
+			{
+				Kind: "ci_route",
+				Size: Reading{
+					Value:       "3000",
+					Source:      FromModel,
+					Query:       "dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C decision C2b: W1-G's ci-route records: 2,000 an hour (the plan's 0.5556 a second in whole deliveries) of 3,000 B",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
+				},
+				Rate: Reading{
+					Value:       "0.5555555555555556",
+					Source:      FromModel,
+					Query:       "ci_route.busiestHourDeliveries ÷ 3,600 s = 2000 ÷ 3,600",
+					EvaluatedAt: time.Unix(1797635824, 0).UTC(),
 				},
 			},
 		},
 		Multiplier: 1,
 		Budget:     72 * time.Hour,
 		Fill:       0.7,
-		Source:     "dispatch://INFRA-3663/artifact/github-design-md, 5.4 steps 1-2, every action as LINUX-2194's spec R17 asks; the loss of the oldest messages after a store outage of about three days, dispatch://LINUX-2194/comment/6a7a62ff-fc21-4dca-a795-abc92494bb0c",
+		Source:     "dispatch://INFRA-3663/artifact/github-design-md, 5.4 steps 1-2, every action as LINUX-2194's spec R17 asks; the loss of the oldest messages after a store outage of about three days, dispatch://LINUX-2194/comment/6a7a62ff-fc21-4dca-a795-abc92494bb0c; the kinds, dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, W1-C",
 	}
 }
 
 // Declared is the table, in this order: CIRevisionsStream with its one consumer,
 // DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
-// legiontasks.Bucket; and CIEventsStream with its one consumer, ClickHouseCIDurable. Every row is
-// on file storage at 3 replicas. Each call returns fresh values, so a caller may change its copy.
+// legiontasks.Bucket; and CIEventsStream with its two consumers, ClickHouseCIDurable and
+// DispatchCIDurable. Every row is on file storage at 3 replicas. Each call returns fresh values,
+// so a caller may change its copy.
 func Declared() []Store {
 	return []Store{
 		{
@@ -372,6 +543,22 @@ func Declared() []Store {
 				},
 				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
+			}, {
+				Config: nats.ConsumerConfig{
+					Durable:        DispatchCIDurable,
+					AckPolicy:      nats.AckExplicitPolicy,
+					DeliverPolicy:  nats.DeliverAllPolicy,
+					ReplayPolicy:   nats.ReplayInstantPolicy,
+					MaxDeliver:     -1,
+					MaxAckPending:  1_000,
+					AckWait:        2 * time.Minute,
+					FilterSubjects: dispatchCISubjects(),
+					// No replica count of its own, as ClickHouse's: the durable takes its stream's
+					// three copies, and the webhook listener can create it on a held stream of
+					// fewer.
+				},
+				Owner:  "dispatch://INFRA-3663",
+				Source: "dispatch://INFRA-3663/artifact/plan-ci-from-events-md, D19 and W2-E1's Files (its six filters); declared and made by the webhook listener from W1-C (dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md)",
 			}},
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",

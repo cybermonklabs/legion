@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  `ENVOY_CI_EVENTS` is sized for every kind the CI lane will carry: the five GitHub delivers
+  (`workflow_job`, `workflow_run`, `check_run`, `check_suite`, `status`), each at its busiest hour
+  read from the webhook listener's log or, for `workflow_job`, from GitHub's job records, and the
+  seven Dispatch and the listener's ci-route route will write, from their models. The row's byte
+  limit is 366,586 MiB a server, and `envoy-infra topology list --json` reports the larger
+  `fileStore`. The webhook listener with `ENVOY_CI_LANE=on` now raises a held `ENVOY_CI_EVENTS`
+  whose byte limit is below its row's to the row's at its start, with one update that changes no
+  other key, and logs the raise; it never lowers a limit. A raise the hub refuses, as a file store
+  that cannot reserve the bytes refuses it, is logged at WARN with both values and the lane runs at
+  the held limit. The webhook listener's grants gain `$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS`. The
+  row declares Dispatch's durable `dispatch-ci`, with six fixed filters (`check_run`,
+  `check_suite`, `status`, `workflow_run`, `workflow_job`, `repair`), which the webhook listener
+  creates when the hub lacks it and never changes, and the listener's grants gain its info and
+  create. Apply the broker release before this listener release: under an older broker's grant
+  the listener's start ends at ERROR naming the refused read of `dispatch-ci`
+  (`read consumer dispatch-ci on stream ENVOY_CI_EVENTS`), while the old pod keeps serving, and
+  its first start after the broker lands succeeds. Roll back in the other order, the listener
+  before the broker: if the broker goes back first, a listener of this release that restarts under
+  the older grant ends its start the same way. `dispatch-ci` and the raised byte limit stay on the
+  hub.
+time: 2026-12-19T01:24:13Z
+custom:
+  Issue: INFRA-3663

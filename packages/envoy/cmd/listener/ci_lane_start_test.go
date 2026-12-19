@@ -19,18 +19,34 @@ import (
 // ciStreamInfoSubject is the read the listener's start makes of ENVOY_CI_EVENTS.
 const ciStreamInfoSubject = "$JS.API.STREAM.INFO." + ciLaneStreamName
 
-// failingReads answers the first `failures` reads of ENVOY_CI_EVENTS with answer and passes every
-// other request, and every later read, to the hub; reads counts every read of the stream.
-type failingReads struct {
+// failingCalls answers the first `failures` requests on subject, or every one when failures is
+// below 0, with answer, or with no answer at all when answer is nil: such a request waits for its
+// context to end. It passes every other request, and every later one on subject, to the hub; with
+// applied, it passes each failed request to the hub first, as a request whose answer was lost.
+// calls counts every request on subject.
+type failingCalls struct {
 	reconcile.Requester
+	subject  string
 	failures int32
 	answer   func() (*natsgo.Msg, error)
-	reads    atomic.Int32
+	applied  bool
+	calls    atomic.Int32
 }
 
-func (f *failingReads) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
-	if subject == ciStreamInfoSubject && f.reads.Add(1) <= f.failures {
-		return f.answer()
+func (f *failingCalls) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	if subject == f.subject {
+		if n := f.calls.Add(1); f.failures < 0 || n <= f.failures {
+			if f.applied {
+				if _, err := f.Requester.RequestWithContext(ctx, subject, data); err != nil {
+					return nil, err
+				}
+			}
+			if f.answer == nil {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return f.answer()
+		}
 	}
 	return f.Requester.RequestWithContext(ctx, subject, data)
 }
@@ -60,11 +76,11 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
-			reads := &failingReads{Requester: hub.conn, failures: 2, answer: row.answer}
+			reads := &failingCalls{Requester: hub.conn, subject: ciStreamInfoSubject, failures: 2, answer: row.answer}
 			if err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test")); err != nil {
 				t.Fatalf("the start after %d failed reads = %v, want the stream made", reads.failures, err)
 			}
-			if got := reads.reads.Load(); got <= reads.failures {
+			if got := reads.calls.Load(); got <= reads.failures {
 				t.Fatalf("the start read the stream %d times, want a read after the %d that failed", got, reads.failures)
 			}
 			if streamAbsent(t, hub.js, ciLaneStreamName) {
@@ -91,13 +107,13 @@ func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
-			reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: row.answer}
+			reads := &failingCalls{Requester: hub.conn, subject: ciStreamInfoSubject, failures: -1, answer: row.answer}
 			began := time.Now()
 			err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test"))
 			if err == nil || !strings.Contains(err.Error(), row.names) {
 				t.Fatalf("the start after a refused read = %v, want an error naming %q", err, row.names)
 			}
-			if got := reads.reads.Load(); got != 1 || time.Since(began) > 30*time.Second {
+			if got := reads.calls.Load(); got != 1 || time.Since(began) > 30*time.Second {
 				t.Fatalf("the start read the stream %d times over %s, want one read and an end at once", got, time.Since(began))
 			}
 		})
@@ -116,33 +132,35 @@ func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
-			reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: row.answer}
+			reads := &failingCalls{Requester: hub.conn, subject: ciStreamInfoSubject, failures: -1, answer: row.answer}
 			err := ensureCIEventsStream(context.Background(), reads, 3*time.Second, logging.New("test"))
-			if err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), "hang guard") || reads.reads.Load() < 2 {
-				t.Fatalf("the start against a hub that answers %s to every read = %v after %d reads, want the last failure at the hang guard after more than one read", row.name, err, reads.reads.Load())
+			if err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), "hang guard") || reads.calls.Load() < 2 {
+				t.Fatalf("the start against a hub that answers %s to every read = %v after %d reads, want the last failure at the hang guard after more than one read", row.name, err, reads.calls.Load())
 			}
 		})
 	}
 }
 
 // A lagging member answers "not found" for a stream the hub holds, both before the create the hub
-// refuses as existing and after it.
+// refuses as existing and after it. The stream the start then reads it uses as the hub holds it:
+// here at a duplicate window of 3 minutes, which is no byte limit below the row's, so nothing is
+// raised.
 func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
 	differing := ciEventsRow(t).Config()
-	differing.MaxBytes = 1 << 30
+	differing.Duplicates = 3 * time.Minute
 	testnats.CreateStreamOn(t, hub.conn, differing)
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
-	reads := &failingReads{Requester: hub.conn, failures: 2, answer: errorAnswer(404, 10059, "stream not found")}
+	reads := &failingCalls{Requester: hub.conn, subject: ciStreamInfoSubject, failures: 2, answer: errorAnswer(404, 10059, "stream not found")}
 	if err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test")); err != nil {
 		t.Fatalf("the start after two \"not found\" reads of a held stream = %v, want it to read again and use the held stream", err)
 	}
-	if got := reads.reads.Load(); got <= reads.failures {
+	if got := reads.calls.Load(); got <= reads.failures {
 		t.Fatalf("the start read the stream %d times, want a read after the %d that found nothing", got, reads.failures)
 	}
 	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
-	if err != nil || info.Config.MaxBytes != 1<<30 {
-		t.Fatalf("the stream after the start is %+v (%v), want the held byte limit %d", info, err, 1<<30)
+	if err != nil || info.Config.Duplicates != 3*time.Minute {
+		t.Fatalf("the stream after the start is %+v (%v), want the held duplicate window of 3m0s", info, err)
 	}
 }

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the seven items an initial fixed-mode apply must report, in table order.
+// madeLines are the eight items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
@@ -27,6 +27,7 @@ var madeLines = []string{
 	"made stream KV_legion_tasks",
 	"made stream ENVOY_CI_EVENTS",
 	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+	"made consumer dispatch-ci on stream ENVOY_CI_EVENTS",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -94,7 +95,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
+			append([]string{madeLines[0]}, madeLines[2:]...)...)
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -130,17 +131,13 @@ func stepApplyCheck(t *testing.T, h *hub) {
 // names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
 // and CI events streams' byte limits are the declared values, since each is sized from the
-// readings in topology/testdata. topology.Declared() must name exactly these five streams and this
-// one durable, so a table that grows or shrinks fails here too.
+// readings in topology/testdata. topology.Declared() must name exactly these five streams, so a
+// table that grows or shrinks by a stream fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
-	durables := map[string][]string{}
 	var revisionsBytes, ciEventsBytes int64
 	for _, row := range topology.Declared() {
 		declared = append(declared, row.Name())
-		for _, consumer := range row.Consumers {
-			durables[row.Name()] = append(durables[row.Name()], consumer.Config.Durable)
-		}
 		if row.Name() == "ENVOY_CI_REVISIONS" {
 			revisionsBytes = row.Config().MaxBytes
 		}
@@ -193,8 +190,6 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		names = append(names, stream.name)
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}, "ENVOY_CI_EVENTS": {"clickhouse-ci"}}, durables,
-		"the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
 	for _, stream := range streams {
@@ -559,8 +554,9 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream and ClickHouse's durable, which an apply makes in both
-// consumer-name modes, and Dispatch's durable if withConsumer, hold settled copies.
+// settle waits until each declared stream and the CI events stream's two durables, which an apply
+// makes in both consumer-name modes, and Dispatch's revisions durable if withConsumer, hold
+// settled copies.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
@@ -569,6 +565,7 @@ func (h *hub) settle(t *testing.T, withConsumer bool) {
 		testnats.AwaitSettledStream(t, js, row.Name())
 	}
 	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.ClickHouseCIDurable, 3)
+	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.DispatchCIDurable, 3)
 	if withConsumer {
 		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
 	}

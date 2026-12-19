@@ -1348,14 +1348,11 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		declared = append(declared, store.Name())
 	}
 	require.Contains(t, declared, "ENVOY_CI_REVISIONS")
-	const (
-		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
-		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
-	)
+	const kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	want := map[string]string{"Operator(held)": kept}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
-			want[grant+"("+id+")"] = cut
+			want[grant+"("+id+")"] = servingGrantCut
 		}
 	}
 	grants := grantTable(t)
@@ -1389,6 +1386,92 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 			}}, declared))
 		require.Empty(t, undeclaredStreamChanges(natsgrant.Permissions{
 			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
+			PublishDeny: []string{"$JS.API.STREAM.>"},
+		}, declared))
+	})
+}
+
+// servingGrantCut is the cut that removes stream creates and updates from the serving grants, in
+// production and in the grant table.
+const servingGrantCut = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
+
+// declaredStreamUpdates is each publish entry of grant that admits the update of a stream declared
+// names, the names of topology.Declared()'s streams: an entry that collides with that update by
+// nats-server's rule (SubjectsCollide), a wildcard included. An entry a deny entry of grant covers
+// whole (bus.SubjectContains) is refused by the server and does not count.
+func declaredStreamUpdates(grant natsgrant.Permissions, declared []string) []string {
+	var found []string
+	for _, entry := range grant.Publish {
+		if admits(grant.PublishDeny, entry) {
+			continue
+		}
+		if slices.ContainsFunc(declared, func(stream string) bool {
+			return natsserver.SubjectsCollide(entry, "$JS.API.STREAM.UPDATE."+stream)
+		}) {
+			found = append(found, entry)
+		}
+	}
+	return found
+}
+
+// An update carries a whole configuration, so a grant that holds the update of a stream
+// topology.Declared() names can give that stream a source of ENVOY_CI_REVISIONS and a republish
+// to a subject the grant reads, which undeclaredStreamChanges does not count. This inventory names
+// each grant other than Topology() that holds such an update, the entries, and what removes each
+// entry. So a grant that gains such an update, or one that loses its last, fails here, naming it.
+// The control is the reader itself.
+func TestEachGrantThatUpdatesADeclaredStreamNamesWhatRemovesIt(t *testing.T) {
+	var declared []string
+	for _, store := range topology.Declared() {
+		declared = append(declared, store.Name())
+	}
+	require.Contains(t, declared, topology.CIEventsStream)
+	listenerBucket := "$JS.API.STREAM.UPDATE.KV_" + topology.ListenerStateBucket
+	ciEvents := "$JS.API.STREAM.UPDATE." + topology.CIEventsStream
+	removedBy := map[string]string{
+		listenerBucket: servingGrantCut,
+		ciEvents:       "the provisioning Job, which takes the webhook listener's raise of the stream's byte limit (#10679's hardening ledger, row 3)",
+	}
+	want := map[string][]string{}
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "Dispatch", "Host"} {
+			want[grant+"("+id+")"] = []string{listenerBucket}
+		}
+		for _, grant := range []string{"WebhookListener", "WebhookListenerHost"} {
+			want[grant+"("+id+")"] = []string{listenerBucket, ciEvents}
+		}
+	}
+	grants := grantTable(t)
+	_, walked := grants["Topology()"]
+	require.True(t, walked, "grantTable lists no Topology(), so this walk would not read it")
+	got := map[string][]string{}
+	for name, grant := range grants {
+		if name == "Topology()" {
+			continue
+		}
+		if found := declaredStreamUpdates(grant, declared); len(found) > 0 {
+			got[name] = found
+		}
+	}
+	require.Equal(t, want, got, "the grants other than Topology() that update a stream topology.Declared() names, with the entries")
+	for name, entries := range got {
+		for _, entry := range entries {
+			require.NotEmpty(t, removedBy[entry], "%s holds %s, and this inventory names nothing that removes it", name, entry)
+		}
+	}
+	t.Run("control: the reader", func(t *testing.T) {
+		require.Equal(t,
+			[]string{"$JS.API.>", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS"},
+			declaredStreamUpdates(natsgrant.Permissions{Publish: []string{
+				"$JS.API.>",
+				"$JS.API.STREAM.UPDATE.*",
+				"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
+				"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
+				"$JS.API.STREAM.CREATE.ENVOY_CI_REVISIONS",
+				"$JS.API.STREAM.INFO.*",
+			}}, declared))
+		require.Empty(t, declaredStreamUpdates(natsgrant.Permissions{
+			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS"},
 			PublishDeny: []string{"$JS.API.STREAM.>"},
 		}, declared))
 	})

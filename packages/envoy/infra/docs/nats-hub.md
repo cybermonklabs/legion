@@ -155,8 +155,10 @@ It refuses:
   session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
-  GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
-  create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
+  GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, read and create
+  the `ENVOY_CI_EVENTS` stream and its two durables, ClickHouse's `clickhouse-ci` and Dispatch's
+  `dispatch-ci`, and update the stream, which the listener uses only to raise a held stream's
+  byte limit to its row's (`internal/topology.RaiseByteLimit`). Every other
   set denies GitHub's lane, and every other set
   but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
   listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
@@ -950,6 +952,16 @@ a hub with none keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
 `natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
 refused the durable's info and create until its copy is taken again.
+The release that sizes `ENVOY_CI_EVENTS` for every CI kind (366,586 MiB) adds the stream's update,
+`$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS`, and Dispatch's durable `dispatch-ci`'s info and creates
+to `WebhookListenerHostPermissions`, which changes the rendered user of every hub with a
+`githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
+a hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). The durable's calls join
+`natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
+refused `dispatch-ci`'s info and create until its copy is taken again. Apply the broker release
+before the listener release: a listener started under the earlier grant ends its start at the
+refused read of `dispatch-ci`, while the old pod keeps serving.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the

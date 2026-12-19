@@ -1,0 +1,235 @@
+{
+  "name": "w1c",
+  "about": "W1-C's load (dispatch://INFRA-3663/artifact/plan-ci-lane-ext-md, decision C7): every kind ENVOY_CI_EVENTS is sized for, at 1x and 10x its busiest hour as topology/testdata/ci-events-readings.json states it, all at 2026-12-18T20Z. The listener under test takes, signed on /webhook/github: the corpus of other GitHub events at 0.8638888888888889 a second throughout (mix-w1c.json: that hour's 145,241 deliveries less its 14,877 workflow_run, 121,212 check_run and 6,042 check_suite deliveries, which their own classes replace, so 3,110 ÷ 3,600); workflow_job at 37.331944444444446 a second (134,395, GitHub's job records) with mix-w1b's action weights; workflow_run at 4.1325; check_run at 33.67 and check_suite at 1.6783333333333332 through the GitHub route, each weighted by its actions' deliveries that hour (check_run created 60,631 and completed 60,581; check_suite completed 5,048 and requested 994), which stores neither on the lane (lane false). Because this listener publishes no check_run, check_suite or status and nothing writes the seven Dispatch and ci-route kinds yet, floods publish each of those kinds' bytes on notifications.ci.load.load.<kind> at its rate and model size, so the stream carries the whole row's bytes. 1 in 100 of each class is sent again under its GUID. The 10x phase measures and does not gate its answers.",
+  "concurrency": 512,
+  "heads_every": 112,
+  "corpus": {
+    "mix": "loadtest/cilane/mix-w1c.json",
+    "seed": 1
+  },
+  "phases": [
+    {
+      "name": "base",
+      "duration": "5m",
+      "corpus_rate": 0.8638888888888889
+    },
+    {
+      "name": "1x",
+      "duration": "30m",
+      "corpus_rate": 0.8638888888888889,
+      "classes": [
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 37.331944444444446,
+          "weights": {
+            "completed": 40901,
+            "queued": 40415,
+            "in_progress": 15451,
+            "waiting": 486
+          },
+          "redeliver_every": 100
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "set": "loadtest/cilane/sets/w1b-load.json",
+          "glob": "workflow_run-*.json",
+          "rate": 4.1325,
+          "redeliver_every": 100
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 33.67,
+          "redeliver_every": 100,
+          "lane": false,
+          "weights": {
+            "created": 60631,
+            "completed": 60581
+          }
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 1.6783333333333332,
+          "redeliver_every": 100,
+          "lane": false,
+          "weights": {
+            "completed": 5048,
+            "requested": 994
+          }
+        }
+      ],
+      "floods": [
+        {
+          "subject": "notifications.ci.load.load.check_run",
+          "rate": 33.67,
+          "size": 14247
+        },
+        {
+          "subject": "notifications.ci.load.load.check_suite",
+          "rate": 1.6783333333333332,
+          "size": 11056
+        },
+        {
+          "subject": "notifications.ci.load.load.status",
+          "rate": 0.02861111111111111,
+          "size": 14247
+        },
+        {
+          "subject": "notifications.ci.load.load.repair",
+          "rate": 1,
+          "size": 4000
+        },
+        {
+          "subject": "notifications.ci.load.load.hook_deliveries",
+          "rate": 1.2744444444444445,
+          "size": 26000
+        },
+        {
+          "subject": "notifications.ci.load.load.cancel_cause",
+          "rate": 0.07861111111111112,
+          "size": 3000
+        },
+        {
+          "subject": "notifications.ci.load.load.repository_rules",
+          "rate": 0.005277777777777778,
+          "size": 12000
+        },
+        {
+          "subject": "notifications.ci.load.load.workflow_timeouts",
+          "rate": 0.05333333333333334,
+          "size": 6000
+        },
+        {
+          "subject": "notifications.ci.load.load.pull_request_files",
+          "rate": 0.028888888888888888,
+          "size": 20000
+        },
+        {
+          "subject": "notifications.ci.load.load.ci_route",
+          "rate": 0.5555555555555556,
+          "size": 3000
+        }
+      ]
+    },
+    {
+      "name": "10x",
+      "duration": "30m",
+      "corpus_rate": 0.8638888888888889,
+      "classes": [
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 373.31944444444446,
+          "weights": {
+            "completed": 40901,
+            "queued": 40415,
+            "in_progress": 15451,
+            "waiting": 486
+          },
+          "redeliver_every": 100
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "set": "loadtest/cilane/sets/w1b-load.json",
+          "glob": "workflow_run-*.json",
+          "rate": 41.325,
+          "redeliver_every": 100
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 336.7,
+          "redeliver_every": 100,
+          "lane": false,
+          "weights": {
+            "created": 60631,
+            "completed": 60581
+          }
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 16.78333333333333,
+          "redeliver_every": 100,
+          "lane": false,
+          "weights": {
+            "completed": 5048,
+            "requested": 994
+          }
+        }
+      ],
+      "floods": [
+        {
+          "subject": "notifications.ci.load.load.check_run",
+          "rate": 336.7,
+          "size": 14247
+        },
+        {
+          "subject": "notifications.ci.load.load.check_suite",
+          "rate": 16.78333333333333,
+          "size": 11056
+        },
+        {
+          "subject": "notifications.ci.load.load.status",
+          "rate": 0.2861111111111111,
+          "size": 14247
+        },
+        {
+          "subject": "notifications.ci.load.load.repair",
+          "rate": 10,
+          "size": 4000
+        },
+        {
+          "subject": "notifications.ci.load.load.hook_deliveries",
+          "rate": 12.744444444444445,
+          "size": 26000
+        },
+        {
+          "subject": "notifications.ci.load.load.cancel_cause",
+          "rate": 0.7861111111111112,
+          "size": 3000
+        },
+        {
+          "subject": "notifications.ci.load.load.repository_rules",
+          "rate": 0.05277777777777778,
+          "size": 12000
+        },
+        {
+          "subject": "notifications.ci.load.load.workflow_timeouts",
+          "rate": 0.5333333333333334,
+          "size": 6000
+        },
+        {
+          "subject": "notifications.ci.load.load.pull_request_files",
+          "rate": 0.28888888888888886,
+          "size": 20000
+        },
+        {
+          "subject": "notifications.ci.load.load.ci_route",
+          "rate": 5.555555555555555,
+          "size": 3000
+        }
+      ],
+      "report_only": [
+        "no-5xx",
+        "schedule"
+      ]
+    }
+  ]
+}

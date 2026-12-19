@@ -441,7 +441,9 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		require.Contains(t, publish.Allow, "notifications.>")
 		require.Contains(t, publish.Allow, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", "the webhook listener's user creates the CI events stream when it is absent")
 		require.Contains(t, publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the webhook listener's user creates ClickHouse's durable when it is absent")
-		require.NotContains(t, publish.Allow, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "the webhook listener's user changes nothing of the CI events stream")
+		require.Contains(t, publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.dispatch-ci", "the webhook listener's user creates Dispatch's durable when it is absent")
+		require.Contains(t, publish.Allow, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "the webhook listener's user raises a held CI events stream's byte limit to its row's")
+		require.NotContains(t, publish.Allow, "$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS", "the webhook listener's user changes no other stream the topology table owns")
 		require.Equal(t, []string{"notifications.dispatch.>"}, publish.Deny,
 			"the webhook listener's user may publish notifications.github.> and notifications.ci.>, and not Dispatch's lane")
 	})

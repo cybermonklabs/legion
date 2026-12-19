@@ -342,7 +342,7 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 
 // On an empty hub the apply makes the revisions stream and Dispatch's durable with the declared
 // settings, field by field, and the topology metadata on the stream, and returns one change for
-// each store and consumer it made, ClickHouse's durable on the CI events stream among them.
+// each store and consumer it made, the two durables on the CI events stream among them.
 func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -355,6 +355,7 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
+		{Stream: "ENVOY_CI_EVENTS", Consumer: "dispatch-ci"},
 	}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("the apply returned %v, want %v", changes, want)
@@ -1524,10 +1525,11 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 	return names
 }
 
-// In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
-// empty hub makes the five stores and, of the declared consumers, ClickHouse's alone, which keeps
-// its declared name in every mode; Check then owes Dispatch's durable to Dispatch on one line and
-// counts no difference. ClickHouse's durable gone is a difference, not owed.
+// In the fresh consumer-name mode Dispatch makes its revisions durable under a fresh name, so the
+// apply on an empty hub makes the five stores and, of the declared consumers, the two durables of
+// the CI events stream alone, ClickHouse's and Dispatch's, which keep their declared names in every
+// mode; Check then owes Dispatch's revisions durable to Dispatch on one line and counts no
+// difference. ClickHouse's durable gone is a difference, not owed.
 func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -1542,9 +1544,10 @@ func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
+		{Stream: "ENVOY_CI_EVENTS", Consumer: "dispatch-ci"},
 	}
 	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the five stores and ClickHouse's durable %v", changes, want)
+		t.Fatalf("the fresh-mode apply returned %v, want exactly the five stores and the CI events stream's two durables %v", changes, want)
 	}
 	h.settle(t, withoutFreshlyNamed(topology.Declared()))
 	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {

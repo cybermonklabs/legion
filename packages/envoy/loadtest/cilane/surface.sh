@@ -15,9 +15,9 @@ source "$(dirname "$0")/parts.sh"
 }
 
 # PARTS: name | the surface keys of the set file it reads | the builds it needs beyond the head's
-# listener (infra: envoy-infra of the head and, with base, of the base; base: the base's listener)
-# | the hub it runs on (a: the one hub and listener under test the parts marked a share; own: one it
-# starts itself; none).
+# listener (infra: envoy-infra of the head and, with base, of the base; base: the base's listener;
+# base-callout: hub-base, a callout that grants the base's natsgrant) | the hub it runs on (a: the
+# one hub and listener under test the parts marked a share; own: one it starts itself; none).
 PARTS=(
   "list|ci_events_max_bytes file_store_rise ci_events_consumers|infra base|none"
   "lane-on|ci_events_max_bytes ci_events_consumers||a"
@@ -27,6 +27,7 @@ PARTS=(
   "fresh-mode||infra base|a"
   "order-control|order_control||own"
   "base-control|base_lane_kinds|base|own"
+  "raise|raise.base_max_bytes raise.head_max_bytes raise.head_log raise.base_log|infra base base-callout|own"
 )
 
 SETFILE=$(realpath "$1")
@@ -60,6 +61,7 @@ for row in "${PARTS[@]}"; do
   done
   case " $builds " in *" infra "*) WITH_INFRA=1 ;; esac
   case " $builds " in *" base "*) WITH_BASE=1 ;; esac
+  case " $builds " in *" base-callout "*) WITH_BASE_CALLOUT=1 ;; esac
   RUN+=("$name|$hub")
 done
 if wanted deliveries; then
@@ -69,7 +71,7 @@ if wanted deliveries; then
 fi
 
 log "==== SETUP: set $SET, parts ${WANTED[*]}"
-fresh_outputs "$SET"
+own_outputs "$SET" || exit 64
 fetch_tools || exit 70
 build_all || exit 70
 "$BIN/hub" bodies -fixtures "$FIX" -set "$SETFILE" -out "$DATA/bodies" || exit 70

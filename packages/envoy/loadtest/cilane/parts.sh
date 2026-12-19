@@ -356,8 +356,8 @@ part_base_control() {
 }
 
 # compare_against_head: the base's GitHub-lane lines and answers against the head's, which only the
-# part deliveries of this run can have written (surface.sh removes the set's files a run before
-# left, fresh_outputs); without them both checks are UNKNOWN.
+# part deliveries of this run can have written (surface.sh empties the set's own output directory
+# first, own_outputs); without them both checks are UNKNOWN.
 compare_against_head() {
   if [ -s "$OUT/$SET-a-notif.jsonl" ]; then
     c github-lane-unchanged-against-base "$(cmp -s "$OUT/$SET-a-notif.jsonl" "$OUT/$SET-c-notif.jsonl"; echo $?)" "$(wc -l < "$OUT/$SET-a-notif.jsonl") head and $(wc -l < "$OUT/$SET-c-notif.jsonl") base GitHub-lane messages, subject, message id and envelope (volatile fields left out)"
@@ -367,4 +367,141 @@ compare_against_head() {
     c github-lane-unchanged-against-base UNKNOWN "the part deliveries wrote no head lines in this run to compare with"
     c answers-equal-against-base UNKNOWN "the part deliveries wrote no head answers in this run to compare with"
   fi
+}
+
+# raise_updates FILE: the count of updates of ENVOY_CI_EVENTS the API watch file FILE holds.
+raise_updates() { awk -F'\t' '$2 == "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS"' "$1" | wc -l; }
+
+# raise_limit_is FILE BYTES: whether the limit reading FILE (cilanehub limit) holds max_bytes BYTES
+# and the 3-minute duplicate window part_raise set.
+raise_limit_is() { jq -e --argjson want "$2" '.max_bytes == $want and .config.duplicate_window == 180000000000' "$1" > /dev/null; }
+
+# raise_answered FILE EXIT: whether the envoy-infra topology check that wrote FILE and exited EXIT
+# answered: exit 1 with a row this hub never holds reported missing. A refused admission or an
+# error exits 1 too and names no row, so each check of the part stands on this reading.
+raise_answered() { [ "$2" = 1 ] && grep -q 'stream ENVOY_CI_REVISIONS is missing' "$1"; }
+
+# raise_violations HUB SUBJECT: the count of publishes to SUBJECT the servers of hub HUB refused,
+# from their logs (nats-server 2.15.4 logs each as Publish Violation - Subject "<subject>").
+raise_violations() { cat "$OUT/$1"-nats-*.log 2> /dev/null | grep -cF "Publish Violation - Subject \"$2\""; }
+
+# part_raise: ENVOY_CI_EVENTS made by the base's listener at the base row's byte limit, with a
+# duplicate window of 3 minutes, which no row declares, set on it; the head's listener started on
+# it raises the limit to the head's row with one update that changes max_bytes alone, so the
+# 3-minute window stays; the base's listener started again sends no update and logs the
+# difference; and the head's envoy-infra topology check names nothing of the stream but that
+# window. Then its control (raise_control).
+part_raise() {
+  local base_mb head_mb updates_before_head updates_after_head updates_after_base rc
+  base_mb=$(jq '.surface.raise.base_max_bytes' "$SETFILE")
+  head_mb=$(jq '.surface.raise.head_max_bytes' "$SETFILE")
+  log "==== raise: ENVOY_CI_EVENTS made by the base's listener at $base_mb B, then the head's listener started on it (row $head_mb B)"
+  if ! start_hub "${SET}r"; then
+    c raise-setup 1 "the hub of raise did not start"
+    return
+  fi
+  "$BIN/hub" apiwatch -dir "$H/cfg" -out "$OUT/$SET-r-apiwatch.tsv" > "$OUT/$SET-r-apiwatch.log" 2>&1 &
+  WATCH=$!
+  sleep 2
+  if ! start_listener "$BIN/listener-base" "${SET}r1" ENVOY_CI_LANE=on; then
+    c raise-base-makes-its-limit 1 "the base's listener did not open its webhooks on an empty hub"
+  else
+    stop_listener "${SET}r1"
+    natsc stream edit ENVOY_CI_EVENTS --dupe-window 3m -f > "$OUT/$SET-r-edit.txt" 2>&1
+    "$BIN/hub" limit -dir "$H/cfg" > "$OUT/$SET-r-before.json"
+    jq -c . "$OUT/$SET-r-before.json"
+    c raise-base-makes-its-limit "$(raise_limit_is "$OUT/$SET-r-before.json" "$base_mb"; echo $?)" "the base's listener made ENVOY_CI_EVENTS at $(jq .max_bytes "$OUT/$SET-r-before.json") B, want $base_mb, and the window set to 3 minutes"
+    topo "$BIN/envoy-infra-head" check > "$OUT/$SET-r-check0.txt" 2>&1
+    rc=$?
+    cut -c1-300 "$OUT/$SET-r-check0.txt"
+    c raise-check-sees-the-held-limit "$(raise_answered "$OUT/$SET-r-check0.txt" "$rc" && grep -qF "stream ENVOY_CI_EVENTS: max_bytes is $base_mb, declared $head_mb" "$OUT/$SET-r-check0.txt"; echo $?)" "the control: the head's envoy-infra topology check answered and names the held limit before the raise (exit $rc)"
+    updates_before_head=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
+    if ! start_listener "$BIN/listener-head" "${SET}r2" ENVOY_CI_LANE=on; then
+      c raise-head-raises-to-its-row 1 "the head's listener did not open its webhooks on the held stream"
+    else
+      sleep 2
+      updates_after_head=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
+      "$BIN/hub" limit -dir "$H/cfg" > "$OUT/$SET-r-after.json"
+      grep 'github ci lane' "$DATA/${SET}r2-listener.log" | cut -c1-400
+      c raise-head-raises-to-its-row "$(raise_limit_is "$OUT/$SET-r-after.json" "$head_mb"; echo $?)" "ENVOY_CI_EVENTS at $(jq .max_bytes "$OUT/$SET-r-after.json") B with a duplicate window of $(jq .config.duplicate_window "$OUT/$SET-r-after.json") ns after the head's start, want $head_mb and the 3 minutes set"
+      c raise-one-update "$([ "$((updates_after_head - updates_before_head))" = 1 ]; echo $?)" "$((updates_after_head - updates_before_head)) updates of ENVOY_CI_EVENTS on the API watch during the head's start (the window's edit before it: $updates_before_head), want 1"
+      if [ -s "$OUT/$SET-r-before.json" ] && [ -s "$OUT/$SET-r-after.json" ]; then
+        diff <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-before.json") <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-after.json") | head -20
+        c raise-changes-max-bytes-alone "$(cmp -s <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-before.json") <(jq -S '.config | del(.max_bytes)' "$OUT/$SET-r-after.json"); echo $?)" "the hub's configuration before and after the raise, max_bytes left out; the 3-minute window would differ had the raise sent the row's"
+      else
+        c raise-changes-max-bytes-alone UNKNOWN "a limit reading is empty"
+      fi
+      c raise-head-logs-the-raise "$(grep -F "$(jq -r '.surface.raise.head_log' "$SETFILE")" "$DATA/${SET}r2-listener.log" | grep -q '"level":"INFO"'; echo $?)"
+      c raise-head-logs-no-limit-difference "$(! grep -q 'stream ENVOY_CI_EVENTS: max_bytes is' "$DATA/${SET}r2-listener.log"; echo $?)"
+      stop_listener "${SET}r2"
+      log "---- the base's listener started again on the raised stream"
+      if ! start_listener "$BIN/listener-base" "${SET}r3" ENVOY_CI_LANE=on; then
+        c raise-older-row-sends-no-update 1 "the base's listener did not open its webhooks on the raised stream"
+      else
+        sleep 2
+        updates_after_base=$(raise_updates "$OUT/$SET-r-apiwatch.tsv")
+        "$BIN/hub" limit -dir "$H/cfg" > "$OUT/$SET-r-older.json"
+        grep 'github ci lane' "$DATA/${SET}r3-listener.log" | cut -c1-400
+        if [ "$updates_after_head" -gt "$updates_before_head" ]; then
+          c raise-older-row-sends-no-update "$([ "$updates_after_base" = "$updates_after_head" ]; echo $?)" "$((updates_after_base - updates_after_head)) updates of ENVOY_CI_EVENTS during the base's start, want 0"
+        else
+          c raise-older-row-sends-no-update UNKNOWN "the API watch saw no update at the head's start, so it cannot see one now"
+        fi
+        c raise-older-row-keeps-the-raise "$(raise_limit_is "$OUT/$SET-r-older.json" "$head_mb"; echo $?)" "ENVOY_CI_EVENTS at $(jq .max_bytes "$OUT/$SET-r-older.json") B with a duplicate window of $(jq .config.duplicate_window "$OUT/$SET-r-older.json") ns, want $head_mb and the 3 minutes set"
+        c raise-older-row-logs-the-difference "$(grep -qF "$(jq -r '.surface.raise.base_log' "$SETFILE")" "$DATA/${SET}r3-listener.log"; echo $?)"
+        stop_listener "${SET}r3"
+      fi
+      topo "$BIN/envoy-infra-head" check > "$OUT/$SET-r-check1.txt" 2>&1
+      rc=$?
+      cut -c1-300 "$OUT/$SET-r-check1.txt"
+      c raise-check-ci-row-clean "$(raise_answered "$OUT/$SET-r-check1.txt" "$rc" && grep -qF 'stream ENVOY_CI_EVENTS: duplicate_window is 3m0s, declared 2m0s' "$OUT/$SET-r-check1.txt" && ! grep 'ENVOY_CI_EVENTS' "$OUT/$SET-r-check1.txt" | grep -qvF 'duplicate_window is 3m0s, declared 2m0s'; echo $?)" "the head's envoy-infra topology check answered (exit $rc), names the 3-minute window it can see and no other difference of ENVOY_CI_EVENTS or its durables"
+    fi
+  fi
+  kill "$WATCH" 2> /dev/null
+  wait "$WATCH" 2> /dev/null
+  stop_hub
+  raise_control "$base_mb"
+}
+
+# raise_control BASE_MB: part_raise's control. The head's listener on a hub whose callout grants
+# the base's natsgrant (build_all's hub-base) ends its start at the refused read of dispatch-ci,
+# sends no update, and leaves ENVOY_CI_EVENTS at BASE_MB, the base's listener's limit.
+raise_control() {
+  local base_mb=$1 ne nv refused
+  log "==== raise control: the head's listener under the base's grant (hub-base's callout)"
+  if ! HUB_CALLOUT=$BIN/hub-base start_hub "${SET}e"; then
+    c raise-control-setup 1 "the hub of the raise control did not start"
+    return
+  fi
+  "$BIN/hub" apiwatch -dir "$H/cfg" -out "$OUT/$SET-e-apiwatch.tsv" > "$OUT/$SET-e-apiwatch.log" 2>&1 &
+  WATCH=$!
+  sleep 2
+  if ! start_listener "$BIN/listener-base" "${SET}e1" ENVOY_CI_LANE=on; then
+    c raise-control-setup 1 "the base's listener did not open its webhooks under the base's grant"
+  else
+    stop_listener "${SET}e1"
+    if start_listener "$BIN/listener-head" "${SET}e2" ENVOY_CI_LANE=on; then
+      c raise-control-start-ends-naming-dispatch-ci 1 "the head's listener opened its webhooks under the base's grant"
+      stop_listener "${SET}e2"
+    else
+      refused=$(grep '"level":"ERROR"' "$DATA/${SET}e2-listener.log" | grep -F 'ENVOY_CI_LANE=on: the CI events stream cannot be read or made: read consumer dispatch-ci on stream ENVOY_CI_EVENTS' | cut -c1-600)
+      echo "$refused"
+      c raise-control-start-ends-naming-dispatch-ci "$([ -n "$refused" ]; echo $?)" "the start ended at ERROR naming the refused read of dispatch-ci"
+    fi
+    "$BIN/hub" limit -dir "$H/cfg" > "$OUT/$SET-e-after.json"
+    ne=$(raise_updates "$OUT/$SET-e-apiwatch.tsv")
+    # The servers drop a refused publish before any subscriber sees it, so the watch alone cannot
+    # see an update the grant refused: the servers' logs can, and their refused read of dispatch-ci
+    # is the control that they log what they refuse.
+    if [ "$(raise_violations "${SET}e" '$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-ci')" -gt 0 ]; then
+      nv=$(raise_violations "${SET}e" '$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS')
+      c raise-control-sends-no-update "$([ "$ne" = 0 ] && [ "$nv" = 0 ]; echo $?)" "$ne updates on the API watch and $nv refused by the servers, want 0 and 0"
+    else
+      c raise-control-sends-no-update UNKNOWN "the servers' logs hold no refused read of dispatch-ci, so they cannot show a refused update either"
+    fi
+    c raise-control-limit-stays "$(jq -e --argjson want "$base_mb" '.max_bytes == $want' "$OUT/$SET-e-after.json" > /dev/null; echo $?)" "ENVOY_CI_EVENTS at $(jq .max_bytes "$OUT/$SET-e-after.json") B, want the held $base_mb"
+  fi
+  kill "$WATCH" 2> /dev/null
+  wait "$WATCH" 2> /dev/null
+  stop_hub
 }

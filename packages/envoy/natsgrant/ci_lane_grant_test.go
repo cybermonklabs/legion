@@ -175,10 +175,13 @@ func ciEventsConfig(t *testing.T) natsgo.StreamConfig {
 // On a real nats-server with no CI events stream, the webhook listener's user reads that the
 // stream is absent and creates it from its topology row, and the webhook listener host's user
 // reads it and sends the same create, which the server answers with the stream it holds, as the
-// listener's start does. Each is refused the stream's update by name. A listener's user, the
-// control, is refused the stream's info and create by name. Each request waits for its answer or
-// its refusal, whichever the server sends, so a grant that lacks a call fails at the refusal.
-func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t *testing.T) {
+// listener's start does. Each then raises the stream's byte limit with an update, which the server
+// applies, as the listener's start raises a held stream to its row, and each is refused the update
+// of the CI revisions stream, another stream of the table, by name. A listener's user, the
+// control, is refused the CI events stream's info and create by name. Each request waits for its
+// answer or its refusal, whichever the server sends, so a grant that lacks a call fails at the
+// refusal.
+func TestTheWebhookListenersUsersCreateAndRaiseTheCIEventsStreamAlone(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
 	type user struct {
@@ -197,11 +200,7 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 		granted = append(granted, testnats.GrantedUser{Public: u.public, Grant: streamNamesServerGrant(u.grant)})
 	}
 	server := testnats.StartGranted(t, granted...)
-	config := ciEventsConfig(t)
-	create, err := json.Marshal(config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	held := ciEventsConfig(t)
 	refused := func(role string, refusals <-chan error, subject string) {
 		t.Helper()
 		for {
@@ -221,17 +220,27 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 		if i == 1 && info.Error != nil {
 			t.Fatalf("%s: the info of %s answered %+v", u.role, stream, info.Error)
 		}
+		create, err := json.Marshal(held)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if made := ciEventsAPI(t, u.role, conn, refusals, "$JS.API.STREAM.CREATE."+stream, create); made.Error != nil {
 			t.Fatalf("%s: the create of %s answered %+v", u.role, stream, made.Error)
 		}
-		update := "$JS.API.STREAM.UPDATE." + stream
-		if err := conn.Publish(update, create); err != nil {
-			t.Fatalf("%s: publish %s: %v", u.role, update, err)
+		raise := held
+		raise.MaxBytes += 1 << 20
+		body, err := json.Marshal(raise)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("%s: flush: %v", u.role, err)
+		if raised := ciEventsAPI(t, u.role, conn, refusals, "$JS.API.STREAM.UPDATE."+stream, body); raised.Error != nil {
+			t.Fatalf("%s: the raise of %s answered %+v", u.role, stream, raised.Error)
 		}
-		refused(u.role, refusals, update)
+		held = raise
+		other := "$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream
+		if answer, _ := ciEventsCall(t, u.role, conn, refusals, other, body); answer != nil {
+			t.Fatalf("%s: the server answered %s (%+v), want it refused by name", u.role, other, answer.Error)
+		}
 	}
 	listener := users[2]
 	conn, refusals := streamNamesConnection(t, server.URL(), listener.seed, listener.role)
@@ -257,6 +266,19 @@ type ciEventsAnswer struct {
 // rather than at the end of a wait for an answer that never comes.
 func ciEventsAPI(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan error, subject string, request []byte) ciEventsAnswer {
 	t.Helper()
+	answer, refusal := ciEventsCall(t, role, conn, refusals, subject, request)
+	if answer == nil {
+		t.Fatalf("%s: the server refused %s: %v", role, subject, refusal)
+	}
+	return *answer
+}
+
+// ciEventsCall sends request on the JetStream API subject as role's connection conn and returns
+// the server's answer, or no answer and the permissions violation naming subject that refusals
+// carries where the server refused it. The server sends one or the other at once, so neither
+// outcome waits for the test's deadline.
+func ciEventsCall(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan error, subject string, request []byte) (*ciEventsAnswer, error) {
+	t.Helper()
 	answers := make(chan *natsgo.Msg, 1)
 	reply := natsgo.NewInbox()
 	sub, err := conn.ChanSubscribe(reply, answers)
@@ -278,10 +300,10 @@ func ciEventsAPI(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan e
 			if err := json.Unmarshal(msg.Data, &answer); err != nil {
 				t.Fatalf("%s: decode the answer to %s %q: %v", role, subject, msg.Data, err)
 			}
-			return answer
+			return &answer, nil
 		case err := <-refusals:
 			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `"`+subject+`"`) {
-				t.Fatalf("%s: the server refused %s: %v", role, subject, err)
+				return nil, err
 			}
 			t.Logf("%s: another asynchronous error: %v", role, err)
 		case <-ctx.Done():

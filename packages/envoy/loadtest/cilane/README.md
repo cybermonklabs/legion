@@ -35,8 +35,8 @@ The listener and `envoy-infra` under test are built from `HEAD_ROOT` (the `--ref
 So `HEAD_ROOT=$RT_SECOND_ROOT bash .../surface.sh <set>` runs the same checks against the base's listener, the control that shows a check can fail.
 `LISTENER_ENV='KEY=VALUE ...'` gives load.sh's listener more settings.
 
-Each script exits with the count of failed checks (at most 255), and writes `$OUT` (`/work/out`): every log, every read, `checks.jsonl` and `summary.json` (every `CHECK` and `INFO` line of this run as JSON; a run empties `checks.jsonl` first).
-Each read removes its output file before it reads, and surface.sh removes the files `$OUT/<set>-*` a run before left, so no check judges an earlier run's file.
+Each script exits with the count of failed checks (at most 255), and writes `$OUT/<name>/` (`/work/out/<name>/`, `<name>` the set's or the rates file's `name`): every log, every read, `checks.jsonl` and `summary.json` (every `CHECK` and `INFO` line of this run as JSON).
+A run empties its own directory first and no other, so no check judges an earlier run's file and two runs whose names share a prefix (`w1b`, `w1b-resize`) keep both runs' files in one `OUT`; `outputs.test.sh` is that control, which CI runs as `//packages/envoy/loadtest/cilane:outputs_test`. Each read also removes its output file before it reads.
 
 ## What each CHECK line means
 
@@ -83,6 +83,13 @@ A hub or listener that does not start reports `hub-a-setup`, `listener-a-setup` 
 | `order-control` | `control-tree-restored`, `control-order-sees-ci-lane-first` | the head's listener built, through `go build -overlay` from a copy, with the set's `order_control` edit (its CI-lane publish moved before its GitHub lane): the order check reports each delivery on both lanes, and the file under test is byte for byte as it was |
 | `base-control` | `control-base-stores-lane-kinds` | the base's listener stores on the lane exactly the set's `base_lane_kinds` (`cilanehub verify`, judging no kind, counts what it stored) |
 | | `github-lane-unchanged-against-base`, `answers-equal-against-base` | its GitHub-lane messages and its answers are byte for byte the head's, which the part deliveries wrote in this run (`UNKNOWN` without them) |
+| `raise` | `raise-base-makes-its-limit` | the base's listener, on an empty hub, makes `ENVOY_CI_EVENTS` at the set's `raise.base_max_bytes`, and the part then sets a 3-minute duplicate window on it, which no row declares |
+| | `raise-check-sees-the-held-limit` | the control: the head's `envoy-infra topology check` answers (exit 1, `ENVOY_CI_REVISIONS` reported missing) and names that held limit against the head's row |
+| | `raise-head-raises-to-its-row`, `raise-one-update`, `raise-changes-max-bytes-alone` | the head's listener, started on it, leaves it at `raise.head_max_bytes` with the 3-minute window after exactly one `$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS` on the API watch during its start (the window's edit before it is the watch's control), and the hub's configuration before and after differs in `max_bytes` alone (`cilanehub limit`; UNKNOWN when a reading is empty): a raise that sent the row's configuration would reset the window |
+| | `raise-head-logs-the-raise`, `raise-head-logs-no-limit-difference` | its start logs `raise.head_log` at INFO and no `max_bytes` difference |
+| | `raise-older-row-sends-no-update`, `raise-older-row-keeps-the-raise`, `raise-older-row-logs-the-difference` | the base's listener started again on the raised stream sends no update (UNKNOWN when the watch saw none at the head's start), leaves the limit, and logs `raise.base_log` |
+| | `raise-check-ci-row-clean` | the head's `envoy-infra topology check` answers, names the 3-minute window, the one difference the part made, and no other difference of `ENVOY_CI_EVENTS` or its durables |
+| | `raise-control-start-ends-naming-dispatch-ci`, `raise-control-sends-no-update`, `raise-control-limit-stays` | on a hub whose callout grants the base's natsgrant (`hub-base`, the rig's `cilanehub` built against `--second-ref`'s packages through a `go build -overlay`: a broker of the base's release), the head's listener ends its start at ERROR naming the refused read of `dispatch-ci`, sends no update (the API watch and the servers' refused publishes; UNKNOWN when the servers' logs hold no refused read of `dispatch-ci`), and the stream keeps `raise.base_max_bytes` |
 
 ### load.sh
 

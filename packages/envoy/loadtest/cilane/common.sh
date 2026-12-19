@@ -22,14 +22,22 @@ FIX=$ENVOY/scripts/fixtures/github/recorded
 URL=http://127.0.0.1:19020/webhook/github
 SERVERS=nats://127.0.0.1:14222,nats://127.0.0.1:14223,nats://127.0.0.1:14224
 mkdir -p "$OUT" "$DATA" "$BIN" "$TOOLS"
-# A run's checks are its own: an OUT a run before used holds that run's lines and summary, and a run
-# that stops before finish must leave no summary of an earlier one.
-: > "$OUT/checks.jsonl"
-rm -f -- "$OUT/summary.json"
-# fresh_outputs PREFIX: removes the files $OUT/PREFIX-* that a run before left, so a check that reads
-# one reads this run's.
-fresh_outputs() { rm -f -- "$OUT/$1"-*; }
 log() { echo "[$(date -u +%FT%TZ)] $*"; }
+# own_outputs NAME: points OUT at NAME's own directory under the Job's OUT, emptied, so a run of one
+# set or rates file writes and judges only its own files and empties no other's, whatever their
+# names share (a set w1b and a set w1b-resize in one OUT keep both sets' files); the run's checks
+# start there afresh. A NAME that is empty, null, . or .., or holds a /, names no directory of its
+# own and refuses.
+own_outputs() {
+  case $1 in "" | null | . | .. | */*)
+    log "no output directory of its own can be named \"$1\""
+    return 1
+    ;;
+  esac
+  OUT=$OUT/$1
+  rm -rf -- "$OUT" && mkdir -p "$OUT" && : > "$OUT/checks.jsonl"
+}
+
 FAILED=0
 CHECKED=0
 
@@ -91,6 +99,21 @@ class_issued() {
   [ "${scheduled:-0}" -gt 0 ] && [ "$issued" = "$scheduled" ] && ! grep -q "^incomplete: $2 " "$1"
 }
 
+# r ARGS...: jq -r ARGS over load.sh's rates file, RATES.
+r() { jq -r "$@" "$RATES"; }
+
+# gate PHASE NAME RESULT DETAIL: the check NAME of the rates file's phase PHASE, by its index,
+# named <phase's name>-NAME, on an INFO line where the phase's report_only names NAME and on a
+# CHECK line otherwise. The schema lets report_only name no-5xx and schedule alone.
+gate() {
+  local phase=$1 name=$2
+  if r -e --argjson p "$phase" --arg n "$name" '(.phases[$p].report_only // []) | index($n) != null' > /dev/null; then
+    note "$(r --argjson p "$phase" '.phases[$p].name')-$name" "${@:3}"
+  else
+    check "$(r --argjson p "$phase" '.phases[$p].name')-$name" "${@:3}"
+  fi
+}
+
 fetch_tools() {
   curl -fsSL -o "$TOOLS/nats.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz || return 1
   # SHA256SUMS of nats-io/nats-server v2.15.4, the release production's hub runs.
@@ -108,6 +131,11 @@ fetch_tools() {
   "$NATSCLI" --version
 }
 
+# build_all: the rig's commands, the listener under test, and the builds the parts asked for:
+# WITH_INFRA, WITH_BASE, and WITH_BASE_CALLOUT, hub-base: the rig's cilanehub compiled against
+# BASE_ROOT's packages through a go build overlay, which adds its files to the base's module under
+# a directory of their own without writing into the base's tree, so its callout grants what the
+# base's natsgrant grants, as a broker of the base's release answers (start_hub's HUB_CALLOUT).
 build_all() {
   log "revisions rig=$(git -C "$SRC" rev-parse HEAD) head=$(git -C "$HEAD_ROOT" rev-parse HEAD) base=${BASE_ROOT:+$(git -C "$BASE_ROOT" rev-parse HEAD)}"
   go version
@@ -122,6 +150,13 @@ build_all() {
     if [ "${WITH_INFRA:-}" = 1 ]; then
       (cd "$BASE_ROOT/packages/envoy/infra" && go build -o "$BIN/envoy-infra-base" ./cmd/envoy-infra) || return 1
     fi
+  fi
+  if [ "${WITH_BASE_CALLOUT:-}" = 1 ]; then
+    [ -n "$BASE_ROOT" ] || { log "no BASE_ROOT: run the Job with --second-ref <base commit>"; return 1; }
+    local f src=$ENVOY/internal/testnats/cmd/cilanehub dst=$BASE_ROOT/packages/envoy/internal/testnats/cmd/cilanehub-rig
+    for f in "$src"/*.go; do case $f in *_test.go) ;; *) printf '%s\n' "${f##*/}" ;; esac; done |
+      jq -R -n --arg src "$src" --arg dst "$dst" '{Replace: ([inputs | {key: ($dst + "/" + .), value: ($src + "/" + .)}] | from_entries)}' > "$DATA/hub-base-overlay.json" || return 1
+    (cd "$BASE_ROOT/packages/envoy" && go build -overlay "$DATA/hub-base-overlay.json" -o "$BIN/hub-base" ./internal/testnats/cmd/cilanehub-rig) || return 1
   fi
   sha256sum "$BIN"/* | tee "$OUT/binaries.sha256"
   printf '%s' "$SECRET" > "$DATA/secret"
@@ -161,7 +196,7 @@ start_hub_processes() {
       return 1
     }
   done
-  "$BIN/hub" callout -dir "$H/cfg" -machine "$MACHINE" > "$OUT/$1-callout.log" 2>&1 &
+  "${HUB_CALLOUT:-$BIN/hub}" callout -dir "$H/cfg" -machine "$MACHINE" > "$OUT/$1-callout.log" 2>&1 &
   CALLOUT=$!
   for _ in $(seq 1 120); do grep -q 'callout: ready' "$OUT/$1-callout.log" && break; sleep 1; done
   grep -q 'callout: ready' "$OUT/$1-callout.log" || {
