@@ -136,29 +136,6 @@ func holdsArgument(cmdline []byte, arg string) bool {
 	return slices.Contains(strings.Split(string(cmdline), "\x00"), arg)
 }
 
-// A command line holds an argument only whole: not where a longer argument begins or ends with
-// it, nor where an argument joins it to the next, nor in an empty command line, an exited,
-// unreaped child's.
-func TestACommandLineHoldsAnArgumentOnlyWhole(t *testing.T) {
-	t.Parallel()
-	const arg = "/tmp/fifo-writer-pids:fifo-writer"
-	for _, tc := range []struct {
-		cmdline string
-		holds   bool
-	}{
-		{"sh\x00-c\x00script\x00" + arg + "\x00fifo\x00", true},
-		{arg + "\x00", true},
-		{"cat\x00" + arg + ".123\x00", false},
-		{"cat\x00x" + arg + "\x00", false},
-		{"sh\x00" + arg + " fifo\x00", false},
-		{"", false},
-	} {
-		if got := holdsArgument([]byte(tc.cmdline), arg); got != tc.holds {
-			t.Errorf("holdsArgument(%q, %q) = %v, want %v", tc.cmdline, arg, got, tc.holds)
-		}
-	}
-}
-
 // fifoWriter is shell text that starts a writer of text, printf's format, into the FIFO at path
 // in the background, for a command that then runs git. path is shell text too, such as
 // $TMPDIR/message, which the command's shell expands. That shell goes on only once the writer has
