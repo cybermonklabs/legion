@@ -719,6 +719,14 @@ if (mode === "timing") {
       await stopDispatch();
       await startDispatch();
       await awaitPublisher(true);
+      try {
+        psql(
+          "create extension if not exists pg_stat_statements; select 1 from (select pg_stat_statements_reset()) r",
+          "reset the statement statistics"
+        );
+      } catch (error) {
+        console.log(`pgss ${size}: no reset: ${String(error).split("\n")[0]}`);
+      }
     } catch (error) {
       setupFailed(`the server for the burst of ${size}`, error);
     }
@@ -786,6 +794,36 @@ if (mode === "timing") {
           )
         );
       }
+    }
+    // PGSS PROBE (scratch): the statements of the burst, slowest first, then (burst of 10 only)
+    // the same burst again on the same server, its relay connections warm.
+    const pgss = () => {
+      try {
+        console.log(
+          psql(
+            `select string_agg(format('pgss ${size}: calls %s max %s mean %s total %s: %s', calls, round(max_exec_time::numeric, 1), round(mean_exec_time::numeric, 1), round(total_exec_time::numeric, 1), left(regexp_replace(query, '\\s+', ' ', 'g'), 160)), E'\\n') from (select * from pg_stat_statements where max_exec_time > 4 order by max_exec_time desc limit 20) s`,
+            "read the statement statistics"
+          )
+        );
+      } catch (error) {
+        console.log(`pgss ${size}: no read: ${String(error).split("\n")[0]}`);
+      }
+    };
+    pgss();
+    if (size === 10) {
+      const warmMarker = (index: number) => markerFor(`warm${size}-${String(index).padStart(2, "0")}`);
+      psql("select 1 from (select pg_stat_statements_reset()) r", "reset the statement statistics");
+      const warmFrom = Bun.file(dispatchLogFile).size;
+      await Promise.all(Array.from({ length: size }, (_, index) => agentMessage(sessionA, warmMarker(index))));
+      await settledWithin(
+        () => Array.from({ length: size }, (_, index) => countOf(sessionA, warmMarker(index))).every((count) => count >= 1),
+        repeatWaitMs
+      );
+      const warmTimes = serverTimes(warmFrom);
+      console.log(
+        `burst warm: ${size} more at once on the same server: p50 ${percentileOf(warmTimes, 0.5)}ms p95 ${percentileOf(warmTimes, 0.95)}ms p99 ${percentileOf(warmTimes, 0.99)}ms (${warmTimes.join(" ")})`
+      );
+      pgss();
     }
     if (burstTimes.length !== size) {
       burstFaults.push(`the burst of ${size} left ${burstTimes.length} access lines, not ${size}`);
