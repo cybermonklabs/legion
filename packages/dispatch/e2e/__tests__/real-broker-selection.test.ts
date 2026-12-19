@@ -356,7 +356,7 @@ describe("which processes start the pair", () => {
         "--workers=1"
       ),
       playwrightArgv("--project=chromium-bus"),
-      playwrightArgv("--project=stub", "--project=stub-phone"),
+      playwrightArgv("--project=stub", "--project=stub-phone", "--project=stub-layout"),
     ],
     startsNeither
   );

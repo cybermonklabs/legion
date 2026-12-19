@@ -361,8 +361,9 @@ export function ConversationTab({
   // The docked composer's reply. A message's Reply answers here at every width, and so does a
   // comment's above the phone layout - the same shared composer and send name
   // (`redirectedReplyTarget`'s doc comment explains why a Reply elsewhere while it holds a
-  // refusal redirects onto that comment or message instead of overwriting its draft).
-  const [replyTo, setReplyTo] = useHeldReplyTo(sendKey);
+  // refusal redirects onto that comment or message instead of overwriting its draft). A reply a
+  // held send kept, drawn again as the Conversation mounts, takes no focus (`replyKept`).
+  const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
   const beginReply = (target: ReplyTarget): boolean => {
     if (sendingNow()) return false;
     const reply = redirectedReplyTarget(store, sendKey, target);
@@ -696,6 +697,7 @@ export function ConversationTab({
                 setOwnSendCount((count) => count + 1);
               }}
               owner={{ issueKey, kind: "issue" }}
+              replyKept={replyKept}
               replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
               replyTo={replyTo}
             />
@@ -868,6 +870,7 @@ export function ConversationTab({
                       setOwnSendCount((count) => count + 1);
                     }}
                     owner={{ issueKey, kind: "issue" }}
+                    replyKept={phone.replyKept}
                     replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
                     replyTo={phone.replyTo}
                   />

@@ -146,8 +146,9 @@ func (r *Registry) malformedRecordAs(msg, sessionID string, revision uint64, err
 // a write deletes and what it leaves to the reaper's collection). The manifest carries row's view
 // for an earlier build (ChunkedRecordView), so a listener of that build serves and counts the
 // session from it. A session id under the chunk keys' prefix is refused (kvchunk.ReservedKey): no
-// record stands there.
-func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout) (kvchunk.Written, uint64, error) {
+// record stands there. sent counts each bucket write the write sends (kvchunk.Sent): the reaper's
+// stop passes its Stopped counter, and every other caller nil.
+func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout, sent kvchunk.Sent) (kvchunk.Written, uint64, error) {
 	kv, epoch := r.watcher.Handle()
 	view := func(room int) ([]byte, error) {
 		return ChunkedRecordView(room, row.Topics, func(topics []string) ([]byte, error) {
@@ -158,7 +159,7 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 	}
 	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(head []byte) (uint64, error) {
 		return kv.Update(sessionID, head, revision)
-	}, r.now, r.logger(), interestRecord)
+	}, r.now, r.logger(), interestRecord, sent)
 	return written, epoch, err
 }
 
@@ -255,9 +256,10 @@ func CoveringTopics(topics []string) []string {
 }
 
 // deleteChunks deletes the chunks of sessionID's record that a delete of it left unnamed
-// (kvchunk.Delete), each within ctx; one it could not delete is left to the reaper's collection.
-func (r *Registry) deleteChunks(ctx context.Context, kv bus.KeyValue, sessionID string, layout kvchunk.Layout) {
-	kvchunk.Delete(ctx, kv, layout.Keys(), r.logger(), interestRecord, sessionID)
+// (kvchunk.Delete), each within ctx and counted on sent as it is sent; one it could not delete is
+// left to the reaper's collection.
+func (r *Registry) deleteChunks(ctx context.Context, kv bus.KeyValue, sessionID string, layout kvchunk.Layout, sent kvchunk.Sent) {
+	kvchunk.Delete(ctx, kv, layout.Keys(), r.logger(), interestRecord, sessionID, sent)
 }
 
 // collectInterestChunks deletes every chunk of the interest bucket that no row of the cache names
@@ -266,7 +268,8 @@ func (r *Registry) deleteChunks(ctx context.Context, kv bus.KeyValue, sessionID 
 // of a manifest left behind, which no write of this build deletes. It judges nothing in a pass
 // kvchunk.CollectionReady skips (a cache that does not follow its bucket, or that stays behind the
 // bucket stream's last sequence for kvchunk.WriteBound, armed through kvwatch.WithAfterFunc).
-// Each delete waits no longer than ctx.
+// Each delete waits no longer than ctx, and moves the reaper's ChunksCollected counter
+// (ReaperCounters) as it is sent.
 // The cache, not the bucket stream's leader, decides these deletes, which
 // internal/bus/kv_leader_read.go names among the deletes a copy decides, with why each is safe.
 func (r *Registry) collectInterestChunks(ctx context.Context) (int, error) {
@@ -284,5 +287,5 @@ func (r *Registry) collectInterestChunks(ctx context.Context) (int, error) {
 	unnamed := r.chunks.Unnamed(func(generation string) bool { return named[generation] }, cutoff)
 	kv, _ := r.watcher.Handle()
 	r.mu.RUnlock()
-	return kvchunk.Collect(ctx, kv, unnamed)
+	return kvchunk.Collect(ctx, kv, unnamed, r.reaperCounters.ChunksCollected)
 }

@@ -16,6 +16,12 @@ import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
 
+/** The parts of an ask's body whose words are not the ask's own, which Define is not offered
+ *  over: the anchor's quote and its document link (`AskAnchorHeader`), the words of the document
+ *  the ask is anchored in, and, in the thread the body draws among its parts
+ *  (`AskBodyProps.thread`), each reply and the reply the reader did not send (`UnsentReply`). */
+const NOT_THE_ASKS = "[data-ask-anchor], [data-reply], [data-ask-unsent-reply]";
+
 /** The card's split button and the actions its menu holds, as `useAskCardMenu` answers them. */
 export interface AskCardMenu {
   /** What the card's keys press (`useAskCardScope`): null while the body draws no ask the reader
@@ -26,8 +32,8 @@ export interface AskCardMenu {
   /** Whether the answer box asks a question back rather than answering. */
   readonly askingBack: boolean;
   /** Returns the runner that opens Define on the words selected now, or undefined when Define
-   *  does not take the selection (none selected, or words inside `AskAnchorHeader`'s
-   *  `data-ask-anchor`). */
+   *  does not take the selection (none selected, or words of `AskAnchorHeader`'s
+   *  `data-ask-anchor`, of a reply of the ask's thread or of its unsent reply: `NOT_THE_ASKS`). */
   readonly define: () => (() => void) | undefined;
   /** The hand-on write that Hand this question to… makes. */
   readonly handOn: AskHandOnWrite;
@@ -157,15 +163,28 @@ export function useAskCardMenu({
     }
     return selectedWordsIn(root);
   };
-  /** Those words where Define takes them: none where the selection reaches into the anchor's
-   *  quote or its document link (`AskAnchorHeader`), the words of the document the ask is
-   *  anchored in, which Define is not offered over. */
+  /** Those words where Define takes them, which are the ask's own: none where the selection and
+   *  an element of `NOT_THE_ASKS` share text, read from the later of their two starts to the
+   *  earlier of their two ends. A selection that crosses the thread's block or its controls alone,
+   *  as one from the question into the options crosses an open ask's thread with no replies under
+   *  Oldest first, or whose boundary only reaches into a reply, as Chromium's triple-click on the
+   *  question ends at offset 0 of the first paragraph of the reply drawn under it, shares none. */
   const selectionInCard = () => {
     const selected = wordsInCard();
-    const anchor = root?.querySelector("[data-ask-anchor]");
-    return selected !== null && anchor != null && selected.range.intersectsNode(anchor)
-      ? null
-      : selected;
+    if (selected === null || root === null) return selected;
+    const { range } = selected;
+    const takesOthers = Array.from(root.querySelectorAll(NOT_THE_ASKS)).some((element) => {
+      const shared = document.createRange();
+      shared.selectNodeContents(element);
+      if (shared.compareBoundaryPoints(Range.START_TO_START, range) < 0) {
+        shared.setStart(range.startContainer, range.startOffset);
+      }
+      if (shared.compareBoundaryPoints(Range.END_TO_END, range) > 0) {
+        shared.setEnd(range.endContainer, range.endOffset);
+      }
+      return shared.toString().trim() !== "";
+    });
+    return takesOthers ? null : selected;
   };
   const canDefine = () => selectionInCard() !== null;
   const openDefine = (picked: SelectedWords | null) => {

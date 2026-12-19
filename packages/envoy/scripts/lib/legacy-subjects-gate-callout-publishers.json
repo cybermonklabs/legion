@@ -11,6 +11,7 @@
     "ossv-find-consumers": false,
     "probe": false,
     "stepdown": false,
+    "topology": false,
     "webhook-listener": true
   },
   "session": false

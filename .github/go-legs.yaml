@@ -172,6 +172,7 @@ packages/envoy:
       - internal/dispatch/graphstore            # 37 s
       - internal/dispatch/routes                # 25 s
       - internal/dispatch/routefile
+      - internal/dispatch/platform/routing
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
@@ -264,6 +265,8 @@ packages/envoy:
       - internal/redact
       - natsgrant
       - cmd/dispatch-grant
+      - topology
+      - internal/topology
       - envoybus
       - awsbody
       - internal/oauthrefusal
@@ -273,6 +276,7 @@ packages/envoy:
       - internal/config
       - internal/serverwait
       - internal/testnats/cmd/natsd
+      - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
@@ -300,6 +304,7 @@ packages/envoy:
       - internal/buildversion
       - internal/bus/bustest
       - internal/docnumbers
+      - oplimit
       - internal/dpopproof
       - internal/fixtureenv
       - internal/githubappjwt
@@ -431,6 +436,7 @@ packages/envoy:
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/integration: envoy-go-natslive
+    internal/topology/realhub: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build
@@ -438,6 +444,7 @@ packages/envoy:
     cmd/architecture-check: envoy-go-build
     cmd/spec-check: envoy-go-build
     cmd/ci-report: envoy-go-build
+    cmd/dispatch-readme-guard: envoy-go-build
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips

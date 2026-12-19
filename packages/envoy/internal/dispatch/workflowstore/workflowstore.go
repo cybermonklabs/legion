@@ -26,9 +26,8 @@
 // appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
 // tuples of an issue's runs, which each such commit raises.
 //
-// The vocabulary is the graph's node and tuple store's, which this tree does not hold yet, as
-// internal/dispatch/prioritystore's is: the rows copy into that store's tables column for column
-// the day it lands.
+// This package and prioritystore use graphstore's vocabulary. Their table columns match
+// the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
 
 import (

@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -297,7 +298,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
 	// is the stand-in embedder's identity, under which the corpus's windows are embedded.
 	args := searchMeaningQueryArguments(searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}}, queryVector(), (&fakeEmbedder{}).Identity())
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
@@ -417,25 +418,31 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 				cut = cutReadsCutNow(t, database)
 			}
 			alice := model.Actor{Kind: "user", ID: "alice"}
+			// What alice may read, as the route resolves it for her browser (actingViewer): the
+			// routed pages bind it, so the statements they are held to bind it too.
+			aliceSees, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+			if err != nil {
+				t.Fatalf("resolve what alice may read: %v", err)
+			}
 			scoped := cutSearchAt(t, database, cut, identity, "",
-				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice}, true)
+				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
 			var others, filtered []cutSearch
 			var beforeFill cutSearch
 			if !crossing {
 				status, since := cutReadsFilters(t, database, project, cut)
 				cutEditedCommentStraddles(t, database, edited, since, cut)
 				writtenSince := cutSearchAt(t, database, cut, identity, "updated_since",
-					searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice}, true)
+					searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
 				writtenSince.edited = edited
 				filtered = []cutSearch{
 					cutSearchAt(t, database, cut, identity, "status_"+status,
-						searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice}, true),
+						searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true),
 					writtenSince,
 				}
 				others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
-					searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice}, true)}, filtered...)
+					searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
 				beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
-					searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice}, false)
+					searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 			}
 			cutReadsEachCase(t, database, cut, func(t *testing.T, every int, reader string) {
 				label := fmt.Sprintf("%s changed=1/%d reader=%s", scenario, every, reader)

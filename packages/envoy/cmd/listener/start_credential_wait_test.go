@@ -187,7 +187,7 @@ func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start 
 // the codes the step called it with, and atExit what the step had written to its log (written) when
 // it first did. Only the start's goroutine writes them, before it reports its outcome.
 type stepExit struct {
-	written bytes.Buffer
+	written logtest.Buffer
 	codes   []int
 	atExit  string
 }

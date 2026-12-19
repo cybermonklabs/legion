@@ -2,6 +2,8 @@
  *  threads the issue page's two views draw are the reader's unread replies and records the
  *  server keeps, and the answer it sends with a quote is read back from it. */
 
+import { randomUUID } from "node:crypto";
+
 import type { AskOption } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
@@ -12,8 +14,12 @@ import {
   createIssue,
   createMessage,
   createProjectDocument,
+  dashboardOrigin,
   getArtifactText,
   getAsk,
+  getIssueEvents,
+  handAskOn,
+  listAskFollowers,
   rejectSuggestion,
   requestApproval,
   withOpenedAsk,
@@ -29,6 +35,8 @@ import {
 } from "./ask-card-fixtures";
 import { itemOf, waitingOf } from "./dashboard-support";
 import { setModelRules } from "./fake-model-helpers";
+import { describeFocus, frameAndTask } from "./focus";
+import { nextFrames, scrollOffsets } from "./frames";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -40,6 +48,8 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
+import { watchLiveSockets } from "./live-socket-watch";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 /**
@@ -553,6 +563,433 @@ test("a reply under an answered ask quotes into its thread's reply box, and a re
     openTurn.locator("[data-ask-answer]"),
     "> The tool holds **one lease** per shard.\n\n"
   );
+});
+
+const RECOVERY_QUESTION = "Does the ledger recover without moving the reader?";
+const RECOVERY_WORDS = "ledger recover";
+const RECOVERY_QUOTE = "> ledger recover\n\n";
+const CACHED_REPLY = "This settled reply is cached before the background read fails.";
+const RECOVERY_RETRY = "Replies unavailable — retry";
+
+interface QuoteRecoverySeed {
+  readonly askId: string;
+  readonly issueKey: string;
+}
+
+async function seedQuoteRecovery(): Promise<QuoteRecoverySeed> {
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    spec: "# Quote recovery\n",
+    title: "Quote recovery",
+  });
+  const askId = await seedAskThread(issue.key, RECOVERY_QUESTION, CACHED_REPLY);
+  const saved = await getAsk(askId);
+  expect(saved.ask, "SETUP: the real server must hold an answered target ask").toMatchObject({
+    id: askId,
+    state: "answered",
+  });
+  expect(saved.replies, "SETUP: the real server must hold the target's cached reply").toEqual([
+    expect.objectContaining({ body: CACHED_REPLY }),
+  ]);
+  return { askId, issueKey: issue.key };
+}
+
+async function deferAskQuote(
+  page: Page,
+  seed: QuoteRecoverySeed,
+  recoveryReleased: Promise<void>,
+  activateRetry: (retry: Locator) => Promise<void> = (retry) => retry.click()
+) {
+  const targetPath = `/api/v1/asks/${seed.askId}`;
+  const asksPath = `/api/v1/issues/${seed.issueKey}/asks`;
+  const followerId = `e2e-quote-recovery-${randomUUID()}`;
+  let phase: "pass" | "fail" | "hold" = "pass";
+  let failedReads = 0;
+  let heldReads = 0;
+  let recoveryStatus: number | undefined;
+  let recoveryBody: unknown;
+  let asksReads = 0;
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === asksPath) asksReads += 1;
+  });
+  await page.route(
+    (url) => url.pathname === targetPath,
+    async (route) => {
+      if (route.request().method() !== "GET" || phase === "pass") {
+        await route.fallback();
+        return;
+      }
+      if (phase === "fail") {
+        failedReads += 1;
+        await route.fulfill({
+          contentType: "application/json",
+          json: { code: "THREAD_UNAVAILABLE", error: "Temporary target thread read failure" },
+          status: 503,
+        });
+        return;
+      }
+      const response = await route.fetch();
+      recoveryStatus = response.status();
+      recoveryBody = await response.json();
+      heldReads += 1;
+      await recoveryReleased;
+      await route.fulfill({ response });
+    }
+  );
+
+  const sockets = watchLiveSockets(page);
+  await page.goto(`/issues/${seed.issueKey}/conversation`);
+  const turn = page.locator(`[data-turn="ask:${seed.askId}"]`);
+  const record = turn.locator(`[data-ask-record="${seed.askId}"]`);
+  const reply = turn.getByRole("textbox", { exact: true, includeHidden: true, name: "Reply" });
+  const retry = turn.getByRole("button", { exact: true, name: RECOVERY_RETRY });
+  await expect(record, "SETUP: the answered ask's settled record must be visible").toBeVisible();
+  await expect(
+    record,
+    "SETUP: the settled record must contain the original question"
+  ).toContainText(RECOVERY_QUESTION);
+  await expect(
+    turn.locator("[data-ask-thread]"),
+    "SETUP: successful Conversation data must already render the target's cached reply"
+  ).toContainText(CACHED_REPLY);
+  await expect(
+    turn.getByRole("button", { exact: true, name: "Write a reply" }),
+    "SETUP: the real Conversation reply disclosure must start collapsed"
+  ).toHaveAttribute("aria-expanded", "false");
+  await expect(reply, "SETUP: no Reply textarea may be mounted before the quote").toHaveCount(0);
+  await expect
+    .poll(() => sockets.received.includes("events_start"), {
+      message: "SETUP: the real live event feed must start before the follower write",
+    })
+    .toBe(true);
+  const asksBefore = await settledValue(
+    "SETUP: the Conversation asks read count settles",
+    async () => asksReads
+  );
+  const followers = await listAskFollowers(seed.askId);
+  expect(
+    (followers.followers ?? []).some((row) => row.session_id === followerId),
+    "SETUP: the new follower must not already follow the target ask"
+  ).toBe(false);
+
+  phase = "fail";
+  const followed = await page.request.put(`${targetPath}/followers/${followerId}`, {
+    data: {},
+    headers: { Origin: dashboardOrigin },
+  });
+  expect(
+    followed.status(),
+    "SETUP: alice's person-authenticated request must add the new follower"
+  ).toBe(204);
+  expect(
+    (await getIssueEvents(seed.issueKey)).some(
+      (event) =>
+        event.type === "ask.follower_added" &&
+        event.actor.kind === "user" &&
+        event.actor.id === "alice" &&
+        event.payload.ask_id === seed.askId &&
+        event.payload.session_id === followerId
+    ),
+    "SETUP: the server must record the actual target follower-change event"
+  ).toBe(true);
+  await expect(
+    retry,
+    "SETUP: background target-read failure must reach the real Replies unavailable — retry UI"
+  ).toBeVisible({ timeout: 20_000 });
+  expect(
+    failedReads,
+    "SETUP: the follower event must actually fetch the failed target GET"
+  ).toBeGreaterThan(0);
+  expect(asksReads, "SETUP: the follower event must not reseed Conversation's asks list").toBe(
+    asksBefore
+  );
+  await expect(
+    record,
+    "SETUP: the settled record must survive beside the thread error"
+  ).toBeVisible();
+  await expect(reply, "SETUP: the error UI must keep the Reply textarea unmounted").toHaveCount(0);
+
+  await record.scrollIntoViewIfNeeded();
+  await record.getByText(RECOVERY_QUESTION, { exact: true }).click();
+  await selectWords(record, RECOVERY_WORDS);
+  const selectionBar = page.locator("[data-selection-bar]");
+  await expect(
+    selectionBar,
+    "SETUP: selecting the real settled record must offer Quote reply"
+  ).toBeVisible();
+  await expect(
+    selectionBar.locator("[data-selection-action]"),
+    "SETUP: the settled record must offer the real Quote reply/q action, not Define"
+  ).toHaveText(["Quote replyq"]);
+  await page.keyboard.press("q");
+  await nextFrames(page);
+  await frameAndTask(page);
+  await expect(
+    reply,
+    "SETUP: real Quote reply must remain deferred while the cached thread stays in error"
+  ).toHaveCount(0);
+
+  phase = "hold";
+  // WebKit need not focus a pointer-pressed button; give the reader-stays counterpart an
+  // explicit focus before Retry's activation, never after recovery.
+  await retry.focus();
+  await activateRetry(retry);
+  await expect
+    .poll(() => heldReads, { message: "SETUP: real Retry must request a recoverable target GET" })
+    .toBe(1);
+  expect(
+    recoveryStatus,
+    "SETUP: the held recovery must be the actual server's successful GET"
+  ).toBe(200);
+  expect(
+    recoveryBody,
+    "SETUP: recovery must retain the answered ask and its actual reply"
+  ).toMatchObject({
+    ask: { id: seed.askId, state: "answered" },
+    replies: [expect.objectContaining({ body: CACHED_REPLY })],
+  });
+  await nextFrames(page);
+  await frameAndTask(page);
+  await expect(
+    retry,
+    "SETUP: cached-data Retry must retain the thread error until recovery"
+  ).toBeVisible();
+  await expect(
+    reply,
+    "SETUP: Reply textarea must still be absent while the successful Retry response is held"
+  ).toHaveCount(0);
+  return { reply, retry };
+}
+
+const quoteRecoveryCases = [
+  { kind: "stable", title: "keeps an outside control focused" },
+  { kind: "removed", title: "keeps body focused after another session removes a control" },
+  { kind: "stays", title: "reader stays beside the deferred quote" },
+] as const;
+
+for (const variant of quoteRecoveryCases) {
+  // @webkit: compares the engine's focus/scroll placement on composer mount; the removal case
+  // also exercises WebKit's focused-control removal, which need not emit focusout.
+  // SLOW(>=2s): a real live invalidation exhausts read retries before a successful Retry is held.
+  test(`cached ask quote recovery ${variant.title} @webkit`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const seed = await seedQuoteRecovery();
+    let siblingId: string | undefined;
+    if (variant.kind === "removed") {
+      const sibling = await createAsk(
+        seed.issueKey,
+        {
+          options: [{ label: "Ship" }, { label: "Hold" }],
+          question: "Can the other session finish this sibling question?",
+        },
+        asSession()
+      );
+      siblingId = sibling.id;
+      await handAskOn(sibling.id, "bob");
+    }
+    const recovery = Promise.withResolvers<void>();
+    try {
+      const target = await deferAskQuote(page, seed, recovery.promise);
+      const outside = page.getByRole("textbox", { exact: true, name: "Comment" });
+      if (variant.kind === "stable") {
+        await expect(
+          outside,
+          "SETUP: the stable outside Comment control must be visible"
+        ).toBeVisible();
+        await outside.focus();
+        await expect(
+          outside,
+          "SETUP: the reader must move focus outside the deferred quote"
+        ).toBeFocused();
+      }
+      if (variant.kind === "removed") {
+        if (siblingId === undefined) throw new Error("SETUP: no real sibling ask was seeded");
+        const sibling = page.locator(`[data-turn="ask:${siblingId}"]`);
+        const control = sibling.getByRole("radio", {
+          exact: true,
+          includeHidden: true,
+          name: "Ship",
+        });
+        await expect(control, "SETUP: the real sibling's outside control must exist").toBeVisible();
+        await control.focus();
+        await expect(
+          control,
+          "SETUP: the reader must focus the sibling's removable control"
+        ).toBeFocused();
+        // api.ts authenticates this actual server write with bob's cookie, not alice's;
+        // only the real live feed tells alice's mounted page that the sibling was answered.
+        await answerAsk(
+          siblingId,
+          { expected_edited_at: null, selected: ["Ship"] },
+          { login: "bob" }
+        );
+        expect(
+          (await getAsk(siblingId)).ask.answer?.user,
+          "SETUP: a different real session must answer the sibling"
+        ).toBe("bob");
+        await expect(
+          control,
+          "SETUP: the live sibling answer must remove the focused control"
+        ).toHaveCount(0);
+        await nextFrames(page);
+        await frameAndTask(page);
+        await expect(
+          page.locator("body"),
+          "SETUP: actual control removal must leave body focus before recovery"
+        ).toBeFocused();
+        await expect(
+          target.retry,
+          "SETUP: the target must stay in its cached error through sibling removal"
+        ).toBeVisible();
+        await expect(
+          target.reply,
+          "SETUP: sibling removal must not consume the target quote early"
+        ).toHaveCount(0);
+      }
+      if (variant.kind === "stays") {
+        await expect(
+          target.retry,
+          "SETUP: the reader-stays counterpart must keep Retry focused"
+        ).toBeFocused();
+      }
+      await nextFrames(page);
+      await frameAndTask(page);
+      const offsets = await scrollOffsets(page);
+      const before = await settledValue(
+        "SETUP: every scroll offset settles before recovery",
+        offsets
+      );
+      const focusBefore = await describeFocus(page);
+      recovery.resolve();
+
+      await expect(
+        target.reply,
+        "CONSUMER: recovery must mount the actual visible Reply textarea"
+      ).toBeVisible();
+      await expect(
+        target.reply,
+        "CONSUMER: the real quoted words must enter the actual visible draft, not remain unconsumed"
+      ).toHaveValue(RECOVERY_QUOTE);
+      await nextFrames(page);
+      await frameAndTask(page);
+      const after = await settledValue(
+        "CONSUMER: every scroll offset settles after quote intake",
+        offsets
+      );
+      await testInfo.attach("quote-recovery-observation", {
+        body: JSON.stringify({
+          after,
+          before,
+          focusAfter: await describeFocus(page),
+          focusBefore,
+          variant: variant.kind,
+        }),
+        contentType: "application/json",
+      });
+      if (variant.kind === "stable") {
+        await expect
+          .soft(
+            outside,
+            "CONSUMER: deferred quote recovery must not steal the reader's outside focus"
+          )
+          .toBeFocused();
+      }
+      if (variant.kind === "removed") {
+        await expect
+          .soft(
+            page.locator("body"),
+            "CONSUMER: deferred quote recovery must preserve body focus after real control removal"
+          )
+          .toBeFocused();
+      }
+      if (variant.kind === "stays") {
+        await expect(
+          target.reply,
+          "COUNTERPART: a reader who stays must receive quote focus"
+        ).toBeFocused();
+        expect(
+          await target.reply.evaluate((node) => {
+            const field = node as HTMLTextAreaElement;
+            return [field.selectionStart, field.selectionEnd];
+          }),
+          "COUNTERPART: quote intake must place the actual draft's caret after the quote"
+        ).toEqual([RECOVERY_QUOTE.length, RECOVERY_QUOTE.length]);
+      } else {
+        expect
+          .soft(
+            after,
+            "CONSUMER: deferred quote recovery must leave every recorded scroll offset unchanged"
+          )
+          .toEqual(before);
+      }
+    } finally {
+      recovery.resolve();
+    }
+  });
+}
+
+test.describe(() => {
+  test.use({ hasTouch: true });
+
+  // @webkit: a tap's touchstart, touchend and compatibility click belong to the engine's activation.
+  // SLOW(>=2s): a real live invalidation exhausts read retries before a successful Retry is held.
+  test("cached ask quote recovery reader taps Retry and keeps the deferred quote landing @webkit", async ({
+    page,
+  }) => {
+    await page.setViewportSize(WIDE);
+    const seed = await seedQuoteRecovery();
+    const recovery = Promise.withResolvers<void>();
+    try {
+      const target = await deferAskQuote(page, seed, recovery.promise, async (retry) => {
+        await retry.evaluate((button) => {
+          button.addEventListener(
+            "touchstart",
+            (event) => button.setAttribute("data-quote-retry-touch", String(event.isTrusted)),
+            { capture: true, once: true }
+          );
+        });
+        await retry.tap();
+        await expect(
+          retry,
+          "SETUP: the real Retry must receive a trusted touchstart"
+        ).toHaveAttribute("data-quote-retry-touch", "true");
+      });
+      await expect(
+        target.retry,
+        "SETUP: the reader who tapped Retry must keep Retry focused"
+      ).toBeFocused();
+      await nextFrames(page);
+      await frameAndTask(page);
+      recovery.resolve();
+
+      await expect(
+        target.reply,
+        "CONSUMER: recovery must mount the actual visible Reply textarea"
+      ).toBeVisible();
+      await expect(
+        target.reply,
+        "CONSUMER: the real quoted words must enter the actual visible draft, not remain unconsumed"
+      ).toHaveValue(RECOVERY_QUOTE);
+      await nextFrames(page);
+      await frameAndTask(page);
+      await expect(
+        target.reply,
+        "COUNTERPART: a reader who taps Retry and stays must receive quote focus"
+      ).toBeFocused();
+      expect(
+        await target.reply.evaluate((node) => {
+          const field = node as HTMLTextAreaElement;
+          return [field.selectionStart, field.selectionEnd];
+        }),
+        "COUNTERPART: quote intake must place the actual draft's caret after the quote"
+      ).toEqual([RECOVERY_QUOTE.length, RECOVERY_QUOTE.length]);
+    } finally {
+      recovery.resolve();
+    }
+  });
 });
 
 // SLOW(>=2s): a project document opened in the Inbox's column at its block, and a quote.

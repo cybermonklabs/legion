@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -40,7 +41,9 @@ import (
 //     it with the definition, writes no message row and no event, and takes it for the side
 //     question's wait from the definition's time; a keyed repeat of that reply is answered as its
 //     key kept it (replayDefinitionAnswer). A selection the ask's own text does not hold, and
-//     words in a document of an issue or a project, get the record's definition alone.
+//     words in a document of an issue or a project, get the record's definition alone. A keyed
+//     Define commits its definition as its key's recovery point, so a repeat whose answer was
+//     lost is answered that definition (replayDefinition).
 //   - GET /definitions/{id} reads one of the caller's own definitions, the agent's answer with it
 //     once it came; GET /me/definitions lists the caller's own, one page of them. No person reads
 //     another's: a definition is kept for the person who asked for it.
@@ -54,6 +57,13 @@ const (
 	defineSelectionsMax = 20
 	defineSelectionMax  = 500
 )
+
+// defineBound limits the request context used for Define's reads, model call, transaction,
+// listener send and answer read. A stalled transaction must not keep a Define and its key for
+// the keyed layer's ten-minute bound (contracts.IdempotencyRunLimit). Post-commit side-question
+// settlement deliberately uses postContext instead: the request's deadline must not prevent the
+// record of a confirmed delivery or a failed send from being written.
+const defineBound = 150 * time.Second
 
 // The states of a definition's side question (definitionAgent.State).
 const (
@@ -174,6 +184,10 @@ type defineSubject struct {
 // holds none of the selections, and a Define of a document, sends none: the definition then names
 // no writer and no question.
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
+	deadline := s.clock().Now().Add(defineBound)
+	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
+	defer cancel()
+	r = r.WithContext(bounded)
 	person, ok := s.actingPerson(w, r)
 	if !ok {
 		return
@@ -215,12 +229,15 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 		held = heldWords(own, words)
 	}
+	// From here the run calls the model, which no commit records and a repeat must not make
+	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
+	keepKeyedFailure(ctx)
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
 	failure := ""
 	var failed *reviewer.ModelError
 	switch {
 	case errors.As(err, &failed):
-		failure = "the model gave no definition: " + modelFailure(failed)
+		failure = defineFailure(failed)
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 		return
@@ -252,22 +269,30 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	inputs := recordInputs(record)
 	// The definition is the request's own write, so it commits in a transaction of the shared
-	// pool: the commit step marks the request's Idempotency-Key committed with it, and a repeat
-	// after a crash is answered KEY_COMMITTED rather than defining the words a second time
-	// (keyed_write_guard_test.go). The Define use the definition records commits in the same
-	// transaction, so a process that stops leaves both or neither, and the repeat the key answers
-	// never finds a definition without its use. A definition that names a writer is written owed
-	// its side question (question_owed) in that transaction too: that is the side question's
-	// recovery point. The send comes after the commit, as every listener call comes outside a
-	// transaction, so a process that stops between the two leaves the definition owed, and the
-	// delivery sweep sends the side question under the same key while its wait is open
-	// (resumeSideQuestion) and clears it once the wait has ended (settleLapsedSideQuestions).
+	// pool: the commit step marks the request's Idempotency-Key committed with it. The definition's
+	// id is bound in the same transaction as the key's recovery point (definitionRecovery), so a
+	// repeat whose answer was lost, its process stopped after the commit or its answer failed,
+	// is answered this definition (replayDefinition) rather than defining the words a second time.
+	// The Define use the definition records commits in the same transaction, so a process that
+	// stops leaves both or neither, and the repeat the key answers never finds a definition
+	// without its use. A definition that names a writer is written owed its side question
+	// (question_owed) in that transaction too: that is the side question's recovery point. The
+	// send comes after the commit, as every listener call comes outside a transaction, so a
+	// process that stops between the two leaves the definition owed, and the delivery sweep sends
+	// the side question under the same key while its wait is open (resumeSideQuestion) and clears
+	// it once the wait has ended (settleLapsedSideQuestions).
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// On the bounded context: a rollback once the bound has passed fails at once, and pgx then
+	// closes the connection, which ends the transaction in Postgres.
 	defer tx.Rollback(ctx)
+	if err := s.boundDefineStatements(ctx, tx, deadline); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
 			failure, calls, writer, agent_question, question_owed)
@@ -281,6 +306,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -291,6 +320,66 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	read, err := s.loadDefinition(ctx, id, person.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, read)
+}
+
+// defineFailure says why Define's model call gave no definition, as the definition keeps it and
+// its reader reads it. A call the provider answered with an error status is named by that status,
+// its number and its words in HTTP (429 Too Many Requests), never by the provider's body or the
+// endpoint's address, which ModelError.Detail may hold and which are kept for a log alone; any
+// other failure is named as a failed rewrite's reason names it (modelFailure).
+func defineFailure(failed *reviewer.ModelError) string {
+	if failed.Status == 0 {
+		return "the model gave no definition: " + modelFailure(failed)
+	}
+	answered := strconv.Itoa(failed.Status)
+	if words := http.StatusText(failed.Status); words != "" {
+		answered += " " + words
+	}
+	return "the model gave no definition: the model's provider answered " + answered
+}
+
+// boundDefineStatements has Postgres end each statement of tx, a Define's transaction, that runs
+// longer than what is left of the Define's bound (defineBound) as tx begins, up to deadline on the
+// server's clock. The bounded context ends the run at the deadline, but pgx answers a context's
+// end by closing the connection (pgconn's DeadlineContextWatcherHandler), and Postgres runs a
+// statement on until it next reads that connection: an insert a lock or a trigger holds would go
+// on holding what it took. The timeout is in whole milliseconds, rounded up, since Postgres reads
+// 0 as none.
+func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+	left := deadline.Sub(s.clock().Now())
+	if left <= 0 {
+		return fmt.Errorf("bound a Define's statements: %w", context.DeadlineExceeded)
+	}
+	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", int64((left+time.Millisecond-1)/time.Millisecond)))
+	return err
+}
+
+// definitionRecovery is the recovery point a keyed Define commits with its definition
+// (bindRequestKeyRecovery): the definition, which a repeat whose answer the key did not keep is
+// answered (replayDefinition).
+type definitionRecovery struct {
+	DefinitionID string `json:"definition_id"`
+}
+
+// replayDefinition answers a repeat of a keyed Define that committed its definition and whose key
+// kept no success to replay: its process stopped or its answer failed after the commit, or it
+// answered a 5xx after the commit, which the key keeps (keepKeyedFailure). It answers the caller's
+// own definition the point names, read now (loadDefinition), under the Define's 201. It makes no
+// model call and writes nothing, so a lost or failed answer makes no second definition and no
+// second Define use. A side question the definition still owes is the delivery sweep's
+// (resumeSideQuestion), as it is for any definition a stopped process left owed. A kept success
+// is replayed as it was kept before this is reached (replayKeptOrRecovered).
+func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point definitionRecovery, _ []byte) {
+	person, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

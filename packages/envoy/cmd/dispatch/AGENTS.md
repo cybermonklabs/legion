@@ -2,7 +2,9 @@
 
 `cmd/dispatch` builds `envoy-dispatch`: the Dispatch API, document rooms, sign-in and the GitHub read proxy.
 It also serves the web app's build, `packages/dispatch/web/dist`; the web app has its own guide, `packages/dispatch/AGENTS.md`.
-`cmd/dispatch/README.md` has the commands and tests, and the operator detail: settings, migrations, rolling releases, routes and error codes.
+`cmd/dispatch/README.md` has the commands, tests and operator details for migrations, rolling releases and error codes.
+The [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) lists the settings.
+The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) list the routes.
 
 ## Rules
 

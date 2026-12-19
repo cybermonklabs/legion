@@ -8,7 +8,8 @@
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
-  For one fact, use `turnsUntil` (`@legion/test-fixtures/fake-clock`) only after it derives its deadline from the row's one guard; a duration-bound form does not meet this rule.
+  For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.
+  It turns the real event loop until its fact holds and ends at the row's deadline, read in real time on an alarm armed at each mark of the row-deadline preload, since the fake clock holds every clock the row could read (`packages/test-fixtures/src/deadline.ts`).
   For a race of a fact's outcomes, race them against `realTimeDeadline` (`@legion/test-fixtures/deadline`), which reads the row's deadline in real time.
   Neither path may take a duration of its own.
   A wait for a fact moves no fake time: keep an advance of the clock only where the test's scenario needs it.
@@ -18,7 +19,7 @@
   Keep the assertion on the result, or rethrow the original error.
   Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
 
-- A command whose rows wait through it loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script does.
+- A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` scripts of `packages/test-fixtures`, `packages/envoy-client` and `packages/cipher-client` do.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
   Without it a wait counts from its own start, and its failure says so.
   A hook that no mark directly precedes counts from an earlier mark, so its waits end earlier than its own clock would allow, never later (`packages/test-fixtures/src/row-deadline.ts`).

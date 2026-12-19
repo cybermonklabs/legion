@@ -214,7 +214,7 @@ export function duplicateRows<Row extends ListedRow>(
  *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
  *  and a tool all read one list: a project added to the layer and missed in the budget test
  *  would leave that test measuring a lane the shard job does not run. */
-export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
+export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
  *  check e9277b51), and the variable the config writes for every worker where the command
@@ -243,7 +243,7 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
+ *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
  *  runs on the full lane at the merge queue and on the nightly. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",

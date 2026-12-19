@@ -44,7 +44,7 @@ before them the script refuses an argument other than `--claude` with exit 2, a 
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | what [`claim-compaction.sh`](./claim-compaction.md#claim-compactionsh)'s holds, in the same words and with the same refusals |
-| `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
+| `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
 | `driver` | a test binary of `TestLateCompletionsThroughTheRealLegionToolLive`, or under `--claude` of `TestLateCompletionsThroughTheRealClaudeLegionToolLive` (both `internal/daemon/late_completion_live_test.go`, `-tags e2e`) |
 | `proof` | the six steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 

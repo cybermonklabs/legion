@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
 # corpus through the proof editor and compares each fixture and schema copy it writes with the
@@ -58,6 +59,17 @@ exports_files(
 exports_files(
     ["differential.sh"],
     visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# Job envoy-go-build (unit envoy-go-build/envoy-go-build): differential.sh's refusals of the
+# no-base fact. The script asks git for the repository before it reads its arguments, so the
+# harness runs the checkout's copy of it, outside the sandbox.
+harness_test(
+    name = "differential_test",
+    src = "differential.test.sh",
+    checkout = True,
+    data = ["differential.sh"],
+    tags = ["no-sandbox"],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).

@@ -647,7 +647,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	var queries []r3Query
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
-		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader}
+		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
 		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)

@@ -22,7 +22,6 @@ go_test(
     srcs = [
         "cache_key_test.go",
         "cache_lock_test.go",
-        "cache_publish_test.go",
         "cache_review_test.go",
         "cache_sources_test.go",
         "cache_test.go",

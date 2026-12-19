@@ -6440,6 +6440,58 @@
     }
   },
   {
+    "name": "carriage-return-references",
+    "markdown": "A character reference puts a carriage return in text, as between one&#13;two.\n\nA literal backslash before one stays text, as in a\\\\&#13;b.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A character reference puts a carriage return in text, as between one\rtwo."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A literal backslash before one stays text, as in a\\\rb."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQFJQSBjaGFyYWN0ZXIgcmVmZXJlbmNlIHB1dHMgYSBjYXJyaWFnZSByZXR1cm4gaW4gdGV4dCwgYXMgYmV0d2VlbiBvbmUNdHdvLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAFMBgQAAU02QSBsaXRlcmFsIGJhY2tzbGFzaCBiZWZvcmUgb25lIHN0YXlzIHRleHQsIGFzIGluIGFcDWIuKAABTAdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "A character reference puts a carriage return in text, as between one\rtwo.\n\nA literal backslash before one stays text, as in a\\\\\rb.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "A character reference puts a carriage return in text, as between one two."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "A literal backslash before one stays text, as in a\\ b."
+        }
+      ]
+    }
+  },
+  {
     "name": "code-directive-example",
     "markdown": "```markdown\n::: {.callout}\n```\n",
     "pm_json": {

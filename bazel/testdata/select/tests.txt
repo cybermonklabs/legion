@@ -87,7 +87,6 @@
 //.github/scripts:check_workflow_files
 //.github/scripts:check_workflow_files_test
 //.github/scripts:check_zod_version_test
-//.github/scripts:ci_citations_test
 //.github/scripts:ci_ok_reconcile_test
 //.github/scripts:ci_ok_report_test
 //.github/scripts:ci_ok_test

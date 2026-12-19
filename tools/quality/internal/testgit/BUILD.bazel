@@ -1,8 +1,14 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testgit",
     srcs = ["testgit.go"],
     importpath = "github.com/sjawhar/legion/tools/quality/internal/testgit",
     visibility = ["//tools/quality:__subpackages__"],
+)
+
+go_test(
+    name = "testgit_test",
+    srcs = ["testgit_test.go"],
+    deps = [":testgit"],
 )

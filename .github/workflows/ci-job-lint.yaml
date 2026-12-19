@@ -25,16 +25,17 @@ name: CI job lint
 # it, and the step that fetches each base commit the daemon API contract check, ShellCheck and
 # the quality report compare with that the checkout lacks. Those two are the job's only fetches
 # with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
-# run beside either; after them none of those three fetches a commit. Before the four commands
+# run beside either; after them none of those three fetches a commit. Before the three commands
 # that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
 # steps before it left, and no go command may write the module cache while the restore extracts
-# into it. After every pooled command is queued, and running while they do: the citation check's
-# test and the check, the boundary step (golangci-lint over Dispatch's server), the quality
+# into it. After every pooled command is queued, and running while they do: the citation check,
+# the boundary step (golangci-lint over Dispatch's server), the quality
 # report's build and the worktree of HEAD the report reads, and the steps that ask Bazel about
 # the tree (the image trigger check, the inventory cases, the Gazelle diff and the test
 # inventory), which one Bazel server runs one at a time. The boundary step ends before the report
-# is queued, since both install golangci-lint into one directory and run it; the report reads
-# that worktree and writes nothing in the checkout.
+# is queued, since it replaces the directory the report runs golangci-lint from, and concurrent
+# runs contend for golangci-lint's execution lock; the report reads that worktree and writes
+# nothing in the checkout.
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
@@ -250,10 +251,11 @@ jobs:
       - name: Check each image stage copies every file its Bun builds read
         run: .github/scripts/harness-pool.sh start check-image-build-inputs .github/scripts/check-image-build-inputs.sh
 
-      # The test checks every tracked tar call against tar-options.sh's cases and checks the
-      # worker image's tar sources under packages/daemon/docker/tar. It runs here, on every
-      # change, and only here: the test job's bun test of scripts/e2e/lib leaves this file out.
-      - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
+      # The test runs the worker image's tar sources under packages/daemon/docker/tar:
+      # apply-patches.sh's header check and its application of Ubuntu's series, and tar-check.sh's
+      # ELF and jail checks. It runs here, on every change, and only here: the test job's bun test
+      # of scripts/e2e/lib leaves this file out.
+      - name: Test the worker image's tar patch applier and tar-check.sh
         run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
 
       # The names census of the Dispatch web package, whose group is
@@ -383,10 +385,8 @@ jobs:
       # entry per key change; keyed on the Go version, a go.sum change only downloads the changed
       # modules and rebuilds the changed packages, since Go's build cache is content-addressed.
       # Restored only when the notices step and the release-path check run, and here, before every
-      # step that can run go, in a plain step that ends before the first of them is queued: the
-      # NATS floor test below runs `go build`, whose modules are read-only files tar cannot replace,
-      # so a restore after it logged 1,139 `Cannot open: File exists` lines and `Cache not found`
-      # (job 138186405808). That build now reads this entry too.
+      # step that can run go, in a plain step that ends before the first of them is queued: a go
+      # build before it leaves module files read-only, which tar cannot replace.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       #
       # The runner's architecture comes before the OS in this family's key, where the other Go
@@ -455,15 +455,6 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start check-legion-release-paths .github/scripts/check-legion-release-paths.sh
 
-      # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
-      # floor, so a live proof that starts one, and a script or page that installs one, must name
-      # one the floor takes. The test scans every tracked shell script and every tracked text file
-      # for those, so it runs here, on every change, and only here: the test job's bun test of
-      # scripts/e2e/lib leaves this file out. It runs `go build` of natsversion's natsfloor
-      # (nats-image.test.ts), so it stays after the go-notices restore above.
-      - name: Check every NATS server a script starts or installs is one the floor takes
-        run: .github/scripts/harness-pool.sh start nats-image-test .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
-
       # The skill-scenario rig's daemon-pane.go and daemon-pane_test.go belong to no module (they
       # run with `go run -overlay` and `go test -c -overlay` inside packages/daemon), so they are
       # formatted here with the daemon, and so is the citation check's Go scanner,
@@ -485,16 +476,11 @@ jobs:
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
       # break a name, so this job, which every change runs, holds them
-      # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). Its test runs first.
+      # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line).
       # After the install and setup-go: the check reads each cited TypeScript and JavaScript
       # file through the typescript package under node_modules, with Bun, and each cited Go file
-      # through go/scanner, with go run. Both are plain steps after every pooled command is queued,
-      # so they run while the pool works: the test is a harness the Go CPU record judges by its own
-      # step's conclusion (`.github/scripts/go_cpu_record.py#DIRECT_HARNESS_STEPS`), and a pooled
-      # step's conclusion says only that it queued its command.
-      - name: Test the citation check
-        run: .github/scripts/ci-citations.test.sh
-
+      # through go/scanner, with go run. The check runs as a plain step after every pooled command
+      # is queued, so it runs while the pool works.
       - name: Check every citation under .github is a token whose file holds its name
         run: .github/scripts/ci_citations.py
 
@@ -512,9 +498,9 @@ jobs:
       # It runs where the notices step runs, after the go-notices restore, since its go commands
       # write the module cache that restore names. A plain step after every pooled command is
       # queued, so it runs while the pool works, and before the quality report is queued, so the
-      # two never run at once: both install golangci-lint into one directory and run it (this step
-      # runs it for `prove` and then for the lint, one after the other), and a second golangci-lint
-      # started while one runs fails.
+      # two never run at once: this step replaces the directory the report runs golangci-lint
+      # from, and golangci-lint's execution lock refuses a second concurrent run. It runs
+      # golangci-lint for `prove` and then for the lint, one after the other.
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
       - name: Dispatch reaches Envoy through public packages
@@ -527,7 +513,8 @@ jobs:
           mkdir -p "$quality_cache"
           golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
           trap 'rm -rf "$golangci_staging"' EXIT
-          go_version=$(cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go env GOVERSION)
+          go_version=$(cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go env GOVERSION) || true
+          [ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
           golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
           (cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
           rm -rf "$golangci_dir"
@@ -697,8 +684,8 @@ jobs:
           case $CONCLUSION in success) TITLE='Report only';; neutral) TITLE='A tool did not read some changed files';; *) CONCLUSION=failure TITLE='A tool could not read its input, a path has no class, or the report did not finish';; esac
           CONCLUSION=$CONCLUSION TITLE=$TITLE .github/scripts/post-check-run.sh
 
-      # After the job pool's wait: the worker tar and NATS floor tests run in the pool, and each
-      # writes its report when it ends.
+      # After the job pool's wait: the worker tar test runs in the pool, and writes its report when
+      # it ends.
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload

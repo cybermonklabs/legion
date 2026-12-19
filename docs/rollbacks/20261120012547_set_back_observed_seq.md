@@ -1,5 +1,3 @@
-20261120012547_set_back_observed_seq, of dispatch://INFRA-3178, changes no table, runs no statement and touches none of the six, so the block holds over it, and a rollback to a release before it takes the steps of its own section, [Rolling back the release that lets the owning architect's status stand](#rolling-back-the-release-that-lets-the-owning-architects-status-stand).
-
 # Rolling back the release that lets the owning architect's status stand
 
 This release takes the owning architect's `done`, `backlog`, `icebox` or `triage` on a child as it takes a person's move.
@@ -17,14 +15,8 @@ Its migration `20261120012547_set_back_observed_seq` changes no table and runs n
 **The key `observedSeq` must go before the earlier image is pinned.**
 The earlier release decodes an outbox payload strictly (`DisallowUnknownFields` in `record/outbox.go`).
 A set-back that carries `observedSeq` fails that decode at every attempt, and the earlier release retries it on its backoff until the roll forward.
-Run this with the daemon of the project that rolls back stopped, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`:
+The way back in the header of `20261120012547_set_back_observed_seq.up.sql` takes the key off each set-back of one project: run it with that project's daemon stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned, with `<PROJECT>` replaced by that project's key.
 
-```sql
--- The Dispatch sequence that each set-back of one project carries.
-update outbox set payload = payload - 'observedSeq' where kind = 'dispatch_status' and payload ? 'observedSeq' and split_part(issue, '-', 1) = '<PROJECT>';
-```
-
-The header of `20261120012547_set_back_observed_seq.up.sql` carries this same block.
 The statement removes the key and keeps every other field of the row, its attempts and its time to run.
 The earlier release then decodes and runs each set-back of the project.
 It writes the daemon's status as that release writes it, with no read of the events after the write it undoes.

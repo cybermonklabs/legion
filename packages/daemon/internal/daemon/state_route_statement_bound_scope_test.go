@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -36,6 +37,11 @@ func (s *settingState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runti
 
 func (s *settingState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, s.read(ctx, tx)
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (*settingState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // read reads the statement bound tx runs under and the backend it runs on.

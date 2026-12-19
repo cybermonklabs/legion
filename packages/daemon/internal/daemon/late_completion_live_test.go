@@ -765,7 +765,7 @@ func (r *lateCompletionLive) publishApproval(login, session string) string {
 	if err != nil {
 		r.t.Fatalf("encode the review payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), r.number)
+	subject := fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), r.number)
 	return r.publish(subject, "github", fmt.Sprintf("review-%d-approved", r.number), string(payload))
 }
 

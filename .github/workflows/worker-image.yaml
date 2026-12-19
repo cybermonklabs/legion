@@ -20,12 +20,12 @@ on:
         required: false
         default: ""
       skip_attest:
-        description: Attest nothing in this call (release.yaml's build-only call, and its attest-only call when the plugin pair did not publish)
+        description: Attest nothing in this call (release.yaml's build-only call, and its attest-only call when the plugin pair did not publish or the build call kept an image)
         type: boolean
         required: false
         default: false
       attest_digest:
-        description: Attest only this digest the caller's earlier call pushed; the build job skips
+        description: Attest only this digest the caller built and pushed earlier in the same run; the build job skips
         type: string
         required: false
         default: ""
@@ -41,24 +41,28 @@ on:
         default: ""
     outputs:
       ref:
-        description: The pushed image, pinned by digest (the `image` output below, then @sha256:…)
+        description: The pushed or kept image, pinned by digest (the `image` output below, then @sha256:…)
         value: ${{ jobs.build.outputs.ref }}
       image:
-        description: The pushed image's repository, which the build job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
+        description: The pushed or kept image's repository, which the build job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
         value: ${{ jobs.build.outputs.image }}
       digest:
-        description: The pushed image's digest (sha256:…)
+        description: The pushed or kept image's digest (sha256:…)
         value: ${{ jobs.build.outputs.digest }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      kept:
+        description: Whether this call kept an existing image instead of building and pushing it
+        value: ${{ jobs.build.outputs.kept }}
   # Post-merge only: GitHub dispatches a workflow only once it exists on the default branch.
   workflow_dispatch:
     inputs:
       pi_legion_version:
-        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image
+        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
         type: string
         required: false
         default: ""
       pi_envoy_version:
-        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image
+        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
         type: string
         required: false
         default: ""
@@ -69,6 +73,7 @@ permissions:
   packages: write # ghcr.io push
   actions: read
   checks: write
+  attestations: read # the release build's kept step reads the tagged image's attestations
 
 jobs:
   build:
@@ -94,6 +99,8 @@ jobs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
       digest: ${{ steps.record.outputs.digest }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      kept: ${{ steps.kept.outputs.kept }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,9 +127,9 @@ jobs:
       # "released". The version label names the legion version legion_build decided (legion_version,
       # on main only; sha-<short> otherwise), so a released image carries it as before: a deployment
       # that builds its own image FROM this one reads that label as the Legion release it carries.
-      # If publish then fails to release that version, this image keeps the label but gets no version
-      # tag and no release names it; the rerun that releases the version tags and names the image
-      # that rerun's worker_image produced (a rerun of the failed jobs reuses this one).
+      # release_version is that version where the label carries it, on a release build, and empty
+      # on every other run; the kept step reads it.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Compute tags
         id: meta
         env:
@@ -130,12 +137,15 @@ jobs:
         run: |
           short="${BUILT_SHA::12}"
           version_label="sha-$short"
+          release_version=""
           if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then
             version_label="$LEGION_VERSION"
+            release_version="$LEGION_VERSION"
           fi
           {
             echo "built_sha=$BUILT_SHA"
             echo "version_label=$version_label"
+            echo "release_version=$release_version"
             echo "tags=${IMAGE}:sha-${short}"
           } >> "$GITHUB_OUTPUT"
 
@@ -176,8 +186,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      - name: Keep the image the commit's tag already names
+        id: kept
+        if: github.event_name != 'merge_group'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tags }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
+        run: .github/scripts/worker-image-keep-tag.sh
+
       - name: Build and push
         id: build
+        # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+        if: steps.kept.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
@@ -212,7 +234,7 @@ jobs:
         id: record
         if: github.event_name != 'merge_group'
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
         run: |
           test -n "$DIGEST"
@@ -267,7 +289,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

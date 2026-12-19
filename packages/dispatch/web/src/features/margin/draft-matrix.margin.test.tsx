@@ -13,8 +13,9 @@
  *
  * Host: the issue's margin (`Margin`, `useMarginSheet`, `CommentsTab`): a thread's reply in the
  * desktop list, where opening one thread closes the other, and in the phone's full-screen thread
- * view, which Back leaves; and the margin's own anchored compose, the one composer of the six
- * hosts that draws Close.
+ * view, which Back leaves and which the new issue page's Details (`DetailsDrawer`) draws only
+ * while it is open; and the margin's own anchored compose, the one composer of the six hosts that
+ * draws Close.
  *
  * A host move that takes the composer off the screen is checked on return alone, where the field
  * holds the draft with its refusal or stopped note; a host move that keeps the same composer on
@@ -24,6 +25,7 @@
  * | Move                                         | typed  | refused | stopped |
  * | -------------------------------------------- | ------ | ------- | ------- |
  * | Back, then back (phone thread view) (off)    | cell   | cell    | cell    |
+ * | Details closed, reopened (thread view) (off) | cell   | cell    | cell    |
  * | Another thread opened, then back (off)       | cell   | cell    | cell    |
  * | Document left, then back (the compose) (off) | cell   | cell    | cell    |
  * | Compose on another document, then back (off) | cell   | cell    | cell    |
@@ -50,9 +52,10 @@
  * | The page reloaded, then back (the compose)   | cell   | cell    | cell    |
  * | The page reloaded, then back (issue closed)  | -      | -       | cell    |
  *
- * (off) marks a host move that takes the composer off the screen: Back hides the thread view,
- * opening another thread collapses this one and unmounts its reply, and leaving the document
- * takes the margin to another document's composes. Every host move of this row is one, so none
+ * (off) marks a host move that takes the composer off the screen: Back hides the thread view, a
+ * closed Details on a phone draws none (`MarginSheet`'s `phoneThread`), opening another thread
+ * collapses this one and unmounts its reply, and leaving the document takes the margin to
+ * another document's composes. Every host move of this row is one, so none
  * needs a line while away. Opening a compose on another document does what leaving does: the
  * margin holds one open compose per document (`composeForMark` replaces only the compose on its
  * own document), so the first document's compose stays open for it and comes back with its text
@@ -113,11 +116,11 @@
  * census item this file answers for to a test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import type { MutationKey, QueryClient } from "@tanstack/react-query";
+import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import {
   BODY,
@@ -147,6 +150,8 @@ import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";
+import { DetailsDrawerShell } from "../issue-page/details-drawer-fixture";
+import { type MarginFill, useFillMarginSlot, useMarginDrawer } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { marginComposeSendKey, marginReplySendKey, useMargin } from "./margin-context";
@@ -283,6 +288,43 @@ function Travel(): ReactNode {
   );
 }
 
+/** The new issue page's fill of the margin's slot, at its plainest: the margin's own content. */
+const marginContent: MarginFill = (content) => content;
+
+/** What the new issue page's root does for Details beside the words `DetailsDrawerShell`
+ *  registers: it fills the margin's slot, so the margin's tabs and cards are drawn in Details. */
+function FillDetails(): null {
+  useFillMarginSlot(marginContent);
+  return null;
+}
+
+/** The reader's own control that opens Details, as the new page's Details control does. */
+function OpenDetails(): ReactNode {
+  const drawer = useMarginDrawer();
+  return (
+    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
+      Open Details
+    </button>
+  );
+}
+
+/** CORE-1's page as `marginPage` draws it, with the margin as the new issue page's Details
+ *  (`DetailsDrawerShell`): closed on the load, filled with the margin's own content, and opened
+ *  by the reader's control drawn beside `children`. */
+function detailsPage(queryClient: QueryClient, children: ReactNode): ReactNode {
+  return (
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <DetailsDrawerShell>
+          <FillDetails />
+          <OpenDetails />
+          {children}
+        </DetailsDrawerShell>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
 interface Page {
   readonly createComment: Mock<typeof api.createComment>;
   readonly queryClient: QueryClient;
@@ -311,14 +353,16 @@ async function marginDrawn(): Promise<void> {
  * late, as the reader's Stop trying does, so the margin arrives showing it. `documents` says which
  * document stays registered: CORE-1's spec on every route, or the route's own. With `signedIn`
  * the page is signed in as the reader, as a reload row's is, so the tab keeps what it sends.
- * `first` is CORE-1 as each page load reads it.
+ * `first` is CORE-1 as each page load reads it. `host` is where the margin is drawn: on its own
+ * (`marginPage`), or as the new issue page's Details (`detailsPage`), closed on the load.
  */
 async function openMargin(
   phone: boolean,
   stopped?: { readonly key: MutationKey; readonly request: SentRequest },
   documents: "spec" | "route" = "spec",
   signedIn = false,
-  first: IssueDetails = issue
+  first: IssueDetails = issue,
+  host: "margin" | "details" = "margin"
 ): Promise<Page> {
   const user = userEvent.setup();
   const newClient = () => {
@@ -345,8 +389,9 @@ async function openMargin(
   }
   createComment.mockRejectedValue(REFUSAL);
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
+  const drawPage = host === "details" ? detailsPage : marginPage;
   const tree = (client: QueryClient) =>
-    marginPage(
+    drawPage(
       client,
       <>
         {documents === "spec" ? (
@@ -426,6 +471,16 @@ async function holdInPhoneThreadA(page: Page, held: Held): Promise<HTMLElement> 
   return dialog;
 }
 
+/** Thread A in the phone's thread view in Details with `BODY` in its reply. Details is closed on
+ *  the load, so the reader opens it before tapping the card; a stopped reply's thread the margin
+ *  opens on arrival, and Details with it (`Margin`'s picked card). Answers the thread view. */
+async function holdInDetailsThreadA(page: Page, held: Held): Promise<HTMLElement> {
+  if (held !== "stopped") {
+    await page.user.click(screen.getByRole("button", { name: "Open Details" }));
+  }
+  return await holdInPhoneThreadA(page, held);
+}
+
 const stoppedReply = (held: Held) =>
   held === "stopped"
     ? { key: marginReplySendKey(threadA.id), request: request("reply") }
@@ -448,6 +503,33 @@ for (const held of HELD) {
         place = await screen.findByRole("dialog", { name: "Thread" });
       }
       expect(heldIn(place)).toEqual(expectedBack(held));
+    } finally {
+      page.restore();
+    }
+  });
+}
+
+// On the new issue page the margin is Details, and on a phone a thread opens full-screen inside
+// it. The reader's Close of Details is the host's move for the reply: a closed Details draws no
+// thread view (`MarginSheet`'s `phoneThread`), so the reply unmounts, while its thread stays
+// selected and the reply's draft stays under its send name. Opening Details again draws the
+// thread view, and the reply holds its text and its note.
+for (const held of HELD) {
+  test(`${HOST} · phone · Details closed, then reopened (phone thread view) · ${held}`, async () => {
+    const page = await openMargin(true, stoppedReply(held), "spec", false, issue, "details");
+    try {
+      const thread = await holdInDetailsThreadA(page, held);
+      const reply = replyField(thread);
+      const details = screen.getByRole("dialog", { name: "Details" });
+      await page.user.click(within(details).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(details.hidden).toBe(true));
+      const away = reply.isConnected ? "the thread view's reply still mounted" : "unmounted";
+      await page.user.click(screen.getByRole("button", { name: "Open Details" }));
+      const place = await screen.findByRole("dialog", { name: "Thread" });
+      expect({ away, back: heldIn(place) }).toEqual({
+        away: "unmounted",
+        back: expectedBack(held),
+      });
     } finally {
       page.restore();
     }

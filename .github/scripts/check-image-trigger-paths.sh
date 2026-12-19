@@ -579,12 +579,11 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 
 # THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
 # which CHANGES reach the build. A gate that answers another question is refused, because a
-# build a trigger does not cover is a commit no pin can name — and that refusal is right for
-# every gate but one kind, the kind that reads the published image itself and skips the build
-# only where the image a pin names was already built from the inputs the trigger covers. Such
-# a gate cannot hide a changed input: the input is what it reads. This check cannot tell that
-# kind from any other by its shape, so it is admitted as data, one entry per gate, like
-# NOT_A_BUILD_STEPS above.
+# build a trigger does not cover is a commit no pin can name. Under the general rule, an
+# admitted gate reads the published image itself and skips the build only where the image a
+# pin names was already built from the inputs the trigger covers. Such a gate cannot hide a
+# changed input: the input is what it reads. This check cannot tell that kind from any other
+# by its shape, so it is admitted as data, one entry per gate, like NOT_A_BUILD_STEPS above.
 #
 # An entry is (workflow file, job id, the term's exact text, the argument for it). The term is
 # matched whole, with runs of whitespace collapsed, against one top-level `&&` conjunct of the
@@ -593,10 +592,25 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # entry and is read by a person. Every other conjunct beside it is read by the rules above, so
 # the filter gate of a job that has one stays readable and stays checked.
 #
-# AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its own words, for a later reader:
-# what the term reads, that the thing the trigger exists to guarantee is already true wherever
-# the term is false, and which other gate catches the case where it is not. An entry that
-# excuses no gate fails this check rather than rotting into an exemption nobody reviews again.
+# EXCEPT FOR THE ONE NAMED EXCEPTION BELOW, AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its
+# own words, for a later reader: what the term reads, that the thing the trigger exists to
+# guarantee is already true wherever the term is false, and which other gate catches the case
+# where it is not. An entry that excuses no gate fails this check rather than rotting into an
+# exemption nobody reviews again.
+#
+# THE SOLE EXCEPTION is .github/workflows/worker-image.yaml's build entry. Its term is a
+# tag-ownership rule, not a provenance proof. Its argument must prove instead that:
+#   * a release build keeps an image only after verifying main's attestation for the built
+#     commit under the consumers' policy and the image's version label against the release;
+#   * a non-release run keeps the image the commit's sha- tag names without that proof and
+#     attests nothing it did not build;
+#   * merge groups skip the kept step, leaving the term true, and still build and probe the
+#     tree that lands;
+#   * release naming and deployment pinning still require attestation verification:
+#     .github/workflows/release.yaml's worker_image_release before it tags or names a digest,
+#     and the hand-pin verification in docs/kubernetes.md, "Pin by digest, never by tag".
+# No other entry may claim this exception; a second exception requires a reviewed edit of
+# this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
     (
@@ -625,6 +639,38 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "platform is missing or carries any other sha256 than the tree's recipe. A head "
         "whose recipe moved while its build was skipped is refused rather than merging quietly. "
         "Any failure of the prepare job's registry read leaves the term true and the build runs.",
+    ),
+    (
+        ".github/workflows/worker-image.yaml",
+        "build",
+        "steps.kept.outputs.digest == ''",
+        "the term reads the digest the build job's kept step writes, which "
+        ".github/scripts/worker-image-keep-tag.sh writes only where the registry already holds "
+        "the tag this build would push, $IMAGE:sha-<12 hex of BUILT_SHA> (the meta step's "
+        "tags). A non-release run keeps that digest without reading attestations or labels, and "
+        "attests nothing. Only a release build verifies the consumers' terms: signed by this "
+        "workflow at refs/heads/main, for source ref refs/heads/main and source digest BUILT_SHA, "
+        "on a GitHub-hosted runner, with org.opencontainers.image.version equal to the release's "
+        "version; otherwise only that release build may move an existing tag. "
+        "The kept step skips on merge_group, so the term is true there: "
+        "ci.yaml's worker-image job, which its Bazel answer selects for every change to a build "
+        "input, builds and probes the tree that lands whatever the registry holds. Where the term "
+        "is false, a non-release run deliberately reuses the commit's existing tag, not a proof "
+        "of its provenance, and adds no attestation claiming it built that image. This keeps a "
+        "dispatch from replacing a release's image in the interval between its push and its "
+        "attestation. A release keeps only an image main attested for this commit with the "
+        "release's version label, and worker_image_release verifies the digest again before "
+        "naming it. Deployment hand-pins still require the attestation verification in "
+        "docs/kubernetes.md, \"Pin by digest, never by tag\". "
+        "The attestation's signer, source ref and source digest come from the signing "
+        "run's OIDC token, which no edit of the workflow can change. A changed input still "
+        "builds and probes in its merge group; a non-release run keeps an existing tag without "
+        "turning it into main's attested build. The script fails the job, so no digest is handed "
+        "on, on a failed tag read whose last line is not buildx's exact not-found line for that "
+        "tag, on a digest that is not sha256:<64 hex>, and, on a release build, on an attestations "
+        "read GitHub answers with neither 200 nor 404, on a verify that fails with any last line "
+        "but gh's three for attestations none of which passes the terms, or on a failed labels "
+        "read, so a read it cannot make never reads as an image to keep.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -2066,18 +2112,22 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         (
             'short="${BUILT_SHA::12}"',
             'version_label="sha-$short"',
+            'release_version=""',
             'if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then',
             'version_label="$LEGION_VERSION"',
+            'release_version="$LEGION_VERSION"',
             'fi',
             '{',
             'echo "built_sha=$BUILT_SHA"',
             'echo "version_label=$version_label"',
+            'echo "release_version=$release_version"',
             'echo "tags=${IMAGE}:sha-${short}"',
             '} >> "$GITHUB_OUTPUT"',
         ),
         "computes the image's tags and labels from the built commit and the caller's "
-        "legion_version input, and writes them to $GITHUB_OUTPUT for the push: it reads the "
-        "event context and no file at all",
+        "legion_version input, and whether this run is a release build, and writes them to "
+        "$GITHUB_OUTPUT for the kept step and the push: it reads the event context and no file "
+        "at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "record",
@@ -2099,8 +2149,9 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
             '} >> "$GITHUB_STEP_SUMMARY"',
         ),
-        "publishes what the push produced — the digest the build step output, as this job's "
-        "outputs and as the run's summary: it reads earlier steps' outputs and no file at all",
+        "publishes the digest the build step pushed, or the one the kept step read under the "
+        "commit's tag where the build skipped, as this job's outputs and as the run's summary: "
+        "it reads earlier steps' outputs and no file at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "contract_order",

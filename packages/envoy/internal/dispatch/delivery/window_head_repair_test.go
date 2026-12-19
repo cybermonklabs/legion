@@ -138,7 +138,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	})
 
 	// GitHub answers each try of #40's commit messages 502, so the read asks again after a wait
-	// on the reconcile's clock, githubPageRetryWait times the try just made (waitBeforeRetry),
+	// on the reconcile's clock, githubPageRetryWait times the try just made (githubPageBackoff),
 	// until its last try.
 	var retries []time.Duration
 	for try := 1; try < githubPageAttempts; try++ {

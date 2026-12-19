@@ -1106,6 +1106,9 @@ var _ persistence.VersionedPersistence = (*PgVersioned)(nil)
 // and a check at that default would refuse it, failing the room.
 const maxUpdateItems = 1 << 20
 
+// MaxUpdateItems returns the item limit for one document update.
+func MaxUpdateItems() int { return maxUpdateItems }
+
 // updateItems is the number of items a V1 update of one client declares in its header: the
 // client count, then that client's item count. A server-authored update - a seed, or a replace on
 // one fork - has exactly one client; an update of several would need the whole update decoded to

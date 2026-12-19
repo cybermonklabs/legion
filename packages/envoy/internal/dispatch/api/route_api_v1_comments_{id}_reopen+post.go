@@ -8,10 +8,11 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/comments/{id}/reopen",
-	Auth:        authAny,
-	Description: "Reopen a resolved comment thread.",
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/comments/{id}/reopen",
+	Auth:    authAny,
+	Description: "Reopen a resolved comment thread." +
+		" To reopen a thread, name its root comment, not a reply or a comment in an ask thread.",
 	Handler:     (*server).reopenComment,
 	Successor:   successorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass:  scopeProject,

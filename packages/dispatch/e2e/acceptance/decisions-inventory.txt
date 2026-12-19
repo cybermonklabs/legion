@@ -2100,7 +2100,6 @@ packages/pi-legion/AGENTS.md	no
 packages/pi-legion/README.md	no
 packages/pi-legion/scripts/forward-count/fixtures/README.md	no
 packages/pi-legion/scripts/skill-scenarios/controls/separate-pod-head/README.md	no
-packages/pi-legion/scripts/skill-scenarios/fixtures/separate-pod/README.md	no
 packages/pi-legion/scripts/skill-scenarios/judge-prompts.ts	no
 packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/README.md	no
 packages/pi-shared/AGENTS.md	no

@@ -54,7 +54,7 @@ func TestARegistryOverKeysAnEarlierListenerStoredOpensAndReapsThem(t *testing.T)
 	}
 
 	isAlive := func(sessionID string) bool { return sessionID == "ses_live" }
-	if sweep, err := registry.Reap(func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, 0); err != nil || sweep != (InterestSweep{Reaped: 2}) {
+	if sweep, err := registry.Reap(func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, interestLastWrite(registry), 0); err != nil || sweep != (InterestSweep{Reaped: 2}) {
 		t.Fatalf("Reap = %+v, %v; want both earlier sessions' interests deleted", sweep, err)
 	}
 	if _, err := registry.ReapRoleClaims(context.Background(), isAlive, 0, 0); err != nil {
@@ -159,7 +159,7 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	t.Run("the interest reaper skips an interest it cannot delete", func(t *testing.T) {
 		t.Parallel()
 		registry, rawInterests, _ := open(t, interest("ses:bad"), interest("ses_live"), interest("ses_gone"))
-		if sweep, err := registry.Reap(func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, 0); err != nil || sweep != (InterestSweep{Reaped: 1}) {
+		if sweep, err := registry.Reap(func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, interestLastWrite(registry), 0); err != nil || sweep != (InterestSweep{Reaped: 1}) {
 			t.Fatalf("Reap = %+v, %v; want ses_gone's interest deleted and ses:bad's skipped", sweep, err)
 		}
 		if got, want := keys(t, rawInterests), []string{"ses:bad", "ses_live"}; !slices.Equal(got, want) {

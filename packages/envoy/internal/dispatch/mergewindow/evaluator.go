@@ -402,7 +402,7 @@ type mintFailure struct {
 // boundMintFailure records one deadline after the refusal returns: GitHub's named wait, or the
 // pass backoff when it names none. Changing input never extends a remembered deadline.
 func (e *Evaluator) boundMintFailure(repo string, err error, now time.Time, tries int) time.Time {
-	wait := passBackoff(tries)
+	wait := passRetryAfter(tries)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		wait = limited.Wait
 	}

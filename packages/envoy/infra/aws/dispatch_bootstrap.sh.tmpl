@@ -1,0 +1,22 @@
+set -eu
+export PGPASSWORD="$DISPATCH_MASTER_PASSWORD"
+psql --set=ON_ERROR_STOP=1 \
+  --host="$DISPATCH_DB_HOST" --username="$DISPATCH_MASTER_USERNAME" --dbname=postgres \
+  --set=dispatch_database="$DISPATCH_DATABASE" \
+  --set=dispatch_username="$DISPATCH_DB_USERNAME" \
+{{.Sets}}  --set=dispatch_password="$DISPATCH_DB_PASSWORD" <<'SQL'
+SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database'
+  AND pg_get_userbyid(datdba) <> :'dispatch_username') AS dispatch_owner_changed \gset
+\if :dispatch_owner_changed
+DO $$ BEGIN RAISE EXCEPTION 'Dispatch''s database is owned by another role: databaseUser cannot change once the database exists'; END $$;
+\endif
+SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \gexec
+SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \gexec
+SELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \gexec
+SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \gexec
+{{.Grant}}\connect :dispatch_database
+CREATE EXTENSION IF NOT EXISTS vector;
+SQL

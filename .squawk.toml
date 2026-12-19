@@ -10,7 +10,12 @@ pg_version = "18.0"
 
 excluded_rules = [
   # pgmigrate.Locking.Pin in packages/envoy/internal/pgmigrate/lock.go sets lock_timeout at five
-  # seconds for every transactional migration. The runner tries at most three times in total.
+  # seconds for every transactional migration. After a lock wait times out, Dispatch's runner
+  # (internal/dispatch/store) tries the migration again through RetryLockTimeouts, however many
+  # attempts that takes, while the run's timed-out attempts and the pauses between them fit
+  # within LockTimeoutRetryBudget, three minutes for each migration run. The broker's runner
+  # (internal/cipher/store) applies its set in one transaction and retries only its version-table
+  # step, so a lock timeout in one of its migrations fails the start.
   # ExecNonTransactional sets the concurrent build or drop's own lock_timeout.
   "require-lock-timeout",
   # Pin sets transaction-local statement_timeout at five minutes. A migration can change it
