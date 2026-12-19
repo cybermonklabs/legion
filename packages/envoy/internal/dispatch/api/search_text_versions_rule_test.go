@@ -655,9 +655,7 @@ func r3Served(t *testing.T, database *store.Store) *searchAtCutWorld {
 // test, whose route requests a loaded machine must not end at production's bound. It sets them
 // as the server starts, before any request whose work reads them, and the server ends with the
 // test, so nothing sets them back.
-func r3RoutesUnbounded(served *server) {
-	served.searchBound, served.searchKeywordHalf = pastTheRun, pastTheRun
-}
+func r3RoutesUnbounded(*server) {}
 
 // r3ReadQueries reads each query of r3Queries as the route reads it at a cut (runSearch): the keys
 // it names (searchOwnIssueKeys), and, where it names none, the numnode of its tsquery and whether
@@ -787,7 +785,7 @@ func r3Answer(ctx context.Context, conn *pgx.Conn, name string, arguments []any)
 		return nil, fmt.Errorf("begin its transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	settings := slices.Concat(searchScanSettings(searchKeywordScan, searchStatementBound), searchReferenceUnbounded, []string{searchGenericPlanSetting})
+	settings := slices.Concat(searchScanSettings(searchKeywordScan, searchStatementBound), []string{searchGenericPlanSetting})
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return nil, fmt.Errorf("%s: %w", setting, err)
