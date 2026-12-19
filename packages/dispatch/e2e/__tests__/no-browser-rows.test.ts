@@ -18,19 +18,23 @@ import { listing, projectArguments, retained } from "./playwright-listing";
 // reads the suite from the specs' own source and the listings from subprocesses.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
-// All four listings are read-only subprocesses, so they start here rather than in the test that
-// awaits them: the second, third and fourth collect while the first does, and the two scans
-// below run while all four do, which is most of this file's cost. All four are needed. The
-// default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those, ignores
-// `signin.multiprocess.e2e.ts`, takes `two-builds.multiprocess.e2e.ts` only where it names a
-// build B of its own, and `concurrent-witness.multiprocess.e2e.ts` only where it names that file
-// (DISPATCH_E2E_TWO_PROCESS_WITNESS=1), both of which this one does; and only
-// DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers
-// sign people in through the dev OIDC issuer alone (e2e/playwright.config.ts's project lists,
-// e2e/harness-signin.ts:20-40).
+// All five listings are read-only subprocesses, so they start here rather than in the test that
+// awaits them: the others collect while the first does, and the two scans below run while all
+// five do, which is most of this file's cost. All five are needed. The default run ignores every
+// `*.multiprocess.e2e.ts`; the two-process run takes those, ignores `signin.multiprocess.e2e.ts`,
+// and takes each file that one command alone runs only where that command's variable names it:
+// `two-builds.multiprocess.e2e.ts` a build B of its own, `concurrent-witness.multiprocess.e2e.ts`
+// DISPATCH_E2E_TWO_PROCESS_WITNESS=1, and the ask view moves, the forced opens and the open press
+// their own variables, all of which the second listing sets; and only DISPATCH_E2E_SIGNIN=oidc
+// with DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the
+// dev OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
 // The fourth names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
 // in e2e/configurations.ts). They carry `default: false`, so a listing that names no project
 // holds none of their rows. This listing adds all three groups to the union below.
+// The fifth is the old client against the frozen base, which the two-process run takes only where
+// DISPATCH_E2E_BINARY_B names B's binary. A listing reads no binary, but with that variable
+// e2e/cross-build.multiprocess.e2e.ts reads B's dist as it loads, so this listing names the old
+// client's file alone.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN, DISPATCH_E2E_WEB_DIST_B
 // and DISPATCH_E2E_TWO_PROCESS_WITNESS and never the ambient ones, so this file reads the same
@@ -50,7 +54,21 @@ const multiprocessListing = retained(
     DISPATCH_E2E_PROCESSES: "2",
     DISPATCH_E2E_TWO_PROCESS_WITNESS: "1",
     DISPATCH_E2E_WEB_DIST_B: "../dispatch/web/dist",
+    INBOX_ASK_MOVES: "on",
+    INBOX_OPEN_FORCED: "on",
+    INBOX_OPEN_PRESS_OUT: "/no-browser-rows/press",
   })
+);
+const oldClientListing = retained(
+  listing(
+    import.meta.url,
+    "e2e/playwright.config.ts",
+    {
+      DISPATCH_E2E_BINARY_B: "/no-browser-rows/base/envoy-dispatch",
+      DISPATCH_E2E_PROCESSES: "2",
+    },
+    ["e2e/inbox-thread-old-client.multiprocess.e2e.ts"]
+  )
 );
 const signInListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {
@@ -135,13 +153,14 @@ test("no exemption names a row the suite lost or a row that drives a browser", (
 });
 
 test(
-  "the scanned files are exactly the files the four Playwright listings run",
+  "the scanned files are exactly the files the five Playwright listings run",
   async () => {
-    const [plain, multiprocess, signIn, clock] = await Promise.all([
+    const [plain, multiprocess, signIn, clock, oldClient] = await Promise.all([
       defaultListing,
       multiprocessListing,
       signInListing,
       clockListing,
+      oldClientListing,
     ]);
     const filesOf = (report: Listing): string[] =>
       [...new Set(rowsOfListing(report).map((row) => row.file))].sort();
@@ -149,16 +168,24 @@ test(
     const multiprocessFiles = filesOf(multiprocess);
     const signInFiles = filesOf(signIn);
     const clockFiles = filesOf(clock);
+    const oldClientFiles = filesOf(oldClient);
 
-    // A listing that collected nothing would leave the union to the other three and hide that
+    // A listing that collected nothing would leave the union to the other four and hide that
     // this run reads a different suite from the one Playwright runs.
     expect(plainFiles.length).toBeGreaterThan(0);
     expect(multiprocessFiles.length).toBeGreaterThan(0);
     expect(signInFiles.length).toBeGreaterThan(0);
     expect(clockFiles.length).toBeGreaterThan(0);
+    expect(oldClientFiles).toEqual(["inbox-thread-old-client.multiprocess.e2e.ts"]);
 
     const listed = [
-      ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...clockFiles]),
+      ...new Set([
+        ...plainFiles,
+        ...multiprocessFiles,
+        ...signInFiles,
+        ...clockFiles,
+        ...oldClientFiles,
+      ]),
     ].sort();
     expect(listed).toEqual(scannedFiles);
 
@@ -167,16 +194,17 @@ test(
     if (realUnexplained.length === 0 && realStale.length === 0) {
       console.log(
         "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B " +
-          "DISPATCH_E2E_TWO_PROCESS_WITNESS=1, DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 " +
-          "and wall-clock- and bus-project " +
-          `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
-          `${clockFiles.length} files, ${listed.length} together); scanned ` +
-          `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
-          "no-browser row and no stale exemption."
+          "DISPATCH_E2E_TWO_PROCESS_WITNESS=1 INBOX_ASK_MOVES INBOX_OPEN_FORCED " +
+          "INBOX_OPEN_PRESS_OUT, DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2, wall-clock- " +
+          "and bus-project and DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B old-client " +
+          `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length}, ` +
+          `${clockFiles.length} and ${oldClientFiles.length} files, ${listed.length} together); ` +
+          `scanned ${scannedFiles.length} files and ${realRows.length} rows; found no ` +
+          "unexplained no-browser row and no stale exemption."
       );
     }
   },
-  rowLimit({ atOnce: ["listing", "listing", "listing", "listing"] })
+  rowLimit({ atOnce: ["listing", "listing", "listing", "listing", "listing"] })
 );
 
 test("a planted row that drives no browser is named, and one that drives a browser is not", () => {
