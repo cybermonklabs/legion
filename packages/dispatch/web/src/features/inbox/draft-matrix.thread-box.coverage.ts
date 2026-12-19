@@ -469,6 +469,12 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | - | form | if (shownQuestion.current === paneSelection.id) return …", {
     reason: REASONS[13],
   }),
+  // The end of a step's record (`readerStep`) once the column shows a question the step did not
+  // select draws, hides and re-keys no box: it decides only whether the column's hand-off takes a
+  // later selection for the reader's own step (`move`).
+  ...answers("InboxBody | - | form | if (readerStep.current?.to !== paneSelection.id)", {
+    reason: REASONS[15],
+  }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
   // move's layout and pending-focus branches choose a focus destination, not a thread box's owner.
   ...answers("InboxBody | - | form | if (!keysOnShownRow) return …", { reason: REASONS[15] }),
