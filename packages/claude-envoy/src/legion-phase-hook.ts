@@ -720,10 +720,15 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     const claim = deps.claim()
     if (claim === undefined) return
     // An owed task whose bound passed while no server ran is dropped before the boot's report, so
-    // the report does not name it, and the rest are armed now that the claim is known.
+    // the report does not name it, and the rest are armed now that the claim is known. A drop is
+    // reported at once, as the bound's timer reports one: the daemon may still hold the previous
+    // server's report naming it, and the boot's own report goes only where no reminder timer will.
     const owed = readingOf(claim)
     const unreported = expired(owed.unreported, now())
-    if (unreported.length !== owed.unreported.length) keepReading(claim, { ...owed, unreported })
+    if (unreported.length !== owed.unreported.length) {
+      keepReading(claim, { ...owed, unreported })
+      void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
+    }
     armOwedBound()
     sendRecreatedNotice(claim.issue)
     // D10: a worker the daemon relaunched is reminded from a timer, since nothing else would wake
