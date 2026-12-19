@@ -112,27 +112,30 @@ func TestARunsDatabasesChild(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, "insert into storetest_runs_mark values ($1)", mark); err != nil {
 		t.Fatalf("write the copy's row: %v", err)
 	}
+	var clone string
+	if err := database.Pool.QueryRow(ctx, "select current_database()").Scan(&clone); err != nil {
+		t.Fatalf("read the name of the copy's clone: %v", err)
+	}
 	if part == "starter" {
-		var name string
-		if err := database.Pool.QueryRow(ctx, "select current_database()").Scan(&name); err != nil {
-			t.Fatalf("read the name of the starter's clone: %v", err)
-		}
 		log, err := os.Create(filepath.Join(gates, "user.log"))
 		if err != nil {
 			t.Fatalf("make the user's log: %v", err)
 		}
 		user := exec.Command(os.Args[0], "-test.run=^TestARunsDatabasesChild$", "-test.v", "-test.timeout="+rowChildTimeout.String())
-		user.Env = append(os.Environ(), runsChildEnv+"=user", runsUserURLEnv+"="+databaseURL(shared.server, name), runsUserMarkEnv+"="+mark)
+		user.Env = append(os.Environ(), runsChildEnv+"=user", runsUserURLEnv+"="+databaseURL(shared.server, clone), runsUserMarkEnv+"="+mark)
 		user.Stdout, user.Stderr = log, log
 		if err := user.Start(); err != nil {
 			t.Fatalf("start the user: %v", err)
 		}
 		_ = log.Close()
-		t.Logf("storetest runs: the starter started its user, pid %d, on %s", user.Process.Pid, name)
+		t.Logf("storetest runs: the starter started its user, pid %d, on %s", user.Process.Pid, clone)
 		awaitGateFile(t, "the starter's exit, which the row never opens,", filepath.Join(gates, "exit"))
 		return
 	}
 	OpenFrom(t, runsFromKey, rowMigrate)
+	templates.Lock()
+	template := templates.byKey[runsFromKey].name
+	templates.Unlock()
 	awaitSweepsEnded(t)
 	t.Log(runsReady)
 	if os.Getenv(runsResweepEnv) != "" {
@@ -142,11 +145,27 @@ func TestARunsDatabasesChild(t *testing.T) {
 		awaitSweepsEnded(t)
 	}
 	awaitGateFile(t, "the holder's continue", filepath.Join(gates, "continue"))
+	// The row ended every session of this copy, and a pool can hand out a connection whose session
+	// the server ended, so the holder reads on connections of its own, as a process that
+	// reconnects does.
+	conn, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, clone)))
+	if err != nil {
+		t.Fatalf("connect to the holder's clone %s once the sweeps ended: %v", clone, err)
+	}
+	defer conn.Close(ctx)
 	var read string
-	if err := database.Pool.QueryRow(ctx, "select mark from storetest_runs_mark").Scan(&read); err != nil || read != mark {
+	if err := conn.QueryRow(ctx, "select mark from storetest_runs_mark").Scan(&read); err != nil || read != mark {
 		t.Fatalf("read the holder's row once the sweeps ended: %q, %v; want %q", read, err, mark)
 	}
-	OpenFrom(t, runsFromKey, rowMigrate)
+	admin := openPostgresConn(t)
+	check := randomName(t, "storetest_runs_check_")
+	testcleanup.Add(t, func() { dropDatabases(t, admin, check) })
+	if _, err := admin.Exec(ctx, cloneStatement(check, template)); err != nil {
+		t.Fatalf("clone the holder's template %s once the sweeps ended: %v", template, err)
+	}
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(check)); err != nil {
+		t.Fatalf("turn JIT off on %s: %v", check, err)
+	}
 }
 
 // awaitSweepsEnded waits until each sweep this binary started has ended (shared.sweeping).
