@@ -27,9 +27,10 @@ const (
 	compactionSweepPeriod = time.Hour
 )
 
-// RunCompactionSweep is RunCompactionSweepEvery at compactionSweepPeriod, the hour: production's
-// sweep. A caller that hands a period of its own, an end-to-end test process's
-// (DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL, cmd/dispatch), calls RunCompactionSweepEvery.
+// RunCompactionSweep runs RunCompactionSweepEvery at compactionSweepPeriod even without NATS.
+// Its startup tick and later periods use compactionSweepLease to cover work dropped by a
+// process-local compaction queue. An end-to-end test process passes its own period to
+// RunCompactionSweepEvery (DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL, cmd/dispatch).
 func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 	s.RunCompactionSweepEvery(ctx, compactionSweepPeriod, leases)
 }

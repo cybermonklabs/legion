@@ -10,8 +10,8 @@
 -- One row at most: one is the primary key and can only be true.
 --
 -- A new table, which no statement of the release before reads or writes: what a rolling update
--- requires of a migration (cmd/dispatch/README.md, "Database migrations"). It takes no lock on an
--- existing table.
+-- requires of a migration (internal/dispatch/store/README.md, "Rolling releases"). It takes no
+-- lock on an existing table.
 create table cache_replay (
   one boolean primary key default true check (one),
   postmaster_start timestamptz not null,

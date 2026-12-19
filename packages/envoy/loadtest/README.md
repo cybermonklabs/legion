@@ -5927,8 +5927,8 @@ nothing it reads or writes falls in a judged span. The launcher builds main's se
 database, each checked to serve its own commit, and read the same rows under the same cache: main's
 build accepts the head's database, since its migration runner judges only the versions it has a
 file of (`pgmigrate.Reconcile`) and every migration the head holds past main's only widens the
-schema, the rule a rolling release already keeps (`cmd/dispatch/README.md`, "A migration must
-leave the release before it able to read and write the schema"). A second restored copy for main
+schema, the rule a rolling release already keeps (`internal/dispatch/store/README.md`, "Rolling
+releases"). A second restored copy for main
 would read rows the measured window never wrote, under another cache. Nothing is timed until each
 boot has logged the end of its warm-up of its comment lists (600 s at most); a build that logs
 none stops the step with that problem, since its warm-up would build lists beside the timed reads.
@@ -6175,7 +6175,7 @@ refused by the fixture or the drive, and is made again in a new `--dir`.
    statement, and nothing is left out to make it pass. Without `--embedded-fraction` the seed
    gives vectors by its own rule, half the issues and one window of half the documents, asks,
    comments and messages; with it, that share of the issues and of every window row of each kind
-   (`cmd/dispatch/README.md`, "A large test database"), so `--embedded-fraction 0.99` makes a
+   (`docs/site/src/content/docs/dispatch/server/large-test-database.md`), so `--embedded-fraction 0.99` makes a
    fixture whose vectors are nearly complete. The seed judges the fraction before it opens the
    database, and so does the recipe before it creates one. The seed's report names the rule it
    took in its `embedded rows` line and the vectors of each kind in its distributions; a share

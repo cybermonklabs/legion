@@ -17,7 +17,9 @@
 -- pendingHeadSlack). writers_since is the oldest start of a transaction open on this database whose
 -- login can write embeddings, as the batch read before it found them after its snapshot, or null
 -- where that read found a transaction whose start it could not read, or a prepared transaction:
--- null leaves the head where it is. It writes the row only where it can lock it at once (FOR UPDATE
+-- null leaves the head where it is. The read takes those starts from pg_stat_activity, where a
+-- login reads every session's start only with pg_read_all_stats (which pg_monitor includes) and
+-- otherwise its own sessions' alone. It writes the row only where it can lock it at once (FOR UPDATE
 -- SKIP LOCKED), so no read waits for another's. The row starts at -infinity with no writers_since:
 -- the first batch read after this migration walks from the head and stores it, and the second
 -- moves the head.

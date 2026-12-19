@@ -37,6 +37,8 @@ const orphanSliceNodes = 1000
 // which in one statement would hold its snapshot for as long as a cold heap takes to read: minutes
 // for a hundred thousand documents. Each statement reads its slice's rows through the artifacts
 // table's unique index on ref_key and the issues table's key.
+// See docs/site/src/content/docs/dispatch/server/store-census.md ("Node and tuple store census")
+// for how the census reports orphaned nodes.
 //
 // A document is the one kind of the four whose row a build deletes: no build deletes an issue, an
 // ask or a message, and none of the four tables cascades a delete from another. Only an issue's

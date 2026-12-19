@@ -60,7 +60,9 @@ const (
 	searchStepEmbed = "embed"
 	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read and the
 	// capped count after it (countBM25) had answered, for the embedding it made beside them
-	// (queryEmbedding.collect): zero where the embedding had already answered.
+	// (queryEmbedding.collect): zero where the embedding had already answered. It ends timed_out
+	// where the search ended the embedding to keep its page statement's share of the bound
+	// (searchEmbedWaitReserve), and the search then answers by keywords from its read.
 	searchStepEmbedWait = "embed_wait"
 	// searchStepBM25Read is the candidate scoring read before the page statement, which names the
 	// path the read took (searchStep.Path).

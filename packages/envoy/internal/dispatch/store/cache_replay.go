@@ -204,8 +204,8 @@ func newCacheReplay(pool *Pool) *cacheReplay {
 // records nothing, so the next holder of the lease replays that start from the beginning.
 //
 // Other, not only later: a restart gives a later start, but a failover's new primary can be a
-// standby whose postmaster started before the one it replaces (the bm25 compaction's quiet period
-// in cmd/dispatch/README.md, "Background loops"), and its caches are cold all the same.
+// standby whose postmaster started before the one it replaces, and its caches are cold all the
+// same.
 //
 // It writes at INFO the replay's start, each relation it loaded with its mode and length, and its
 // end, and at WARN each relation it gave up and a replay that stopped.

@@ -14,7 +14,7 @@
 -- The statement runs in the runner's transaction, as 20261208053027_pg_textsearch.up.sql creates
 -- pg_textsearch. `if not exists` leaves an extension that was created before this migration ran as
 -- it is, at its version. A new extension, which no statement of the release before calls: what a
--- rolling update requires of a migration (cmd/dispatch/README.md, "Database migrations").
+-- rolling update requires of a migration (internal/dispatch/store/README.md, "Rolling releases").
 --
 -- Who can create it depends on the server. On Cloud SQL, a member of the role cloudsqlsuperuser,
 -- which the login dispatch is (20261125125703_btree_gin.up.sql says why). On plain Postgres,

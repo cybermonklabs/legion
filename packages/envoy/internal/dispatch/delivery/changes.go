@@ -180,6 +180,8 @@ const drainBatch = 250
 //   - the Legion facts consumer's, every pending row, after the commit of the pass the same
 //     notification wakes (legionfacts' writePass), in the one process that holds its lease;
 //   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
+//
+// The boot takes no duty lease for this drain.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {

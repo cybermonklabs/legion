@@ -613,7 +613,11 @@ const (
 // of the document it was opened on, and names that document and the issue's Verification document
 // (openApprovalAsk, requestArtifactApproval). An `or` of a column and an anchor's text, as
 // legion-envoy-v36.7.0 reads them, can use no index, so each such arm was a scan of the whole
-// table, every comment and every ask of the instance, inside the removal's transaction.
+// table, every comment and every ask of the instance, inside the removal's transaction. This read
+// and refs.DocumentIsCited read through their indexes with their values and under the generic
+// plan a cached statement settles on alike: on their tests' fixtures they touched 18 and 14 pages,
+// 12 ms and 10 ms at 0.687 ms a page read cold, where a scan of the whole of refs at the census's
+// 991,424 rows reads about 16,259 pages, 11 s cold.
 var artifactPointsQuery = `
 	select exists(select 1 from comments c where c.artifact_id = $1)
 	       or exists(select 1 from comments c

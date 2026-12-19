@@ -32,12 +32,13 @@ const DeployFanOutBatch = 50
 // while the process listened on nothing.
 const DeployFanOutScan = time.Minute
 
-// RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) at each wake and
-// at each DeployFanOutScan, until ctx ends. It is the fan-out's entry point, so it marks ctx for the
-// pool's transaction tracking (poolguard.WithTransactionTracking), as every background entry point marks
-// its own: beside an earlier build, a batch's owner call then only tries its issues' rows, and the
-// batch rolls back and waits for a busy row outside any transaction (fanOutBatch, store.BusyOf);
-// under an unmarked context that call would wait for the row inside the batch's transaction.
+// RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) once at start,
+// at each wake and at each DeployFanOutScan, until ctx ends. It is the fan-out's entry point, so
+// it marks ctx for the pool's transaction tracking (poolguard.WithTransactionTracking), as every
+// background entry point marks its own: beside an earlier build, a batch's owner call then only
+// tries its issues' rows, and the batch rolls back and waits for a busy row outside any
+// transaction (fanOutBatch, store.BusyOf); under an unmarked context that call would wait for the
+// row inside the batch's transaction.
 func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broker, wake <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	scan := time.NewTicker(DeployFanOutScan)
@@ -85,6 +86,10 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 // the two - fanned out or locked by another worker, or its cursor moved - ends the transaction
 // before it locks any issue, with nothing written, and the batch is read and held again: each such
 // move is another writer's progress, so the fan-out reads on as long as ctx lets it, as it waited.
+//
+// It takes no lease: the transaction's lock of the deploy's row claims the deploy, and the issues
+// liveCheckIssues selects by repository are announced under their owner locks before the same
+// transaction commits the cursor, so two processes never announce one deploy together.
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
 	for {
 		batch, found, err := readFanOutBatch(ctx, pool)

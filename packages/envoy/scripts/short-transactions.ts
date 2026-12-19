@@ -27335,8 +27335,8 @@ export function commentListUnwarmed(
  * (--main-binary, built from --main-commit) are each booted a second time on the run's database
  * (bootServer), each checked to serve its commit; both read the same rows under the same cache,
  * which main's build accepts, since its migration runner judges only the versions it has a file
- * of and the head's every migration past main's only widens the schema (cmd/dispatch/README.md,
- * "A migration must leave the release before it able to read and write the schema"). Only once
+ * of and the head's every migration past main's only widens the schema
+ * (internal/dispatch/store/README.md, "Rolling releases"). Only once
  * each boot has logged the end of its warm-up of its lists (awaitCommentListWarmUp) does it time
  * anything, so no warm-up runs beside the timed reads; it times the largest list both builds keep
  * (chooseKeptList) and the median one in each form (measureCommentList), writing each comment

@@ -36,7 +36,7 @@
 -- lock_timeout. Every statement that plans over document_search opens each of its indexes, so
 -- while the alter waits for that lock and while it holds it, a search's read of the table and a
 -- version insert's upsert wait behind it. The runner first takes SHARE UPDATE EXCLUSIVE on the
--- table (cmd/dispatch/README.md, "Database migrations"), so a routine autovacuum, which holds
+-- table (internal/pgmigrate/doc.go), so a routine autovacuum, which holds
 -- ROW EXCLUSIVE on each of the table's indexes for its whole run, is cancelled rather than waited
 -- for. The statement reads and rewrites no row of the table or of the index.
 --
@@ -49,6 +49,6 @@
 -- so the time it holds its lock does not grow with document_search.
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
--- past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").
+-- past the numbered series, which closed at 0161 (internal/dispatch/store/README.md).
 -- The value is quoted: sqruff 0.44 cannot parse the bare word. Postgres stores fastupdate=off.
 alter index document_search_vector set (fastupdate = 'off');

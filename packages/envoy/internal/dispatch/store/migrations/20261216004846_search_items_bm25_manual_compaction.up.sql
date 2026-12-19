@@ -9,7 +9,7 @@
 -- shared buffers emptied before each batch, a batch read 1,230-2,795 pages under inline compaction
 -- and 615-1,096 under manual. `manual` leaves the debt to explicit maintenance:
 -- api.RunBM25Compaction runs bm25_compact_step on each index in a transaction of its own under a
--- 2 s statement_timeout, and rebuilds concurrently an index whose larger merges never fit in it.
+-- 4.5 s statement_timeout, and rebuilds concurrently an index whose larger merges never fit in it.
 --
 -- An index store.BuildSearchIndexes has not built yet takes the option from its build statement
 -- (store's searchIndexes), so `if exists` passes over it here.
@@ -19,8 +19,8 @@
 -- reads and rewrites no row of the table or of the index. No read or write of search_items
 -- conflicts with that lock, and none queues behind the alter while it waits for it. The runner
 -- first takes SHARE UPDATE EXCLUSIVE on search_items for every form of alter index
--- (cmd/dispatch/README.md, "Database migrations"), under its two-second first lock timeout, and
--- each alter waits under its default lock timeout; a background build or rebuild of a search index
+-- (internal/pgmigrate/doc.go), under its two-second first lock timeout, and each alter waits
+-- under the runner's lock timeout; a background build or rebuild of a search index
 -- holds that lock on the table for as long as it runs, so the runner tries again within its retry
 -- budget, as for any migration that touches search_items.
 --
