@@ -103,6 +103,8 @@ def _bun_install_impl(rctx):
     # different file on each platform, is an input of the install: watched, an entry of the repo
     # contents cache made on one platform is never served on another.
     rctx.watch(rctx.attr.bun)
+    # The finalizer it runs is an input too, and Bazel watches no file rctx.path only resolves.
+    rctx.watch(rctx.attr._cyclic_bin_finalizer)
     # The manifest's own directory: the workspace's root, or a project of its own below it.
     base = rctx.path(rctx.attr.package_json).dirname
     manifest = json.decode(rctx.read(rctx.attr.package_json))
