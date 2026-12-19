@@ -17,7 +17,13 @@ go_library(
 
 go_test(
     name = "rerank_test",
-    srcs = ["azure_test.go"],
+    srcs = [
+        "azure_test.go",
+        "rerank_test.go",
+    ],
     embed = [":rerank"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
 )

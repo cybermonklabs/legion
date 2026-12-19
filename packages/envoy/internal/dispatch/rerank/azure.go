@@ -21,8 +21,9 @@ import (
 // resource's base URL. It takes no api-version query: the route answers without one.
 const azureRerankRoute = "/models/v1/rerank"
 
-// azureResponseBodyLimit bounds the answer the client reads. Fifty results of an index and a
-// score take a few kilobytes, so an answer this long is a fault of the endpoint, not an order.
+// azureResponseBodyLimit bounds the JSON the client decodes, as embed's limit does: a decode that
+// reaches it is refused. Fifty results of an index and a score take a few kilobytes, so an order
+// this long is a fault of the endpoint. What follows a decoded order is read only by the drain.
 const azureResponseBodyLimit = 1 << 20
 
 // azureDrainLimit is how much of an answer the client reads past its JSON before it closes the
@@ -84,7 +85,7 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	return &AzureClient{
 		endpoint:   cfg.Endpoint,
 		url:        target.String(),
-		identity:   "azure:" + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
+		identity:   embed.PlaceAzure + ":" + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
 		deployment: cfg.Deployment,
 		tokens:     cfg.Tokens,
 		http:       redirects.Refused(cmp.Or(cfg.HTTPClient, http.DefaultClient)),
@@ -152,10 +153,11 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	}
 	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureRerankResponse
-	if err := json.NewDecoder(limited).Decode(&decoded); err != nil {
-		if limited.N <= 0 {
-			return nil, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit)
-		}
+	err = json.NewDecoder(limited).Decode(&decoded)
+	if limited.N == 0 {
+		return nil, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("rerank: azure decode response: %w", err)
 	}
 	return azureOrder(decoded, len(inputs))
