@@ -44,7 +44,8 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
 
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
  *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
-const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
+// SCRATCH control (INFRA-6469): a third parameter that is no plain name, as a960a7e5's `{ serializer }` was.
+const paintBlock: PaintMarkdown = (element, parsed, serializer = parsed as never, taskComments, beforeAttach) => {
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
