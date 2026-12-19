@@ -10,7 +10,7 @@
 // imports nothing of graphcensus, so graphcensus's own tests can import it.
 package censustest
 
-// ProjectedColumns are the columns of each projected table that the store states, each with
+// ProjectedColumns is the columns of each projected table that the store states, each with
 // what states it. A row's existence and these columns are what the row's node and its tuples
 // state - the node's address, when and by whom it was made, and each tuple's near end, kind, far
 // end, time and legacy_source_seq - so an insert, a delete and an update that sets one of them
@@ -30,71 +30,75 @@ package censustest
 // projections), and every column of a projected table it reads must stand here (graphcensus's
 // TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds), so a column the census compares
 // cannot be left out of this list.
-var ProjectedColumns = map[string]map[string]string{
-	"comments": {
-		// A comment's node is addressed by the row's own id (graphstore.KindComment), and every
-		// tuple of the comment is a tuple out of that address.
-		"id":           "the comment's node, as its address",
-		"node_kind":    "the row's node",
-		"node_address": "the row's node",
-		// The node is made at the row's created_at by the actor its author column holds, and
-		// each tuple of the comment is dated from that time (graphstore.CommentFacts).
-		"created_at": "the comment's node, as its made_at, and its tuples, as their time",
-		// The author is the far end of the comment's authored_by tuple, the person or session
-		// graphstore.AuthorOf reads off it, and the alias_of and recorded_as tuples
-		// graphstore.AuthorFacts states beside it are read off it too; it is the node's made_by.
-		"author": "the comment's authored_by tuple, and its node, as its made_by",
-		// A comment's anchor is its anchored_to tuple, to the artifact the anchor's artifact_id
-		// key names (graphstore.CommentFacts). A jsonb_set of the anchor's other keys alone keeps
-		// that artifact and sets no projected column (api's anchorWrite); a write of the whole
-		// anchor, or of its artifact_id key, sets it.
-		"anchor": "the comment's anchored_to tuple",
-		// The artifact that owns the comment is the far end of its owned_by tuple, by that
-		// artifact's ref_key (graphstore.CommentFacts).
-		"artifact_id": "the comment's owned_by tuple",
-		// The comment's issue, with its artifact_id and its id, finds the comment.created event
-		// the backfill takes as the cause of every tuple it states for the comment
-		// (graphcensus's readCommentRows).
-		"issue_key": "the comment's tuples, as the event that is their cause",
-	},
-	"document_blocks": {
-		"node_kind":    "the row's node",
-		"node_address": "the row's node",
-		// A block's node is addressed by its document's ref_key and its block_id (refs'
-		// blockNodeAddress), which node_id writes whole (migration 0121), and every tuple of the
-		// block is a tuple out of that address.
-		"node_id":  "the block's node, as its address",
-		"block_id": "the block's node, as its address",
-		// The document is the far end of the block's in_document tuple (refs' membership), and
-		// of its part_of tuple where no block holds it (refs' parentTuple).
-		"artifact_id": "the block's node, as its address, and its in_document tuple",
-		// A document_blocks row's parent_block_id is its block's part_of tuple, to the block of
-		// the same document that holds it (refs/blocks.go).
-		"parent_block_id": "the block's part_of tuple",
-		// The in_document tuple is dated from the row's own created_at (refs.TupleInDocument).
-		"created_at": "the block's in_document tuple, as its time",
-		// The version the block was last written at finds the artifact.version event the
-		// backfill takes as the cause of the block's in_document, visibility and state tuples
-		// (graphcensus's readBlockRows).
-		"changed_version": "the block's in_document, visibility and state tuples, as the event that is their cause",
-	},
-	"block_refs": {
-		"node_kind":    "the row's node",
-		"node_address": "the row's node",
-		// A block_refs row is one tuple out of a block (refs' assertedLink): out of the block its
-		// document and block_id address, which from_node writes whole, under the link's own kind
-		// - a pointer attribute's name, or mentions - to the target to_kind and to_id name, dated
-		// from the row's created_at.
-		"artifact_id": "the link's tuple, as the block it is out of",
-		"block_id":    "the link's tuple, as the block it is out of",
-		"from_node":   "the link's tuple, as the block it is out of",
-		"kind":        "the link's tuple, as its kind",
-		"to_kind":     "the link's tuple, as its far end",
-		"to_id":       "the link's tuple, as its far end",
-		"created_at":  "the link's tuple, as its time",
-		// source_seq is the mention's publication position, which its tuple carries as
-		// legacy_source_seq. A late index's publication event is independent of the version
-		// event the tuple keeps as its cause.
-		"source_seq": "the link's tuple, as its legacy_source_seq",
-	},
+//
+// It returns a fresh map for each caller, so no reader can change what another reads.
+func ProjectedColumns() map[string]map[string]string {
+	return map[string]map[string]string{
+		"comments": {
+			// A comment's node is addressed by the row's own id (graphstore.KindComment), and every
+			// tuple of the comment is a tuple out of that address.
+			"id":           "the comment's node, as its address",
+			"node_kind":    "the row's node",
+			"node_address": "the row's node",
+			// The node is made at the row's created_at by the actor its author column holds, and
+			// each tuple of the comment is dated from that time (graphstore.CommentFacts).
+			"created_at": "the comment's node, as its made_at, and its tuples, as their time",
+			// The author is the far end of the comment's authored_by tuple, the person or session
+			// graphstore.AuthorOf reads off it, and the alias_of and recorded_as tuples
+			// graphstore.AuthorFacts states beside it are read off it too; it is the node's made_by.
+			"author": "the comment's authored_by tuple, and its node, as its made_by",
+			// A comment's anchor is its anchored_to tuple, to the artifact the anchor's artifact_id
+			// key names (graphstore.CommentFacts). A jsonb_set of the anchor's other keys alone keeps
+			// that artifact and sets no projected column (api's anchorWrite); a write of the whole
+			// anchor, or of its artifact_id key, sets it.
+			"anchor": "the comment's anchored_to tuple",
+			// The artifact that owns the comment is the far end of its owned_by tuple, by that
+			// artifact's ref_key (graphstore.CommentFacts).
+			"artifact_id": "the comment's owned_by tuple",
+			// The comment's issue, with its artifact_id and its id, finds the comment.created event
+			// the backfill takes as the cause of every tuple it states for the comment
+			// (graphcensus's readCommentRows).
+			"issue_key": "the comment's tuples, as the event that is their cause",
+		},
+		"document_blocks": {
+			"node_kind":    "the row's node",
+			"node_address": "the row's node",
+			// A block's node is addressed by its document's ref_key and its block_id (refs'
+			// blockNodeAddress), which node_id writes whole (migration 0121), and every tuple of the
+			// block is a tuple out of that address.
+			"node_id":  "the block's node, as its address",
+			"block_id": "the block's node, as its address",
+			// The document is the far end of the block's in_document tuple (refs' membership), and
+			// of its part_of tuple where no block holds it (refs' parentTuple).
+			"artifact_id": "the block's node, as its address, and its in_document tuple",
+			// A document_blocks row's parent_block_id is its block's part_of tuple, to the block of
+			// the same document that holds it (refs/blocks.go).
+			"parent_block_id": "the block's part_of tuple",
+			// The in_document tuple is dated from the row's own created_at (refs.TupleInDocument).
+			"created_at": "the block's in_document tuple, as its time",
+			// The version the block was last written at finds the artifact.version event the
+			// backfill takes as the cause of the block's in_document, visibility and state tuples
+			// (graphcensus's readBlockRows).
+			"changed_version": "the block's in_document, visibility and state tuples, as the event that is their cause",
+		},
+		"block_refs": {
+			"node_kind":    "the row's node",
+			"node_address": "the row's node",
+			// A block_refs row is one tuple out of a block (refs' assertedLink): out of the block its
+			// document and block_id address, which from_node writes whole, under the link's own kind
+			// - a pointer attribute's name, or mentions - to the target to_kind and to_id name, dated
+			// from the row's created_at.
+			"artifact_id": "the link's tuple, as the block it is out of",
+			"block_id":    "the link's tuple, as the block it is out of",
+			"from_node":   "the link's tuple, as the block it is out of",
+			"kind":        "the link's tuple, as its kind",
+			"to_kind":     "the link's tuple, as its far end",
+			"to_id":       "the link's tuple, as its far end",
+			"created_at":  "the link's tuple, as its time",
+			// source_seq is the mention's publication position, which its tuple carries as
+			// legacy_source_seq. A late index's publication event is independent of the version
+			// event the tuple keeps as its cause.
+			"source_seq": "the link's tuple, as its legacy_source_seq",
+		},
+	}
 }

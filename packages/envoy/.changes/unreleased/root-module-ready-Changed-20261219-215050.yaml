@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The code-rule analyzer `storewriters` reads the register of the graph store's writers in the
+  pass of whichever package declares `WriteFunctions`, from `StoreWriteCallSites`, which now
+  returns its map literal, and reports a package that declares `WriteFunctions` with no register
+  beside it. `censustest.ProjectedColumns`, `lint.Analyzers` and `lint.FactAnalyzers` are
+  functions that return a fresh value on each call. The test-support check no longer counts a
+  server package whose non-test files hold only their package clause as one that no program
+  builds. Six empty packages are made for code that later moves into them:
+  `internal/dispatch/graphstore/writers`, `internal/dispatch/graphcensus/projected`,
+  `internal/lint/rules`, and the shared packages `internal/statetoken` and `internal/githubrepo`
+  with its `githubrepotest`.
+time: 2026-12-19T21:50:50Z
+custom:
+  Issue: root-module-ready

@@ -324,10 +324,10 @@ func (c *memoCache[K, V]) clear() {
 }
 
 // repository answers the clone of repo, refusing a repo that is not exactly <owner>/<name>
-// (parseRepo) or whose directory would leave the git root. An owner never starts with a dot, so
+// (ParseRepo) or whose directory would leave the git root. An owner never starts with a dot, so
 // the clones cannot meet the worker's own .home and .comparisons directories.
 func (h *handler) repository(repo string) (*repository, error) {
-	repo, err := parseRepo(repo)
+	repo, err := ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}

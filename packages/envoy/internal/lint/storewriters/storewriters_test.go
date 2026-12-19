@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 )
 
-// Over the register it imports (graphstoretest.StoreWriteCallSites): a site that names a writer
+// Over the register it imports (StoreWriteCallSites): a site that names a writer
 // and the register does not list is reported (the plant plantedStoreWrite, a writer passed on as a
 // value, one named bare in the store's own package and through a dot import, one outside any
 // function, and one in a file outside internal/dispatch, named from the module), and so are a
@@ -22,7 +22,8 @@ import (
 // file gone from its package), a driver whose test no file a build with no tag selects declares (a
 // method of its name, one in a file only a tagged build compiles, one in the external test package
 // of a package that has internal test files, one of a directory outside internal/dispatch), a
-// malformed driver in graphstoretest's register, and a statement of a non-test file outside the
+// malformed driver in the register beside the fixture's WriteFunctions, a package that declares
+// WriteFunctions and no register beside it, and a statement of a non-test file outside the
 // store's own package and graphseedtest that writes the store's tables (in any case, over a line
 // break, under the schema's name, outside any function, in a package below the store's directory);
 // the listed sites (a function, a method by its own name, a writer named bare in the store's
@@ -36,6 +37,7 @@ func TestAStoreWriterOffTheRegisterIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/graphstore",
 		"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest",
 		"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest",
+		"github.com/sjawhar/envoy/internal/dispatch/graphcensus/unregistered",
 		"github.com/sjawhar/envoy/internal/dispatch/outbox",
 		"github.com/sjawhar/envoy/internal/dispatch/asks",
 		"github.com/sjawhar/envoy/cmd/dispatch-seed")

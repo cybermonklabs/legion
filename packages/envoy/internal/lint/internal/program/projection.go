@@ -24,7 +24,7 @@ import (
 // insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
 // that is already there. Its first group is the verb, its second the table.
 var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns()))) + `)\b`)
 
 // literalAlternation is a regular expression matching any one of words, each read literally.
 func literalAlternation(words []string) string {

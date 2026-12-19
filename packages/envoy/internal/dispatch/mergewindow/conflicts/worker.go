@@ -294,10 +294,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-// An owner starts with a letter or digit and can include an underscore for a managed user.
-// Neither part starts with '.' or '-', so a clone cannot meet the worker's own directories
-// and neither part reads as a Git option.
-var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
+// repoPattern is GitHub's owner/name grammar for a repository. An owner starts with a letter or
+// digit and can include an underscore for a managed user. Neither part starts with '.' or '-', so
+// a clone cannot meet the worker's own directories and neither part reads as a Git option.
+const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
 
 // A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -306,18 +306,18 @@ var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
 // supplied.
 func CheckRepo(repo string) error {
-	_, err := parseRepo(repo)
+	_, err := ParseRepo(repo)
 	return err
 }
 
-// parseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
+// ParseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
 // Every path and git argument the worker builds from a repository comes from its answer: the
-// value repoRule matched whole, as parseCommit's is the value shaRule matched, so CodeQL's
+// value repoPattern matched whole, as parseCommit's is the value shaRule matched, so CodeQL's
 // go/command-injection query reads it as checked where it reaches git's argv (the clone's
 // remote.origin.url, execute). A match on a part of repo would check another value than the one
 // that flows.
-func parseRepo(repo string) (string, error) {
-	if !repoRule.MatchString(repo) {
+func ParseRepo(repo string) (string, error) {
+	if !regexp.MustCompile(repoPattern).MatchString(repo) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
@@ -337,7 +337,7 @@ func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
 	}
-	repo, err := parseRepo(req.Repo)
+	repo, err := ParseRepo(req.Repo)
 	if err != nil {
 		return Request{}, err
 	}
@@ -369,7 +369,7 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if len(req.Pairs) > maxQuestions {
 		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
 	}
-	repo, err := parseRepo(req.Repo)
+	repo, err := ParseRepo(req.Repo)
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}

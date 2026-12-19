@@ -100,8 +100,9 @@ var deletedTests = []deletedTest{
 // lint.Analyzers, and that no deleted test, by its file and its name, has two rows.
 func TestEachDeletedTestHasItsAnalyzer(t *testing.T) {
 	t.Parallel()
-	analyzers := make(map[string]bool, len(lint.Analyzers))
-	for _, analyzer := range lint.Analyzers {
+	registered := lint.Analyzers()
+	analyzers := make(map[string]bool, len(registered))
+	for _, analyzer := range registered {
 		analyzers[analyzer.Name] = true
 	}
 	type named struct{ file, test string }

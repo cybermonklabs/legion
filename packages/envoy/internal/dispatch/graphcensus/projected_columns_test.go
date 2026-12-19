@@ -13,7 +13,7 @@ import (
 // projectedTables are the tables migration 20261109022248 made projections of the node and
 // tuple store: the tables censustest.ProjectedColumns lists, in order, so a table added there is
 // one this test reads the census's statements for.
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 
 // censusTableRead matches where a statement reads a projected table (projectedTables), under the
 // schema it may be qualified by, with the word after it: the alias the statement gives the table,
@@ -77,6 +77,7 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 	if len(projectedTables) == 0 {
 		t.Fatal("censustest.ProjectedColumns lists no table, so no table that projects the store is held to the census")
 	}
+	projected := censustest.ProjectedColumns()
 	for _, table := range projectedTables {
 		if len(compared[table]) == 0 {
 			t.Errorf("the census's row sides read no column of %s, a table that projects the store: either the census no longer holds it against the store, or this reading of its statements broke", table)
@@ -84,7 +85,7 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 		}
 		columns := slices.Sorted(maps.Keys(compared[table]))
 		for _, column := range columns {
-			if _, listed := censustest.ProjectedColumns[table][column]; !listed {
+			if _, listed := projected[table][column]; !listed {
 				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so an update of it outside the store writer's path must fail api's TestNoProjectionRowIsWrittenWithoutTheStore",
 					table, column, strings.Join(compared[table][column], ", "), table)
 			}

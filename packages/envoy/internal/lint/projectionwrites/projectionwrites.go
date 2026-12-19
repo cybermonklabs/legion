@@ -195,7 +195,7 @@ var CoveredAbove = []Covered{
 
 // projectedColumns are the columns of each projected table that the store states, each with
 // what states it.
-var projectedColumns = censustest.ProjectedColumns
+var projectedColumns = censustest.ProjectedColumns()
 
 // anchorKeysOutsideTheTuple are the keys of a comment's anchor that its anchored_to tuple does
 // not state: where in the artifact the anchor sits and whether it still finds its text. A

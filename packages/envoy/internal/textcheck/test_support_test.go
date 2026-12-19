@@ -288,6 +288,9 @@ type modulePkgInfo struct {
 	absDir         string
 	allNonTestMain bool
 	nonTestCount   int
+	// holdsCode is whether a non-test file of the package declares or imports anything beyond its
+	// package clause. It is read only for a server package that no main builds (rule 3).
+	holdsCode bool
 }
 
 // testSupportAnalysis holds the combined results of go list and the walk over the repository.
@@ -414,11 +417,12 @@ func (a *testSupportAnalysis) underServerTree(rel string) bool {
 	return within(rel, a.cfg.serverTreePrefix)
 }
 
-// unbuiltServerPackages returns the sorted non-test, non-main server packages that no main builds.
+// unbuiltServerPackages returns the sorted non-test, non-main server packages that hold code and
+// that no main builds.
 func (a *testSupportAnalysis) unbuiltServerPackages() []string {
 	var pkgs []string
 	for rel, info := range a.modulePackages {
-		if !a.underServerTree(rel) || info.nonTestCount == 0 || a.isMain(rel) || a.builtByAnyMain[rel] {
+		if !a.underServerTree(rel) || info.nonTestCount == 0 || a.isMain(rel) || a.builtByAnyMain[rel] || !info.holdsCode {
 			continue
 		}
 		pkgs = append(pkgs, rel)
@@ -870,6 +874,28 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		}
 	}
 
+	// A server package that no main builds breaks rule 3 only where it holds code. One whose
+	// non-test files hold nothing but their package clause links nothing into any program, as a
+	// package made empty ahead of the code a move brings into it links nothing.
+	for rel, info := range a.modulePackages {
+		if !a.underServerTree(rel) || info.nonTestCount == 0 || a.isMain(rel) || a.builtByAnyMain[rel] {
+			continue
+		}
+		for _, pf := range a.moduleFilesByPkg[rel] {
+			if pf.isTestFile {
+				continue
+			}
+			full, err := parser.ParseFile(fset, filepath.Join(pf.absDir, path.Base(pf.displayPath)), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, fmt.Errorf("parse %s: %w", pf.displayPath, err)
+			}
+			if len(full.Decls) > 0 {
+				info.holdsCode = true
+				break
+			}
+		}
+	}
+
 	// Index external-to-directory importers for rule 4 (every file in the repo counts, including
 	// test files, tagged files, testdata files, and outside-module files).
 	for _, pf := range a.files {
@@ -1009,8 +1035,8 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 	return slices.Compact(breaks)
 }
 
-// rule3ServerPackages checks rule 3: non-test server packages must be in at least one main's
-// build unless classified as test support.
+// rule3ServerPackages checks rule 3: non-test server packages that hold code must be in at least
+// one main's build unless classified as test support.
 func (a *testSupportAnalysis) rule3ServerPackages() []string {
 	var breaks []string
 	for _, rel := range a.unbuiltServerPackages() {
@@ -1455,10 +1481,10 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2 (unnamed)", unnamed.rule2Programs(), []string{"drivetest links drivetest/client"})
 	})
 
-	// Row 15: Ordinary package under internal/dispatch/ in no main's build.
+	// Row 15: Ordinary package under internal/dispatch/ with one declaration, in no main's build.
 	t.Run("row15_unbuilt_server_package", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
-			"fixture/internal/dispatch/orphan/orphan.go": "package orphan\n",
+			"fixture/internal/dispatch/orphan/orphan.go": "package orphan\n\nconst Marker = 1\n",
 		}, nil)
 		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), []string{"internal/dispatch/orphan"})
 	})
@@ -1582,7 +1608,7 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 			"fixture/ord1/ord1.go":                       "package ord1\n\nimport _ \"example.com/fixture/a/footest\"\n",
 			"fixture/ord10/ord10.go":                     "package ord10\n\nimport _ \"example.com/fixture/a/footest\"\n",
 			"fixture/cmd/app/main.go":                    "package main\n\nimport _ \"example.com/fixture/ord10\"\n\nfunc main() {}\n",
-			"fixture/internal/dispatch/orphan/orphan.go": "package orphan\n",
+			"fixture/internal/dispatch/orphan/orphan.go": "package orphan\n\nconst Marker = 1\n",
 			"fixture/internal/dispatch/unusedtest/u.go":  "package unusedtest\n",
 		}, nil)
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{
@@ -1932,5 +1958,16 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule4 (without testdata import)", withoutImport.rule4UnimportedTestSupport(), []string{
 			"internal/dispatch/standintest",
 		})
+	})
+
+	// Row 48: A package under internal/dispatch/ whose non-test file holds its package clause and
+	// a comment alone, in no main's build, links nothing, so rule 3 passes it; its test file's
+	// declaration does not count.
+	t.Run("row48_unbuilt_server_package_with_no_code_passes_rule3", func(t *testing.T) {
+		a := analyzeFixture(t, map[string]string{
+			"fixture/internal/dispatch/later/doc.go":    "// Package later is the place of code a move brings.\npackage later\n",
+			"fixture/internal/dispatch/later/a_test.go": "package later\n\nconst probe = 1\n",
+		}, nil)
+		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), nil)
 	})
 }
