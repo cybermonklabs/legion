@@ -114,7 +114,7 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			http.Error(w, "the retired issue-update flags send no request", http.StatusInternalServerError)
 		}))
 		t.Cleanup(front.Close)
-		observed := *previous
+		observed := dispatchProcess{Process: previous.Process, port: previous.port, database: previous.database, databaseURL: previous.databaseURL, budget: previous.budget}
 		observed.port = front.Listener.Addr().(*net.TCPAddr).Port
 		for _, args := range [][]string{
 			{"--blocked-by", absent},
