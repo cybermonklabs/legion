@@ -104,6 +104,10 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			s.Tasks[0].State = TaskPassed
 			out, effects := Step(s, NewSettle(300))
 			c := out.Tasks[1]
+			end, _ := rowOf(out.Rows, "c", 1, Reviewer)
+			t.Logf("after a passed again: effects %v; a = %+v; c = state %s, place %d, wait %q, pass %d, join attempt %d, joined head %q, joined inputs %v; c's reviewer's row: commit %q, record %q, completed %d, verdict %q, decision %+v; owed %v; held starts %v",
+				kindsOf(effects), out.Tasks[0], c.State, c.At, c.Wait, c.Pass, c.JoinAttempt, c.JoinedHead, c.JoinedInputs, end.Commit,
+				end.Record, end.Completed, end.Verdict, end.Decision, out.Owed, out.AgentWaiters)
 			if tc.rejoins {
 				if c.Wait != WaitJoin || c.JoinAttempt != 3 || c.State != TaskRunning || c.At != 1 {
 					t.Errorf("after a passed again, c = %+v (%v); want it joined again at attempt 3", c, kindsOf(effects))
