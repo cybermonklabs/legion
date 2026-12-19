@@ -1,0 +1,178 @@
+{
+  "name": "e1-intake",
+  "about": "W2-E1 Step 3b (dispatch://INFRA-3663/artifact/plan-ci-from-events-md, v11): Dispatch's batch CI-lane intake under every kind on dispatch-ci at W1-C's busiest hour, 2026-12-18T20Z: check_run 121,212 an hour (33.67 a second), workflow_job 109,545 (30.429166666666667, the plan's reading; W1-C's PR re-reads that hour at 134,395), workflow_run 14,877 (4.1325) and check_suite 6,042 (1.6783333333333332): 69.91 a second at 1x, 699.1 at 10x; 5 minutes at 1x, 30 minutes at 10x, then 10 minutes at 1x. Each class is recorded GitHub bodies, signed on /webhook/github, with rates-w1c.json's action weights; workflow_job, workflow_run and check_run reach the lane through the listener under test. W2-E1's listener does not publish check_suite (W2-E2's does), so the class goes through the GitHub route as GitHub sends it (lane false) and intake.sh publishes each check_suite class's bodies on the lane itself at the class's rate, as contracts.GithubCIEnvelope gives them. The corpus of other GitHub events (mix-w1c.json, 3,110 an hour) reaches Dispatch's other intakes, as in production, at its 1x rate in every phase. 1 in 100 of each class is sent again under its GUID. The 10x phase measures and does not gate its answers.",
+  "concurrency": 512,
+  "heads_every": 112,
+  "corpus": {
+    "mix": "loadtest/cilane/mix-w1c.json",
+    "seed": 1
+  },
+  "phases": [
+    {
+      "name": "1x",
+      "duration": "5m",
+      "corpus_rate": 0.8638888888888889,
+      "classes": [
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 30.429166666666667,
+          "weights": {
+            "completed": 40901,
+            "queued": 40415,
+            "in_progress": 15451,
+            "waiting": 486
+          },
+          "redeliver_every": 100
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "set": "loadtest/cilane/sets/w1b-load.json",
+          "glob": "workflow_run-*.json",
+          "rate": 4.1325,
+          "redeliver_every": 100
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 33.67,
+          "redeliver_every": 100,
+          "weights": {
+            "created": 60631,
+            "completed": 60581
+          }
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 1.6783333333333332,
+          "redeliver_every": 100,
+          "lane": false,
+          "weights": {
+            "completed": 5048,
+            "requested": 994
+          }
+        }
+      ]
+    },
+    {
+      "name": "10x",
+      "duration": "30m",
+      "corpus_rate": 0.8638888888888889,
+      "classes": [
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 304.29166666666667,
+          "weights": {
+            "completed": 40901,
+            "queued": 40415,
+            "in_progress": 15451,
+            "waiting": 486
+          },
+          "redeliver_every": 100
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "set": "loadtest/cilane/sets/w1b-load.json",
+          "glob": "workflow_run-*.json",
+          "rate": 41.325,
+          "redeliver_every": 100
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 336.7,
+          "redeliver_every": 100,
+          "weights": {
+            "created": 60631,
+            "completed": 60581
+          }
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 16.783333333333333,
+          "redeliver_every": 100,
+          "lane": false,
+          "weights": {
+            "completed": 5048,
+            "requested": 994
+          }
+        }
+      ],
+      "report_only": [
+        "no-5xx",
+        "schedule"
+      ]
+    },
+    {
+      "name": "1x-after",
+      "duration": "10m",
+      "corpus_rate": 0.8638888888888889,
+      "classes": [
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 30.429166666666667,
+          "weights": {
+            "completed": 40901,
+            "queued": 40415,
+            "in_progress": 15451,
+            "waiting": 486
+          },
+          "redeliver_every": 100
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "set": "loadtest/cilane/sets/w1b-load.json",
+          "glob": "workflow_run-*.json",
+          "rate": 4.1325,
+          "redeliver_every": 100
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 33.67,
+          "redeliver_every": 100,
+          "weights": {
+            "created": 60631,
+            "completed": 60581
+          }
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 1.6783333333333332,
+          "redeliver_every": 100,
+          "lane": false,
+          "weights": {
+            "completed": 5048,
+            "requested": 994
+          }
+        }
+      ]
+    }
+  ]
+}
