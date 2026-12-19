@@ -1050,10 +1050,7 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 // still running then, as after a failure before its end, is ended with its whole process group
 // and waited for, so it does not outlive its test, nor does a prompt that a bash list started in
 // that group: killing the bash alone left such a prompt running under gVisor once the test closed
-// the terminal. A process SIGKILL reaches runs no more code of its own. A test that has not failed
-// waits for that end as for any fact, until the binary's waits give up; only a failed test, whose
-// cleanup can run after a wait of its own gave up, waits testwait.CleanupShare, as
-// stopReaderFirst's cleanup does.
+// the terminal. A process SIGKILL reaches runs no more code of its own.
 func endChild(t *testing.T, cmd *exec.Cmd, waited <-chan struct{}) {
 	select {
 	case <-waited:
@@ -1061,11 +1058,9 @@ func endChild(t *testing.T, cmd *exec.Cmd, waited <-chan struct{}) {
 	default:
 	}
 	_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
-	if !t.Failed() {
-		testwait.Receive(t, fmt.Sprintf("the child %d to end after its process group was killed", cmd.Process.Pid), waited)
-		return
-	}
-	if _, ended := testwait.Within(waited, testwait.CleanupShare); !ended {
+	select {
+	case <-waited:
+	case <-time.After(testwait.CleanupShare):
 		t.Errorf("the child %d had not ended %s after its process group was killed", cmd.Process.Pid, testwait.CleanupShare)
 	}
 }

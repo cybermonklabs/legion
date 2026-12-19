@@ -30,7 +30,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestATunnelWritesOneLineNamingItsCallerAndAddress: a tunnel carries bytes the proxy never reads, so the
@@ -569,7 +568,11 @@ func TestADialWhoseCommandLeftWritesOneLine(t *testing.T) {
 		if _, err := conn.Write([]byte(request)); err != nil {
 			t.Fatalf("write the CONNECT: %v", err)
 		}
-		testwait.Receive(t, "the proxy to reach the lookup or the dial the row holds", held)
+		select {
+		case <-held:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the proxy never reached the lookup or the dial the row holds")
+		}
 		if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
 			t.Fatalf("set the socket to reset on close: %v", err)
 		}

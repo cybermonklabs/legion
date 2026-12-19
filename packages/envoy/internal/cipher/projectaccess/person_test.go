@@ -250,17 +250,16 @@ func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 // TestConcurrentAsksForOnePersonShareOneCall: Person and MemberKind asked at once about one person
 // make one call to Dispatch, and every caller gets its answer.
 func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
-	release := make(chan struct{})
+	entered, release := make(chan struct{}, 16), make(chan struct{})
 	var releaseOnce sync.Once
 	free := func() { releaseOnce.Do(func() { close(release) }) }
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
+		entered <- struct{}{}
 		<-release
 		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-	var joined atomic.Int32
-	projectaccess.SetJoined(client, func() { joined.Add(1) })
 	errs := make(chan error, 8)
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -280,9 +279,13 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 			errs <- err
 		})
 	}
-	// The stand-in holds the first call until the other seven asks have joined it, or until a
-	// second call reaches Dispatch, which only asks that do not share make.
-	awaitJoined(t, &joined, calls, 7)
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no ask reached Dispatch")
+	}
+	// Every caller has had time to reach Dispatch on its own, which only a shared call stops.
+	time.Sleep(200 * time.Millisecond)
 	free()
 	wg.Wait()
 	close(errs)
@@ -309,23 +312,26 @@ func TestACallerThatStopsWaitingLeavesTheSharedAskRunning(t *testing.T) {
 		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
-	client := projectaccess.NewOn(clocktest.New(time.Now()), server.URL, projectaccesstest.StaticAccount("token"), nil)
-	var joined atomic.Int32
-	projectaccess.SetJoined(client, func() { joined.Add(1) })
+	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
 	first, stop := context.WithCancel(context.Background())
 	firstDone := make(chan error, 1)
 	go func() {
 		_, err := client.Person(first, "ada@example.com")
 		firstDone <- err
 	}()
-	testwait.Receive(t, "the first ask to reach Dispatch", entered)
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first ask never reached Dispatch")
+	}
 	stop()
-	// The shared call's requestTimeout is armed on a fake clock the row never moves (NewOn), so
-	// Dispatch answers only once the row lets it go: a first caller that went on waiting after its
-	// context ended would not return, and the wait fails naming it, however slow the machine. On
-	// the wall clock the call would end by itself after ten seconds and that caller return then.
-	if err := testwait.Receive(t, "the first caller to stop waiting once its context ended", firstDone); err == nil {
-		t.Fatal("the first caller, whose context ended while Dispatch had not answered, got an answer, want its context's end")
+	select {
+	case err := <-firstDone:
+		if err == nil {
+			t.Fatal("the first caller, whose context ended while Dispatch had not answered, got an answer, want its context's end")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first caller went on waiting after its context ended")
 	}
 	second := make(chan error, 1)
 	go func() {
@@ -335,9 +341,7 @@ func TestACallerThatStopsWaitingLeavesTheSharedAskRunning(t *testing.T) {
 		}
 		second <- err
 	}()
-	// The stand-in holds the shared call until the second caller has joined it, or until a second
-	// call reaches Dispatch, which a caller makes only when the first caller's end ended the ask.
-	awaitJoined(t, &joined, calls, 1)
+	time.Sleep(200 * time.Millisecond)
 	free()
 	if err := <-second; err != nil {
 		t.Fatalf("the second caller = %v, want ada's answer, held", err)

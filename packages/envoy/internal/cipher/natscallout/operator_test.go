@@ -463,7 +463,11 @@ func (o *operatorConn) reconnect(t *testing.T) {
 	t.Helper()
 	drain(o.reconnected)
 	require.NoError(t, o.ForceReconnect())
-	testwait.Receive(t, "the forced reconnect to reconnect", o.reconnected)
+	select {
+	case <-o.reconnected:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the forced reconnect never reconnected")
+	}
 	drain(o.disconnected)
 }
 

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -72,12 +71,9 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				_, _ = w.Write(recorder.Body.Bytes())
 			}))
 			t.Cleanup(server.Close)
-			// The client's window on the listener ends where the row's waits give up
-			// (testwait.GiveUpAt), not at CallWindow's 5 s: the listener answers once its check of
-			// the issuer, armed the same way (newClusterIssuer), is done, in the machine's time.
 			client := dispatchenvoy.New(server.URL,
 				dispatchenvoy.WithAccountTokenFile(accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
-				dispatchenvoy.WithToken(rigSharedToken), dispatchenvoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
+				dispatchenvoy.WithToken(rigSharedToken))
 
 			a := rig.register(t, "ses_issuer_a_"+tag, "A")
 			rig.claim(t, a.id, role)
