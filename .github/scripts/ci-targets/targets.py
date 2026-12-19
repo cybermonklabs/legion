@@ -65,22 +65,22 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
-     names it; without the table, 60 seconds each. A test Bazel's test cache is expected to answer
-     packs at 0 s (expected_to_execute): on a route but pull_request, given bazel-diff's impacted
-     targets and the base, every selected test that is neither impacted nor tagged external, unless
-     the run is fresh (CI_FRESH), owes the daily pair or edits an option line of .bazelrc; a leg's
-     time limit still counts each of its tests at its estimate. Bazel runs a leg's tests at once up
-     to its runner, each holding what its tags reserve (needs: cpu:<n>, resources:cpu:<n>,
-     resources:memory:<MB>, else one CPU and its size's memory), and its exclusive tests one at a
-     time after the rest, so a leg's expected seconds are the runner time its tests reserve, each
-     one's seconds times its share of the runner, at least its longest test, then its exclusive
-     tests (packing.py). A class takes the fewest legs the packing finds in which no leg's
+     names it; without the table, 60 seconds each. Bazel runs a leg's tests at once up to its
+     runner, each holding what its tags reserve (needs: cpu:<n>, resources:cpu:<n>,
+     resources:memory:<MB>, else one CPU), and its exclusive tests one at a time after the rest,
+     so a leg's expected seconds are the runner time its tests reserve, each one's seconds times its
+     share of the runner, at least its longest test, then its exclusive tests (packing.py). A class
+     takes the fewest legs the packing of every test at its estimate finds in which no leg's
      expected seconds run past ten minutes, or past the leg's own longest test where that is
      longer: at least one, never more legs than tests, and never more than its job's maximum in
      JOBS. Its tests pack onto those legs longest first, each onto the leg it would end soonest,
      which spreads the tests that reserve most of the runner, a test of 0 s onto the leg with the
-     fewest tests, and, with every estimate equal, deals the sorted labels to the legs in turn.
-     The listener image's
+     fewest tests, and, with every estimate equal, deals the sorted labels to the legs in turn. On
+     a route but pull_request, given bazel-diff's impacted targets and the base, that placement
+     counts a test Bazel's test cache is expected to answer, neither impacted nor tagged external,
+     at CACHED_SECONDS, one after another (expected_to_execute), unless the run is fresh (CI_FRESH),
+     owes the daily pair, edits an option line of .bazelrc or what sets a runtime identity; the leg
+     count and each leg's time limit still count every test at its estimate. The listener image's
      readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
      the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
@@ -160,7 +160,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from packing import leg_seconds, partition
+from packing import CACHED_SECONDS, leg_seconds, pack, partition
 
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
@@ -469,17 +469,29 @@ def read_impacted(path):
     return sorted(labels)
 
 
+# What sets the runtime identities in every test's key outside the Bazel graph, so bazel-diff never
+# sees a change to them: the leg's runtime.bazelrc (LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS,
+# written by ci-leg.sh with //tools/bazelci/cmd/runtime-inputs over the job's container, which
+# ci.yaml names, and for a browser shard over packages/contracts' built and generated files), and
+# LEGION_PLATFORM (setup-bazel's export of platform-identity.sh over the runner image's packages).
+RUNTIME_IDENTITY_PATHS = (".github/workflows/ci.yaml", ".github/scripts/ci-leg.sh",
+                          ".github/scripts/platform-identity.sh", "tools/bazelci/cmd/runtime-inputs/",
+                          "tools/bazelci/runtimeinputs/", "tools/bazelci/inputidentity/", "packages/contracts/")
+
+
 def expected_to_execute(route, impacted, base, fresh, pair):
     """The selected tests the run is expected to execute, which the packing counts at their seconds;
-    Bazel's test cache answers the others in about no time, so they pack at 0 s. None, every test,
-    where the run executes them all or cannot tell: on pull_request (its selection is the impacted
-    tests, and a change that widens it reaches the rest through what the run executes), on a fresh
-    run (--nocache_test_results), on a run that owes the daily pair (each leg runs its tests again
-    from nothing), with no impacted file or base, with one that names //... or no target of this
-    repository, and where the change edits an option line of .bazelrc, which bazel-diff does not
-    hash. Otherwise the targets bazel-diff's impacted file names; the caller adds every test tagged
-    external, which Bazel keeps no cached pass for. A wrong guess moves only where a test runs,
-    never whether it runs."""
+    Bazel's test cache answers the others, which pack at CACHED_SECONDS each (packing.py). None,
+    every test, where the run executes them all or cannot tell: on pull_request (its selection is
+    the impacted tests, and a change that widens it reaches the rest through what the run
+    executes), on a fresh run (--nocache_test_results), on a run that owes the daily pair (each leg
+    runs its tests again from nothing), with no impacted file or base, with one that names //... or
+    no target of this repository, where the change edits an option line of .bazelrc, which
+    bazel-diff does not hash, and where it changes what sets a runtime identity
+    (RUNTIME_IDENTITY_PATHS). Otherwise the targets bazel-diff's impacted file names; the caller
+    adds every test tagged external, which Bazel keeps no cached pass for. A runner image that
+    changes LEGION_PLATFORM, or a result the remote cache lost, makes tests execute that this does
+    not expect. A wrong guess moves only where a test runs, never whether it runs."""
     if route == "pull_request" or fresh or pair or not impacted or not base:
         return None
     try:
@@ -487,6 +499,12 @@ def expected_to_execute(route, impacted, base, fresh, pair):
         if labels is not None and bazelrc_options_changed(base):
             print("select: the change edits an option line of .bazelrc or of an rc file it imports, which bazel-diff "
                   "does not hash, so every selected test is expected to execute", file=sys.stderr)
+            labels = None
+        identity = sorted(path for path in changed_files(base) if path.startswith(RUNTIME_IDENTITY_PATHS))
+        if labels is not None and identity:
+            print(f"select: the change edits {', '.join(identity[:3])}{' and more' if len(identity) > 3 else ''}, "
+                  f"which can change a runtime identity in every test's key, so every selected test is expected "
+                  f"to execute", file=sys.stderr)
             labels = None
     except Refusal as refusal:
         print(f"select: {refusal}; every selected test is expected to execute", file=sys.stderr)
@@ -836,24 +854,33 @@ def select(args):
         held = {label: needs(label, tests[label]["tags"]) for label in times}
         exclusive = {label for label in times if "exclusive" in tests[label]["tags"]}
         # The packing counts a test the run is expected to execute at its seconds, and one Bazel's
-        # test cache is expected to answer at 0 s; a leg's limit still counts every test of it at its
-        # seconds, so a test the cache did not answer cannot run its leg past its limit.
-        packed = times if executes is None else {
-            label: seconds if label in executes or EXTERNAL_TAG in tests[label]["tags"] else 0.0
-            for label, seconds in times.items()}
+        # test cache is expected to answer at CACHED_SECONDS, one after another on its leg, as an
+        # exclusive test's seconds add; a leg's limit still counts every test of it at its seconds,
+        # so a test the cache did not answer cannot run its leg past its limit.
+        cached = set() if executes is None else {
+            label for label in times if label not in executes and EXTERNAL_TAG not in tests[label]["tags"]}
+        packed = {label: CACHED_SECONDS if label in cached else seconds for label, seconds in times.items()}
+        serial = exclusive | cached
         if executes is not None and times:
-            print(f"select: {job}: {sum(1 for seconds in packed.values() if seconds)} of {len(times)} selected tests are "
-                  f"expected to execute (impacted between {args.base} and HEAD, or tagged {EXTERNAL_TAG}); the "
-                  f"packing counts the others at 0 s", file=sys.stderr)
+            print(f"select: {job}: {len(times) - len(cached)} of {len(times)} selected tests are expected to execute "
+                  f"(impacted between {args.base} and HEAD, or tagged {EXTERNAL_TAG}); the packing counts each of the "
+                  f"others at {CACHED_SECONDS} s", file=sys.stderr)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in packed.items() if label not in image}
         started = time.perf_counter()
-        parts, predicted = partition(others, held, exclusive, most - 1 if image else most)
+        # The count is the one every test at its estimate needs, so a cache that answers fewer tests
+        # than expected spreads their work over as many legs as a run of every test; the tests
+        # expected to execute decide only where each test goes among those legs, and a leg whose
+        # cached tests all execute is still held to its limit, which counts each at its estimate.
+        counted, _ = partition({label: times[label] for label in others}, held, exclusive, most - 1 if image else most)
+        parts, predicted = pack(others, held, serial, len(counted)) if counted else ([], [])
+        kept = [(part, seconds) for part, seconds in zip(parts, predicted) if part]
+        parts, predicted = [part for part, _ in kept], [seconds for _, seconds in kept]
         packing[job] = time.perf_counter() - started
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
-            predicted.append(leg_seconds({label: packed[label] for label in image}, held, exclusive))
+            predicted.append(leg_seconds({label: packed[label] for label in image}, held, serial))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
             parts, predicted = [[]], [0]

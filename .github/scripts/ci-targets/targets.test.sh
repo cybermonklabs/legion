@@ -1281,39 +1281,104 @@ class Partition(unittest.TestCase):
         self.assertEqual(legs["1"]["predicted_test_seconds"], sum(measured.values()) / 4 + 90)
         self.assertIn("is packed at 90 s, the 90th percentile of the job's rows this run: //n:new_test", graph.stderr)
 
-    def test_a_group_run_packs_only_the_tests_it_is_expected_to_execute(self):
-        # Nine one-CPU tests of 400 s hold 900 s of a runner, past LEG_SECONDS: two legs. On the group
+    def test_a_group_run_places_by_the_tests_it_is_expected_to_execute_on_every_tests_legs(self):
+        # Nine one-CPU tests of 400 s hold 900 s of a runner, past LEG_SECONDS: two legs, however many
+        # the cache answers, since the count comes from every test at its estimate. On the group
         # route Bazel's test cache answers the tests the change did not reach, so with bazel-diff's
-        # impacted targets the packing counts only the two impacted tests and the one tagged external
-        # (300 s of runner time): one leg, which ends with a 400 s test. The cached tests still run on
-        # it, so its time limit counts all nine (900 s). A fresh run, a run that owes the daily pair,
-        # and a run with no impacted file execute every test: two legs.
+        # impacted targets the two impacted tests and the one tagged external count at their 400 s
+        # and the six others at CACHED_SECONDS each: the three that execute spread over both legs,
+        # 400 s and three cached tests each (403 s). A fresh run, a run that owes the daily pair, and
+        # a run with no impacted file count every test at its estimate: two legs too.
         labels = [f"//e:t{n}_test" for n in range(8)]
         fixture = {label: {"kind": "sh_test"} for label in labels}
         fixture["//e:ext_test"] = {"kind": "sh_test", "tags": ["external"]}
+        executing = {"//e:ext_test", *labels[:2]}
         rows = {label: {"uncached_seconds": 400} for label in fixture}
-        cases = {"impacted": ({"impacted": labels[:2]}, 1), "fresh": ({"impacted": labels[:2], "fresh": "true"}, 2),
-                 "daily pair": ({"impacted": labels[:2], "daily_pair": "true"}, 2), "no impacted file": ({}, 2)}
-        limits = {}
-        for name, (kwargs, count) in cases.items():
+        cases = {"impacted": {"impacted": labels[:2]}, "fresh": {"impacted": labels[:2], "fresh": "true"},
+                 "daily pair": {"impacted": labels[:2], "daily_pair": "true"}, "no impacted file": {}}
+        for name, kwargs in cases.items():
             with self.subTest(name):
                 graph = Graph(graph=fixture, table={"targets": rows})
                 self.assertEqual(graph.select("group", event="merge_group", **kwargs).returncode, 0, graph.stderr)
                 legs = graph.selection()["legs"]["test-arm64"]
-                self.assertEqual(len(legs), count, legs)
+                self.assertEqual(sorted(legs), ["1", "2"], legs)
                 self.assertEqual(sorted(label for leg in legs.values() for label in leg["labels"]), sorted(fixture))
-                limits[name] = graph.timeouts()["test-arm64-1"]
                 if name == "impacted":
-                    self.assertEqual(legs["1"]["predicted_test_seconds"], 400)
                     self.assertIn("test-arm64: 3 of 9 selected tests are expected to execute", graph.stderr)
-        # The limit of the one leg counts its nine tests at their seconds: longer than a leg of the
-        # two-leg packing, which holds half of them.
-        self.assertGreater(limits["impacted"], limits["no impacted file"])
+                    for leg in legs.values():
+                        self.assertTrue(executing & set(leg["labels"]), leg["labels"])
+                        self.assertEqual(leg["predicted_test_seconds"], 403)
+                else:
+                    self.assertNotIn("selected tests are expected to execute", graph.stderr)
+
+    def test_a_change_to_what_sets_a_runtime_identity_counts_every_test(self):
+        # LEGION_SERVICE_IMAGES, LEGION_SERVICE_SETTINGS and LEGION_PLATFORM are in every test's key
+        # and outside the Bazel graph, so a change to what sets them (RUNTIME_IDENTITY_PATHS) re-keys
+        # every test where bazel-diff sees none: the run counts every test at its estimate. A change
+        # elsewhere keeps the impacted file's prediction.
+        labels = [f"//e:t{n}_test" for n in range(4)]
+        rows = {label: {"uncached_seconds": 100} for label in labels}
+        for path, counted in (("packages/contracts/schemas/x.json", True), (".github/workflows/ci.yaml", True),
+                              ("tools/bazelci/cmd/runtime-inputs/main.go", True), ("docs/x.md", False)):
+            with self.subTest(path=path):
+                graph = Graph(graph={label: {"kind": "sh_test"} for label in labels}, table={"targets": rows})
+                (graph.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (graph.root / path).write_text("change\n")
+                git("add", ".", cwd=graph.root)
+                git("commit", "-q", "-m", "change", cwd=graph.root)
+                self.assertEqual(graph.select("group", event="merge_group", impacted=labels[:1]).returncode, 0,
+                                 graph.stderr)
+                if counted:
+                    self.assertIn(f"the change edits {path}", graph.stderr)
+                    self.assertNotIn("selected tests are expected to execute", graph.stderr)
+                else:
+                    self.assertIn("test-arm64: 1 of 4 selected tests are expected to execute", graph.stderr)
+
+    def test_a_failed_bazel_diff_fails_only_a_pull_requests_selection(self):
+        # ci.yaml's select step: on pull_request bazel-diff's answer is the selection, so its failure
+        # fails the step; on the other routes it only tells the packing which tests will execute, so
+        # a failure prints a notice and selects with no impacted file, which counts every test.
+        lines = (HERE.parents[2] / ".github/workflows/ci.yaml").read_text().splitlines()
+        start = lines.index("      - name: Select each leg's tests from the graph")
+        at = next(n for n in range(start, len(lines)) if lines[n].strip() == "run: |")
+        indent = len(lines[at + 1]) - len(lines[at + 1].lstrip())
+        body = []
+        for line in lines[at + 1:]:
+            if line.strip() and len(line) - len(line.lstrip()) < indent:
+                break
+            body.append(line[indent:])
+        step = {"run": "\n".join(body) + "\n"}
+        for route, fails in (("pull_request", True), ("group", False), ("named", False)):
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                temp = root / "runner"
+                (temp / "ci-targets").mkdir(parents=True)
+                (temp / "route").write_text(route)
+                (temp / "ci-targets/base.txt").write_text("0" * 40 + "\n")
+                scripts = root / ".github/scripts/ci-targets"
+                scripts.mkdir(parents=True)
+                (scripts / "impacted.sh").write_text("#!/bin/sh\necho 'bazel-diff: no base worktree' >&2\nexit 1\n")
+                (scripts / "targets.py").write_text(f"#!/bin/sh\necho \"$@\" > {root}/targets-args\n")
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                (bin_dir / "bazel").write_text("#!/bin/sh\necho '{}'\n")
+                for path in (scripts / "impacted.sh", scripts / "targets.py", bin_dir / "bazel"):
+                    path.chmod(0o755)
+                env = {**os.environ, "RUNNER_TEMP": str(temp), "GITHUB_WORKSPACE": tmp, "CI_JOB": "",
+                       "CI_FRESH": "false", "CI_DAILY_PAIR": "false", "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=root, env=env,
+                                        capture_output=True, text=True)
+                if fails:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertFalse((root / "targets-args").exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("::notice::bazel-diff could not list the tests this change reaches", result.stdout)
+                    self.assertNotIn("--impacted", (root / "targets-args").read_text())
 
     def test_cached_tests_spread_evenly_across_the_legs(self):
-        # A test the cache is expected to answer packs at 0 s and changes no leg's seconds, so it
-        # goes to the leg with the fewest tests: twelve of them split six and six beside two long
-        # impacted tests, one on each leg, not twelve onto the first.
+        # A test of 0 s changes no leg's seconds, so it goes to the leg with the fewest tests: twelve
+        # of them split six and six beside two long tests, one on each leg, not twelve onto the first.
         import packing
         times = {"//s:long_a_test": 900.0, "//s:long_b_test": 900.0, **{f"//s:c{n:02d}_test": 0.0 for n in range(12)}}
         held = {label: (1.0, 0.0) for label in times}

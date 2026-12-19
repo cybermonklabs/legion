@@ -15,6 +15,13 @@ LEG_SECONDS = 600
 # --local_resources=memory=8000 caps memory.
 RUNNER_CPUS = 4
 RUNNER_MEMORY_MB = 8000
+# What a test the cache answers costs its leg, one after another: checking the cache for it and
+# fetching its result. Over the 48 test-arm64 legs of merge groups 50349068914, 50382298543,
+# 50391121299 and 50400905241, none of them fresh, a leg's Bazel run less its time before the first
+# test and its executed tests' share sum is predicted best by 1 s per cached test: 17.4% off on
+# average, against 24.2% at 0 s and 36.2% at 4 s. One group alone fits anywhere from 0.83 s to
+# 4.39 s, so the cost is no constant; 1 s errs least across them.
+CACHED_SECONDS = 1
 
 
 def share(held):

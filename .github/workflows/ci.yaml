@@ -237,10 +237,11 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-      # bazel-diff's impacted targets: on pull_request they are what the run selects; on the other
-      # routes but release the run selects its whole population and Bazel's test cache answers the
-      # tests the change did not touch, so they are the tests the packing expects to execute. A
-      # fresh run and one that owes the daily pair execute every test, so they skip bazel-diff.
+      # bazel-diff's impacted targets: on pull_request they are what the run selects, so a failure
+      # fails the job; on the other routes but release the run selects its whole population and
+      # Bazel's test cache answers the tests the change did not touch, so they only tell the packing
+      # which tests will execute, and a failure leaves it counting every test. A fresh run and one
+      # that owes the daily pair execute every test, so they skip bazel-diff.
       # why: .github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning
       - name: Select each leg's tests from the graph
         id: select
@@ -249,12 +250,18 @@ jobs:
           CI_FRESH: ${{ inputs.fresh == true }}
         run: |
           route=$(cat "$RUNNER_TEMP/route")
+          base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
+          out="$RUNNER_TEMP/ci-targets/impacted.txt"
           impacted=()
-          if [ "$route" = pull_request ] ||
-            { [ "$route" != release ] && [ "$CI_FRESH" != true ] && [ "$CI_DAILY_PAIR" != true ]; }; then
-            base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
-            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
-            impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
+          if [ "$route" = pull_request ]; then
+            .github/scripts/ci-targets/impacted.sh "$base" "$out"
+            impacted=(--impacted "$out" --base "$base")
+          elif [ "$route" != release ] && [ "$CI_FRESH" != true ] && [ "$CI_DAILY_PAIR" != true ]; then
+            if .github/scripts/ci-targets/impacted.sh "$base" "$out"; then
+              impacted=(--impacted "$out" --base "$base")
+            else
+              echo "::notice::bazel-diff could not list the tests this change reaches from $base, so the packing counts every selected test at its measured seconds"
+            fi
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
