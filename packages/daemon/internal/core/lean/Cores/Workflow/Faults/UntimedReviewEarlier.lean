@@ -85,7 +85,8 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }
   let st := decideEach st t rv d own li linked entry
-  let own' := own || d.head != "" && st.s.pullRequest.state == PullRequestOpen && st.s.pullRequest.head == d.head
+  let own' := own || mergesInRound pr own && d.head != "" && st.s.pullRequest.state == PullRequestOpen &&
+    st.s.pullRequest.head == d.head
   if own' then return startApproval st d rv
   return st
 

@@ -928,15 +928,21 @@ def startApproval (st : Stepping) (d : ReviewDecision) (rv : Review) : Stepping 
   else st
 
 /-- The decision `d` of a review of `pr` is written on each pull request of the round it decides (INFRA-3570 spec
-v109, R27, "A review round"; the engine's `decideEach`): on `pr` itself, and on each other pull request of the round at
-the head it was given at. The task's own is the review step's row's, where Legion's own review of the entry that stands,
-its task given, also moves the commit the step read (R11; R27, "The commit that a review read"). Told marks stay with
-the run. -/
+v109, R27, "A review round"; the engine's `decideEach`): on `pr` itself, and, where `pr` is in the round, on each other
+member of the round at the head it was given at (the rule sheet's W2: "Where that pull request is in the round, it also
+decides each other member of the round at the same head"). The round is the engine's: the task's own pull request and
+each linked one that merges in it, a linked draft not (`mergesInRound`, as `reviewRound` reads it; the engine's
+`decideEach`, `workflow/review.go:1203-1207` at 3e5132c7). So a review of a linked draft decides that draft alone, and
+no review decides a linked draft through its head. The task's own is the review step's row's, where Legion's own review
+of the entry that stands, its task given, also moves the commit the step read (R11; R27, "The commit that a review
+read"). Told marks stay with the run. -/
 def decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (own : Bool) (li : Nat) (linked : Bool)
     (entry : Run) : Stepping := Id.run do
   let mut st := st
-  let shares := fun (other : PullRequest) => d.head != "" && other.state == PullRequestOpen && other.head == d.head
-  if own || shares st.s.pullRequest then
+  let inRound := own || linked && mergesInRound (st.s.linked.getD li default) false
+  let shares := fun (other : PullRequest) (member : Bool) =>
+    inRound && member && d.head != "" && other.state == PullRequestOpen && other.head == d.head
+  if own || shares st.s.pullRequest true then
     let place := rolePlace t Reviewer
     let row := rowAt st.s.rows t.id place Reviewer
     let mut row := { row with decision := { d with toldHead := row.decision.toldHead, toldState := row.decision.toldState,
@@ -955,7 +961,7 @@ def decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (ow
     st := { st with s.rows := putRow st.s.rows row }
   let mut i := 0
   for other in st.s.linked do
-    if linked && i == li || shares other then
+    if linked && i == li || shares other (mergesInRound other false) then
       let od := other.decision
       st := { st with s.linked := st.s.linked.set i { other with decision := { d with toldHead := od.toldHead,
                                                                                       toldState := od.toldState,
@@ -1053,7 +1059,10 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }
   let st := decideEach st t rv d own li linked entry
-  let own' := own || d.head != "" && st.s.pullRequest.state == PullRequestOpen && st.s.pullRequest.head == d.head
+  -- R13 v117: the review approves the own pull request where it decides it: its own review, or one of another member
+  -- of the round at its head (W2; `decideEach`), never one of a linked draft.
+  let own' := own || mergesInRound pr own && d.head != "" && st.s.pullRequest.state == PullRequestOpen &&
+    st.s.pullRequest.head == d.head
   if own' then return startApproval st d rv
   return st
 

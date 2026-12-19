@@ -374,13 +374,16 @@ def withoutDeferred (row : Row) : Row := Id.run do
 
 /-- The round of `t` waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570 spec v109, R27, "The wait on GitHub"): a
 report at a conflicting head defers its notice to GitHub's merge state (the core's rule 17), or an approval of a pull
-request of the round waits on its merge state. -/
+request of the round waits on its merge state. The round's pull requests are `reviewRound`'s: the task's own and each
+open linked one that merges in it, a linked draft not (`mergesInRound`; the engine owes no read of GitHub's merge state
+for a linked pull request outside the round, `mergeStateOwed`, `workflow/review.go:2097` at 3e5132c7). -/
 def roundWaits (s : State) (t : Task) : Bool :=
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
   roundStands t &&
     (s.pullRequest.state != "" && deferredFor row s.pullRequest ||
      s.pullRequest.state != "" && roundWaitsOnMergeState row.decision s.pullRequest true ||
-     worksLinks t && s.linked.any fun pr => pr.state == PullRequestOpen && roundWaitsOnMergeState pr.decision pr false)
+     worksLinks t && s.linked.any fun pr =>
+       pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false)
 
 def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   if d.toldHead != head then []

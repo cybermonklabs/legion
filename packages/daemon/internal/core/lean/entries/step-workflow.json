@@ -129,7 +129,11 @@
       "Cores.Workflow.ClarifyFailure",
       "Cores.Workflow.Faults.ClarifySilent",
       "Cores.Workflow.Witnesses.ClearedEntryReview",
-      "Cores.Workflow.Faults.ClearedEntryMoves"
+      "Cores.Workflow.Faults.ClearedEntryMoves",
+      "Cores.Workflow.RoundMembers",
+      "Cores.Workflow.Witnesses.RoundMembers",
+      "Cores.Workflow.Faults.SharesOutsideRound",
+      "Cores.Workflow.Faults.WaitsOutsideRound"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8462,6 +8466,76 @@
       "name": "Workflow.Faults.ClearedEntryMoves.control",
       "module": "Cores.Workflow.Faults.ClearedEntryMoves",
       "test": "TestLean_Faults_ClearedEntryMoves_control"
+    },
+    {
+      "name": "Workflow.RoundMembers.decideEach_outsider",
+      "module": "Cores.Workflow.RoundMembers",
+      "test": "TestLean_RoundMembers_decideEach_outsider"
+    },
+    {
+      "name": "Workflow.RoundMembers.decideEach_no_outsider",
+      "module": "Cores.Workflow.RoundMembers",
+      "test": "TestLean_RoundMembers_decideEach_no_outsider"
+    },
+    {
+      "name": "Workflow.RoundMembers.reviewOn_draft_approves_nothing",
+      "module": "Cores.Workflow.RoundMembers",
+      "test": "TestLean_RoundMembers_reviewOn_draft_approves_nothing"
+    },
+    {
+      "name": "Workflow.RoundMembers.roundWaits_drafts",
+      "module": "Cores.Workflow.RoundMembers",
+      "test": "TestLean_RoundMembers_roundWaits_drafts"
+    },
+    {
+      "name": "Workflow.Witnesses.RoundMembers.draft_review_decides_itself",
+      "module": "Cores.Workflow.Witnesses.RoundMembers",
+      "test": "TestLean_Witnesses_RoundMembers_draft_review_decides_itself"
+    },
+    {
+      "name": "Workflow.Witnesses.RoundMembers.member_review_shares",
+      "module": "Cores.Workflow.Witnesses.RoundMembers",
+      "test": "TestLean_Witnesses_RoundMembers_member_review_shares"
+    },
+    {
+      "name": "Workflow.Witnesses.RoundMembers.own_review_skips_draft",
+      "module": "Cores.Workflow.Witnesses.RoundMembers",
+      "test": "TestLean_Witnesses_RoundMembers_own_review_skips_draft"
+    },
+    {
+      "name": "Workflow.Witnesses.RoundMembers.draft_approval_waits_nothing",
+      "module": "Cores.Workflow.Witnesses.RoundMembers",
+      "test": "TestLean_Witnesses_RoundMembers_draft_approval_waits_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.RoundMembers.member_approval_waits",
+      "module": "Cores.Workflow.Witnesses.RoundMembers",
+      "test": "TestLean_Witnesses_RoundMembers_member_approval_waits"
+    },
+    {
+      "name": "Workflow.Faults.SharesOutsideRound.facts",
+      "module": "Cores.Workflow.Faults.SharesOutsideRound",
+      "test": "TestLean_Faults_SharesOutsideRound_facts"
+    },
+    {
+      "name": "Workflow.Faults.SharesOutsideRound.fires",
+      "module": "Cores.Workflow.Faults.SharesOutsideRound",
+      "test": "TestLean_Faults_SharesOutsideRound_fires"
+    },
+    {
+      "name": "Workflow.Faults.SharesOutsideRound.control_here",
+      "module": "Cores.Workflow.Faults.SharesOutsideRound",
+      "test": "TestLean_Faults_SharesOutsideRound_control_here"
+    },
+    {
+      "name": "Workflow.Faults.WaitsOutsideRound.fires",
+      "module": "Cores.Workflow.Faults.WaitsOutsideRound",
+      "test": "TestLean_Faults_WaitsOutsideRound_fires"
+    },
+    {
+      "name": "Workflow.Faults.WaitsOutsideRound.control_here",
+      "module": "Cores.Workflow.Faults.WaitsOutsideRound",
+      "test": "TestLean_Faults_WaitsOutsideRound_control_here"
     }
   ],
   "faults": [
@@ -10955,6 +11029,46 @@
       "test": "TestLean_Faults_ClearedEntryMoves_refutes",
       "valid": "Workflow.Witnesses.ClearedEntryReview.review_moves_only_given",
       "valid_test": "TestLean_Witnesses_ClearedEntryReview_review_moves_only_given"
+    },
+    {
+      "id": "shares-outside-round",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SharesOutsideRound",
+      "refutes": "Workflow.RoundMembers.decideEach_outsider",
+      "witness": "Workflow.Faults.SharesOutsideRound.refutes_outsider",
+      "test": "TestLean_Faults_SharesOutsideRound_refutes_outsider",
+      "valid": "Workflow.Faults.SharesOutsideRound.control_outsider",
+      "valid_test": "TestLean_Faults_SharesOutsideRound_control_outsider"
+    },
+    {
+      "id": "shares-into-draft",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SharesOutsideRound",
+      "refutes": "Workflow.RoundMembers.decideEach_no_outsider",
+      "witness": "Workflow.Faults.SharesOutsideRound.refutes_into_draft",
+      "test": "TestLean_Faults_SharesOutsideRound_refutes_into_draft",
+      "valid": "Workflow.Faults.SharesOutsideRound.control_into_draft",
+      "valid_test": "TestLean_Faults_SharesOutsideRound_control_into_draft"
+    },
+    {
+      "id": "approves-through-draft",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SharesOutsideRound",
+      "refutes": "Workflow.RoundMembers.reviewOn_draft_approves_nothing",
+      "witness": "Workflow.Faults.SharesOutsideRound.refutes_approves",
+      "test": "TestLean_Faults_SharesOutsideRound_refutes_approves",
+      "valid": "Workflow.Faults.SharesOutsideRound.control_approves",
+      "valid_test": "TestLean_Faults_SharesOutsideRound_control_approves"
+    },
+    {
+      "id": "waits-outside-round",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.WaitsOutsideRound",
+      "refutes": "Workflow.RoundMembers.roundWaits_drafts",
+      "witness": "Workflow.Faults.WaitsOutsideRound.refutes",
+      "test": "TestLean_Faults_WaitsOutsideRound_refutes",
+      "valid": "Workflow.Faults.WaitsOutsideRound.control",
+      "valid_test": "TestLean_Faults_WaitsOutsideRound_control"
     }
   ]
 }

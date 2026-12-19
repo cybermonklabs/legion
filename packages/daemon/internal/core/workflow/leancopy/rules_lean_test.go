@@ -2024,6 +2024,127 @@ func TestLean_Faults_ClarifySilent_control_here(t *testing.T) {
 	faultsClarifySilent.Check(t, "Workflow.Faults.ClarifySilent.control_here")
 }
 
+// W2: a review decides the members of the round alone, and only members wait on GitHub (CoreDeletions' gap 8); the
+// table on the step, and the old readings planted, each refuted by its rule, with the copy's controls.
+
+var roundMembers = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundMembers",
+	"Workflow.RoundMembers.decideEach_outsider",
+	"Workflow.RoundMembers.decideEach_no_outsider",
+	"Workflow.RoundMembers.reviewOn_draft_approves_nothing",
+	"Workflow.RoundMembers.roundWaits_drafts")
+
+func TestLean_RoundMembers_decideEach_outsider(t *testing.T) {
+	roundMembers.Check(t, "Workflow.RoundMembers.decideEach_outsider")
+}
+
+func TestLean_RoundMembers_decideEach_no_outsider(t *testing.T) {
+	roundMembers.Check(t, "Workflow.RoundMembers.decideEach_no_outsider")
+}
+
+func TestLean_RoundMembers_reviewOn_draft_approves_nothing(t *testing.T) {
+	roundMembers.Check(t, "Workflow.RoundMembers.reviewOn_draft_approves_nothing")
+}
+
+func TestLean_RoundMembers_roundWaits_drafts(t *testing.T) {
+	roundMembers.Check(t, "Workflow.RoundMembers.roundWaits_drafts")
+}
+
+var witnessesRoundMembers = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RoundMembers",
+	"Workflow.Witnesses.RoundMembers.draft_review_decides_itself",
+	"Workflow.Witnesses.RoundMembers.member_review_shares",
+	"Workflow.Witnesses.RoundMembers.own_review_skips_draft",
+	"Workflow.Witnesses.RoundMembers.draft_approval_waits_nothing",
+	"Workflow.Witnesses.RoundMembers.member_approval_waits")
+
+func TestLean_Witnesses_RoundMembers_draft_review_decides_itself(t *testing.T) {
+	witnessesRoundMembers.Check(t, "Workflow.Witnesses.RoundMembers.draft_review_decides_itself")
+}
+
+func TestLean_Witnesses_RoundMembers_member_review_shares(t *testing.T) {
+	witnessesRoundMembers.Check(t, "Workflow.Witnesses.RoundMembers.member_review_shares")
+}
+
+func TestLean_Witnesses_RoundMembers_own_review_skips_draft(t *testing.T) {
+	witnessesRoundMembers.Check(t, "Workflow.Witnesses.RoundMembers.own_review_skips_draft")
+}
+
+func TestLean_Witnesses_RoundMembers_draft_approval_waits_nothing(t *testing.T) {
+	witnessesRoundMembers.Check(t, "Workflow.Witnesses.RoundMembers.draft_approval_waits_nothing")
+}
+
+func TestLean_Witnesses_RoundMembers_member_approval_waits(t *testing.T) {
+	witnessesRoundMembers.Check(t, "Workflow.Witnesses.RoundMembers.member_approval_waits")
+}
+
+var faultsSharesOutsideRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SharesOutsideRound",
+	"Workflow.Faults.SharesOutsideRound.facts",
+	"Workflow.Faults.SharesOutsideRound.fires",
+	"Workflow.Faults.SharesOutsideRound.refutes_outsider",
+	"Workflow.Faults.SharesOutsideRound.refutes_into_draft",
+	"Workflow.Faults.SharesOutsideRound.refutes_approves",
+	"Workflow.Faults.SharesOutsideRound.control_outsider",
+	"Workflow.Faults.SharesOutsideRound.control_into_draft",
+	"Workflow.Faults.SharesOutsideRound.control_approves",
+	"Workflow.Faults.SharesOutsideRound.control_here")
+
+func TestLean_Faults_SharesOutsideRound_facts(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.facts")
+}
+
+func TestLean_Faults_SharesOutsideRound_fires(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.fires")
+}
+
+func TestLean_Faults_SharesOutsideRound_refutes_outsider(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.refutes_outsider")
+}
+
+func TestLean_Faults_SharesOutsideRound_refutes_into_draft(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.refutes_into_draft")
+}
+
+func TestLean_Faults_SharesOutsideRound_refutes_approves(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.refutes_approves")
+}
+
+func TestLean_Faults_SharesOutsideRound_control_outsider(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.control_outsider")
+}
+
+func TestLean_Faults_SharesOutsideRound_control_into_draft(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.control_into_draft")
+}
+
+func TestLean_Faults_SharesOutsideRound_control_approves(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.control_approves")
+}
+
+func TestLean_Faults_SharesOutsideRound_control_here(t *testing.T) {
+	faultsSharesOutsideRound.Check(t, "Workflow.Faults.SharesOutsideRound.control_here")
+}
+
+var faultsWaitsOutsideRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.WaitsOutsideRound",
+	"Workflow.Faults.WaitsOutsideRound.fires",
+	"Workflow.Faults.WaitsOutsideRound.refutes",
+	"Workflow.Faults.WaitsOutsideRound.control",
+	"Workflow.Faults.WaitsOutsideRound.control_here")
+
+func TestLean_Faults_WaitsOutsideRound_fires(t *testing.T) {
+	faultsWaitsOutsideRound.Check(t, "Workflow.Faults.WaitsOutsideRound.fires")
+}
+
+func TestLean_Faults_WaitsOutsideRound_refutes(t *testing.T) {
+	faultsWaitsOutsideRound.Check(t, "Workflow.Faults.WaitsOutsideRound.refutes")
+}
+
+func TestLean_Faults_WaitsOutsideRound_control(t *testing.T) {
+	faultsWaitsOutsideRound.Check(t, "Workflow.Faults.WaitsOutsideRound.control")
+}
+
+func TestLean_Faults_WaitsOutsideRound_control_here(t *testing.T) {
+	faultsWaitsOutsideRound.Check(t, "Workflow.Faults.WaitsOutsideRound.control_here")
+}
+
 var faultsMergedStands = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedStands",
 	"Workflow.Faults.MergedStands.controls",
 	"Workflow.Faults.MergedStands.site1_control",

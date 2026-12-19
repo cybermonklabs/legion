@@ -911,11 +911,13 @@ theorem RWI.putRow' {T : Task} {s s' : State} {r : Row} (hr : s'.rows = putRow s
     (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked) (h : r.task ≠ T.id) : RWI T s s' := fun hw => by
   rwa [roundWaits_of (by rw [hr, rowAt_putRow_ne h]) hp hl] at hw
 
-/-- A linked pull request whose decision `withoutLinkedDecisions` cleared waits on no merge state. -/
+/-- A linked pull request of the round (`mergesInRound`, as `roundWaits` reads them) whose decision
+`withoutLinkedDecisions` cleared waits on no merge state. -/
 theorem withoutLinked_any (linked : List PullRequest) :
     ((withoutLinkedDecisions linked).any fun pr =>
-        pr.state == PullRequestOpen && roundWaitsOnMergeState pr.decision pr false) = true →
-      (linked.any fun pr => pr.state == PullRequestOpen && roundWaitsOnMergeState pr.decision pr false) = true := by
+        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) = true →
+      (linked.any fun pr =>
+        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) = true := by
   unfold withoutLinkedDecisions
   split
   · exact id

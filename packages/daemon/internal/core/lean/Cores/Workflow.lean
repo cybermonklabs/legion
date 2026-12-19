@@ -217,6 +217,10 @@ import Cores.Workflow.ClarifyFailure
 import Cores.Workflow.Faults.ClarifySilent
 import Cores.Workflow.Witnesses.ClearedEntryReview
 import Cores.Workflow.Faults.ClearedEntryMoves
+import Cores.Workflow.RoundMembers
+import Cores.Workflow.Witnesses.RoundMembers
+import Cores.Workflow.Faults.SharesOutsideRound
+import Cores.Workflow.Faults.WaitsOutsideRound
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
