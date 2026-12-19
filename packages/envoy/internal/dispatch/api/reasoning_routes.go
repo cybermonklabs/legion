@@ -449,21 +449,9 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	for index, text := range input.Findings {
 		input.Findings[index] = pmdoc.LineFeeds(text)
 	}
-	if blankText(input.Kind) {
-		writeError(w, r, apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead(requestAPIVersion(r)))
+	if err := lensInvocationRefusal(&input.Kind, &input.On, input.Findings, requestAPIVersion(r)); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
-	}
-	if blankText(input.On) {
-		writeError(w, r, apicode.LensInput,
-			"on is required: the dispatch:// address of the node under the issue the lens is invoked on")
-		return
-	}
-	for index, text := range input.Findings {
-		if blankText(text) {
-			writeError(w, r, apicode.LensInput, fmt.Sprintf("finding %d holds no text", index+1))
-			return
-		}
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.proving); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -481,55 +469,17 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	on, onEnd, err := findWrittenNode(ctx, tx, reader, key, input.On)
+	invocation, err := readLensInvocation(ctx, tx, reader, key, input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	kind, err := lensKindNamed(ctx, tx, reader, input.Kind)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	id := uuid.NewString()
-	address := lensAddress(id)
-	// A lens with no visibility of its own is no wider than the node it stands on.
-	visibility := cmp.Or(input.Visibility, on.Visibility)
-	var verdict *string
-	if input.Verdict != nil && !blankText(*input.Verdict) {
-		verdict = input.Verdict
-	}
-	lens := newLens(id, kind.ID, onEnd, visibility, verdict)
-	var triggeredBy *string
-	// The lens a refusal of the lens's triggered_by names after the lens; a lens invoked with no
-	// trigger leaves it the zero end, whose empty address NamedAt reads as not named.
-	var triggerNamed namedEnd
-	// The trigger, which the write reads again under the issue's owner lock (refuseGoneFarEnds).
-	var farEnds []namedEnd
-	if input.TriggeredBy != nil {
-		trigger, triggerEnd, err := findEndUnderIssue(ctx, tx, reader, key, *input.TriggeredBy)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		lens.tuples = append(lens.tuples, graphstore.Tuple{
-			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleTriggeredBy,
-			ToKind: triggerEnd.kind, ToID: triggerEnd.id,
-		})
-		triggeredBy = &trigger.Ref
-		triggerNamed = namedEnd{storedEnd: triggerEnd, address: trigger.Ref}
-		farEnds = []namedEnd{{storedEnd: triggerEnd, address: *input.TriggeredBy}}
-	}
-	nodes := []reasoningNode{lens}
-	for _, text := range input.Findings {
-		nodes = append(nodes, newFinding(id, visibility, text))
 	}
 	written, err := writeReasoningNodes(ctx, tx, reasoningWrite{
-		reasoningCaller: caller, issue: key, at: at, nodes: nodes, farEnds: farEnds,
+		reasoningCaller: caller, issue: key, at: at, nodes: invocation.nodes, farEnds: invocation.farEnds,
 	})
 	if err != nil {
 		// The ends a refusal of the lens's triggered_by names: the lens, then the lens it names.
-		refusal, _ := refusalNamed(err, namedEnd{storedEnd: storedEnd{kind: graphstore.KindLens, id: id}, address: address}, triggerNamed)
+		refusal, _ := refusalNamed(err, namedEnd{storedEnd: storedEnd{kind: graphstore.KindLens, id: invocation.id}, address: invocation.address}, invocation.triggerNamed)
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
@@ -539,8 +489,8 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	}
 	invoked := written[0]
 	answer := lensInvoked{
-		Address: address, ID: id, Kind: kind.ID, On: cmp.Or(on.Ref, input.On),
-		Verdict: verdict, TriggeredBy: triggeredBy, Author: writtenAuthor(invoked),
+		Address: invocation.address, ID: invocation.id, Kind: invocation.kind.ID, On: cmp.Or(invocation.on.Ref, input.On),
+		Verdict: invocation.verdict, TriggeredBy: invocation.triggeredBy, Author: writtenAuthor(invoked),
 		CreatedAt: invoked.MadeAt, State: invoked.State, Visibility: invoked.Visibility,
 		Findings: make([]lensFinding, 0, len(input.Findings)),
 	}
@@ -551,8 +501,88 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	// stores their trees behind its commit, so for a caller that asked for the trees the store
 	// finds those readings in the process's cache (priorityAnswer).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
-	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
+	s.storeDisplayTrees(ctx, invocation.id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
+}
+
+// lensInvocationRefusal is every refusal a lens invocation's own fields earn, before anything is
+// read: no kind, no on, a finding with no text. A nil kind or on is one the request leaves out,
+// which a capability check passes; the call itself always names both, the empty string where its
+// body holds neither.
+func lensInvocationRefusal(kind, on *string, findings []string, version apiVersion) error {
+	if kind != nil && blankText(*kind) {
+		return errorf(apicode.LensKindRequired,
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", lensCatalogueRead(version))
+	}
+	if on != nil && blankText(*on) {
+		return errorf(apicode.LensInput,
+			"on is required: the dispatch:// address of the node under the issue the lens is invoked on")
+	}
+	for index, text := range findings {
+		if blankText(text) {
+			return errorf(apicode.LensInput, "finding %d holds no text", index+1)
+		}
+	}
+	return nil
+}
+
+// lensInvocation is what a lens's write reads before it writes: the node it is invoked on, its
+// kind, the id and the address the lens takes, its visibility and its verdict, the trigger it
+// names, and the lens and its findings as the write states them, with the far end it reads again
+// under the issue's lock.
+type lensInvocation struct {
+	on           model.GraphNode
+	kind         model.GraphNode
+	id, address  string
+	visibility   string
+	verdict      *string
+	triggeredBy  *string
+	triggerNamed namedEnd
+	nodes        []reasoningNode
+	farEnds      []namedEnd
+}
+
+// readLensInvocation reads, on q for reader, the node input invokes a lens on under the issue key,
+// its kind and its trigger, and states the lens and its findings under a new id: the reads
+// invokeLensFrom makes in its transaction before it writes, which a capability check makes on its
+// own.
+func readLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor, key string, input lensInvocationInput) (lensInvocation, error) {
+	on, onEnd, err := findWrittenNode(ctx, q, reader, key, input.On)
+	if err != nil {
+		return lensInvocation{}, err
+	}
+	kind, err := lensKindNamed(ctx, q, reader, input.Kind)
+	if err != nil {
+		return lensInvocation{}, err
+	}
+	id := uuid.NewString()
+	// A lens with no visibility of its own is no wider than the node it stands on.
+	invocation := lensInvocation{on: on, kind: kind, id: id, address: lensAddress(id), visibility: cmp.Or(input.Visibility, on.Visibility)}
+	if input.Verdict != nil && !blankText(*input.Verdict) {
+		invocation.verdict = input.Verdict
+	}
+	lens := newLens(id, kind.ID, onEnd, invocation.visibility, invocation.verdict)
+	if input.TriggeredBy != nil {
+		trigger, triggerEnd, err := findEndUnderIssue(ctx, q, reader, key, *input.TriggeredBy)
+		if err != nil {
+			return lensInvocation{}, err
+		}
+		lens.tuples = append(lens.tuples, graphstore.Tuple{
+			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleTriggeredBy,
+			ToKind: triggerEnd.kind, ToID: triggerEnd.id,
+		})
+		invocation.triggeredBy = &trigger.Ref
+		// The lens a refusal of the lens's triggered_by names after the lens; a lens invoked with no
+		// trigger leaves it the zero end, whose empty address NamedAt reads as not named.
+		invocation.triggerNamed = namedEnd{storedEnd: triggerEnd, address: trigger.Ref}
+		// The trigger, which the write reads again under the issue's owner lock (refuseGoneFarEnds).
+		invocation.farEnds = []namedEnd{{storedEnd: triggerEnd, address: *input.TriggeredBy}}
+	}
+	invocation.nodes = []reasoningNode{lens}
+	for _, text := range input.Findings {
+		invocation.nodes = append(invocation.nodes, newFinding(id, invocation.visibility, text))
+	}
+	return invocation, nil
 }
 
 // --- POST /api/v1/issues/{key}/nodes/{id}/findings ----------------------------------------------

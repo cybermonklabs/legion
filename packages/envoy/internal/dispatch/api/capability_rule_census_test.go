@@ -441,8 +441,17 @@ var capabilityCensusSiteStops = map[string]map[string]string{
 	"api.server.writeComment":               {"ROUTE_CHANGED": "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"},
 	"api.server.deliverMessageResuming":     {"MESSAGE_TARGET_CHANGED": "a bounded retry whose target another writer moved at every attempt (resolveThenLock), which no read can judge"},
 	"api.server.writeIssue":                 {"RANK_CONTENDED": "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"},
+	"api.writeReasoningNodes": {
+		"NODE_GONE": "the store's write finds the document a lens stands on removed while the write waited for the issue's owner lock (graphstore.NoDocumentRowError), another writer's change, which no read can judge",
+	},
+	"api.server.syncProjectSources": {
+		"SOURCE_NOT_FOUND": "the import's own listing of the project's sources, which the sync reaches only after projectSourcesRefusal read them: only another writer's removal of every source in between makes it refuse, which no read can judge",
+	},
 	"api.writeExternalLinks": {
 		"EXTERNAL_LINK_TAKEN": "the unique index's own branch, the answer to a race after refuseTakenExternalLinks read the links' owners in the write's read phase",
+	},
+	"api.server.createProjectFrom": {
+		"PROJECT_EXISTS": "each unique index's own branch, the answer to a race after heldProjectKeyRefusal read both rows the indexes guard in the write's transaction",
 	},
 	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": censusKeyedReason},
 	"api.server.resumedStatusChange": {"KEY_IN_FLIGHT": censusKeyedReason},
@@ -528,6 +537,10 @@ var capabilityCensusRouteStops = map[string]map[string]routeStop{
 		"api.indexedCheckBlock":                  censusAfterProvedByCI,
 		"api.server.recordResultUnderOwnerLocks": censusAfterProvedByCI,
 		"api.server.refuseResultScreenshots":     censusAfterProvedByCI,
+	},
+	"POST /api/v2/projects/{key}/architecture-syncs": {
+		"architecture.Importer.Sync":        {reason: censusArchitectureImportReason},
+		"architecture.Importer.SyncProject": {reason: censusArchitectureImportReason},
 	},
 	"POST /api/v2/artifacts/{id}/edits": {
 		"docs.Service.NamedVersion":    {reason: "the edit's named version, which the write reaches only after ApplyOps, named at-call on every edit", atCall: "docs.Service.ApplyOps"},
@@ -641,6 +654,11 @@ const (
 	censusSuggestionKindReason = "stored state: each caller ignores its ErrAnchorMissing, and its other refusals are DOC_SCHEMA and the document read's own, " +
 		"which no write of this server produces"
 )
+
+// censusArchitectureImportReason is why the census does not count an architecture source's import
+// on the sync route: its refusals never reach the call's answer.
+const censusArchitectureImportReason = "the import records its own failure on the source's row (last_error), which the route answers 200 " +
+	"with the row; only a failure it could not record reaches the answer, a failed write and no refusal"
 
 // censusAnchorWrites are the live-document entries an anchored comment or ask reaches past the one
 // the judge names at-call for its anchor (resolveAnchor): a quote's mark (docs.Service.MarkQuote)

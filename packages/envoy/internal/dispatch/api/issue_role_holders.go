@@ -279,13 +279,7 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	}
 	if actor.ID == legionDaemonSessionOf(key) {
 		caller, _, err := s.optionalActor(r)
-		switch {
-		case err != nil || caller.Credential.Holds(model.ScopePerson):
-			return false
-		case credentialProvesSession(caller):
-			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)
-		}
-		return caller.Owner == nil
+		return err == nil && ownDaemonCaller(caller, actor.ID)
 	}
 	project, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
 	if !daemon {
@@ -294,6 +288,20 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	session, proved := s.callerSession(r)
 	named, ok := s.callerProject(r)
 	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+}
+
+// ownDaemonCaller is isIssueDaemon's rule for a caller, the actor optionalActor resolved, that
+// writes as daemon, the Legion daemon session of the issue's own project: no credential that acts
+// for a person; a credential that proves a session proves daemon and holds legion-status; any
+// other is one that acts for nobody.
+func ownDaemonCaller(caller model.Actor, daemon string) bool {
+	switch {
+	case caller.Credential.Holds(model.ScopePerson):
+		return false
+	case credentialProvesSession(caller):
+		return caller.ID == daemon && caller.Credential.Holds(model.ScopeLegionStatus)
+	}
+	return caller.Owner == nil
 }
 
 // heldRole is the role that session holds on issueKey, and "" when it holds none. An empty session

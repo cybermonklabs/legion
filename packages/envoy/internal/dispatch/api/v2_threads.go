@@ -1164,8 +1164,8 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+	if err := handoffCallerRefusal(human); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {

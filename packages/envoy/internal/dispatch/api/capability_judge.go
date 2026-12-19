@@ -257,9 +257,10 @@ var stepTargetPaths = map[string]projectPath{
 }
 
 // readStepTargets reads the targets of step on q as its call's handler first reads them, and
-// answers whether caller reads each: every object the path names (stepTargetPaths), and the
-// project a body names for a write of one (scopeProjectInBody), read as the handler reads it but
-// with no lock. Each object's project is read first, through the project check's resolver, and
+// answers whether caller reads each: every object the path names (stepTargetPaths), the rows a
+// body names that its call answers as not found (stepBodyTargets), and the project a body names
+// for a write of one (scopeProjectInBody), read as the handler reads it but with no lock. Each
+// object's project is read first, through the project check's resolver, and
 // one of a project the caller does not read now (viewerReads) is unreadable: for a document, the
 // hidden-document rule (withinSeenDocument), before any read that could answer 410 or 400. Then
 // whether the object exists is read through its handler's own read (stepTargetHeld), and one no
@@ -286,6 +287,11 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 			return false, err
 		}
 	}
+	if read, declared := stepBodyTargets[step.route.Method+" "+step.route.Pattern]; declared && step.decoded != nil {
+		if readable, err := read(s, ctx, q, caller, step); err != nil || !readable {
+			return false, err
+		}
+	}
 	if step.route.Scope != scopeProjectInBody || step.decoded == nil {
 		return true, nil
 	}
@@ -300,6 +306,27 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 		return false, err
 	}
 	return found && viewerReads(caller.viewer, body.Project), nil
+}
+
+// stepBodyTargetRead answers whether caller reads the rows step's body names that its call
+// answers as not found, read as the call reads them; any other refusal of those reads is the
+// route's judge's to answer.
+type stepBodyTargetRead func(s *server, ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error)
+
+// stepBodyTargets is the read of the body-named targets of each route that has them, by "<METHOD>
+// /api/v2<pattern>", each declared once (declareStepBodyTargets): a target a body names is read
+// where a path's is, so a missing one and one the caller may not see answer alike.
+var stepBodyTargets = map[string]stepBodyTargetRead{}
+
+// declareStepBodyTargets declares read the read of route's body-named targets, in a package-level
+// var of the file that holds the route's judge. It answers true, for that var, and panics for a
+// route declared twice.
+func declareStepBodyTargets(route string, read stepBodyTargetRead) bool {
+	if _, declared := stepBodyTargets[route]; declared {
+		panic("api: a second read of body-named targets declared for " + route)
+	}
+	stepBodyTargets[route] = read
+	return true
 }
 
 // stepTargetHeld is whether the object of kind of that a path names by value exists, read on q

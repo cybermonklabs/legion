@@ -412,7 +412,14 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 }
 
 func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
-	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
+	err := sourceNotFoundError(key, repo)
+	writeError(w, r, err.code, err.message)
+}
+
+// sourceNotFoundError is the 404 SOURCE_NOT_FOUND of a source from repo the project key does not
+// hold.
+func sourceNotFoundError(key, repo string) *apiError {
+	return errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 
 // sourcePathRepo reads the {owner}/{repo} path segments as parseSourceRepo reads a repository.

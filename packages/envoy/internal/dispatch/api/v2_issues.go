@@ -1271,18 +1271,12 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
 	// is, read so before it is trimmed, as POST /api/v1/results/{id}/retract reads it.
 	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
-	if body.Reason == "" {
-		writeError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	if err := retractionReasonRefusal(body.Reason); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	unchanged := func(standing model.CheckResultRetracted) bool {
-		// The standing reason is compared with line feeds alone too, as every reader of it reads
-		// it, so a reason an earlier write stored with its carriage returns is still the reason
-		// sent again.
-		present := body
-		present.Reason = pmdoc.LineFeeds(standing.Reason)
-		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
+		return retractionChangesNothing(body, actor, standing)
 	}
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
 		return

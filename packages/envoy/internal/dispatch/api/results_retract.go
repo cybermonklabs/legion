@@ -63,9 +63,8 @@ func (s *server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
 	// is, read so before it is trimmed, as PUT /api/v2/results/{id}/state reads it too.
 	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
-	if reason == "" {
-		writeError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	if err := retractionReasonRefusal(reason); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !requireUUIDPath(w, r, "result", apicode.ResultIDInput) {
@@ -143,26 +142,13 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	retracted, err := resultIsRetracted(r.Context(), tx, resultID)
+	unchangedHolds, err := resultRetractionRefusal(r.Context(), tx, resultID, unchanged)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if retracted {
-		if unchanged != nil {
-			standing, err := standingRetraction(r.Context(), tx, resultID)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return model.CheckResultRetraction{}, false
-			}
-			if unchanged(standing) {
-				return model.CheckResultRetraction{}, true
-			}
-		}
-		writeError(w, r, apicode.ResultRetracted, fmt.Sprintf(
-			"result %s was retracted already. Read the retraction that stands, and record a new result for the check.",
-			resultID))
-		return model.CheckResultRetraction{}, false
+	if unchangedHolds {
+		return model.CheckResultRetraction{}, true
 	}
 
 	// The write phase: the event and the retraction's row, back to back, and the COMMIT behind
@@ -192,6 +178,50 @@ func (s *server) retractCheckResultAs(
 	}
 	s.publish(r.Context(), event)
 	return retraction, true
+}
+
+// retractionReasonRefusal refuses a retraction's reason, read with line feeds alone and trimmed,
+// that says nothing: 400 RETRACTION_INPUT.
+func retractionReasonRefusal(reason string) error {
+	if reason == "" {
+		return errorf(apicode.RetractionInput,
+			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	}
+	return nil
+}
+
+// resultRetractionRefusal is the rule of a second retraction of resultID, read on q: false and nil
+// where no retraction of it stands; where one stands, true where unchanged, when it is not nil,
+// answers true for it, the no-op that writes nothing, and 409 RESULT_RETRACTED otherwise.
+func resultRetractionRefusal(
+	ctx context.Context, q queryer, resultID string, unchanged func(model.CheckResultRetracted) bool,
+) (bool, error) {
+	retracted, err := resultIsRetracted(ctx, q, resultID)
+	if err != nil || !retracted {
+		return false, err
+	}
+	if unchanged != nil {
+		standing, err := standingRetraction(ctx, q, resultID)
+		if err != nil {
+			return false, err
+		}
+		if unchanged(standing) {
+			return true, nil
+		}
+	}
+	return false, errorf(apicode.ResultRetracted,
+		"result %s was retracted already. Read the retraction that stands, and record a new result for the check.", resultID)
+}
+
+// retractionChangesNothing is PUT /api/v2/results/{id}/state's no-op (putChangesNothing): body,
+// its reason already read with line feeds alone and trimmed, is the retraction that stands, sent
+// again by actor, the caller that wrote it.
+func retractionChangesNothing(body retractResultStateInput, actor model.Actor, standing model.CheckResultRetracted) bool {
+	// The standing reason is compared with line feeds alone too, as every reader of it reads it,
+	// so a reason an earlier write stored with its carriage returns is still the reason sent again.
+	present := body
+	present.Reason = pmdoc.LineFeeds(standing.Reason)
+	return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
 }
 
 // refuseRetractionBy refuses every caller but the three a retraction belongs to:
@@ -255,9 +285,9 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 // owner's lock does not: check_results is written once, by the record route under the check
 // issue's owner lock, and two retractions of one result are taken one after the other because
 // both hold that lock while they read and write (retractCheckResult).
-func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedResult, error) {
+func readRetractedResult(ctx context.Context, q queryer, id string) (retractedResult, error) {
 	var result retractedResult
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select issue_key, check_issue_key, check_block_id, commit_sha, session
 		from check_results where id = $1
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
