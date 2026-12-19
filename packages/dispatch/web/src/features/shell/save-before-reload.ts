@@ -3,6 +3,7 @@ import {
   saveEverySessionBeforeUnload,
 } from "@legion/proof-editor/editing-session";
 import type { SaveOutcome } from "@legion/proof-editor/transport";
+import { useState } from "react";
 
 /** How long a reload the page starts waits for the stores of its open documents. A store that has
  *  not answered by then holds nothing the page loses: the reload fires the page's `pagehide`,
@@ -47,4 +48,32 @@ export function reloadUnlessUnsaved(): Promise<boolean> {
     window.location.reload();
     return true;
   });
+}
+
+/** What a Reload a person pressed says while it holds for unsaved input: that input stays shown
+ *  with Copy text (`UnsavedInput`), and the next press reloads. */
+export const UNSAVED_HOLD_WORDS =
+  "Some edits are not saved in this browser - copy them, then Reload";
+
+/**
+ * A Reload button a person presses - the update notice's, the connection pill's and the error
+ * boundary's: its first press reloads unless the page shows unsaved input (`reloadUnlessUnsaved`)
+ * and holds where it does, and a press while it holds reloads once the save settles
+ * (`reloadAfterSave`). `held` says whether it holds, for the words beside the button
+ * (`UNSAVED_HOLD_WORDS`).
+ */
+export function usePersonReload(): { held: boolean; press: () => void } {
+  const [held, setHeld] = useState(false);
+  return {
+    held,
+    press: () => {
+      if (held) {
+        void reloadAfterSave();
+        return;
+      }
+      void reloadUnlessUnsaved().then((reloaded) => {
+        if (!reloaded) setHeld(true);
+      });
+    },
+  };
 }

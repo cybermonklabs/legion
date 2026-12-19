@@ -11,10 +11,19 @@
  * opens (`moveUnloadFallback`) and removes only the keys it read and recorded, so a key a tab
  * writes while the move runs stays for the move after. An edit both kept here and committed by
  * IndexedDB is two rows, and a restore applies it once: the second copy changes nothing and goes.
+ * A browser with no IndexedDB holds each kept edit in the page's memory instead, as it holds the
+ * edits it types, and keeps its key until the server answers 1 to a frame that carried it or the
+ * person discards it (`keepInMemory`).
  */
 
 import { startEverySessionSave } from "./editing-session";
-import { openPendingEdits, type RowDocument, setPageHiding } from "./pending-edits";
+import {
+  keepInMemory,
+  openPendingEdits,
+  type RowDocument,
+  readKeptRows,
+  setPageHiding,
+} from "./pending-edits";
 
 declare global {
   interface Window {
@@ -59,22 +68,40 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** The run a kept edit is part of: the edits one connection of one tab kept of one document, at
+ *  one count of its deletes and for one login, each of which builds on the one before it. */
+function runOf(row: Omit<UnloadRow, "update">): string {
+  return JSON.stringify([row.artifactId, row.clientId, row.deletes, row.login, row.document]);
+}
+
 /**
- * Writes each of `rows` to `storage` under a key of its own, in this task, in their order. A
- * storage that refuses a write - a full quota - ends the run there: each later edit builds on the
- * one refused.
+ * Writes each of `rows` to `storage` under a key of its own, in this task, in their order. A write
+ * the storage refuses - a full quota - is logged, and keeps nothing more of that edit's run, since
+ * each later edit of it builds on the one refused; the edits of every other run are still written.
  */
 export function writeUnloadFallback(
   rows: readonly UnloadRow[],
   storage: Storage,
   tabId: string = TAB_ID
 ): void {
+  const refused = new Set<string>();
   for (const { update, ...row } of rows) {
+    const run = runOf(row);
+    if (refused.has(run)) continue;
     lastKeyTime = Math.max(Date.now(), lastKeyTime + 1);
-    storage.setItem(
-      `${UNLOAD_FALLBACK_PREFIX}${tabId}:${row.artifactId}:${lastKeyTime}`,
-      JSON.stringify({ ...row, update: base64Of(update) })
-    );
+    try {
+      storage.setItem(
+        `${UNLOAD_FALLBACK_PREFIX}${tabId}:${row.artifactId}:${lastKeyTime}`,
+        JSON.stringify({ ...row, update: base64Of(update) })
+      );
+    } catch (error) {
+      refused.add(run);
+      console.error(
+        "Could not keep a document edit in localStorage as the page went, nor its later edits",
+        row.artifactId,
+        error
+      );
+    }
   }
 }
 
@@ -122,11 +149,23 @@ function rowOf(value: string | null): UnloadRow | undefined {
   }
 }
 
-/** What a move did: how many kept edits it recorded, and the kept edits it could not record,
- *  whose keys stay for a later move. */
+/** What a move did: how many kept edits it recorded; how many it holds in the page's memory, with
+ *  their keys, for a browser with no IndexedDB; and the kept edits it could not record, whose keys
+ *  stay for a later move. */
 export interface MoveOutcome {
+  inMemory: number;
   recorded: number;
   unrecorded: UnloadRow[];
+}
+
+/** Whether a row of `row`'s document that `row`'s login reads holds `row`'s edit, byte for byte. */
+async function documentHolds(row: UnloadRow): Promise<boolean> {
+  const kept = await readKeptRows(row.artifactId, row.login);
+  return kept.some(
+    ({ update }) =>
+      update.length === row.update.length &&
+      update.every((byte, index) => byte === row.update[index])
+  );
 }
 
 /**
@@ -136,7 +175,12 @@ export interface MoveOutcome {
  * did not list: a key a tab writes after that stays. One tab's edits of a document are recorded in
  * the order it made them, after the rows its store already holds; a refused record keeps its key
  * and every later key of that run, each of which builds on it, for the next move, and answers them
- * as unrecorded. A key whose value it cannot read stays as it is.
+ * as unrecorded. A record that meets a row under its key - another tab that loaded at the same
+ * time moves the same edits under the same client - counts as recorded where a row of the
+ * document holds the edit, which that tab stored, and is made again on a store opened afresh
+ * where none does. Where the browser opens no IndexedDB, it holds each edit of the run in the
+ * page's memory as a row of its document, in the same order, and keeps its key: the key goes as
+ * that row does (`keepInMemory`). A key whose value it cannot read stays as it is.
  */
 export async function moveUnloadFallback(
   storage: Storage = window.localStorage
@@ -150,13 +194,7 @@ export async function moveUnloadFallback(
       console.error("A kept document edit could not be read, and stays where it is", key);
       continue;
     }
-    const run = JSON.stringify([
-      row.artifactId,
-      row.clientId,
-      row.deletes,
-      row.login,
-      row.document,
-    ]);
+    const run = runOf(row);
     const kept = { key, row, time: Number(key.slice(key.lastIndexOf(":") + 1)) };
     const listed = runs.get(run);
     if (listed === undefined) runs.set(run, [kept]);
@@ -164,37 +202,57 @@ export async function moveUnloadFallback(
   }
   const recorded: string[] = [];
   const unrecorded: UnloadRow[] = [];
+  let inMemory = 0;
   for (const run of runs.values()) {
     run.sort((left, right) => left.time - right.time);
     const first = run[0]?.row;
     if (first === undefined) continue;
-    const store = await openPendingEdits(first.artifactId, first.clientId, first.deletes, {
-      document: first.document,
-      login: first.login,
-    });
+    const writer = { document: first.document, login: first.login };
+    const open = () => openPendingEdits(first.artifactId, first.clientId, first.deletes, writer);
+    let store = await open();
+    if (store === undefined) {
+      for (const { key, row } of run) keepInMemory(row, { key, storage });
+      inMemory += run.length;
+      continue;
+    }
     let taken = 0;
-    if (store !== undefined) {
-      try {
-        for (const { key, row } of run) {
+    try {
+      for (const { key, row } of run) {
+        try {
           await store.record(row.update, row.at).written;
-          recorded.push(key);
-          taken += 1;
+        } catch (error) {
+          const keyTaken =
+            typeof error === "object" &&
+            error !== null &&
+            "name" in error &&
+            error.name === "ConstraintError";
+          if (!keyTaken) throw error;
+          if (!(await documentHolds(row))) {
+            store.close();
+            const fresh = await open();
+            if (fresh === undefined) throw error;
+            store = fresh;
+            await store.record(row.update, row.at).written;
+          }
         }
-      } catch (error) {
-        console.error("Could not record a kept document edit; it stays for the next load", error);
-      } finally {
-        store.close();
+        recorded.push(key);
+        taken += 1;
       }
+    } catch (error) {
+      console.error("Could not record a kept document edit; it stays for the next load", error);
+    } finally {
+      store.close();
     }
     unrecorded.push(...run.slice(taken).map(({ row }) => row));
   }
   for (const key of recorded) storage.removeItem(key);
-  return { recorded: recorded.length, unrecorded };
+  return { inMemory, recorded: recorded.length, unrecorded };
 }
 
 /** The page's one move of the input a page kept as it went (`moveUnloadFallback`), made at its
  *  first reader's ask. Every reader of saved rows, and every document's admission, waits for it,
- *  so what a page that went left is a saved row, or shown as not saved, before any of them reads. */
+ *  so what a page that went left is a saved row, a row held in the page's memory, or shown as not
+ *  saved, before any of them reads. */
 let pageMove: Promise<readonly UnloadRow[]> | undefined;
 
 /** Settles once the page's move of the kept input has run, with the kept edits it could not

@@ -100,6 +100,7 @@ import {
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -569,6 +570,25 @@ function ShellReads(): null {
   useInboxCountReads();
   useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
   return null;
+}
+
+/** The connection pill once reconnecting has gone on for two minutes, with its Reload: a Reload a
+ *  person presses (`usePersonReload`), which reloads once the open documents' input is saved and
+ *  holds, saying so, while the page shows input not saved. */
+function LiveUpdatesStopped(): ReactNode {
+  const reload = usePersonReload();
+  return (
+    <p
+      aria-live="polite"
+      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+      data-testid="connection-pill"
+    >
+      {reload.held ? UNSAVED_HOLD_WORDS : "Live updates are not reaching this page"}
+      <button className="underline" onClick={reload.press} type="button">
+        Reload
+      </button>
+    </p>
+  );
 }
 
 /**
@@ -1095,16 +1115,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <PendingWritesIndicator />
           <DraftsNotKept />
           {connection === "stuck" ? (
-            <p
-              aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
-              data-testid="connection-pill"
-            >
-              Live updates are not reaching this page
-              <button className="underline" onClick={() => window.location.reload()} type="button">
-                Reload
-              </button>
-            </p>
+            <LiveUpdatesStopped />
           ) : connection === "reconnecting" ? (
             <p
               aria-live="polite"

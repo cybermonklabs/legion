@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { expect, spyOn, test } from "bun:test";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { heldSession } from "../../__tests__/held-session";
 import { ErrorBoundary } from "./ErrorBoundary";
 
 function Throwing(): never {
@@ -81,5 +82,103 @@ test("a child that renders keeps the boundary invisible", () => {
     expect(screen.getByText("content")).toBeTruthy();
   } finally {
     view.unmount();
+  }
+});
+
+// "Reload Dispatch" is a Reload a person presses: it waits until the open document's input is a
+// saved row, as the update notice's Reload does, and reloads only then. A reload taken at once
+// would drop a keystroke the editor had not read and a write IndexedDB had not committed.
+test("Reload Dispatch reloads only once the open document's save has settled", async () => {
+  const user = userEvent.setup();
+  const logged = quietConsoleError();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-boundary-reload");
+  const view = render(
+    <ErrorBoundary region="this page">
+      <Throwing />
+    </ErrorBoundary>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Reload Dispatch" }));
+
+    expect(save.asked(), "the press asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    view.unmount();
+    reload.mockRestore();
+    logged.mockRestore();
+  }
+});
+
+// Where that save reports input the store refused, the press reloads nothing and says why: the
+// reload would end the only place the input shows. A second press reloads, and the page's
+// `pagehide` keeps the input in `localStorage` as it goes.
+test("Reload Dispatch holds while the page shows unsaved input, and a second press reloads", async () => {
+  const user = userEvent.setup();
+  const logged = quietConsoleError();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-boundary-refused");
+  const refused = { unsaved: [{ from: 1, text: "refused by the store", to: 1 }] };
+  const view = render(
+    <ErrorBoundary region="this page">
+      <Throwing />
+    </ErrorBoundary>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Reload Dispatch" }));
+    expect(save.asked(), "the press asked the document's save").toBe(1);
+    await act(async () => save.answer(refused));
+
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("not saved"));
+    expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Reload Dispatch" }));
+    await act(async () => save.answer(refused));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    view.unmount();
+    reload.mockRestore();
+    logged.mockRestore();
+  }
+});
+
+// The region that failed may be the one that showed that input - the document's page - so while
+// the press holds, the boundary shows each document's input not saved itself, with Copy text:
+// the words ask the person to copy it, and it is there to copy.
+test("while Reload Dispatch holds, the boundary shows the input not saved, with Copy text", async () => {
+  const user = userEvent.setup();
+  const logged = quietConsoleError();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-boundary-lists");
+  const view = render(
+    <ErrorBoundary region="this page">
+      <Throwing />
+    </ErrorBoundary>
+  );
+  try {
+    const boundary = screen.getByTestId("error-boundary");
+    expect(within(boundary).queryByRole("region", { name: "Edits not saved" })).toBeNull();
+
+    await user.click(within(boundary).getByRole("button", { name: "Reload Dispatch" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "typed before the failure", to: 1 }] })
+    );
+
+    await waitFor(() =>
+      expect(within(boundary).getByRole("status")).toHaveTextContent("not saved")
+    );
+    const unsaved = within(boundary).getByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed before the failure")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    save.close();
+    view.unmount();
+    reload.mockRestore();
+    logged.mockRestore();
   }
 });

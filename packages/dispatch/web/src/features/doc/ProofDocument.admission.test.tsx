@@ -122,22 +122,26 @@ function keptUnloadKeys(): string[] {
   return keys;
 }
 
-/** The rows a page of Yjs client 41 kept of `artifactId` as it went: the edit that typed `text`
- *  at the end of the live document's paragraph. Written to the page's `localStorage` as that page
- *  wrote them, and a fresh move of them is due, as at the next load. */
-function keptAsThePageWent(artifactId: string, text: string): UnloadRow[] {
+/** The rows a page of Yjs client `clientId`, signed in as `login`, kept of `artifactId` as it went:
+ *  the edit that typed `text` at the end of the live document's paragraph. Written to the page's
+ *  `localStorage` as that page wrote them, and a fresh move of them is due, as at the next load. */
+function keptAsThePageWent(
+  artifactId: string,
+  text: string,
+  { clientId = 41, login = "alice" }: { clientId?: number; login?: string } = {}
+): UnloadRow[] {
   const browser = new Y.Doc();
-  browser.clientID = 41;
+  browser.clientID = clientId;
   Y.applyUpdate(browser, Y.encodeStateAsUpdate(serverWith("The live document", 100)));
   const rows: UnloadRow[] = [];
   browser.on("update", (update: Uint8Array) =>
     rows.push({
       artifactId,
       at: 1_800_000_000_000,
-      clientId: 41,
+      clientId,
       deletes: 0,
       document: undefined,
-      login: "alice",
+      login,
       update,
     })
   );
@@ -241,6 +245,37 @@ test("input a going page kept that the store refuses at the next load shows as n
     expect(within(unsaved).getByText("typed as the page went")).not.toBeNull();
     expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
     expect(keptUnloadKeys(), "the input stays kept for a later load").toHaveLength(1);
+    view.unmount();
+  } finally {
+    add.mockRestore();
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+// A browser two people sign in to keeps each one's input as their pages went. The store refuses
+// both at the next load, and the page shows as not saved only the input of the login signed in:
+// another login's typed text, and its Copy text, stay off this person's page, as that login's
+// saved rows do (`readKeptRows`), and its key stays for that login's next load.
+test("input another login's page kept that the store refuses is not shown to the login signed in", async () => {
+  const document = { ...artifact, id: "artifact-kept-by-two-logins" };
+  keptAsThePageWent(document.id, " typed by alice");
+  keptAsThePageWent(document.id, " typed by bob", { clientId: 42, login: "bob" });
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw quota;
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  quietConsoleError();
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed by alice")).not.toBeNull();
+    expect(within(page).queryByText("typed by bob"), "bob's input on alice's page").toBeNull();
+    expect(keptUnloadKeys(), "both logins' input stays kept for a later load").toHaveLength(2);
     view.unmount();
   } finally {
     add.mockRestore();

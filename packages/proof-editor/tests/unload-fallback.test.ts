@@ -2,13 +2,20 @@
  * The input a page keeps in `localStorage` as it goes, where its own write to IndexedDB, started
  * in `pagehide`, may never commit: each edit under a key of its own, which only the tab that went
  * writes, and which the next load of the page moves into the store of saved rows before a
- * document opens, removing only the keys it read and recorded.
+ * document opens, removing only the keys it read and recorded. A browser with no IndexedDB keeps
+ * each such edit in the page's memory instead, and its key until the server answers it.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import * as Y from "yjs";
 
-import { readKeptRows } from "../src/pending-edits";
+import {
+  discardPendingEdits,
+  openPendingEdits,
+  readKeptRows,
+  setPageHiding,
+} from "../src/pending-edits";
+import { startPendingSync } from "../src/pending-sync";
 import {
   moveUnloadFallback,
   UNLOAD_FALLBACK_PREFIX,
@@ -17,7 +24,15 @@ import {
 } from "../src/unload-fallback";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { holdWrite } from "./held-write";
-import { artifactId, serverWith, typeInto } from "./pending-fixture";
+import {
+  artifactId,
+  paragraphText,
+  SERVER,
+  serverWith,
+  syncStatusFrame,
+  typeInto,
+  updateFrame,
+} from "./pending-fixture";
 
 withFakeIndexedDB();
 
@@ -105,6 +120,56 @@ test("each kept edit is a key of its own under the tab's id, and no write rewrit
   for (const key of firstKeys) expect(storage.getItem(key)).toBe(before[key] ?? null);
 });
 
+/** `storage` as a browser at its quota answers it: the writes `refuses` names by their place in
+ *  turn, from 1, throw `QuotaExceededError`, and every other read and write goes to `storage`. */
+function storageRefusing(storage: Storage, refuses: (write: number) => boolean): Storage {
+  let writes = 0;
+  return {
+    clear: () => storage.clear(),
+    getItem: (key) => storage.getItem(key),
+    key: (index) => storage.key(index),
+    get length() {
+      return storage.length;
+    },
+    removeItem: (key) => storage.removeItem(key),
+    setItem(key, value) {
+      writes += 1;
+      if (refuses(writes)) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      storage.setItem(key, value);
+    },
+  };
+}
+
+// A storage that refuses one edit's write - a full quota, say - keeps nothing more of that edit's
+// run, since each later row of it builds on the one refused, and still keeps every row of every
+// other run: another document's, written after the refusal, among them. The write never throws,
+// and the next load moves what it kept.
+test("a write the storage refuses keeps no later row of its run and every row of the others", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const [first, refused, after] = rowsTyped(artifact, 31, " first", " refused", " after");
+  const [elsewhere] = rowsTyped(artifactId(), 32, " elsewhere");
+  if (first === undefined || refused === undefined || after === undefined) throw new Error("rows");
+  if (elsewhere === undefined) throw new Error("rows");
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+
+  const full = storageRefusing(storage, (write) => write === 2);
+  expect(() =>
+    writeUnloadFallback([first, refused, after, elsewhere], full, "tab-a")
+  ).not.toThrow();
+
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 2, unrecorded: [] });
+  expect({
+    after: await recorded(after),
+    elsewhere: await recorded(elsewhere),
+    first: await recorded(first),
+    refused: await recorded(refused),
+  }).toEqual({ after: false, elsewhere: true, first: true, refused: false });
+});
+
 // The next load moves every kept edit into the store as a saved row of its document, with what
 // the going page would have stored - its client, count of deletes, login, document and time - in
 // the order the page made them, and removes those keys alone: a key of anything else stays.
@@ -115,7 +180,7 @@ test("moveUnloadFallback records each kept edit as a saved row, in order, and re
   storage.setItem("dispatch.chunk-reloads", "[]");
   writeUnloadFallback(rows, storage, "tab-a");
 
-  expect(await moveUnloadFallback(storage)).toEqual({ recorded: 2, unrecorded: [] });
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 2, unrecorded: [] });
 
   const kept = await readKeptRows(artifact, "alice");
   expect(
@@ -170,27 +235,103 @@ test("a kept edit whose record the store refuses keeps its key for the next load
   expect(refusedKeys.every((key) => storage.getItem(key) !== null)).toBe(true);
 
   held.restore();
-  expect(await moveUnloadFallback(storage)).toEqual({ recorded: 1, unrecorded: [] });
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
   expect(await recorded(refused)).toBe(true);
   expect(refusedKeys.map((key) => storage.getItem(key))).toEqual([null]);
 });
 
-// A browser with no IndexedDB records nothing, and every kept edit stays, answered as unrecorded.
-test("with no IndexedDB every kept edit stays", async () => {
-  const storage = profileStorage();
-  const [row] = rowsTyped(artifactId(), 17, " kept");
-  if (row === undefined) throw new Error("rows");
-  const keys = changedBy(storage, () => writeUnloadFallback([row], storage, "tab-a"));
+/** Has the rest of the row run as a browser with no IndexedDB. */
+function withoutIndexedDB(): void {
   const real = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
   cleanups.push(() => {
     if (real !== undefined) Object.defineProperty(globalThis, "indexedDB", real);
   });
+}
 
-  const { recorded: moved, unrecorded } = await moveUnloadFallback(storage);
-  expect(moved).toBe(0);
-  expect(unrecorded.map((kept) => [...kept.update])).toEqual([[...row.update]]);
-  expect(keys.every((key) => storage.getItem(key) !== null)).toBe(true);
+/** A page of `artifact`, signed in as alice at the rows' count of deletes, whose browser has no
+ *  IndexedDB, over a document that holds what `server` holds: admitted writable, its socket
+ *  opened, and each update its admission sends in `sent`. */
+async function pageWithNoStore(artifact: string, server: Y.Doc) {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
+  const sent: Uint8Array[] = [];
+  const sync = startPendingSync({
+    artifactId: artifact,
+    deleteCount: 2,
+    doc,
+    onChange: () => {},
+    remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
+    store: Promise.resolve(undefined),
+    writer: { document: WRITER, login: "alice" },
+  });
+  cleanups.push(() => sync.destroy());
+  sync.socketOpened();
+  sync.authenticated(false);
+  await sync.synced();
+  return { sent, sync };
+}
+
+// A browser with no IndexedDB keeps each kept edit in the page's memory, as it keeps the edits it
+// types, and answers none as unrecorded, so none shows as not saved or holds a Reload. Its key
+// stays: the document's admission sends the edit again, and the key goes only once the server
+// answers 1 to a frame that carried it - not at the send, and not at an answer 0.
+test("with no IndexedDB a kept edit is sent again from memory, and its key goes only at the answer 1 to a frame that carried it", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const [row] = rowsTyped(artifact, 17, " kept");
+  if (row === undefined) throw new Error("rows");
+  const keys = changedBy(storage, () => writeUnloadFallback([row], storage, "tab-a"));
+  withoutIndexedDB();
+  const keyStays = () => keys.length === 1 && keys.every((key) => storage.getItem(key) !== null);
+
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 1, recorded: 0, unrecorded: [] });
+  expect(keyStays(), "the move keeps the key").toBe(true);
+
+  const { sent, sync } = await pageWithNoStore(artifact, serverWith("Seed", 100));
+  expect(
+    sent.map((update) => [...update]),
+    "the admission sends the kept edit"
+  ).toEqual([[...row.update]]);
+  expect(keyStays(), "a send keeps the key").toBe(true);
+  sync.frameWritten(updateFrame(row.update));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(keyStays(), "an answer 0 keeps the key").toBe(true);
+
+  sync.frameWritten(updateFrame(row.update));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(keys.map((key) => storage.getItem(key))).toEqual([null]);
+  expect(await readKeptRows(artifact, "alice")).toEqual([]);
+});
+
+// With no IndexedDB, a kept edit the document's admission cannot apply - typed over a history the
+// document no longer holds - parks in memory and is never sent. It is listed with the page's kept
+// rows, whose panel offers its text to copy and Discard, and its key stays until that Discard.
+test("with no IndexedDB a kept edit the admission cannot apply parks, keeps its key, and goes with it at Discard", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const [row] = rowsTyped(artifact, 19, " typed over a lost history");
+  if (row === undefined) throw new Error("rows");
+  const keys = changedBy(storage, () => writeUnloadFallback([row], storage, "tab-a"));
+  withoutIndexedDB();
+
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 1, recorded: 0, unrecorded: [] });
+  const { sent } = await pageWithNoStore(artifact, serverWith("Rebuilt", 200));
+
+  expect(sent, "the admission sends nothing of it").toEqual([]);
+  const kept = await readKeptRows(artifact, "alice");
+  expect(kept.map(({ parked, update }) => [parked, [...update]])).toEqual([
+    [true, [...row.update]],
+  ]);
+  expect(
+    keys.every((key) => storage.getItem(key) !== null),
+    "a parked edit keeps its key"
+  ).toBe(true);
+
+  await discardPendingEdits(kept.map(({ key }) => key));
+  expect(keys.map((key) => storage.getItem(key))).toEqual([null]);
+  expect(await readKeptRows(artifact, "alice")).toEqual([]);
 });
 
 // Two tabs go while a third loads: the first tab's edit is kept before the third lists the keys,
@@ -215,11 +356,88 @@ test("two tabs going while a third moves the kept edits lose none of them", asyn
     { first: await kept(first, firstKeys), second: await kept(second, secondKeys) },
     "every entry is recorded or still in localStorage"
   ).toEqual({ first: true, second: true });
-  expect(moved).toEqual({ recorded: 1, unrecorded: [] });
+  expect(moved).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
   expect(await recorded(first)).toBe(true);
   expect(await recorded(second)).toBe(false);
 
-  expect(await moveUnloadFallback(storage)).toEqual({ recorded: 1, unrecorded: [] });
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
   expect(await recorded(second)).toBe(true);
   expect(Object.keys(snapshot(storage))).toEqual([]);
+});
+
+// Two tabs load at once, as a browser restoring its session opens them, and each moves the same
+// kept edits under the going tab's client: one tab's record meets the key the other's took. No
+// edit is lost, and neither tab answers as unrecorded - so shows as not saved, and holds a Reload
+// for - an edit the other stored. Every key goes, each once the edit it holds is stored.
+test("two tabs moving the same kept edits at once answer none unrecorded, and lose none", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const rows = rowsTyped(artifact, 29, " one", " two", " three");
+  writeUnloadFallback(rows, storage, "tab-a");
+
+  const [first, second] = await Promise.all([
+    moveUnloadFallback(storage),
+    moveUnloadFallback(storage),
+  ]);
+
+  expect({ first: first.unrecorded, second: second.unrecorded }).toEqual({ first: [], second: [] });
+  expect(await Promise.all(rows.map(recorded))).toEqual([true, true, true]);
+  expect(Object.keys(snapshot(storage))).toEqual([]);
+});
+
+// A page the back-forward cache brings back (`pageshow`) keeps the keys its `pagehide` wrote: the
+// page lives on, and nothing removes them. Its next `pagehide` keeps an edit no store has
+// confirmed yet a second time, under a key of its own. The next load records both copies, each a
+// saved row, and removes both keys; the document's admission applies the edit once and sends each
+// copy, and each row goes only at the answer 1 to a frame that carried it.
+test("an edit kept twice across a back-forward cache return is applied once, and each copy goes at its own answer", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const [row] = rowsTyped(artifact, 31, " kept twice");
+  if (row === undefined) throw new Error("rows");
+  cleanups.push(() => setPageHiding(false));
+
+  setPageHiding(true);
+  const firstKeys = changedBy(storage, () => writeUnloadFallback([row], storage, "tab-a"));
+  setPageHiding(false);
+  expect(
+    firstKeys.every((key) => storage.getItem(key) !== null),
+    "the page shown again keeps the key"
+  ).toBe(true);
+  setPageHiding(true);
+  const laterKeys = changedBy(storage, () => writeUnloadFallback([row], storage, "tab-a"));
+  expect([...firstKeys, ...laterKeys].every((key) => storage.getItem(key) !== null)).toBe(true);
+  expect(laterKeys).toHaveLength(1);
+  setPageHiding(false);
+
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 2, unrecorded: [] });
+  expect(Object.keys(snapshot(storage))).toEqual([]);
+  expect(await readKeptRows(artifact, "alice")).toHaveLength(2);
+
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(serverWith("Seed", 100)), SERVER);
+  const sent: Uint8Array[] = [];
+  const sync = startPendingSync({
+    artifactId: artifact,
+    deleteCount: 2,
+    doc,
+    onChange: () => {},
+    remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
+    store: openPendingEdits(artifact, doc.clientID, 2, { document: WRITER, login: "alice" }),
+    writer: { document: WRITER, login: "alice" },
+  });
+  cleanups.push(() => sync.destroy());
+  sync.socketOpened();
+  sync.authenticated(false);
+  await sync.synced();
+
+  expect(paragraphText(doc).toString(), "the edit applies once").toBe("Seed kept twice");
+  expect(sent.map((update) => [...update])).toEqual([[...row.update], [...row.update]]);
+  sync.frameWritten(updateFrame(row.update));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await readKeptRows(artifact, "alice"), "one answer drops one copy").toHaveLength(1);
+  sync.frameWritten(updateFrame(row.update));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await readKeptRows(artifact, "alice")).toEqual([]);
 });

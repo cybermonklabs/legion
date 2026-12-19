@@ -114,3 +114,38 @@ test("an open composition ends, and its text is in the editor and its Yjs docume
     await save.done;
   });
 });
+
+// A read of the page that throws - an observer that meets a DOM change it cannot read, say - is no
+// reason to skip the wait: the save still asks `saved` and settles only once it has, so a reload or
+// a teardown waits for the store's answer of what the editor did read, and the error follows.
+test("a DOM observer read that throws still has the save wait for saved, and then rethrows", async () => {
+  const thrown = new Error("the observer could not read the page");
+  const view = {
+    composing: false,
+    domObserver: {
+      forceFlush() {
+        throw thrown;
+      },
+    },
+    isDestroyed: false,
+  } as unknown as EditorView;
+  const held = Promise.withResolvers<void>();
+  let asked = 0;
+  let settled = false;
+  const outcome = saveInputBeforeTeardown(view, () => {
+    asked += 1;
+    return held.promise;
+  }).then(
+    () => "resolved",
+    (error: unknown) => error
+  );
+  void outcome.then(() => {
+    settled = true;
+  });
+
+  expect(asked, "the save asks saved though the read threw").toBe(1);
+  for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+  expect(settled, "the save waits for saved").toBe(false);
+  held.resolve();
+  expect(await outcome).toBe(thrown);
+});

@@ -60,6 +60,22 @@ const answers = new Map<string, Map<number, readonly UnsavedEntry[]>>();
 const shown = new Map<string, readonly UnsavedEntry[]>();
 const listeners = new Set<() => void>();
 let connectionsOpened = 0;
+const NO_DOCUMENTS: readonly string[] = Object.freeze([]);
+/** The documents `shown` holds, in the order each first showed input, as one array that changes
+ *  only with them. */
+let documentsShown: readonly string[] = NO_DOCUMENTS;
+
+/** Has `documentsShown` name the documents `shown` holds now, as a new array only where they
+ *  changed. */
+function listDocumentsShown(): void {
+  const documents = [...shown.keys()];
+  if (
+    documents.length !== documentsShown.length ||
+    documents.some((artifactId, index) => artifactId !== documentsShown[index])
+  ) {
+    documentsShown = documents.length === 0 ? NO_DOCUMENTS : documents;
+  }
+}
 
 function answered(artifactId: string, connection: number, unsaved: readonly UnsavedEntry[]): void {
   const byConnection = answers.get(artifactId) ?? new Map<number, readonly UnsavedEntry[]>();
@@ -76,6 +92,7 @@ function answered(artifactId: string, connection: number, unsaved: readonly Unsa
       [...byConnection].sort(([left], [right]) => left - right).flatMap(([, entries]) => entries)
     );
   }
+  listDocumentsShown();
   for (const listener of listeners) listener();
 }
 
@@ -89,6 +106,13 @@ export function unsavedInputOf(artifactId: string): readonly UnsavedEntry[] {
  *  the store would not take at this load, ahead of every connection's own. */
 export function showUnsavedInput(artifactId: string, entries: readonly UnsavedEntry[]): void {
   answered(artifactId, 0, entries);
+}
+
+/** The documents whose unsaved input the page shows (`unsavedInputOf`), the same array until they
+ *  change: for a host that shows that input where the document's own page cannot, as a boundary
+ *  over a page that failed does. */
+export function documentsWithUnsavedInput(): readonly string[] {
+  return documentsShown;
 }
 
 /** Calls `listener` whenever any document's unsaved input changes; answers the call that stops it. */
@@ -111,6 +135,7 @@ export function resetUnsavedInput(): void {
   answers.clear();
   shown.clear();
   closedConnections.clear();
+  listDocumentsShown();
   for (const listener of listeners) listener();
 }
 

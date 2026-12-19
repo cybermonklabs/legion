@@ -467,6 +467,30 @@ test("applying kept rows saves them again, in order, as one new client's rows at
   expect((await reader.restoreRows()).map((row) => row.update)).toEqual([...typed, oldUpdate]);
 });
 
+// A recovery row - the document a page held when the server refused one of its updates, less the
+// refused content - stays one through Apply, as an ordinary row stays ordinary: a restore applies
+// the new copy first, under its own origin, and sends the change it makes, as it does the source.
+test("applying kept rows keeps each row's kind, a recovery row's among them", async () => {
+  const artifact = artifactId();
+  const before = await open(artifact, 113, 0, alice);
+  const [typed, recovery] = edits(113, ["a", "b"]);
+  if (typed === undefined || recovery === undefined)
+    throw new Error("two inserts emit two updates");
+  await before.record(typed).written;
+  await before.replace({ add: [{ kind: "recovery", update: recovery }], park: [] });
+
+  await applyKeptRows([newFormKey(artifact, 113, 1), newFormKey(artifact, 113, 2)], {
+    deleteCount: 1,
+    login: "alice",
+  });
+
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => [row.kind, [...row.update]])).toEqual([
+    [undefined, [...typed]],
+    ["recovery", [...recovery]],
+  ]);
+});
+
 test("applying kept rows deletes no row where the store refuses one of the new rows", async () => {
   const artifact = artifactId();
   const writer = await open(artifact, 121, 0, alice);

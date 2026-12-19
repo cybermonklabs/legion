@@ -1,4 +1,5 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { documentsWithUnsavedInput, onUnsavedInput } from "@legion/proof-editor/editing-session";
+import { Component, type ErrorInfo, type ReactNode, useSyncExternalStore } from "react";
 
 import {
   calloutDangerBorder,
@@ -6,6 +7,8 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { UnsavedInput } from "../doc/UnsavedInput";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -17,6 +20,41 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   message: string | undefined;
+}
+
+/** Each document's input not saved, with Copy text (`UnsavedInput`): the region that failed may
+ *  be the document's page, the one place it showed. */
+function EveryUnsavedInput(): ReactNode {
+  const documents = useSyncExternalStore(onUnsavedInput, documentsWithUnsavedInput);
+  return documents.map((artifactId) => <UnsavedInput artifactId={artifactId} key={artifactId} />);
+}
+
+/** The boundary's Reload, a Reload a person presses (`usePersonReload`): it reloads once the open
+ *  documents' input is saved, and holds, saying so and showing that input, while the page shows
+ *  input not saved. */
+function ReloadDispatch(): ReactNode {
+  const reload = usePersonReload();
+  return (
+    <>
+      {reload.held ? (
+        <>
+          <p className={`mt-2 text-sm ${dangerText}`} role="status">
+            {UNSAVED_HOLD_WORDS}
+          </p>
+          <div className="mt-2">
+            <EveryUnsavedInput />
+          </div>
+        </>
+      ) : null}
+      <button
+        className={`mt-3 text-sm font-medium underline ${dangerText}`}
+        onClick={reload.press}
+        type="button"
+      >
+        Reload Dispatch
+      </button>
+    </>
+  );
 }
 
 /**
@@ -60,13 +98,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           message below names the failure.
         </p>
         <p className={`mt-2 font-mono text-xs break-words ${dangerText}`}>{message}</p>
-        <button
-          className={`mt-3 text-sm font-medium underline ${dangerText}`}
-          onClick={() => window.location.reload()}
-          type="button"
-        >
-          Reload Dispatch
-        </button>
+        <ReloadDispatch />
       </section>
     );
   }
