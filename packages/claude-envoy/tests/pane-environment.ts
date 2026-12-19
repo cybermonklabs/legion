@@ -21,9 +21,11 @@ const paneVariables = [
 ] as const
 
 // Starts each test in the calling file with those variables unset, and ENVOY_CONFIG_FILE naming a
-// file that holds no section, so nothing comes from the caller's own envoy.json; restores the
-// process's own values after it, so a test that sets one of them needs no save and restore of its
-// own. A test that spawns a subprocess with a literal env needs none of this.
+// file that holds no section; restores the values they had before the file ran, so a test that sets
+// one of them needs no save and restore of its own. The preload (`./no-outside-services-preload.ts`)
+// has already removed the DISPATCH_ and ENVOY_ values the process inherited: this resets what the
+// rows set, and keeps CLAUDE_CONFIG_DIR and XDG_CONFIG_HOME, which the preload leaves, from picking
+// the caller's own envoy.json. A test that spawns a subprocess with a literal env needs none of this.
 //
 // Set and delete the variables themselves; never replace `process.env` with a copy to restore it.
 // That swaps the runtime's environment object for a plain one, so later writes reach neither the

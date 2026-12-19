@@ -1,7 +1,7 @@
-// Run by `test-environment.test.ts` as `bun test ./tests/fixtures/dispatch-settings-probe.ts`, so
-// this package's bunfig.toml preloads apply as they do to its suite: prints whether a session of
-// that test process's environment has Dispatch on, as the channel server resolves it, and which of
-// the variables PROBE_NAMES lists the test process still holds.
+// Run by `test-environment.test.ts` as a test of this package, so its bunfig.toml preloads apply as
+// they do to the suite: prints whether a session of that test process's environment has Dispatch
+// on, as the channel server resolves it, and which of the variables PROBE_NAMES lists the test
+// process still holds.
 import { test } from "bun:test"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 

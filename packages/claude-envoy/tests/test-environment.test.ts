@@ -1,28 +1,26 @@
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("test-environment")
 
-// A Legion pod runs `bun test` with its own Dispatch behind the secrets broker. A session a test
-// starts in-process resolves Dispatch from that environment, so a test process that keeps it trades
-// a credential at the pod's real broker under the test's session name.
+// Why a test process holds none of these: the header of `./no-outside-services-preload.ts`.
 test("a test of this package started with a Legion pod's environment holds none of its broker, Dispatch, Envoy or NATS variables, and keeps its test database", () => {
   const home = scratch()
   writeFileSync(join(home, "machine-token"), "a pod's token\n")
-  writeFileSync(join(home, "envoy.json"), "{}\n")
+  const origin = refusingOrigin()
   const pod = {
-    DISPATCH_URL: "http://127.0.0.1:9",
+    DISPATCH_URL: origin,
     DISPATCH_TOKEN_BROKER: "1",
-    AGENT_SECRETS_URL: "http://127.0.0.1:9",
+    AGENT_SECRETS_URL: origin,
     AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
     AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "machine-token"),
-    ENVOY_CONFIG_FILE: join(home, "envoy.json"),
-    ENVOY_URL: "http://127.0.0.1:9",
+    ENVOY_URL: origin,
     NATS_NKEY_SEED: "a pod's seed",
-    DISPATCH_TEST_DATABASE_URL: "postgres://127.0.0.1:9/test",
+    DISPATCH_TEST_DATABASE_URL: `postgres://${new URL(origin).host}/test`,
   }
   const probe = Bun.spawnSync(
     [process.execPath, "test", "./tests/fixtures/dispatch-settings-probe.ts"],
