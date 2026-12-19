@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The listener carries out a session's deregistration, `DELETE /v1/sessions/<session_id>`, even
+  when its caller goes before the answer. A plugin sends that request as its process exits and
+  waits a bounded moment; a caller that went before the broker-token check or the delete answered
+  used to cancel both, so the stop was refused 503 (`check_failed` or `unavailable`) and the
+  session read live for the whole live window with nothing behind it. The stop now runs on a
+  context the caller's going does not end, bounded by the sum of its calls' own bounds. Every
+  other request still ends with its caller.
+time: 2026-12-19T16:11:22Z
+custom:
+  Issue: session-stop-outlives-caller
