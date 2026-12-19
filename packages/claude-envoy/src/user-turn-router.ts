@@ -975,6 +975,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  handoff lines are acknowledged with no record (`recordHandoff`), and no accept asks for one
    *  (`recordsHandoff`). In memory, so a restarted plugin asks the route again at once. */
   let handoffRouteAbsentAt: number | undefined
+  /** When, on the turn state's clock, Dispatch's router first answered a handoff record `404
+   *  NO_ROUTE` with no record taken, and no Send answered with its handoff pending, since. Until
+   *  `HANDOFF_ROUTE_RECHECK_MS` after it, such an answer for an attempt Dispatch answered with its
+   *  handoff pending can come from an older replica of a rolling deploy, and holds the line; past
+   *  it, Dispatch has gone without the route longer than such a deploy lasts, as one rolled back
+   *  does, and the line goes with no record (`recordHandoff`). In memory, as
+   *  `handoffRouteAbsentAt` is: a restarted plugin holds such a line for up to that bound again. */
+  let handoffRouteRefusedSince: number | undefined
   /** Whether a handoff record can be asked for now: false within `HANDOFF_ROUTE_RECHECK_MS` of
    *  Dispatch's router answering one `404 NO_ROUTE`. */
   const handoffRouteServed = (): boolean =>
@@ -1035,11 +1043,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  record to make: it resolves at once, and stderr says so. A Dispatch whose router answers the
    *  record `404 NO_ROUTE` serves no handoff route and could not read a record, so the line is
    *  acknowledged with none rather than held for good: stderr says so once, and no record is asked
-   *  for until `HANDOFF_ROUTE_RECHECK_MS` after that answer. That holds for no attempt Dispatch
-   *  answered with its handoff pending (`UserTurnState.handoffOwed`): such a Dispatch serves the
-   *  route, so the `404 NO_ROUTE` comes from a replica of an older build in a mixed rollout, and
-   *  the record is asked for, and its line held, until Dispatch takes it. Every other refusal
-   *  rejects. */
+   *  for until `HANDOFF_ROUTE_RECHECK_MS` after that answer. For an attempt Dispatch answered with
+   *  its handoff pending (`UserTurnState.handoffOwed`), Dispatch served the route, so the `404
+   *  NO_ROUTE` can come from an older replica of a rolling deploy: the record is asked for, and its
+   *  line held, until Dispatch takes it or until its router has answered `404 NO_ROUTE` for
+   *  `HANDOFF_ROUTE_RECHECK_MS` (`handoffRouteRefusedSince`), longer than such a deploy lasts, as
+   *  where Dispatch is rolled back while this plugin runs. Such a Dispatch takes no record and
+   *  shows the person no held line, so the line then goes with none, and stderr names the Send.
+   *  Every other refusal rejects. */
   const recordHandoff = async (hold: InboxHold): Promise<void> => {
     const key = heldAttempt(hold)
     const attempt =
@@ -1065,20 +1076,27 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       })
     } catch (error) {
       if (!handoffRouteAbsent(error)) throw error
-      if (owed) {
+      const now = state.now()
+      handoffRouteRefusedSince ??= now
+      if (owed && now - handoffRouteRefusedSince < HANDOFF_ROUTE_RECHECK_MS) {
         throw new Error(
-          `Dispatch answered the accept of attempt ${attempt.attempt} of message ${attempt.messageId} with its handoff pending, so its router's 404 NO_ROUTE for the handoff record comes from an older build during a rollout; the Send waits for the record: ${messageFor(error)}`,
+          `Dispatch answered the accept of attempt ${attempt.attempt} of message ${attempt.messageId} with its handoff pending, so its router's 404 NO_ROUTE for the handoff record comes from an older replica during a rolling deploy, or from a Dispatch rolled back since; the Send waits for the record until Dispatch's router has answered handoff records so for ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
         )
       }
-      if (handoffRouteAbsentAt === undefined) {
+      if (owed) {
+        warn(
+          `Dispatch has no route for a Send's handoff record: its router has answered handoff records 404 NO_ROUTE for ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes with none taken, longer than a rolling deploy lasts, as where Dispatch is rolled back, so the Legion bridge writes the Send of attempt ${attempt.attempt} of message ${attempt.messageId}, whose accept Dispatch answered with its handoff pending, with no record, and each person's Send with none until the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
+        )
+      } else if (handoffRouteAbsentAt === undefined) {
         warn(
           `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so the Legion bridge writes each person's Send with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
         )
       }
-      handoffRouteAbsentAt = state.now()
+      handoffRouteAbsentAt = now
       return
     }
     handoffRouteAbsentAt = undefined
+    handoffRouteRefusedSince = undefined
     options.log?.(
       `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`,
     )
@@ -2837,8 +2855,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (confirmWrite !== undefined) void handSeenAgain(key, confirmWrite)
       return { handoff: startHandoff }
     }
-    // Saved before the bridge has the line, whose handoff record it may ask for after a restart.
+    // Such an answer shows Dispatch serves the handoff route (`handoffRouteRefusedSince`). It is
+    // saved before the bridge has the line, whose handoff record it may ask for after a restart.
     if (accept.receipt === "unwritten" && accept.handoffPending === true) {
+      handoffRouteRefusedSince = undefined
       await state.oweHandoff(key)
     }
     return plain(async () => {

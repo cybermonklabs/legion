@@ -338,7 +338,7 @@ const writtenAtDispatch = new Set<string>()
  *  `clock`, where given, is the turn state's clock as the router reads it (`UserTurnState.now`).
  *  With `handoffPending`, the accept's and the recovery's answer hold the attempt's handoff
  *  pending, as a Dispatch that serves the handoff record answers a session that records its
- *  handoffs. */
+ *  handoffs; `holdHandoffsPending` changes that for the answers after it. */
 async function pane(
   directory: string,
   nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
@@ -396,6 +396,7 @@ async function pane(
   let handoffAnswer: ((path: string) => Response) | undefined
   /** Each handoff record Dispatch took. */
   const handoffsRecorded: unknown[][] = []
+  let pendingHandoffs = handoffPending
   const accepted = (id: string) => ({
     message_id: id,
     body: "stored words",
@@ -420,7 +421,7 @@ async function pane(
         )
       }
       acceptedAtDispatch.add(directory)
-      return handoffPending ? { ...accepted(id), handoff: "pending" } : accepted(id)
+      return pendingHandoffs ? { ...accepted(id), handoff: "pending" } : accepted(id)
     },
     recoverMessageDelivery: async (id: string, attempt: number) => {
       dispatchCalls.push(["recover", id, attempt])
@@ -442,7 +443,7 @@ async function pane(
       }
       return writtenAtDispatch.has(directory)
         ? { ...accepted(id), write_receipt: "written" }
-        : handoffPending
+        : pendingHandoffs
           ? { ...accepted(id), handoff: "pending" }
           : accepted(id)
     },
@@ -636,6 +637,9 @@ async function pane(
       handoffAnswer = answer
     },
     handoffsRecorded,
+    holdHandoffsPending: (pending: boolean) => {
+      pendingHandoffs = pending
+    },
     /** The Send's attempt as Dispatch's thread of its message holds it. */
     attemptAtDispatch: async () =>
       (await dispatch.getMessageThread(MESSAGE, SESSION)).message.deliveries?.[0],
@@ -3950,5 +3954,148 @@ test("after a plugin restart, the handoff record of a held Send whose accept ans
     expect(second.handoffsRecorded).toEqual([[MESSAGE, 1]])
   } finally {
     await second.close()
+  }
+})
+
+// A Dispatch that answered the accept with the attempt's handoff pending, and whose router then
+// answers the record 404 NO_ROUTE for longer than a rolling deploy lasts, as one rolled back while
+// the pod keeps this release does, may never take it, and the person reads no word of the held
+// Send. So once Dispatch's router has answered handoff records so for HANDOFF_ROUTE_RECHECK_MS,
+// with no record taken and no handoff answered pending since, the line is acknowledged with no
+// record, the line behind it follows in order, and the plugin says so once.
+test("a Send whose accept answered its handoff pending is written with no record, the line behind it in order, once Dispatch's router has answered its record 404 NO_ROUTE for HANDOFF_ROUTE_RECHECK_MS, and the plugin says so once", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  let now = Date.now()
+  const session = await pane(directory, undefined, { handoffPending: true, clock: () => now })
+  session.answerHandoffsWith(noHandoffRoute)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    session.nats.emitRelay(SESSION, {
+      subject: directSubject,
+      raw: deliveryRaw,
+      seq: 2,
+      reply: "_INBOX.agent",
+    })
+    await until(
+      "the handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(session).length > 1,
+    )
+    expect(handoffAcks(inbox)).toEqual([])
+    now += HANDOFF_ROUTE_RECHECK_MS - 1
+    const asked = handoffCalls(session).length
+    await until(
+      "the handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(session).length > asked,
+    )
+    expect(handoffAcks(inbox)).toEqual([])
+    expect(inbox.written).toEqual([])
+    now += 1
+    const late = handoffCalls(session).length
+    await until(
+      "the handoff line's acknowledgement, or its record asked twice more",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(session).length > late + 1,
+    )
+    expect(handoffAcks(inbox)).toHaveLength(1)
+    for (const reply of ["_INBOX.send", "_INBOX.agent"]) {
+      expect(await session.nats.settled(reply)).toBe("done")
+    }
+    expect(writtenLines(inbox)).toEqual([MESSAGE, "evt-42"])
+    expect(session.handoffsRecorded).toEqual([])
+    const said = session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))
+    expect(said).toHaveLength(1)
+    expect(said[0]).toContain(MESSAGE)
+  } finally {
+    await session.close()
+  }
+})
+
+// That clock runs from Dispatch's first 404 NO_ROUTE since it last took a record or answered a
+// handoff pending, not from each Send's own: a second Send that Dispatch answered with its handoff
+// pending before then goes with no record at its own record's first 404 NO_ROUTE, rather than
+// holding every line behind it for another HANDOFF_ROUTE_RECHECK_MS.
+test("a second Send whose accept answered its handoff pending is written with no record at its record's first 404 NO_ROUTE once Dispatch's router has answered handoff records so for HANDOFF_ROUTE_RECHECK_MS", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  let now = Date.now()
+  const session = await pane(directory, undefined, { handoffPending: true, clock: () => now })
+  session.answerHandoffsWith(noHandoffRoute)
+  const askedOf = (message: string) =>
+    handoffCalls(session).filter(([, id]) => id === message).length
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    session.nats.emitRelay(SESSION, {
+      ...personSend(OTHER_MESSAGE, 1),
+      seq: 2,
+      reply: "_INBOX.other",
+    })
+    await until("both accepts", () => session.acceptOptions.length === 2)
+    await until(
+      "the first handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 0 || handoffCalls(session).length > 1,
+    )
+    expect(handoffAcks(inbox)).toEqual([])
+    now += HANDOFF_ROUTE_RECHECK_MS
+    const first = askedOf(MESSAGE)
+    await until(
+      "the second handoff line's acknowledgement, or the first's record asked twice more",
+      () => handoffAcks(inbox).length > 1 || askedOf(MESSAGE) > first + 1,
+    )
+    expect(handoffAcks(inbox)).toHaveLength(2)
+    for (const reply of ["_INBOX.send", "_INBOX.other"]) {
+      expect(await session.nats.settled(reply)).toBe("done")
+    }
+    expect(writtenLines(inbox)).toEqual([MESSAGE, OTHER_MESSAGE])
+    expect(askedOf(OTHER_MESSAGE)).toBe(1)
+    expect(session.handoffsRecorded).toEqual([])
+    const said = session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))
+    expect(said).toHaveLength(2)
+    expect(said[0]).toContain(MESSAGE)
+    expect(said[1]).toContain(OTHER_MESSAGE)
+  } finally {
+    await session.close()
+  }
+})
+
+// A Dispatch that answers an accept with its handoff pending serves the route, so that answer
+// starts the clock again: a Send so answered after more than HANDOFF_ROUTE_RECHECK_MS of 404
+// NO_ROUTE answers, as from a Dispatch rolling forward to a build that serves the route, stays held
+// at its record's 404 NO_ROUTE from an older replica until Dispatch records it.
+test("a Send whose accept answered its handoff pending after HANDOFF_ROUTE_RECHECK_MS of 404 NO_ROUTE answers stays held at its record's 404 NO_ROUTE until Dispatch records it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  inbox.askHandoffs()
+  let now = Date.now()
+  const session = await pane(directory, undefined, { clock: () => now })
+  session.answerHandoffsWith(noHandoffRoute)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    expect(await session.nats.settled("_INBOX.send")).toBe("done")
+    now += HANDOFF_ROUTE_RECHECK_MS
+    session.holdHandoffsPending(true)
+    session.nats.emitRelay(SESSION, {
+      ...personSend(OTHER_MESSAGE, 1),
+      seq: 2,
+      reply: "_INBOX.other",
+    })
+    await until(
+      "the second handoff line's acknowledgement, or its record asked again",
+      () => handoffAcks(inbox).length > 1 || handoffCalls(session).length > 2,
+    )
+    expect(handoffAcks(inbox)).toHaveLength(1)
+    expect(writtenLines(inbox)).toEqual([MESSAGE])
+    session.answerHandoffsWith(undefined)
+    expect(await session.nats.settled("_INBOX.other")).toBe("done")
+    expect(writtenLines(inbox)).toEqual([MESSAGE, OTHER_MESSAGE])
+    expect(session.handoffsRecorded).toEqual([[OTHER_MESSAGE, 1]])
+    expect(session.acceptOptions).toEqual([
+      expect.objectContaining({ handoff: "required" }),
+      expect.objectContaining({ handoff: "required" }),
+    ])
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toHaveLength(1)
+  } finally {
+    await session.close()
   }
 })

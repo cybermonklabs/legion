@@ -67,9 +67,10 @@
 //     accept can fail without committing, and the accept a retry makes, also after a restart,
 //     states the same reason, so Dispatch takes it past its minute as it would the first.
 //   - the reservations Dispatch answered with their handoff pending (`handoffOwed`): such a
-//     Dispatch serves the handoff record, so a 404 NO_ROUTE for that record comes from a replica of
-//     an older build, also where the bridge asks for it after a restart, before any answer of the
-//     attempt says so again, and the Send waits for the record (`./user-turn-router`).
+//     Dispatch serves the handoff record, so a 404 NO_ROUTE for that record can come from a
+//     replica of an older build, also where the bridge asks for it after a restart, before any
+//     answer of the attempt says so again, and the Send waits for the record, up to a bound
+//     (`./user-turn-router`).
 //   - the reservations accepted on a Legion bridge that takes receipts, or restored beside one
 //     (`leaveRowSyncToBridge`), whose bridge has not yet
 //     reported its durable take of their line (`take_pending`): their native write is recorded as

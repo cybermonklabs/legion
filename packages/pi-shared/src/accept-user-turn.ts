@@ -664,6 +664,7 @@ type AttemptRecovery =
  * withdrawal where its answer is owed (`finishWithdrawal`), and hands the Send to the host in no
  * case. An attempt whose unaccepted path this process already settled is never recovered again:
  * a frame of it makes that accept directly, and so does a pass for one whose withdrawal's answer
+ * is owed, which asks Dispatch nothing else of it. A final refusal of either request retires the
  * reservation, and a final refusal of the accept also settles the path; a failure to retire
  * leaves the refusal final. The one exception is the accept's stale refusal of an attempt a Stop
  * withdrew (`withdrawn`), which settles the path and keeps the reservation (`stale-withdrawal`):

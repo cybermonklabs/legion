@@ -1,12 +1,13 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 691fb10..3947327 100644
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -1064,7 +1064,7 @@
+@@ -1075,7 +1075,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
          actor: { kind: "session", id: options.sessionId() },
        })
      } catch (error) {
 -      if (!handoffRouteAbsent(error)) throw error
 +      if (!handoffRouteAbsent(error) || error instanceof Error) throw error
-       if (owed) {
-         throw new Error(
-           `Dispatch answered the accept of attempt ${attempt.attempt} of message ${attempt.messageId} with its handoff pending, so its router's 404 NO_ROUTE for the handoff record comes from an older build during a rollout; the Send waits for the record: ${messageFor(error)}`,
+       const now = state.now()
+       handoffRouteRefusedSince ??= now
+       if (owed && now - handoffRouteRefusedSince < HANDOFF_ROUTE_RECHECK_MS) {

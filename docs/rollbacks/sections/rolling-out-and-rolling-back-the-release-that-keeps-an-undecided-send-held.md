@@ -20,12 +20,17 @@ Deploy Dispatch first, then the Legion release whose worker image carries the br
 - In a pane whose bridge takes receipts, the bridge writes a person's Send that the plugin accepted to Claude Code only once the plugin acknowledges the bridge's handoff line of it, which the plugin does once Dispatch holds the Send's handoff record (`recordHandoff` in `packages/claude-envoy/src/user-turn-router.ts`).
   Where Dispatch's router refuses the record `404 NO_ROUTE`, the answer of a build that serves no handoff route, the plugin falls back: it acknowledges the line with no record, logs once that Dispatch has no route for a Send's handoff record, and for ten minutes after that answer acknowledges each later handoff line with no record and accepts each Send without asking Dispatch to hold its handoff pending; then it asks again with the next Send.
   So against a Dispatch of the release before, each Send and every line behind it is written to Claude Code once and in order, with no handoff record, as before this release, but for a Send that a Dispatch of this release answered with its handoff pending.
-  The plugin saves such a Send in the turn file (`handoff_pending`) and reads a `404 NO_ROUTE` for its record as the answer of an older process of a rolling deploy, so it never falls back for that Send and asks for its record again.
-  If Dispatch is rolled back before the worker image while such a Send waits for its handoff, behind a running turn for example, that Send and every line behind it wait, as for any other refusal below, until Dispatch serves the route again.
+  The plugin saves such a Send in the turn file (`handoff_pending`) and reads a `404 NO_ROUTE` for its record as the answer of an older process of a rolling deploy: it asks for the record again, and that Send and every line behind it wait, as for any other refusal below.
+  That wait lasts until Dispatch's router has answered handoff records `404 NO_ROUTE` for ten minutes, with no record taken and no Send answered with its handoff pending since, which is longer than a rolling deploy lasts.
+  Then the plugin falls back for that Send too: it logs once that Dispatch has no route for a Send's handoff record, naming the Send, and the bridge writes it with no record.
+  The plugin keeps the start of those ten minutes in memory, so a restarted plugin waits up to ten minutes again.
+  A rollback of Dispatch meets this wait in either order, since a pod keeps the worker image it was launched with for its whole life ([Pinning a release that drops what a running pod still uses](../../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
+  So where Dispatch rolls back while such a Send waits for its handoff, behind a running turn for example, that Send and every line behind it wait up to ten minutes; then the Send goes with no record, and the lines behind it follow in order.
   A Send written with no record while Dispatch already serves the route, in the ten minutes after Dispatch's deploy ends or after an older process of Dispatch's rolling deploy answered `404 NO_ROUTE`, has no handoff record there.
-  If that Send's session is gone at Dispatch's gone deadline, Dispatch expires its write receipt, and unless the bridge reported it held `undecided_input` or `awaiting_take`, the person reads it Not delivered, though Claude Code may hold it.
+  Nor has a Send whose wait ended as above, once Dispatch serves the route again.
+  If such a Send's session is gone at Dispatch's gone deadline, Dispatch expires its write receipt, and unless the bridge reported it held `undecided_input` or `awaiting_take`, the person reads it Not delivered, though Claude Code may hold it.
   Any other refusal of the record, a 5xx, a timeout or a 404 without `NO_ROUTE`, leaves the line unacknowledged, and the line comes again on a receipts connection the plugin reopens after a wait that grows to 30 s (`packages/claude-envoy/src/legion-inbox.ts`): that Send stays held, neither lost nor written to Claude Code, and every line behind it waits with it, until Dispatch takes the record.
-  Deploying Dispatch first keeps this from happening.
+  Deploying Dispatch first keeps this from happening during a rollout.
 
 - The bridge of this release reports held Sends to routes that a Dispatch of the release before does not serve.
   That Dispatch answers each report `404 NO_ROUTE`, the bridge logs the failed report, and the live view shows no held line.
@@ -35,6 +40,7 @@ With Dispatch first, every plugin and bridge of this release reaches a Dispatch 
 In the other order, the costs above last until Dispatch's deploy ends, and while Dispatch's own rolling deploy still serves the release before beside this one; a plugin that met the release before's answer to a handoff record writes its Sends with no record for up to ten minutes more.
 
 Roll back in the reverse order: the worker image first, then Dispatch.
+A pod launched before the worker image's rollback keeps this release's bridge and plugin, so once Dispatch rolls back, that pod meets the fallback above: its Sends go with no record, and a Send that waits for its handoff record waits up to ten minutes first, with every line behind it.
 Under tmux the daemon and the claude-envoy plugin are installed apart, so a tmux daemon rolled back to the release before needs its plugin rolled back too: that daemon refuses this release's plugin at registration, since the plugin states a newer contract than the daemon's.
 A claude-envoy of the release before reads only the turn file's `handled`, `commands` and `rows` (`packages/claude-envoy/src/user-turn-state.ts`), so its next save drops every other list this release writes there.
 After an upgrade back, each dropped list costs this:
