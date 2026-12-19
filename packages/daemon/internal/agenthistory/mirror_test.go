@@ -86,8 +86,8 @@ func (s *fakeStore) RegisterConversation(_ context.Context, c store.AgentConvers
 	return c, nil
 }
 
-func (s *fakeStore) ScanConversation(context.Context, store.AgentConversation) (bool, error) {
-	return false, fmt.Errorf("the mirror scans nothing")
+func (s *fakeStore) ScanConversations(context.Context, []store.AgentConversation) (int, error) {
+	return 0, fmt.Errorf("the mirror scans nothing")
 }
 
 func (s *fakeStore) HeldSessions(context.Context, string) ([]store.HeldSession, error) {
@@ -378,7 +378,7 @@ func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testin
 			t.Errorf("boot entry = %+v; want session %s under its actual token %s", got, row.Session, row.Token)
 		}
 	}
-	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendOmp },
+	recorder := Recorder{Store: st, Harness: ompHarness,
 		Now: clock.Now, Mirror: m, Log: log.logger()}
 	recorder.Registered(context.Background(), supervise.Claim{
 		Token: numbered.Token, Project: legionProject, Tree: "LEGION-1", Issue: numbered.Issue, Role: numbered.Role,
@@ -402,7 +402,7 @@ func TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt(t *testi
 	log := &logs{}
 	m, clock := runMirror(t, server, st, log)
 	clock.wait(t)
-	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendOmp },
+	recorder := Recorder{Store: st, Harness: ompHarness,
 		Now: clock.Now, Mirror: m, Log: log.logger()}
 	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController}
 	recorder.Registered(context.Background(), controller)
@@ -633,7 +633,8 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	clock.wait(t)
 
 	registeredAt := clock.Now()
-	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendClaude }, Now: clock.Now, Mirror: m, Log: log.logger()}
+	claudeHarness := func(context.Context, string, claim.Role) runtime.Backend { return runtime.BackendClaude }
+	recorder := Recorder{Store: st, Harness: claudeHarness, Now: clock.Now, Mirror: m, Log: log.logger()}
 	implementer := supervise.Claim{Token: token(t, "LEGION-7", claim.RoleImplementer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-7",
 		Role: claim.RoleImplementer, Session: "4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10", SessionFile: "/state/claude/x/projects/-work/4b1c7a52-0d55-4f0e-9b8e-2f1d6c3a9e10.jsonl"}
 	recorder.Registered(context.Background(), implementer)
@@ -757,6 +758,40 @@ func TestAnOlderListenersNotFoundIsLoggedOnceAndRetriedEachMinute(t *testing.T) 
 	batches, _, beats := listener.snapshot()
 	if len(batches) != 1 || batches[0][0].SessionID != "ses-0" || len(beats) != 1 {
 		t.Errorf("after the listener took the routes: batches %+v, beats %+v; want the history and a heartbeat", batches, beats)
+	}
+}
+
+// A listener that refuses the daemon's credential, a 401 or a 403, refuses every write until an
+// operator changes the credential or the listener's rule: each route's first refusal is logged once
+// at ERROR, naming the status, and every write is tried again each minute, as a 404 is, never on
+// the backoff of a failure that can pass. The control is TestAnyOtherFailureIsRetriedOnABackoff.
+func TestARefusedCredentialIsLoggedOnceAtErrorAndRetriedEachMinute(t *testing.T) {
+	listener, server := newStandIn(t)
+	listener.setStatus("batch", http.StatusForbidden)
+	listener.setStatus("project", http.StatusUnauthorized)
+	st := &fakeStore{rows: []store.AgentConversation{testerRow(t, "ses-0", 0)}}
+	log := &logs{}
+	_, clock := runMirror(t, server, st, log)
+	for range 3 {
+		w := clock.wait(t)
+		if w.d != time.Minute {
+			t.Fatalf("the mirror waits %s after a refused credential, want a minute", w.d)
+		}
+		clock.fire(w)
+	}
+	w := clock.wait(t)
+	for route, status := range map[string]string{"PUT /v1/legion/agents": "status=403", "PUT /v1/legion/projects/{project}": "status=401"} {
+		if lines := log.lines("level=ERROR", "refuses the daemon's credential", route, status); len(lines) != 1 {
+			t.Errorf("ERROR lines for %s after four tries = %d, want one:\n%s", route, len(lines), strings.Join(log.lines(), "\n"))
+		}
+	}
+	listener.setStatus("batch", 0)
+	listener.setStatus("project", 0)
+	clock.fire(w)
+	clock.wait(t)
+	batches, _, beats := listener.snapshot()
+	if len(batches) != 1 || batches[0][0].SessionID != "ses-0" || len(beats) != 1 {
+		t.Errorf("after the listener took the credential: batches %+v, beats %+v; want the history and a heartbeat", batches, beats)
 	}
 }
 

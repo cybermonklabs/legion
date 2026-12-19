@@ -494,9 +494,12 @@ not sent and may be sent again later, and the refused hand-off costs the sender 
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
 once the stream captures the subject again and the listener has read that, at its next read of
 the stream's subjects, which it makes every minute. Each Legion daemon with an `envoy_url` writes
-its agents to the registry and its answering record every minute, and the record says it does not
-answer, as no daemon runs an answer loop, so the listener hands nothing off. A role is handed off
-to its newest session whether its issue has left the workflow or not. A message handed off raises
+its agents to the registry and its answering record every minute, under its `envoy_token_file`
+bearer or, with none, its own secrets-broker token, which the listener takes for its own project's
+entries and record alone; every other session's broker token is refused. The record says the
+daemon does not answer, as no daemon runs an answer loop, so the listener hands nothing off. A
+role is handed off to its newest session whether its issue has left the workflow or not. A
+message handed off raises
 no wake report, and costs its sender what its publish stored, as a send's own publish does. For a
 role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy

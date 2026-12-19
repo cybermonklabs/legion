@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 
@@ -105,8 +106,7 @@ func (l *registryListener) answering() (bool, bool) {
 // session stops: Dispatch holds a send to a stopped session by its id to the reach of the agent the
 // registry names. The project's controller is such an agent, of no issue: once its agent registers,
 // the registry has its entry under the token legion-<project>-controller. The daemon's heartbeat
-// says its answer loop does not run, so the listener hands nothing to it. The control is the
-// registry before the registration, which names no controller session.
+// says its answer loop does not run, so the listener hands nothing to it.
 func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.T) {
 	t.Parallel()
 	listener := newRegistryListener(t)
@@ -122,9 +122,6 @@ func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.
 	}
 	token := claim.ControllerToken(project)
 	launch := controllerLaunched(t, rt, token)
-	if _, written := listener.entryOf("ses_controller"); written {
-		t.Fatal("the registry names ses_controller before its agent registered")
-	}
 	_ = dialShim(t, record.address, launch.BootToken)
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/controller.jsonl",
@@ -147,6 +144,86 @@ func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.
 	})
 	if answering, _ := listener.answering(); answering {
 		t.Fatal("the daemon's heartbeat says its answer loop runs, want it to say none does")
+	}
+}
+
+// The operator's controller (`controller: operator`, the default) holds no claim and no machine
+// runs it: its agent registers with the capability `legion controller start` bought, and the
+// daemon records the session in its controllers row alone. The registry still names it the
+// project's controller once it registers, under the token legion-<project>-controller on no issue,
+// as it names a launched controller (TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry).
+func TestTheDaemonWritesTheOperatorsControllerRegistrationToTheAgentRegistry(t *testing.T) {
+	t.Parallel()
+	listener := newRegistryListener(t)
+	cfg := testConfig(t)
+	cfg.EnvoyURL = listener.URL
+	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+	if status != http.StatusOK {
+		t.Fatalf("the operator's controller capability = %d; body %s", status, body)
+	}
+	var capability api.ControllerSecretResponse
+	if err := json.Unmarshal(body, &capability); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: capability.Secret, SessionID: "ses_operator_controller", OmpSessionFile: "/sessions/ses_operator_controller.jsonl",
+		AgentID: "ses_operator_controller", PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register the operator's controller = %d; body %s", status, body)
+	}
+	testwait.Eventually(t, "the operator's controller's entry in the agent registry", func() bool {
+		_, written := listener.entryOf("ses_operator_controller")
+		return written
+	})
+	entry, _ := listener.entryOf("ses_operator_controller")
+	if entry.LegionProject != project || entry.Issue != "" || entry.Role != string(claim.RoleController) || entry.RoleToken != string(claim.ControllerToken(project)) {
+		t.Fatalf("the operator's controller's entry = %+v; want project %s, no issue, role controller, token %s", entry, project, claim.ControllerToken(project))
+	}
+}
+
+// The session the operator's controller registered before the daemon recorded registrations is
+// in the project's controllers row: at boot the daemon writes it to the registry as the project's
+// controller, before any agent registers.
+func TestTheDaemonWritesItsControllersRecordedSessionToTheAgentRegistryAtBoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	listener := newRegistryListener(t)
+	cfg := testConfig(t)
+	cfg.EnvoyURL = listener.URL
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	generation, err := st.MintController(ctx, project, []byte("capability"))
+	if err != nil {
+		t.Fatalf("mint the controller's capability: %v", err)
+	}
+	if registered, err := st.RegisterController(ctx, project, generation, "ses_recorded_controller", []byte("secret"), time.Now().UTC(), api.DaemonAPIVersion()); err != nil || !registered {
+		t.Fatalf("record the controller's session: registered %t, %v", registered, err)
+	}
+	st.Close()
+
+	_ = startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	testwait.Eventually(t, "the recorded controller's entry in the agent registry", func() bool {
+		_, written := listener.entryOf("ses_recorded_controller")
+		return written
+	})
+	entry, _ := listener.entryOf("ses_recorded_controller")
+	if entry.LegionProject != project || entry.Issue != "" || entry.Role != string(claim.RoleController) || entry.RoleToken != string(claim.ControllerToken(project)) {
+		t.Fatalf("the recorded controller's entry = %+v; want project %s, no issue, role controller, token %s", entry, project, claim.ControllerToken(project))
 	}
 }
 
