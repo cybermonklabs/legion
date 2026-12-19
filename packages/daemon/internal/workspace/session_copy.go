@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -88,20 +89,27 @@ func copyAgent(agent claim.Agent) bool {
 	return claim.IsRole(claim.Role(agent)) && !strings.Contains(string(agent), ".") && agent != "removing" && agent != "lock"
 }
 
+// agentOfCopy splits name, the name of a working copy's directory beside its issue's, into the name
+// of the working copy of the branch it is a copy of (<key> or <key>.<part>) and the agent session
+// whose own copy it is. A name whose part after its last agentCopyMarker names no agent (copyAgent)
+// names none, "": the shared copy of a task's branch an earlier release made, of a task whose slug
+// is agent, at a later give, <key>.agent.2.
+func agentOfCopy(name string) (string, claim.Agent) {
+	if cut := strings.LastIndex(name, agentCopyMarker); cut >= 0 && copyAgent(claim.Agent(name[cut+len(agentCopyMarker):])) {
+		return name[:cut], claim.Agent(name[cut+len(agentCopyMarker):])
+	}
+	return name, ""
+}
+
 // copyNamed is the working copy beside issue whose directory's name is name, and whether name is
 // one: an agent session's copy of the issue's own branch or of a task's (copyLocation), or the
 // shared copy of a task's branch an earlier release made (taskLocation), each with the removal
-// aside a Remove cut short left (removingSuffix) read as the copy itself. A name whose part after
-// its last agentCopyMarker names no agent (copyAgent) is read as a shared copy: an earlier
-// release's copy of a task whose slug is agent, at a later give, <key>.agent.2. issue's own
-// directory is no copy of it.
+// aside a Remove cut short left (removingSuffix) read as the copy itself, and the agent read from
+// the name as agentOfCopy reads it. issue's own directory is no copy of it.
 func copyNamed(issue Workspace, name string) (Workspace, bool) {
 	name = strings.TrimSuffix(name, removingSuffix)
 	key := filepath.Base(issue.Dir)
-	base, agent := name, ""
-	if cut := strings.LastIndex(name, agentCopyMarker); cut >= 0 && copyAgent(claim.Agent(name[cut+len(agentCopyMarker):])) {
-		base, agent = name[:cut], name[cut+len(agentCopyMarker):]
-	}
+	base, agent := agentOfCopy(name)
 	branch := issue.Bookmark
 	if part, ok := strings.CutPrefix(base, key+"."); ok {
 		branch += "." + part
@@ -110,7 +118,7 @@ func copyNamed(issue Workspace, name string) (Workspace, bool) {
 	}
 	located, err := taskLocation(issue, branch)
 	if agent != "" && err == nil {
-		located, err = copyLocation(issue, branch, claim.Agent(agent))
+		located, err = copyLocation(issue, branch, agent)
 	}
 	if err != nil || !located.TaskCopy || located.Dir != filepath.Join(filepath.Dir(issue.Dir), name) {
 		return Workspace{}, false
@@ -120,10 +128,11 @@ func copyNamed(issue Workspace, name string) (Workspace, bool) {
 
 // TaskLocations is the working copy of branch, a task's own branch of issue's plan, of each agent
 // of agents, and the shared copy an earlier release made of it: what the removal of the working
-// copies of a task a later version of the plan removed hands Remove (the daemon's removeTaskCopy).
-// It reads no file, so a copy that is not there is one Remove removes as nothing. issue must be a
-// working copy Location names, and branch a task's own branch of its issue: a branch of another
-// issue is refused, and so is the issue's own, whose copies go only with the issue's removal.
+// copies of a task a later version of the plan removed hands RemoveTaskCopy (the daemon's
+// removeTaskCopy). It reads no file, so a copy that is not there is one RemoveTaskCopy removes as
+// nothing. issue must be a working copy Location names, and branch a task's own branch of its
+// issue: a branch of another issue is refused, and so is the issue's own, whose copies go only with
+// the issue's removal.
 func TaskLocations(issue Workspace, branch string, agents []claim.Agent) ([]Workspace, error) {
 	if !located(issue) {
 		return nil, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
@@ -196,12 +205,12 @@ func sessionLease(issue Workspace, agent claim.Agent) string {
 // HoldSession takes the lease of agent's live session on its working copies beside the issue's
 // workspace issueWorkspace, a shared flock of the session's lease file, and returns the function
 // that lets it go. A tmux pane's shim holds it from its launch until its agent has exited, where
-// the generation before of the same agent can still be removing its copies: RemoveSessionCopies
-// takes the lease exclusive and without waiting, and removes nothing while a later session holds
-// it, so no removal of one generation deletes a copy the next one made or uses. A lease the
-// removal holds is waited for, every taskCopyLockPoll until ctx ends, and the wait is told in log
-// before it begins. The flock belongs to this call's own open file, so the kernel lets it go when
-// its holder exits.
+// the generation before of the same agent can still be removing its copies, or the daemon can be
+// removing its copy of a task a later plan removed: RemoveSessionCopies and RemoveTaskCopy take the
+// lease exclusive and without waiting, and remove nothing while a session holds it, so no removal
+// deletes a copy a live session made or uses. A lease a removal holds is waited for, every
+// taskCopyLockPoll until ctx ends, and the wait is told in log before it begins. The flock belongs
+// to this call's own open file, so the kernel lets it go when its holder exits.
 func HoldSession(ctx context.Context, issueWorkspace string, agent claim.Agent, log func(string)) (func(), error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
@@ -214,7 +223,7 @@ func HoldSession(ctx context.Context, issueWorkspace string, agent claim.Agent, 
 	}
 	took, err := tryFlockHow(file, unix.LOCK_SH)
 	if err == nil && !took {
-		log(fmt.Sprintf("The generation before of %s is removing its working copies, under the exclusive lease %s; this session waits for it", agent, path))
+		log(fmt.Sprintf("A removal of working copies of %s holds the exclusive lease %s; this session waits for it", agent, path))
 		tick := time.NewTicker(taskCopyLockPoll)
 		defer tick.Stop()
 		for err == nil && !took {
@@ -299,34 +308,113 @@ func RemoveSessionCopies(ctx context.Context, run Runner, issueWorkspace, issue 
 }
 
 // removeSessionCopy removes the working copy at dir beside issue when it holds nothing origin does
-// not hold, and answers whether it did.
+// not hold (removeIdleCopy), and answers whether it did.
 func removeSessionCopy(ctx context.Context, run Runner, issue Workspace, dir string, log func(string)) (bool, error) {
 	copy, ok := copyNamed(issue, filepath.Base(dir))
 	if !ok {
 		return false, fmt.Errorf("%s is no working copy of %s", dir, issue.Dir)
 	}
-	unlock, err := lockTaskCopy(ctx, copy.Dir, log)
+	held, err := removeIdleCopy(ctx, run, copy, CloneLock(copy.Clone), log)
 	if err != nil {
 		return false, err
+	}
+	if held != "" {
+		log(fmt.Sprintf("The working copy %s holds work origin does not hold (commit %s); it stays for its session's next launch", copy.Dir, held))
+		return false, nil
+	}
+	return true, nil
+}
+
+// removeIdleCopy removes copy, a working copy beside its issue's (copyNamed), unless it holds work
+// origin does not hold, and answers the commit of that work, "" once it removed the copy. It reads
+// the copy under its own lock (lockTaskCopy), which a `legion working-copy` of the same copy takes,
+// and snapshots the copy before it asks what it holds (copyWorkRevset), since Remove abandons each
+// commit only the copy reaches. The removal itself is Remove's, under store. A copy that is not
+// there holds nothing, and Remove removes it as nothing.
+func removeIdleCopy(ctx context.Context, run Runner, copy Workspace, store sync.Locker, log func(string)) (string, error) {
+	unlock, err := lockTaskCopy(ctx, copy.Dir, log)
+	if err != nil {
+		return "", err
 	}
 	defer unlock()
 	if _, err := os.Lstat(copy.Dir); err == nil {
 		if _, err := RunCheckedIn(ctx, run, copy, []string{"jj", "log", "-r", "@", "--no-graph", "-T", "commit_id"}); err != nil {
-			return false, err
+			return "", err
 		}
 		held, err := RunCheckedIn(ctx, run, copy, []string{"jj", "log", "--ignore-working-copy", "-r", copyWorkRevset, "--no-graph", "-T", `commit_id ++ "\n"`, "--limit", "1"})
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		if held.Stdout != "" {
-			log(fmt.Sprintf("The working copy %s holds work origin does not hold (commit %s); it stays for its session's next launch", copy.Dir, strings.TrimSpace(held.Stdout)))
-			return false, nil
+		if commit := strings.TrimSpace(held.Stdout); commit != "" {
+			return commit, nil
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, err
+		return "", err
 	}
-	if err := Remove(ctx, run, copy, CloneLock(copy.Clone)); err != nil {
-		return false, err
+	return "", Remove(ctx, run, copy, store)
+}
+
+// RemoveTaskCopy removes copy, a working copy of the branch of a task a later version of the plan
+// removed (TaskLocations: an agent session's own, or the shared one an earlier release made),
+// unless a session may still work in it or it holds work origin does not hold, and answers why it
+// stays, "" once it removed it (the daemon's removeTaskCopy). An agent session's own copy is
+// removed only under that agent's session lease, taken exclusive and without waiting, as
+// RemoveSessionCopies takes it: a session of the agent holds the lease shared from its launch until
+// its agent exits (HoldSession), between its turns and in a turn on any delivery alike, so its copy
+// stays, and that session's own end removes it once it holds nothing unpushed (RemoveSessionCopies).
+// A session that launches while the removal runs waits for the lease. Any copy that holds work
+// origin does not hold stays too (removeIdleCopy), for its session's next launch, and goes with
+// the issue's removal (RemoveIssue). The removal itself is Remove's, under store. Where the
+// directory of workspaces beside the issue's is not there, no session made a copy, a lease or a
+// lock there, and Remove removes the copy as nothing.
+func RemoveTaskCopy(ctx context.Context, run Runner, copy Workspace, store sync.Locker, log func(string)) (string, error) {
+	issue, agent, err := taskCopyOf(copy)
+	if err != nil {
+		return "", err
 	}
-	return true, nil
+	if _, err := os.Lstat(filepath.Dir(copy.Dir)); errors.Is(err, fs.ErrNotExist) {
+		return "", Remove(ctx, run, copy, store)
+	} else if err != nil {
+		return "", err
+	}
+	if agent != "" {
+		path := sessionLease(issue, agent)
+		lease, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY|unix.O_CREAT, 0o600)
+		if err != nil {
+			return "", fmt.Errorf("open the lease of %s's session on its working copies, %s: %w", agent, path, err)
+		}
+		defer func() { _ = lease.Close() }()
+		took, err := tryFlockHow(lease, unix.LOCK_EX)
+		if err != nil {
+			return "", err
+		}
+		if !took {
+			return fmt.Sprintf("a session of %s holds the lease %s on its working copies", agent, path), nil
+		}
+	}
+	held, err := removeIdleCopy(ctx, run, copy, store, log)
+	if err != nil || held == "" {
+		return "", err
+	}
+	return fmt.Sprintf("it holds work origin does not hold (commit %s)", held), nil
+}
+
+// taskCopyOf is the issue's own working copy beside copy, and the agent session whose own copy copy
+// is, "" for the shared copy an earlier release made (agentOfCopy). copy must be a working copy of
+// a task's own branch, at the directory and of the clone Location names for it, which copyNamed
+// reads back from the directory's name beside the issue's.
+func taskCopyOf(copy Workspace) (Workspace, claim.Agent, error) {
+	key, part, ok := claim.BranchTask(copy.Bookmark)
+	if !ok || part == "" {
+		return Workspace{}, "", fmt.Errorf("the working copy %s is on %q, which is no task's own branch", copy.Dir, copy.Bookmark)
+	}
+	issue, err := Location(stateDirOf(copy.Dir), copy.Repo, key)
+	if err != nil {
+		return Workspace{}, "", err
+	}
+	if located, ok := copyNamed(issue, filepath.Base(copy.Dir)); !ok || located.Dir != copy.Dir || located.Clone != copy.Clone {
+		return Workspace{}, "", fmt.Errorf("%s is no working copy of a task's branch beside %s", copy.Dir, issue.Dir)
+	}
+	_, agent := agentOfCopy(filepath.Base(copy.Dir))
+	return issue, agent, nil
 }

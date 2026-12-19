@@ -87,11 +87,11 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 				t.Fatalf("the review preparation whose helper flooded its log: %v", err)
 			}
 		}},
-		{"the outbox removes a workspace", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
-			// The removal's own lines are its wait for the shared clone's lock, which a pane may
-			// hold: the outbox hands the act its logger as it does a provision's.
+		{"the outbox removes a removed task's working copy", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
+			// The removal's own lines are its wait for the copy's lock or the shared clone's, which a
+			// pane may hold: the outbox hands the act its logger as it does a provision's.
 			r := &outbox{stateDir: rig.stateDir, log: log, acts: newPaneActs(pane, rig.tools, "")}
-			if err := r.acts.Remove(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
+			if _, err := r.acts.RemoveTaskCopy(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
 				t.Fatalf("the removal whose helper flooded its log: %v", err)
 			}
 		}},

@@ -369,14 +369,16 @@ func environmentWith(additions map[string]string) []string {
 	return env
 }
 
-// workspace makes one act on a workspace as this user: the provision, the removal, the read of
-// why a workspace needs provisioning, or the preparation of the commits a reviewer's launch reads
-// in the issue's shared clone (internal/workspace). Under a pane user the clones and the
-// workspaces belong to this user and the daemon writes none of them, so the whole act runs here,
-// while what stays the daemon's — the repository's store lock, the place it bounds checkouts by
-// and the GitHub App token — is asked for on this helper's own output and answered on its input
-// (theDaemonsOwn). The lock of the shared clone across processes is this user's, on a git
-// directory of its own, so the act takes it here, after the daemon's store lock
+// workspace makes one act on a workspace as this user: the provision, the removal of a removed
+// task's working copy (which answers why it kept the copy on its done line's reason, "" where it
+// removed it, since the copy's session lease and its work are this user's to read), the removal of
+// an issue's workspace, the read of why a workspace needs provisioning, or the preparation of the
+// commits a reviewer's launch reads in the issue's shared clone (internal/workspace). Under a pane
+// user the clones and the workspaces belong to this user and the daemon writes none of them, so the
+// whole act runs here, while what stays the daemon's — the repository's store lock, the place it
+// bounds checkouts by and the GitHub App token — is asked for on this helper's own output and
+// answered on its input (theDaemonsOwn). The lock of the shared clone across processes is this
+// user's, on a git directory of its own, so the act takes it here, after the daemon's store lock
 // (storeAndCloneLock).
 //
 // A request this helper cannot read at all is refused on standard error; an act that ran and
@@ -406,10 +408,10 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
 			}
 		}
-	case paneuser.ActRemove:
+	case paneuser.ActRemoveTaskCopy:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
-			err = workspace.Remove(ctx, run, located, storeAndCloneLockOf(daemons, located.Clone))
+			done.Reason, err = workspace.RemoveTaskCopy(ctx, run, located, storeAndCloneLockOf(daemons, located.Clone), daemons.log)
 		}
 	case paneuser.ActRemoveIssue:
 		var located workspace.Workspace
@@ -427,7 +429,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
 	default:
-		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, remove-issue, state and prepare-review", wanted.Act)
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove-task-copy, remove-issue, state and prepare-review", wanted.Act)
 	}
 	return s.finish(done, daemons.broke(), err)
 }

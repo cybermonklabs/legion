@@ -47,8 +47,14 @@ import (
 // (supervise.Machine.Claim), which waits out a decision of its own in flight.
 //
 // The removal takes the issue's turn, then the clone's store lock, which a role's `legion
-// working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock), as removeWorkspace
-// takes them. A copy that is not there is removed as nothing (workspace.Remove).
+// working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock),
+// as removeWorkspace takes them. Each copy then goes through the act RemoveTaskCopy
+// (workspace.RemoveTaskCopy), which keeps an agent session's copy while a session of that agent
+// holds the lease of its working copies — between its turns, or in a turn on another delivery — and
+// any copy that holds work origin does not hold, since Remove would abandon it; the row logs each
+// copy kept and why, and finishes. A kept copy goes with its session's end (the shim's or
+// role-init's RemoveSessionCopies) or with the issue's removal. A copy that is not there is removed
+// as nothing.
 func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove) error {
 	if r.supervisor == nil {
 		return errors.New("the removal of a task's working copy has no claim supervisor")
@@ -138,8 +144,14 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	clone, releaseStore := r.provisions.stores.take(working.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	for _, taskCopy := range copies {
-		if err := r.acts.Remove(ctx, taskCopy, clone, r.removalLines(row.Issue)); err != nil {
+		kept, err := r.acts.RemoveTaskCopy(ctx, taskCopy, clone, r.removalLines(row.Issue))
+		if err != nil {
 			return fmt.Errorf("remove the working copy %s of task %s of %s: %w", taskCopy.Dir, payload.Task, issue.Key, err)
+		}
+		if kept != "" {
+			r.log.Info("outbox kept the working copy of a task the plan removed", "row", row.ID, "issue", issue.Key, "task", payload.Task,
+				"branch", payload.Branch, "dir", taskCopy.Dir, "why", kept)
+			continue
 		}
 		r.log.Info("outbox removed the working copy of a task the plan removed", "row", row.ID, "issue", issue.Key, "task", payload.Task,
 			"branch", payload.Branch, "dir", taskCopy.Dir)

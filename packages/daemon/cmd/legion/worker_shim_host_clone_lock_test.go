@@ -74,7 +74,7 @@ func TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline(t *testing.T)
 
 	remove := func(ctx context.Context) error {
 		_, err := daemon.PaneAct(ctx, rig.host, paneuser.OpWorkspace,
-			paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
+			paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Tools: rig.tools, Workspace: rig.at()},
 			daemon.PaneAnswers{Store: &sync.Mutex{}})
 		return err
 	}
