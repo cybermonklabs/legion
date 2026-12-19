@@ -101,6 +101,7 @@ go_test(
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "backlink_definition_test.go",
+        "backlink_fill_passes_test.go",
         "backlink_fill_test.go",
         "backlink_marks_render_test.go",
         "backlink_marks_test.go",
