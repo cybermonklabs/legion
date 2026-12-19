@@ -1,25 +1,34 @@
-/** `blockStates` (e2e/reset.ts) against a real PostgreSQL: one seeded state for each describe
- *  block, copied for each row (INFRA-8839's plan, B0). The harness here stands up each step the
- *  stack's harness takes with the database alone: the seed writes through this process's own psql
- *  session (`sql`, e2e/psql.ts) on a database of this run, and the server's hold, release and
- *  quiesce are recorded calls. The copies are the real ones (`databaseCopies`,
- *  e2e/harness-postgres.ts), in that same session. */
+/** `blockStates` (e2e/reset.ts): one seeded state for each describe block, seeded in the worker's
+ *  first row and restored in place before each later row. The steps are recorded calls here; the
+ *  snapshot and the restore themselves run against a real PostgreSQL, on a schema of this file's
+ *  own, in this process's psql session (`sql`, e2e/psql.ts). e2e/block-state.e2e.ts holds the
+ *  restore to the migrated schema and the server. */
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import * as api from "../api";
-import { dumpBlockTemplate, importBlockTemplate, writeTemplateData } from "../harness-postgres";
-import { dropDatabase, resetSession, spawnPsql, sql, sqlAt } from "../psql";
-import { type BlockSeed, type BlockStateHarness, blockKey, blockStates } from "../reset";
+import {
+  interleavedWriter,
+  snapshotBlock,
+  snapshotDifference,
+  snapshotRowCount,
+} from "../harness-postgres";
+import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
+import {
+  askRunStates,
+  type BlockSeed,
+  type BlockStateHarness,
+  blockKey,
+  blockStates,
+  restoreBlock,
+  type SeededIds,
+} from "../reset";
+import { answerWorkers, type StacksFree } from "../run-block-states";
 
 /** The PostgreSQL server this run may make a database on (psql-session.test.ts says where each
- *  run gets one); the cases skip without it. */
+ *  run gets one); the cases that need it skip without it. */
 const server = process.env.LEGION_TEST_PG_DSN ?? "";
 const missing = [
   ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
@@ -35,19 +44,7 @@ if (!live) {
   );
 }
 
-/** This run's own name part: its database, and the names of its seeds, whose templates are named
- *  by a hash of the seed's name and parameters on a server other runs may share. */
-const runId = randomUUID().replaceAll("-", "_");
-const database = `dispatch_block_state_${runId}`;
-const databaseUrl = (): string => {
-  const url = new URL(server);
-  url.pathname = `/${database}`;
-  return url.href;
-};
-
-/** A copy waits up to five seconds for another session to leave its source before it refuses. */
-const copyBound = 60_000;
-
+const database = `dispatch_block_state_${randomUUID().replaceAll("-", "_")}`;
 let restoreNames: (() => void) | undefined;
 
 beforeAll(async () => {
@@ -58,406 +55,245 @@ beforeAll(async () => {
     "PLAYWRIGHT_BASE_URL",
     "PLAYWRIGHT_DATABASE_URL",
   ]);
-  process.env.DATABASE_URL = databaseUrl();
+  const url = new URL(server);
+  url.pathname = `/${database}`;
+  process.env.DATABASE_URL = url.href;
   delete process.env.PLAYWRIGHT_BASE_URL;
   delete process.env.PLAYWRIGHT_DATABASE_URL;
-}, copyBound);
+});
 
 afterAll(async () => {
   restoreNames?.();
   resetSession();
   if (live) await dropDatabase(server, database);
-}, copyBound);
+});
 
-/** What the harness did, in order: each step's title and each call. */
-let calls: string[] = [];
-
-/** The test's harness: `overrides` replaces any step. Of the steps, it records the block's own
- *  (`blockState …`), not the parts of a copy inside them, which the calls name. */
-function harness(overrides: Partial<BlockStateHarness> = {}): BlockStateHarness {
+/** A seed that records its run, named `name` with `params`. */
+function seedOf(name: string, params: Record<string, unknown>, calls: string[]): BlockSeed {
   return {
-    afterCopy: async () => {
-      calls.push("afterCopy");
+    fakes: async () => {
+      calls.push(`${name} fakes`);
+    },
+    name,
+    params,
+    run: async () => {
+      calls.push(`${name} run`);
+      return { issue: `${name}-1` };
+    },
+  };
+}
+
+/** A harness whose steps record themselves in `calls`; `overrides` replaces any. */
+function recording(calls: string[], overrides: Partial<BlockStateHarness> = {}): BlockStateHarness {
+  return {
+    afterRestore: async () => {
+      calls.push("afterRestore");
     },
     api,
-    databaseUrl,
-    hold: async () => calls.push("hold"),
+    drop: async (schemas) => {
+      calls.push(`drop ${schemas.join(" ")}`);
+    },
+    forget: async () => calls.push("forget"),
     quiesce: async () => calls.push("quiesce"),
-    release: async () => calls.push("release"),
     reset: async () => {
       calls.push("reset");
-      await sql(
-        "drop table if exists issues",
-        "create table issues (id bigserial primary key, title text not null)"
-      );
+    },
+    restore: async (schema) => {
+      calls.push(`restore ${schema}`);
+    },
+    snapshot: async (schema) => {
+      calls.push(`snapshot ${schema}`);
     },
     step: async (title, body) => {
-      if (title.startsWith("blockState ")) calls.push(title);
+      calls.push(`step ${title.replace(/ [0-9a-f]{16}$/u, "")}`);
       return body();
     },
     ...overrides,
   };
 }
 
-/** A row's insert of an issue, through the session: its id. */
-async function insertIssue(title: string): Promise<number> {
-  return Number(
-    await sql(
-      `with made as (insert into issues (title) values ('${title}') returning id) select id from made`
-    )
+test("a block's first row seeds and snapshots it, and each later row restores it in place", async () => {
+  const calls: string[] = [];
+  const states = blockStates(recording(calls));
+  const seed = seedOf("corpus", { size: 2 }, calls);
+  const { schema } = blockKey(seed);
+  expect(await states.state(seed)).toEqual({ issue: "corpus-1" });
+  expect(calls).toEqual([
+    "step blockState seed corpus",
+    "reset",
+    "corpus run",
+    "step quiesce",
+    "quiesce",
+    "step snapshot",
+    `snapshot ${schema}`,
+    "step fakes",
+    "corpus fakes",
+  ]);
+  calls.length = 0;
+  expect(await states.state(seed)).toEqual({ issue: "corpus-1" });
+  expect(calls).toEqual([
+    "step blockState restore corpus",
+    "step quiesce",
+    "quiesce",
+    "step restore",
+    `restore ${schema}`,
+    "step forget",
+    "forget",
+    "step fakes",
+    "afterRestore",
+    "corpus fakes",
+  ]);
+  calls.length = 0;
+  await states.dispose();
+  expect(calls).toEqual([`drop ${schema}`]);
+});
+
+test("the same name with other parameters is another block, with a snapshot of its own", async () => {
+  const calls: string[] = [];
+  const states = blockStates(recording(calls));
+  const one = seedOf("corpus", { size: 2 }, calls);
+  const two = seedOf("corpus", { size: 3 }, calls);
+  await states.state(one);
+  await states.state(two);
+  expect(blockKey(one).schema).not.toBe(blockKey(two).schema);
+  expect(calls.filter((call) => call.startsWith("snapshot "))).toEqual([
+    `snapshot ${blockKey(one).schema}`,
+    `snapshot ${blockKey(two).schema}`,
+  ]);
+  // The parameters' order does not make another block.
+  expect(blockKey({ name: "corpus", params: { a: 1, b: 2 } }).schema).toBe(
+    blockKey({ name: "corpus", params: { b: 2, a: 1 } }).schema
   );
-}
+});
 
-/** The titles of every issue, in id order. */
-const titles = (): Promise<string> =>
-  sql("select coalesce(string_agg(title, ',' order by id), '') from issues");
-
-/** A block's seed of one issue for each of `params.titles`, named for this run. */
-function corpus(params: Record<string, unknown>): BlockSeed<{ issues: number[] }> {
-  return {
-    name: `corpus ${runId}`,
-    params,
-    run: async (_api, given) => {
-      const issues: number[] = [];
-      for (const title of given.titles as string[]) issues.push(await insertIssue(title));
-      return { issues };
-    },
-  };
-}
-
-/** The databases of this run's seeds that the server holds, from the seed steps' titles: each
- *  template, with, by default, the copy of it that waits for the next row and the database a
- *  restore took out. */
-async function templatesOf(
-  seedTitles: readonly string[],
-  ends: readonly string[] = ["", "_next", "_old"]
-): Promise<number> {
-  const names = seedTitles.flatMap((title) => ends.map((end) => `'${templateOf(title)}${end}'`));
-  return Number(
-    await sqlAt(server, [`select count(*) from pg_database where datname in (${names.join(", ")})`])
+test("a state the run seeded is restored for every row, the first included, and never dropped", async () => {
+  const calls: string[] = [];
+  const seed = seedOf("run state", {}, calls);
+  const { schema } = blockKey(seed);
+  const states = blockStates(
+    recording(calls, { adopted: async () => new Map([[schema, { issue: "seeded" }]]) })
   );
-}
+  expect(await states.state(seed)).toEqual({ issue: "seeded" });
+  expect(calls).not.toContain("run state run");
+  expect(calls).toContain(`restore ${schema}`);
+  calls.length = 0;
+  await states.dispose();
+  expect(calls).toEqual(["drop "]);
+});
 
-/** The template a seed step's title names. */
-function templateOf(seedTitle: string): string {
-  return `dispatch_e2e_block_${seedTitle.split(" ").at(-1)}`;
-}
-
-/** The oid of the database `name`, once the server holds it. The copy made beside the row runs in
- *  a psql of its own that nothing awaits - that it runs beside the row is the point - so the server
- *  is read until the database is there. */
-async function oidOf(name: string): Promise<string> {
-  for (const started = Date.now(); Date.now() - started < copyBound / 2; ) {
-    const oid = await sqlAt(server, [`select oid from pg_database where datname = '${name}'`]);
-    if (oid !== "") return oid;
-    await Bun.sleep(50);
+test("a worker asks the run for its stack's states and gets the run's failure where it failed", async () => {
+  const states = { e2e_block_0123456789abcdef: { issue: "A-1" } };
+  const ok = Promise.withResolvers<Readonly<Record<string, SeededIds>>>();
+  const failed = Promise.withResolvers<Readonly<Record<string, SeededIds>>>();
+  const free: StacksFree = new Map([
+    [0, ok],
+    [1, failed],
+  ]);
+  const answering = await answerWorkers(free);
+  try {
+    ok.resolve(states);
+    // The run itself never leaves a stack's failure unheard (`seedRunBlockStates`).
+    failed.promise.catch(() => undefined);
+    failed.reject(new Error("the seed of stack 1 failed"));
+    expect(Object.fromEntries(await askRunStates(answering.address, 0))).toEqual(states);
+    await expect(askRunStates(answering.address, 1)).rejects.toThrow("the seed of stack 1 failed");
+  } finally {
+    answering.close();
   }
-  throw new Error(`The server holds no database ${name}.`);
-}
+});
 
-const seedSteps = (): string[] => calls.filter((call) => call.startsWith("blockState seed "));
-
-test.skipIf(!live)(
-  "two rows of one block see the same seeded issue by the returned id",
-  async () => {
-    calls = [];
-    const states = blockStates(harness());
-    try {
-      const seed = corpus({ titles: ["alpha"] });
-      const first = await states.state(seed);
-      expect(await sql(`select title from issues where id = ${first.issues[0]}`)).toBe("alpha");
-      const second = await states.state(seed);
-      expect(second).toEqual(first);
-      // Each row is given a copy of the ids, never the object the seed returned or another row's.
-      expect(second).not.toBe(first);
-      expect(await sql(`select title from issues where id = ${second.issues[0]}`)).toBe("alpha");
-      // One reset and one seed for the block, whose row takes the database the seed left; for
-      // every copy, the template's and the next row's, the documents closed, the server held and
-      // released around it, and the harness's own session closed before it: release comes after
-      // each copy is in place, which is when the server forgets what it kept of the database
-      // before (forgetDatabaseReads, database_test_hooks.go).
-      const [seedTitle] = seedSteps();
-      const restoreTitle = `blockState restore ${seedTitle?.slice("blockState seed ".length)}`;
-      const copy = ["quiesce", "hold", "release"];
-      expect(calls).toEqual([seedTitle, "reset", ...copy, restoreTitle, ...copy, "afterCopy"]);
-    } finally {
-      await states.dispose();
-    }
-  },
-  copyBound
-);
+/** The toy schema's snapshot set: every table but `kept_server`, with `vectors` locked as the
+ *  reset locks its partitioned tables. */
+const toySet = `SELECT c.oid::regclass AS rel, c.relname = 'vectors' AS row_locked,
+    CASE WHEN c.relname = 'nodes' THEN 'NOT (kind = ''schema'')' END AS scenario
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+    AND c.relname NOT IN ('kept_server', 'schema_migrations')`;
 
 test.skipIf(!live)(
-  "a row that writes does not change what the next row sees, and no id goes back",
+  "the restore puts every table of the snapshot back, cycles, generated and identity columns and sequences included, and leaves the rest",
   async () => {
-    calls = [];
-    const states = blockStates(harness());
-    try {
-      const seed = corpus({ titles: ["bravo"] });
-      const first = await states.state(seed);
-      await sql(`update issues set title = 'changed' where id = ${first.issues[0]}`);
-      const madeInFirst = await insertIssue("made in the first row");
-      expect(await titles()).toBe("changed,made in the first row");
-
-      await states.state(seed);
-      expect(await titles()).toBe("bravo");
-      // The copy puts the sequences back no further than they stood: the server keeps ids it has
-      // seen, so the next row's id is past the one the row before it made.
-      expect(await insertIssue("made in the second row")).toBeGreaterThan(madeInFirst);
-    } finally {
-      await states.dispose();
-    }
-  },
-  copyBound
-);
-
-test.skipIf(!live)(
-  "a block with the same name and other parameters gets its own template, and the worker's end drops both",
-  async () => {
-    calls = [];
-    const states = blockStates(harness());
-    try {
-      const one = await states.state(corpus({ order: 1, titles: ["charlie"] }));
-      expect(await titles()).toBe("charlie");
-      await states.state(corpus({ order: 2, titles: ["delta", "echo"] }));
-      expect(await titles()).toBe("delta,echo");
-      // The first block's parameters in another key order are the first block's state.
-      expect(await states.state(corpus({ titles: ["charlie"], order: 1 }))).toEqual(one);
-      expect(await titles()).toBe("charlie");
-
-      const seeds = seedSteps();
-      expect(seeds).toHaveLength(2);
-      expect(new Set(seeds).size).toBe(2);
-      // The copies beside the rows come and go as the rows run; the templates stay until the end.
-      expect(await templatesOf(seeds, [""])).toBe(2);
-      await states.dispose();
-      expect(await templatesOf(seeds)).toBe(0);
-    } finally {
-      await states.dispose();
-    }
-  },
-  copyBound
-);
-
-test.skipIf(!live)(
-  "a state the run seeded before the worker's first row is read from a copy of the run's template, seeded no more, and left at the worker's end",
-  async () => {
-    calls = [];
-    const run = blockStates(harness());
-    const seed = corpus({ titles: ["hotel"] });
-    try {
-      const seeded = await run.state(seed);
-      await run.settled();
-      const { template, title } = blockKey(seed);
-      await sql(`update issues set title = 'changed' where id = ${seeded.issues[0]}`);
-      calls = [];
-      const worker = blockStates({ ...harness(), adopted: new Map([[template, seeded]]) });
-      try {
-        expect(await worker.state(seed)).toEqual(seeded);
-        expect(await titles()).toBe("hotel");
-        // No reset and no seed: the worker's first row is a restore, as every later row is.
-        expect(calls).toEqual([
-          `blockState restore ${title}`,
-          "quiesce",
-          "hold",
-          "release",
-          "afterCopy",
-        ]);
-      } finally {
-        await worker.dispose();
-      }
-      expect(await templatesOf([`blockState seed ${title}`], [""])).toBe(1);
-    } finally {
-      await run.dispose();
-    }
-  },
-  copyBound
-);
-
-test.skipIf(!live)(
-  "a restore puts in place the copy made beside the row before it, in the harness's own psql session",
-  async () => {
-    calls = [];
-    const states = blockStates(harness());
-    try {
-      const seed = corpus({ titles: ["golf"] });
-      await states.state(seed);
-      // A variable of the psql session, which a psql started again would not hold.
-      await sql("\\set block_state_session kept");
-      const waiting = await oidOf(`${templateOf(seedSteps()[0] ?? "")}_next`);
-      await states.state(seed);
-      expect(await sql("select oid from pg_database where datname = current_database()")).toBe(
-        waiting
-      );
-      expect(await sql("select :'block_state_session'")).toBe("kept");
-      expect(await titles()).toBe("golf");
-    } finally {
-      await states.dispose();
-    }
-  },
-  copyBound
-);
-
-test.skipIf(!live)(
-  "a copy put in place while another harness session stays on the database fails with PostgreSQL's refusal, and the server is still released",
-  async () => {
-    calls = [];
-    const states = blockStates(harness());
-    const seed = corpus({ titles: ["foxtrot"] });
-    let other: ChildProcessWithoutNullStreams | undefined;
-    try {
-      await states.state(seed);
-      // The control of the refusal: a harness psql of its own, left open on the database.
-      other = spawnPsql();
-      const connected = Promise.withResolvers<void>();
-      other.stdout.on("data", (chunk: Buffer) => {
-        if (chunk.toString().includes("connected")) connected.resolve();
-      });
-      other.stdin.write("select 'connected';\n");
-      await connected.promise;
-      await expect(states.state(seed)).rejects.toThrow(/is being accessed by other users/);
-      expect(calls.at(-1)).toBe("release");
-    } finally {
-      other?.kill();
-      resetSession();
-      await states.dispose();
-    }
-  },
-  copyBound
-);
-
-/** The client binaries a template's import runs (`pgClientDirectory` gives the harness's), and
- *  whether the login may set `session_replication_role`, as a stack's own superuser may: the
- *  import loads its rows in that role. */
-const pgRestore = hostTool("pg_restore");
-const superuser =
-  live &&
-  (await sqlAt(server, ["select rolsuper from pg_roles where rolname = current_user"])) === "t";
-if (live && (!superuser || pgRestore === null)) {
-  console.warn(
-    `Skipped the import test in ${import.meta.path}: it needs pg_restore on this host's PATH and a ` +
-      "superuser login in LEGION_TEST_PG_DSN."
-  );
-}
-
-test.skipIf(!superuser || pgRestore === null)(
-  "a stack's import of another stack's template holds the dump's rows of every table but the server-process ones, which stay the importing stack's, fires no trigger as it loads, and leaves each trigger in its mode",
-  async () => {
-    const bin = dirname(pgRestore as string);
-    const [seeding, importing, base, template] = ["seeding", "importing", "base", "template"].map(
-      (part) => `bi_${part}_${runId}`
-    ) as [string, string, string, string];
-    const urlOf = (name: string): string => {
-      const url = new URL(server);
-      url.pathname = `/${name}`;
-      return url.href;
-    };
-    // Two stacks of one schema: a comment's insert marks its issue's watermark, and a guard
-    // refuses a watermark's delete, both in every session (ENABLE ALWAYS), as migration
-    // 20261213074229's do; an issue's insert writes an audit row in replica sessions alone.
-    const schema = [
-      "create table issues (id serial primary key, title text not null)",
-      "create table comments (id serial primary key, issue_id int not null references issues (id), body text)",
-      "create table comment_watermarks (issue_id int primary key, seq bigint not null)",
-      "create function mark() returns trigger language plpgsql as $$ begin insert into public.comment_watermarks values (new.issue_id, 1) on conflict (issue_id) do update set seq = public.comment_watermarks.seq + 1; return null; end $$",
-      "create trigger comments_watermark after insert on comments for each row execute function mark()",
-      "alter table comments enable always trigger comments_watermark",
-      "create function guard() returns trigger language plpgsql as $$ begin raise exception 'a watermark is never deleted'; end $$",
-      "create trigger comment_watermarks_guard before delete on comment_watermarks for each row execute function guard()",
-      "alter table comment_watermarks enable always trigger comment_watermarks_guard",
-      "create table audit (issue_id int)",
-      "create function audit_it() returns trigger language plpgsql as $$ begin insert into public.audit values (new.id); return null; end $$",
-      "create trigger issues_audit after insert on issues for each row execute function audit_it()",
-      "alter table issues enable replica trigger issues_audit",
-      "create table events (id bigserial, at date not null) partition by range (at)",
-      "create table events_2026 partition of events for values from ('2026-01-01') to ('2027-01-01')",
-      "create table server_processes (id text primary key)",
-    ];
-    const rows = (name: string, table: string): Promise<string> =>
-      sqlAt(urlOf(name), [
-        `select coalesce(string_agg(t::text, ';' order by t::text), '') from ${table} t`,
-      ]);
-    const out = mkdtempSync(join(tmpdir(), "block-import-"));
-    try {
-      for (const [name, own, issues] of [
-        [seeding, "a", 3],
-        [importing, "b", 1],
-      ] as const) {
-        await sqlAt(server, [`create database ${name}`]);
-        await sqlAt(urlOf(name), [
-          ...schema,
-          `insert into server_processes values ('${own}')`,
-          `insert into issues (title) select '${name} ' || n from generate_series(1, ${issues}) n`,
-          `insert into comments (issue_id, body) select 1 + n % ${issues}, 'c' || n from generate_series(1, ${2 * issues}) n`,
-          `insert into events (at) select date '2026-03-01' + n from generate_series(1, ${issues}) n`,
-        ]);
-      }
-      await sqlAt(server, [`create database ${base} template ${importing} strategy file_copy`]);
-      const tables = ["issues", "comments", "comment_watermarks", "events", "audit"];
-      // The control: every table with rows holds other rows in the importing stack, so a load
-      // that left the base's rows in place reads otherwise than the seeding stack.
-      for (const table of tables.slice(0, 4)) {
-        expect(await rows(base, table)).not.toBe(await rows(seeding, table));
-      }
-      const dump = join(out, "seeding.dump");
-      await dumpBlockTemplate(bin, server, seeding, dump, ["server_processes"]);
-      const data = await writeTemplateData(bin, dump, ["server_processes"], join(out, "rows.sql"));
-      expect(data.tables).not.toContain('"public"."server_processes"');
-      await importBlockTemplate({ base, bin, data, template, url: server });
-      for (const table of tables) {
-        expect(`${table}: ${await rows(template, table)}`).toBe(
-          `${table}: ${await rows(seeding, table)}`
-        );
-      }
-      expect(await rows(template, "server_processes")).toBe("(b)");
-      const modes =
-        "select string_agg(tgname || ' ' || tgenabled::text, ', ' order by tgname) from pg_trigger where not tgisinternal";
-      expect(await sqlAt(urlOf(template), [modes])).toBe(
-        "comment_watermarks_guard A, comments_watermark A, issues_audit R"
-      );
-      const sequences =
-        "select string_agg(sequencename || ' ' || last_value, ', ' order by sequencename) from pg_sequences";
-      expect(await sqlAt(urlOf(template), [sequences])).toBe(
-        await sqlAt(urlOf(seeding), [sequences])
-      );
-      expect(
-        await sqlAt(server, [`select count(*) from pg_database where datname = '${template}_next'`])
-      ).toBe("1");
-    } finally {
-      rmSync(out, { force: true, recursive: true });
-      for (const name of [seeding, importing, base, template, `${template}_next`]) {
-        await dropDatabase(server, name);
-      }
-    }
-  },
-  copyBound
-);
-
-test.skipIf(!superuser)(
-  "a restore leaves the server-process rows as they stand on the stack's database, not as the template holds them",
-  async () => {
-    calls = [];
-    // A server-process table of `processTables` (e2e/reset.ts): its row is the server's own, and
-    // its heartbeat moves on after the template is made.
     await sql(
-      "create table server_processes (id text primary key, heartbeat int not null)",
-      "insert into server_processes values ('this server', 1)"
+      "create table schema_migrations (version bigint primary key)",
+      "create table asks (id int primary key, reply_id int)",
+      "create table comments (id int primary key, ask_id int references asks (id), body text not null)",
+      "alter table asks add foreign key (reply_id) references comments (id)",
+      "create table threads (id int primary key, read int not null, unread boolean generated always as (read = 0) stored)",
+      "create table steps (id bigint generated always as identity primary key, note text)",
+      "create table events (id bigserial primary key, note text)",
+      "create table counts (n int not null)",
+      "create table kept_server (beat int not null)",
+      "create function count_comment() returns trigger language plpgsql as $$ begin update counts set n = n + 1; return new; end $$",
+      "create trigger comment_counted after insert on comments for each row execute function count_comment()",
+      "insert into counts values (0), (0)",
+      "begin",
+      "set constraints all deferred",
+      "insert into asks values (1, null)",
+      "insert into comments values (10, 1, 'reply')",
+      "update asks set reply_id = 10",
+      "commit",
+      "insert into threads (id, read) values (1, 0)",
+      "insert into steps (note) values ('seeded')",
+      "insert into events (note) values ('first')",
+      "insert into kept_server values (1)",
+      // A store table: the migration's rows (kind 'schema') stay out of the snapshot and the
+      // restore, as the reset keeps them; a scenario's rows go back.
+      "create table nodes (kind text not null, id int primary key)",
+      "insert into nodes values ('schema', 1), ('scenario', 2)"
     );
-    const states = blockStates(harness());
-    try {
-      const seed = corpus({ titles: ["india"] });
-      await states.state(seed);
-      await states.settled();
-      await sql("update server_processes set heartbeat = 2", "update issues set title = 'juliet'");
-      await states.state(seed);
-      expect(await titles()).toBe("india");
-      expect(await sql("select id || ' ' || heartbeat from server_processes")).toBe(
-        "this server 2"
+    const schema = "e2e_block_00000000000000aa";
+    await snapshotBlock(schema, toySet);
+    expect(await snapshotRowCount(schema, "steps")).toBe(1);
+    expect(await snapshotRowCount(schema, "nodes")).toBe(1);
+    // A row's writes: new rows under each key, the seeded ones changed, a sequence moved on, and
+    // the server's own table written.
+    // So the restore must reinsert both rows of the asks and comments cycle, a seeded identity row
+    // and a threads row whose generated column follows, and put back the counts' two equal rows.
+    await sql(
+      "insert into comments values (11, 1, 'row')",
+      "update comments set body = 'edited' where id = 10",
+      "update asks set reply_id = null where id = 1",
+      "update threads set read = 1",
+      "delete from steps where note = 'seeded'",
+      "insert into steps (note) values ('row')",
+      "insert into events (note) values ('row')",
+      "update kept_server set beat = 2",
+      "insert into nodes values ('scenario', 3)"
+    );
+    await restoreBlock(schema);
+    for (const table of ["asks", "comments", "threads", "steps", "events", "counts", "nodes"]) {
+      expect(`${table}: ${(await snapshotDifference(schema, table)).join("; ")}`).toBe(
+        `${table}: `
       );
-    } finally {
-      await states.dispose();
-      await sql("drop table server_processes");
     }
-  },
-  copyBound
+    expect(await sql("select unread from threads")).toBe("t");
+    expect(
+      await sql(
+        "with added as (insert into events (note) values ('next') returning id) select id from added"
+      )
+    ).toBe("2");
+    expect(
+      await sql(
+        "with added as (insert into steps (note) values ('next') returning id) select id from added"
+      )
+    ).toBe("2");
+    expect(await sql("select beat from kept_server")).toBe("2");
+    expect(await sql("select string_agg(kind || id, ' ' order by id) from nodes")).toBe(
+      "schema1 scenario2"
+    );
+
+    // A transaction that took its id before a restore and changes a row in place after it leaves
+    // the table's row count as it was; the next restore still puts the row back.
+    const writer = await interleavedWriter("dispatch-e2e-block-writer");
+    try {
+      await writer.run("BEGIN", "SELECT pg_current_xact_id()");
+      await restoreBlock(schema);
+      await writer.run("UPDATE comments SET body = 'older' WHERE id = 10", "COMMIT");
+      expect(await sql("select body from comments where id = 10")).toBe("older");
+      await restoreBlock(schema);
+      expect(await sql("select body from comments where id = 10")).toBe("reply");
+    } finally {
+      writer.close();
+    }
+  }
 );

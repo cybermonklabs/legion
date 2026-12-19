@@ -263,19 +263,3 @@ func RedialBackoff(attempt int) time.Duration {
 	wait = min(wait, backoffMax)
 	return wait + rand.N(wait/2+1)
 }
-
-// RedialAtOnceWhile is a Backoff that waits nothing before a redial while held reports true, and
-// RedialBackoff's wait otherwise. A browser-test harness holds the server's database while it puts
-// a copy in its place, and ends every backend on it, the listeners' among them
-// (store.Pool.DatabaseHeld): a listener that waited out RedialBackoff's first second would come
-// back that far into the next test, whose page waits on the work its connection brings, while one
-// that dials at once waits at the pool's gate and connects as the hold is released. A dial that
-// fails while the database is held waits at the gate again, so this never spins.
-func RedialAtOnceWhile(held func() bool) func(attempt int) time.Duration {
-	return func(attempt int) time.Duration {
-		if held() {
-			return 0
-		}
-		return RedialBackoff(attempt)
-	}
-}

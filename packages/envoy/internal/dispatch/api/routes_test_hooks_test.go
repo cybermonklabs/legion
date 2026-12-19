@@ -34,8 +34,7 @@ var testHookNames = []string{
 	"GET /api/v1/issues/_test/task-progress-worker",
 	"PUT /api/v1/issues/_test/task-progress-worker/pause",
 	"DELETE /api/v1/issues/_test/task-progress-worker/pause",
-	"POST /api/v1/database/_test/hold",
-	"POST /api/v1/database/_test/release",
+	"POST /api/v1/database/_test/forget",
 }
 
 // testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its

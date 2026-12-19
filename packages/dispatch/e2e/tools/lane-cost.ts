@@ -104,22 +104,21 @@ const usage = [
 ].join("\n");
 
 /** The steps of `blockStates` (e2e/reset.ts): every step it takes starts with the first; the step
- *  that seeds a block's state with the second, and the step that puts a copy of it in place for a
- *  row with the third, each followed by the block's name and parameter hash. */
+ *  that seeds a block's state with the second, and the step that restores it in place for a row
+ *  with the third, each followed by the block's name and parameter hash. */
 const BLOCK_STATE_STEP = "blockState ";
 const BLOCK_SEED_STEP = "blockState seed ";
 const BLOCK_RESTORE_STEP = "blockState restore ";
 
-/** The test hooks the harness's own reset and block copies call on the server, by method and route:
- *  no seed of the row's, so no seed call. A product route a row calls is a seed call wherever the
- *  row calls it from, but inside its block's restore step (`BLOCK_RESTORE_STEP`): what that step
- *  writes is what a copy of the database does not carry, the fakes and the agent-stream replay
- *  the copy's quiesce clears, so it is the block's restore and each row of the block writes it
+/** The test hooks the harness's own reset and block restores call on the server, by method and
+ *  route: no seed of the row's, so no seed call. A product route a row calls is a seed call wherever
+ *  the row calls it from, but inside its block's restore step (`BLOCK_RESTORE_STEP`): what that step
+ *  writes is what the restored tables do not carry, the fakes and the agent-stream replay the
+ *  restore's quiesce clears, so it is the block's restore and each row of the block writes it
  *  again. Its time stays in the row's seed phase. */
 const HARNESS_HOOKS: Readonly<Record<string, true>> = {
   "POST /api/v1/artifacts/_test/quiesce": true,
-  "POST /api/v1/database/_test/hold": true,
-  "POST /api/v1/database/_test/release": true,
+  "POST /api/v1/database/_test/forget": true,
 };
 
 /** The projects `--real-budget` counts. */
@@ -511,7 +510,8 @@ function readBlob(path: string, record: TargetRecord): BlobAttempt[] {
   ): void => {
     for (const entry of entries) {
       if (entry.entries) {
-        project(name, entry.entries, [...titles, entry.title ?? ""]);
+        // A describe with no title adds nothing to a row's titles, as in row-identity.ts.
+        project(name, entry.entries, entry.title ? [...titles, entry.title] : titles);
       } else if (entry.testId !== undefined) {
         if (rootDir === undefined) {
           throw new Stop(`${path}: a project comes before the config that names its rootDir`);

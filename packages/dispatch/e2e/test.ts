@@ -24,7 +24,7 @@
  *
  *  **A block's rows share one seeded state.** Rows that read the same seed take it from the
  *  worker fixture `blockState`, whose value seeds once for each describe block and worker and
- *  gives each row a fresh copy of what the seed left (`blockStates`, e2e/reset.ts):
+ *  restores what the seed left in place before each later row (`blockStates`, e2e/reset.ts):
  *
  *      const corpus: BlockSeed<{ issue: string }> = {
  *        name: "review corpus", params: {}, run: async (api) => ({ issue: (await api.createIssue(…)).key }),
@@ -35,15 +35,15 @@
  *          const { issue } = await blockState(corpus);
  *          …
  *
- *  A block that declares `seededByBlock` skips the reset, which the copy replaces, and each of its
+ *  A block that declares `seededByBlock` skips the reset, which the restore replaces, and each of its
  *  rows must call `blockState` in its body, where its seed phase is measured: a row of such a block
  *  that never calls it fails, since it would read what the row before it left, and so does a row
- *  that calls it outside such a block, which would pay for the reset and the copy both.
+ *  that calls it outside such a block, which would pay for the reset and the restore both.
  *
  *  A state that rows of more than one worker read goes in a module beside the spec,
  *  `<name>.seeds.ts`, in its list `runSeeds`. The run seeds each such state once, in one stack,
- *  before the first row, and every stack holds a copy of it (e2e/run-block-states.ts); `blockState`
- *  then gives each row of every worker a fresh copy and seeds nothing.
+ *  before the first row, and every stack holds a snapshot of it (e2e/run-block-states.ts);
+ *  `blockState` then restores it before each row of every worker and seeds nothing.
  *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
@@ -82,7 +82,13 @@
 import { test as base } from "@playwright/test";
 
 import * as api from "./api";
-import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
+import {
+  type BlockSeed,
+  resetDatabase,
+  runBlockStates,
+  type SeededIds,
+  stackBlockStates,
+} from "./reset";
 import { signIn } from "./users";
 
 export type { BlockSeed, SeededIds } from "./reset";
@@ -119,7 +125,7 @@ type DispatchFixtures = {
 
 /** What this `test` holds for each worker. */
 type DispatchWorkerFixtures = {
-  /** The row's block state: the ids `seed` made, from a fresh copy of the database the seed left,
+  /** The row's block state: the ids `seed` made, with the tables the seed wrote restored in place,
    *  which the worker's first row of the block seeds (`blockStates`, e2e/reset.ts). */
   blockState: <Ids extends SeededIds>(seed: BlockSeed<Ids>) => Promise<Ids>;
 };
@@ -144,6 +150,10 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
   ],
   freshDatabase: [
     async ({ seededByBlock }, use, testInfo) => {
+      // The run seeds its block states beside the workers' start, in the stacks' own databases
+      // and servers (e2e/run-block-states.ts). A row of a block waits for its stack in its seed
+      // phase (`blockState`); every other row waits here, before it touches the stack.
+      if (!seededByBlock) await runBlockStates();
       // A row that reads no state of the server - it writes its page itself - declares
       // `{ annotation: NO_SERVER_STATE }`, and takes neither a reset nor a block's state.
       if (testInfo.annotations.some(({ type }) => type === NO_SERVER_STATE.type)) {
@@ -164,7 +174,7 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
       if (!seededByBlock && blockStateCalls !== before) {
         throw new Error(
           "This row called blockState in a block that does not declare test.use({ " +
-            "seededByBlock: true }), so it paid for the reset that the copy replaces. Declare it " +
+            "seededByBlock: true }), so it paid for the reset that the restore replaces. Declare it " +
             "in the row's describe block."
         );
       }

@@ -41,7 +41,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 
 import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import type {} from "../web/src/features/doc/editor";
-import { getArtifactText } from "./api";
+import { createIssue, createProject, getArtifactText } from "./api";
 import {
   authorship,
   documentEditor,
@@ -52,56 +52,51 @@ import {
   selectTextIn,
 } from "./editor";
 import { settledValue } from "./settled";
-import {
-  type BlockSeed,
-  type CDPSession,
-  expect,
-  type Locator,
-  type Page,
-  type SeededIds,
-  test,
-} from "./test";
-import {
-  BLOCK_ENDS,
-  fileSeed,
-  PLACES,
-  type Place,
-  SELECTION_SEEDS,
-  type SeededIssue,
-  SHAPES,
-  savedSpec,
-  selectionIssue,
-  type WantedIssue,
-} from "./whole-text-input.seeds";
+import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 
-// Every row reads issues of the file's one seed, each from a copy of it, since each row writes its
-// issues' specs. The run seeds it once, before the first row, and each stack holds a copy of it
-// (e2e/run-block-states.ts), so the rows run in any worker, as the projects run them.
-test.use({ seededByBlock: true });
+/** The word shapes, in the order of the document's copies. */
+const SHAPES = [
+  "Zed",
+  " Zed",
+  "Zed ",
+  "Zed\nMore",
+  "\nZed",
+  "- Zed",
+  "1. Zed",
+  "**Zed**",
+  "*Zed",
+] as const;
 
-/** The running row's `blockState`, from which `seededIssues` takes the row's issues. */
-let rowState: <Ids extends SeededIds>(seed: BlockSeed<Ids>) => Promise<Ids>;
-test.beforeEach(({ blockState }) => {
-  rowState = blockState;
-});
+/** Where the words go: the block each copy holds, and where its caret goes. In the outer item of
+ *  `- - Bravo` the caret goes in the outer item's empty paragraph, before the inner item. */
+const PLACES = {
+  cell: {
+    block: "| Head |\n| --- |\n| Alpha |",
+    caret: "after Alpha",
+    name: "at the end of a table cell's words",
+  },
+  code: {
+    block: "```\nAlpha\n```",
+    caret: "after Alpha",
+    name: "at the end of a code block's text",
+  },
+  heading: { block: "# Alpha", caret: "after Alpha", name: "at the end of a heading" },
+  middle: { block: "# AlphaBravo", caret: "before Bravo", name: "in the middle of a heading" },
+  item: { block: "- Bravo", caret: "before Bravo", name: "at the start of a list item" },
+  opened: {
+    block: "Alpha x \\*\\*ZeBravo",
+    caret: "before Bravo",
+    name: "after an opened x **Ze in a paragraph",
+  },
+  outer: { block: "- - Bravo", caret: "outer item", name: "in the outer item of - - Bravo" },
+  paragraph: {
+    block: "Alpha Bravo",
+    caret: "before Bravo",
+    name: "inside a paragraph, after Alpha",
+  },
+} as const;
 
-/** The running row's issues, from a copy of the file's seeded state: a row calls this once, with
- *  every issue it reads, each of which `fileIssues` must list. */
-async function seededIssues(...wanted: readonly WantedIssue[]): Promise<readonly SeededIssue[]> {
-  const seeded = (await rowState(fileSeed)).issues;
-  const all = fileSeed.params.issues as readonly WantedIssue[];
-  return wanted.map((issue) => {
-    const made =
-      seeded[all.findIndex((each) => each.spec === issue.spec && each.title === issue.title)];
-    if (made === undefined) {
-      throw new Error(
-        `The file's seed holds no issue titled ${JSON.stringify(issue.title)} with the spec ` +
-          `${JSON.stringify(issue.spec)}: add it to fileIssues (e2e/whole-text-input.seeds.ts).`
-      );
-    }
-    return made;
-  });
-}
+type Place = keyof typeof PLACES;
 
 /** The places every shape goes into, whose seed the server saves as it is written. */
 const SHAPE_PLACES = ["item", "outer", "paragraph"] as const;
@@ -492,13 +487,12 @@ async function expectSaved(
     ? blocksOf
     : (copy) => copy
 ): Promise<() => Promise<string>> {
+  await createProject({ key: "CORE", name: "Core" });
   const { block } = PLACES[place];
-  const [issue] = await seededIssues({
-    spec: savedSpec(place, shapes.length),
-    title: "Words put in whole",
-  });
+  const spec = shapes.map((_, index) => `Case ${index + 1}.\n\n${block}\n`).join("\n");
+  const issue = await createIssue({ project: "CORE", spec, title: "Words put in whole" });
   const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
-  const before = issue.markdown;
+  const before = await saved();
   // Soft, so that a seed that reads otherwise still reports what each input saved.
   expect.soft(copies(before).map(read)).toEqual(shapes.map(() => read(block)));
   await openSpec(page, issue.key, `Case ${shapes.length}.`);
@@ -574,9 +568,14 @@ async function expectSavedOver(
   words: string,
   expected: string
 ): Promise<void> {
-  const [issue] = await seededIssues({ spec, title: "Words put in over a selection" });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec,
+    title: "Words put in over a selection",
+  });
   await openSpec(page, issue.key, "Bravo");
-  const before = issue.markdown;
+  const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
   await select();
   await page.keyboard.insertText(words);
   let markdown = "";
@@ -618,6 +617,7 @@ for (const place of SHAPE_PLACES) {
     );
   });
 
+  // SLOW(>=2s): Opens a real spec, composes seven shapes, and reads the Markdown the server saves.
   test(`words with no line break an input method composes ${name} keep every character`, async ({
     page,
   }) => {
@@ -627,6 +627,7 @@ for (const place of SHAPE_PLACES) {
 
   // An input method updates its composition at each key, and the result is that of the
   // composition set once.
+  // SLOW(>=2s): Opens a real spec, composes seven shapes, and reads the Markdown the server saves.
   test(`words with no line break an input method composes one character more at each step ${name} keep every character`, async ({
     page,
   }) => {
@@ -637,10 +638,12 @@ for (const place of SHAPE_PLACES) {
   // This row and the next hold what keys typed one by one and a paste of plain text save, which
   // neither the patch of `@milkdown/prose` nor whole-text-input.ts changes, so a change that
   // alters either fails them.
+  // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
   test(`words typed key by key ${name} run the input rules at each key`, async ({ page }) => {
     await expectSaved(page, place, SHAPES, (words) => page.keyboard.type(words), KEYS[place]);
   });
 
+  // SLOW(>=2s): Opens a real spec, puts nine shapes in, and reads the Markdown the server saves.
   test(`words pasted as plain text ${name} are read as Markdown`, async ({ page }) => {
     await expectSaved(
       page,
@@ -660,6 +663,7 @@ for (const place of BLOCK_PLACES) {
   const { name } = PLACES[place];
   const authored = BLOCK_AUTHORSHIP[place];
 
+  // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
   // @webkit: the edit the engine makes for a text inserted in one piece that holds a line
   // break, as the rows above, in a block where Markdown gives a line break another form.
   test(`words with a line break put in as one inserted text ${name} keep every word @webkit`, async ({
@@ -674,6 +678,7 @@ for (const place of BLOCK_PLACES) {
 
 // A text that holds a line break goes in with no input rule run, even where a rule's pattern could
 // cover the whole of it: a build that ran the rules on each line would make `Zed` bold here.
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit: the edit the engine makes for a text inserted in one piece, as the rows above.
 test("**Zed** and a line break put in as one inserted text keep the delimiters as typed text @webkit", async ({
   page,
@@ -694,6 +699,7 @@ test("**Zed** and a line break put in as one inserted text keep the delimiters a
 for (const shape of ["x **Zed**", "**Zed**More"]) {
   const expected = [`Alpha ${shape}Bravo`];
 
+  // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
   // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
   test(`${shape} put in as one inserted text keeps its delimiters as typed text @firefox @webkit`, async ({
     page,
@@ -708,11 +714,13 @@ for (const shape of ["x **Zed**", "**Zed**More"]) {
     );
   });
 
+  // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
   test(`${shape} an input method composes keeps its delimiters as typed text`, async ({ page }) => {
     const cdp = await page.context().newCDPSession(page);
     await expectSaved(page, "paragraph", [shape], composed(cdp), expected, markedWords);
   });
 
+  // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
   test(`${shape} an input method composes one character more at each step keeps its delimiters as typed text`, async ({
     page,
   }) => {
@@ -725,16 +733,19 @@ for (const suffix of ["", "y"]) {
   const selected = `x Old${suffix}`;
   const words = `x **Zed**${suffix}`;
   const paragraph = `Alpha ${words}Bravo`;
+  // SLOW(>=2s): Opens a real spec, replaces selected text, and reads live and saved documents.
   // @firefox @webkit: each engine's native one-piece replacement of shared selected text.
   test(`a whole input with a shared selected prefix${suffix ? " and suffix" : ""} keeps literal delimiters @firefox @webkit`, async ({
     page,
   }) => {
-    const [issue] = await seededIssues({
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
       spec: `Alpha ${selected}Bravo\n`,
       title: `Whole input over a shared prefix${suffix ? " and suffix" : ""}`,
     });
     const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
-    const before = issue.markdown;
+    const before = await saved();
     await openSpec(page, issue.key, "Alpha");
     const editor = documentEditor(page);
     await selectTextIn(page, editor, selected);
@@ -765,6 +776,7 @@ for (const suffix of ["", "y"]) {
   });
 }
 
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
 test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webkit", async ({
   page,
@@ -783,6 +795,7 @@ test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webk
 // another text block than it starts in. The text put in over it keeps its line break as a hard
 // break in the one paragraph the text lands in, as at a caret: left to the browser, Chromium and
 // WebKit split the paragraph at the line break.
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit: the edit the engine makes for a text inserted in one piece over a selection
 // that runs across text blocks.
 test("words with a line break put in as one inserted text over a selection across two paragraphs keep the line break @webkit", async ({
@@ -916,14 +929,16 @@ async function expectComposedOver(
   selection: ComposedSelection,
   steps: readonly string[]
 ): Promise<void> {
-  const [issue] = await seededIssues({
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
     spec: "Alpha\n\nBravo\n",
     title: "Zed composed over a selection",
   });
   const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
   const editor = documentEditor(page);
   const caret = selection.paragraph.indexOf("Zed") + "Zed".length;
-  const before = issue.markdown;
+  const before = await saved();
   const sent: [string, string][] = [];
   let selected: SelectionBounds | undefined;
   let drawn: string[] = [];
@@ -1015,6 +1030,8 @@ for (const selection of COMPOSED_SELECTIONS) {
     ["", ["Zed"]],
     [" one character more at each step", compositionSteps("Zed")],
   ] as const) {
+    // SLOW(>=2s): Opens a real spec, composes over a selection, and reads what the page draws and
+    // the server saves.
     test(`Zed an input method composes${how} ${selection.name} leaves one paragraph ${selection.paragraph}, each composed character typed`, async ({
       page,
     }) => {
@@ -1030,18 +1047,13 @@ for (const selection of COMPOSED_SELECTIONS) {
  *  after `AlphaZed`. Attaches the Markdown the server saved before and after each input. */
 async function expectWhatEnterGives(page: Page): Promise<void> {
   const words = "Zed\n";
-  const spec = "Alpha\n\nOther\n";
-  const issues = await seededIssues(
-    { spec, title: "Zed and Enter" },
-    { spec, title: "Words put in whole" }
-  );
+  await createProject({ key: "CORE", name: "Core" });
   const drawn = ["paragraph 0: AlphaZed", "paragraph 0: ", "paragraph 0: Other"];
   const authored: Authorship = [[unmarked("Alpha"), typed("Zed")], [], [unmarked("Other")]];
   const before: Record<string, string> = {};
   const saved = async (title: string, act: () => Promise<void>) => {
-    const issue = issues.find((each) => each.title === title);
-    if (issue === undefined) throw new Error(`The row seeded no issue titled ${title}`);
-    before[title] = issue.markdown;
+    const issue = await createIssue({ project: "CORE", spec: "Alpha\n\nOther\n", title });
+    before[title] = (await getArtifactText(issue.primary_artifact_id)).markdown;
     await openSpec(page, issue.key, "Other");
     await placeCaret(page, "after", "Alpha");
     await act();
@@ -1085,7 +1097,9 @@ test("words that end in a line break put in as one inserted text at the end of a
  *  save the paragraphs `Alpha**Zed**` and `Other` with no hard break. Attaches the Markdown the
  *  server saved before and after. */
 async function expectDelimitersBeforeEnter(page: Page): Promise<void> {
-  const [issue] = await seededIssues({
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
     spec: "Alpha\n\nOther\n",
     title: "Delimiters before a line break",
   });
@@ -1094,7 +1108,7 @@ async function expectDelimitersBeforeEnter(page: Page): Promise<void> {
   const drawn = ["paragraph 0: Alpha**Zed**", "paragraph 0: ", "paragraph 0: Other"];
   const authored: Authorship = [[unmarked("Alpha"), typed("**Zed**")], [], [unmarked("Other")]];
   const blocks = ["paragraph 0: Alpha**Zed**", "paragraph 0: Other"];
-  const before = issue.markdown;
+  const before = await saved();
   let after = before;
   try {
     expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
@@ -1122,6 +1136,8 @@ async function expectDelimitersBeforeEnter(page: Page): Promise<void> {
 // before the empty paragraph Enter makes. A build that runs the typed keys' input rules where a
 // line break does what Enter does makes `Zed` bold here, and one that leaves a character of the
 // words without the typist's authorship mark fails this row too.
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads what the page draws and the server
+// saves.
 // @webkit: the edit the engine makes for a text inserted in one piece that ends in a line
 // break, which Chromium splits the paragraph for unless the editor puts the text in.
 test("**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @webkit", async ({
@@ -1143,15 +1159,11 @@ async function expectWhatTheKeysGive(
   keys: readonly string[],
   caret: () => Promise<void> = () => placeCaret(page, "after", "Alpha")
 ): Promise<void> {
-  const issues = await seededIssues(
-    { spec, title: "The keys" },
-    { spec, title: "Words put in whole" }
-  );
+  await createProject({ key: "CORE", name: "Core" });
   const before: Record<string, string> = {};
   const open = async (title: string) => {
-    const issue = issues.find((each) => each.title === title);
-    if (issue === undefined) throw new Error(`The row seeded no issue titled ${title}`);
-    before[title] = issue.markdown;
+    const issue = await createIssue({ project: "CORE", spec, title });
+    before[title] = (await getArtifactText(issue.primary_artifact_id)).markdown;
     await openSpec(page, issue.key, "Other");
     await caret();
     return async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
@@ -1198,6 +1210,12 @@ async function expectWhatTheKeysGive(
     "the authorship marks the keys leave: the typist's on the characters typed, and no other"
   ).toEqual([typed(keys.filter((key) => key !== "Enter").join(""))]);
 }
+
+/** Blocks whose empty last line Enter ends: the list of a list item, or a quote. */
+const BLOCK_ENDS = [
+  { name: "at the end of a list item", spec: "- Alpha\n\nOther\n" },
+  { name: "at the end of a quote", spec: "> Alpha\n\nOther\n" },
+] as const;
 
 // Each line break with nothing of its paragraph after it does what Enter does there, the second one
 // too: on the empty line the first one leaves in a list item or a quote, Enter ends the list or the
@@ -1316,14 +1334,16 @@ async function expectKeysThenDeletionAndUndo(
   // lib0 binds Date.now at module load, so both editors share this clock before either loads.
   await page.clock.install();
   await page.clock.setFixedTime(Date.now());
-  const [issue] = await seededIssues({
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
     spec: "Alpha Bravo\n",
     title: "Keys typed, then another editor's deletion",
   });
   const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
   const seed = ["paragraph 0: Alpha Bravo"];
   const keys = ["Zed", key, "More"];
-  const before = issue.markdown;
+  const before = await saved();
   const editors = { composer: page, peer };
   const readings: Record<"deleted" | "typed" | "undone", Reading> = {
     deleted: { drawn: { composer: [], peer: [] }, markdown: "" },
@@ -1388,6 +1408,8 @@ async function expectKeysThenDeletionAndUndo(
 // draw what the server saves. Each attaches what every step leaves, under a name that holds its
 // key, for a comparison with the same rows on a build without either.
 for (const key of TYPED_BREAKS) {
+  // SLOW(>=2s): Opens a spec in two pages, types the keys, deletes in the other page, undoes once,
+  // and reads what the server saves and both pages draw after each.
   test(`Zed, ${key} and More typed key by key inside a paragraph, then Bra deleted in another editor, then one undo, read in both editors after each step`, async ({
     context,
     page,
@@ -1409,14 +1431,14 @@ interface SelectedInputPlace {
 
 const INSERTED_PLACES: SelectedInputPlace[] = COMPOSED_SELECTIONS.map((selection) => {
   const [left, right] = selection.paragraph.split("Zed");
-  return { ...selection, left, right, seed: SELECTION_SEEDS.across };
+  return { ...selection, left, right, seed: "Alpha\n\nBravo\n" };
 });
 
 const INSIDE_ALPHA: SelectedInputPlace = {
   left: "Al",
   name: "over pha inside Alpha",
   right: "",
-  seed: SELECTION_SEEDS.insideAlpha,
+  seed: "Alpha\n",
   select: (page) => selectTextIn(page, documentEditor(page), "pha"),
   selected: { anchor: 2, head: 5 },
 };
@@ -1451,13 +1473,17 @@ interface SelectionInputRead {
  */
 async function expectSelectionInput(
   page: Page,
-  issue: SeededIssue,
   place: SelectedInputPlace,
   words: string,
   how: "insert" | "keys" | readonly string[]
 ): Promise<void> {
+  const issue = await createIssue({
+    project: "CORE",
+    spec: place.seed,
+    title: how === "keys" ? "Typed reference" : "Text put in over a selection",
+  });
   const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
-  const before = issue.markdown;
+  const before = await saved();
   const editor = documentEditor(page);
   // The seed's paragraphs, none of them under an authorship mark.
   const seedAuthorship = place.seed
@@ -1625,15 +1651,12 @@ for (const place of INSERTED_PLACES) {
     test(`${words} inserted ${place.name} keeps every character and its marks, then one Undo restores the document @firefox @webkit`, async ({
       page,
     }) => {
-      const [inserted, typedIn] = await seededIssues(
-        selectionIssue(place, "insert"),
-        ...(place.left === "" ? [] : [selectionIssue(place, "keys")])
-      );
-      await expectSelectionInput(page, inserted, place, words, "insert");
+      await createProject({ key: "CORE", name: "Core" });
+      await expectSelectionInput(page, place, words, "insert");
       // The first key over the whole document has its own unmarked path, which this insert must
       // not copy. Across paragraphs, the same keys typed one by one must leave the live document
       // and saved Markdown this insert left, which each call holds to the same expectation.
-      if (typedIn !== undefined) await expectSelectionInput(page, typedIn, place, words, "keys");
+      if (place.left !== "") await expectSelectionInput(page, place, words, "keys");
     });
   }
 }
@@ -1651,8 +1674,8 @@ for (const [place, words] of [
   test(`${words} inserted ${place.name} leaves every inserted character the typist's @firefox @webkit`, async ({
     page,
   }) => {
-    const [issue] = await seededIssues(selectionIssue(place, "insert"));
-    await expectSelectionInput(page, issue, place, words, "insert");
+    await createProject({ key: "CORE", name: "Core" });
+    await expectSelectionInput(page, place, words, "insert");
   });
 
   for (const [name, updates] of [
@@ -1662,11 +1685,13 @@ for (const [place, words] of [
     // A second page opens the spec and only watches. After each update both editors' documents
     // hold every composed character as the typist's, while the typing editor draws the composing
     // text without the mark; after the commit both editors draw it (`expectSelectionInput`).
+    // SLOW(>=2s): Opens a real spec in two pages, composes natively in one, reads both documents
+    // at each update, then both editors and the saved Markdown after the commit.
     test(`${words} composed ${name} ${place.name} leaves every composed character the typist's`, async ({
       page,
     }) => {
-      const [issue] = await seededIssues(selectionIssue(place, updates));
-      await expectSelectionInput(page, issue, place, words, updates);
+      await createProject({ key: "CORE", name: "Core" });
+      await expectSelectionInput(page, place, words, updates);
     });
   }
 }
@@ -1678,6 +1703,6 @@ for (const [place, words] of [
 test("pa typed key by key over pha inside Alpha leaves both characters the typist's, as before @firefox @webkit", async ({
   page,
 }) => {
-  const [issue] = await seededIssues(selectionIssue(INSIDE_ALPHA, "keys"));
-  await expectSelectionInput(page, issue, INSIDE_ALPHA, "pa", "keys");
+  await createProject({ key: "CORE", name: "Core" });
+  await expectSelectionInput(page, INSIDE_ALPHA, "pa", "keys");
 });

@@ -499,6 +499,29 @@ function bepWith(
   }
 }
 
+// A describe with no title (conversation-large.e2e.ts holds one) adds nothing to a row's
+// identity, in a blob report as in a merged one, so the two place the same rows.
+test("a blob report's describe with no title adds nothing to a row's identity", () => {
+  const untitled = records((copy) =>
+    blobWith(copy, 2, "e2e_full_shard_2", "report-full-shard-2.jsonl", (text) => {
+      const lines = text.split("\n");
+      const at = lines.findIndex((line) => line.includes('"method":"onProject"'));
+      lines[at] = (lines[at] ?? "")
+        .replace(
+          '"entries":[',
+          '"entries":[{"title":"","location":{"file":"c.stub.e2e.ts","line":2,"column":1},"entries":['
+        )
+        .replace(/\]\}\]\}\}\}$/u, "]}]}]}}}");
+      return lines.join("\n");
+    })
+  );
+  const { out, status } = run(["--population", population, "--records", untitled, "--json"]);
+  const names = (JSON.parse(out.join("\n")).byRow as { name: string }[]).map((row) => row.name);
+  expect(names).toContain("e2e/c.stub.e2e.ts › draws the list › stub › ");
+  expect(names.filter((name) => name.includes("›  ›"))).toEqual([]);
+  expect(status).toBe(0);
+});
+
 // The seed checks read every row that ran: the two chromium rows of a.e2e.ts send three seed calls
 // each, and here they end after 400 and 300 ms, so a reader that skips rows under 500 ms, as
 // setup.py did, would pass them.
@@ -784,13 +807,10 @@ const seedCalls: FixtureRow["requests"] = [
   [300, "POST", "/api/v1/issues"],
   [400, "POST", "/api/v1/issues/{key}/comments"],
   [600, "POST", "/api/v1/artifacts/_test/quiesce"],
-  [700, "POST", "/api/v1/database/_test/hold"],
-  [800, "POST", "/api/v1/database/_test/release"],
 ];
 const restoreCalls: FixtureRow["requests"] = [
   [50, "POST", "/api/v1/artifacts/_test/quiesce"],
-  [100, "POST", "/api/v1/database/_test/hold"],
-  [250, "POST", "/api/v1/database/_test/release"],
+  [250, "POST", "/api/v1/database/_test/forget"],
 ];
 /** `calls`, moved to start `at` ms into the row. */
 const shifted = (calls: FixtureRow["requests"], at: number): FixtureRow["requests"] =>
@@ -958,8 +978,8 @@ test("a block's seed counts once, the harness's own hooks are no seed calls, and
     expect.arrayContaining([
       "block seeds: 1 block seeded in a target and project, 0 of them more than once",
       "duplicate seed groups: 0 of 6 rows whose seed calls are known",
-      `row ${JSON.stringify(blockRowName("reads the corpus"))} (retry 0, ${shard1}): seed phase 1400 ms, 0 seed requests; served 10 requests in 100 ms (50 ms in the database), 10 of them in 100 ms from the test's own process`,
-      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 3 requests in 30 ms (15 ms in the database), 3 of them in 30 ms from the test's own process`,
+      `row ${JSON.stringify(blockRowName("reads the corpus"))} (retry 0, ${shard1}): seed phase 1400 ms, 0 seed requests; served 7 requests in 70 ms (35 ms in the database), 7 of them in 70 ms from the test's own process`,
+      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 2 requests in 20 ms (10 ms in the database), 2 of them in 20 ms from the test's own process`,
       "budget --seed-requests 2: met, no row sends more than 2 requests before its first page",
       "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
     ])
@@ -1025,7 +1045,7 @@ test("a product write from a row's hook is still a seed call", () => {
             requests: [
               [20, "POST", "/api/v1/issues"],
               [40, "POST", "/api/v1/issues"],
-              [60, "POST", "/api/v1/database/_test/hold"],
+              [60, "POST", "/api/v1/database/_test/forget"],
               [80, "POST", "/api/v1/issues"],
               ...row.requests,
             ],
@@ -1038,7 +1058,7 @@ test("a product write from a row's hook is still a seed call", () => {
     `budget --seed-requests 2: passed by 1 row; the most, 3, by ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0)`
   );
   expect(out).toContain(
-    `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 3 seed requests; served 7 requests in 70 ms (35 ms in the database), 7 of them in 70 ms from the test's own process`
+    `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 3 seed requests; served 6 requests in 60 ms (30 ms in the database), 6 of them in 60 ms from the test's own process`
   );
 });
 
@@ -1092,7 +1112,7 @@ test("the replay published in a block's restore step, its fakes step included, i
       "block restores: 9 calls in the restore steps of 3 rows, each in its row's seed phase and in no row's seed calls",
       "duplicate seed groups: 0 of 6 rows whose seed calls are known",
       // The restore step and its publishes lie inside the 500 ms from the hooks' end to the page.
-      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 6 requests in 60 ms (30 ms in the database), 6 of them in 60 ms from the test's own process`,
+      `row ${JSON.stringify(blockRowName("keeps the corpus"))} (retry 0, ${shard1}): seed phase 500 ms, 0 seed requests; served 5 requests in 50 ms (25 ms in the database), 5 of them in 50 ms from the test's own process`,
       "budget --seed-requests 2: met, no row sends more than 2 requests before its first page",
       "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
     ])

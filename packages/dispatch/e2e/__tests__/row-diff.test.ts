@@ -124,6 +124,52 @@ describe("a row's identity", () => {
     expect(() => parseRowIdentity("e2e/pipeline.e2e.ts › chromium")).toThrow(/four parts/);
   });
 
+  // A describe may have no title (ask-card-quote.e2e.ts holds one); Playwright's titlePath()
+  // leaves it out, so a report row's identity must too.
+  test("a describe with no title adds nothing to a row's identity", () => {
+    const rows = reportRows({
+      config: { rootDir: "/w/legion/packages/dispatch/e2e" },
+      suites: [
+        {
+          file: "task-form.e2e.ts",
+          suites: [
+            {
+              file: "task-form.e2e.ts",
+              specs: [
+                {
+                  file: "task-form.e2e.ts",
+                  line: 3,
+                  tests: [{ projectName: "chromium", results: [], status: "expected" }],
+                  title: "saves the form",
+                },
+              ],
+              suites: [
+                {
+                  file: "task-form.e2e.ts",
+                  specs: [
+                    {
+                      file: "task-form.e2e.ts",
+                      line: 9,
+                      tests: [{ projectName: "chromium", results: [], status: "expected" }],
+                      title: "keeps the draft",
+                    },
+                  ],
+                  title: "drafts",
+                },
+              ],
+              title: "",
+            },
+          ],
+          title: "task-form.e2e.ts",
+        },
+      ],
+    });
+    expect(rows.map((row) => row.identity)).toEqual([
+      "e2e/task-form.e2e.ts › saves the form › chromium › ",
+      "e2e/task-form.e2e.ts › drafts › keeps the draft › chromium › ",
+    ]);
+  });
+
   test("a spec path is the report file under its root, from packages/dispatch", () => {
     expect(specPath("/__w/legion/legion/packages/dispatch/e2e", "pipeline.e2e.ts")).toBe(
       "e2e/pipeline.e2e.ts"

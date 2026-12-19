@@ -1525,18 +1525,11 @@ export function quiesceDocuments(options: ApiOptions = {}) {
   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
 }
 
-/** Stops the server process from using its database, so the harness can copy the database or put
- *  a copy back under it (`blockStates`, e2e/reset.ts): no connection dials until
- *  `releaseDatabase` or 30 s, and every pool closes its connections. Test-only, as
- *  `quiesceDocuments` is. */
-export function holdDatabase(options: ApiOptions = {}) {
-  return post("/api/v1/database/_test/hold", {}, { as: "agent", ...options });
-}
-
-/** Lets the server use its database again after `holdDatabase`, and drops the answers it kept by
- *  the database's ids and counts, which a copy put back holds again for other content. */
-export function releaseDatabase(options: ApiOptions = {}) {
-  return post("/api/v1/database/_test/release", {}, { as: "agent", ...options });
+/** Makes every server process forget the answers it kept from the database, keyed by its ids and
+ *  counts, which a block's restore writes back in place (`blockStates`, e2e/reset.ts); each keeps
+ *  its pools and their connections. Test-only, as `quiesceDocuments` is. */
+export function forgetDatabase(options: ApiOptions = {}) {
+  return post("/api/v1/database/_test/forget", {}, { as: "agent", ...options });
 }
 
 /**

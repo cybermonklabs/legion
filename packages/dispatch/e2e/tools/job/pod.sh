@@ -35,7 +35,7 @@ set -uo pipefail
 selected_labels() {
   LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
 }
-# Sourced, as browser-job.test.ts sources it, the file defines selected_labels and runs nothing.
+# Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and runs nothing.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
 W=/work
@@ -52,7 +52,9 @@ for tool in git curl jq python3 zstd tar sha256sum; do
   command -v "$tool" > /dev/null || fail_setup "the image holds no $tool"
 done
 
-# The bucket, read and written with the pod's own Google identity from the metadata server.
+# The bucket, read and written with the pod's own Google identity from the metadata server. Each
+# call gives curl the token on standard input (-H @-), not as an argument, which every process of
+# the pod can read.
 gcs_token() {
   curl -fsS --retry 5 -H 'Metadata-Flavor: Google' \
     'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' | jq -er .access_token
@@ -63,7 +65,7 @@ gcs_name() { jq -rn --arg s "$1" '$s | @uri'; }
 gcs_get() {
   local token code
   token=$(gcs_token) || return 2
-  code=$(curl -sS --retry 5 -o "$2" -w '%{http_code}' -H "Authorization: Bearer $token" \
+  code=$(printf 'Authorization: Bearer %s' "$token" | curl -sS --retry 5 -o "$2" -w '%{http_code}' -H @- \
     "https://storage.googleapis.com/storage/v1/b/$BJ_BUCKET/o/$(gcs_name "$1")?alt=media") || { rm -f "$2"; return 2; }
   case $code in
     200) return 0 ;;
@@ -74,7 +76,7 @@ gcs_get() {
 gcs_put() {
   local token code
   token=$(gcs_token) || return 1
-  code=$(curl -sS --retry 5 -o "$W/put.out" -w '%{http_code}' -X POST -T "$1" -H "Authorization: Bearer $token" \
+  code=$(printf 'Authorization: Bearer %s' "$token" | curl -sS --retry 5 -o "$W/put.out" -w '%{http_code}' -X POST -T "$1" -H @- \
     -H 'Content-Type: application/octet-stream' \
     "https://storage.googleapis.com/upload/storage/v1/b/$BJ_BUCKET/o?uploadType=media&name=$(gcs_name "$2")") || return 1
   [ "$code" = 200 ] || { say "writing gs://$BJ_BUCKET/$2 answered $code: $(head -c 300 "$W/put.out")"; return 1; }
