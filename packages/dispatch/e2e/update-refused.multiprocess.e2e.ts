@@ -54,6 +54,7 @@ import {
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
 import { resetDatabase } from "./reset";
 import { throwIfRowStopped, untilRowStops, withRowSignal } from "./row-signal";
+import { updateRefusedRunDirectory } from "./run-id-reporter";
 import { type Browser, type BrowserContext, expect, type Page, type TestInfo, test } from "./test";
 import { signIn } from "./users";
 
@@ -1651,29 +1652,28 @@ class RowNotEnded extends Error {
 }
 
 /** Where the group keeps this run's outcomes and kept files: a directory of the project's output
- *  directory named by the run (`DISPATCH_E2E_RUN_ID`, which e2e/global-setup.ts sets), the project
- *  and the repeat. It is no test's own directory, so the output of a test that passed, which a
- *  `preserveOutput` other than this config's default may remove, holds none of it. */
+ *  directory named by the run (`DISPATCH_E2E_RUN_ID`, which e2e/run-id-reporter.ts sets for each
+ *  run), the project and the repeat. It is no test's own directory, so the output of a test that
+ *  passed, which a `preserveOutput` other than this config's default may remove, holds none of
+ *  it. */
 interface GroupFiles {
   readonly directory: string;
   readonly file: string;
-  readonly run: string;
 }
 
 function groupFiles(testInfo: TestInfo): GroupFiles {
   const run = process.env.DISPATCH_E2E_RUN_ID ?? "";
   if (run === "") {
     throw new Error(
-      "DISPATCH_E2E_RUN_ID is unset: e2e/global-setup.ts names every run, and the update-refused " +
-        "group keys the outcomes it stores to that name"
+      "DISPATCH_E2E_RUN_ID is unset: e2e/run-id-reporter.ts names each test run, and the " +
+        "update-refused group keys the outcomes it stores to that name. A --reporter on the " +
+        "command line replaces the config's reporters: name it there too, as in " +
+        "--reporter=list,./e2e/run-id-reporter.ts from packages/dispatch."
     );
   }
-  const name = `${run}-${testInfo.project.name}-${testInfo.repeatEachIndex}`.replace(
-    /[^\w.-]/gu,
-    "_"
-  );
-  const directory = join(testInfo.project.outputDir, "update-refused-group", name);
-  return { directory, file: join(directory, "outcomes.json"), run };
+  const name = `${testInfo.project.name}-${testInfo.repeatEachIndex}`.replace(/[^\w.-]/gu, "_");
+  const directory = join(updateRefusedRunDirectory(testInfo.project.outputDir, run), name);
+  return { directory, file: join(directory, "outcomes.json") };
 }
 
 /** An error as the group's file holds it: its name, message and stack. */
@@ -1693,11 +1693,8 @@ interface StoredOutcome {
 
 /** The group's file: the three rows' outcomes, or the hook's failure where a row did not end. */
 type StoredGroup =
-  | { readonly hook: Required<StoredOutcome>; readonly run: string }
-  | {
-      readonly rows: Readonly<Record<"depth" | "refused" | "secondTab", StoredOutcome>>;
-      readonly run: string;
-    };
+  | { readonly hook: Required<StoredOutcome> }
+  | { readonly rows: Readonly<Record<"depth" | "refused" | "secondTab", StoredOutcome>> };
 
 function storedError(thrown: unknown): StoredError {
   return thrown instanceof Error
@@ -1739,7 +1736,6 @@ function writeGroup(group: GroupFiles, content: StoredGroup): void {
 function readGroup(group: GroupFiles): StoredGroup | undefined {
   if (!existsSync(group.file)) return undefined;
   const content = JSON.parse(readFileSync(group.file, "utf8")) as StoredGroup;
-  if (content.run !== group.run) return undefined;
   const outcomes = "hook" in content ? [content.hook] : Object.values(content.rows);
   for (const outcome of outcomes) {
     for (const [, { path }] of outcome.attachments) {
@@ -1873,7 +1869,6 @@ test.describe(() => {
           attachments: stored(group, "hook", attachments).attachments,
           error: storedError(error),
         },
-        run: group.run,
       });
       for (const [name, options] of attachments) await testInfo.attach(name, options);
       throw error;
@@ -1887,7 +1882,6 @@ test.describe(() => {
         refused: stored(group, "refused", refused.attachments, refused.error),
         secondTab: stored(group, "second-tab", secondTab.attachments, secondTab.error),
       },
-      run: group.run,
     });
   });
 

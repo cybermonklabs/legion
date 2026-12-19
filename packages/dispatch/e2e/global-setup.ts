@@ -8,11 +8,10 @@
  *  run of the stubbed layer alone makes no directory either; the run against servers a person
  *  started makes one, the transpiler cache below.
  *
- *  It names the run first, every run (`DISPATCH_E2E_RUN_ID`). The one other thing it does BEFORE
- *  the reuse return is refuse a run of more than one worker whose caller set a variable one stack
- *  owns (`refuseStackConflicts`, `e2e/harness-ports.ts`), since returning on such a run is exactly
- *  what would put four workers on one server and one database. A run of the stubbed layer alone
- *  is out of that: it addresses none of them.
+ *  The one thing it does BEFORE the reuse return is refuse a run of more than one worker whose
+ *  caller set a variable one stack owns (`refuseStackConflicts`, `e2e/harness-ports.ts`), since
+ *  returning on such a run is exactly what would put four workers on one server and one
+ *  database. A run of the stubbed layer alone is out of that: it addresses none of them.
  *
  *  A deployed run (`PLAYWRIGHT_BASE_URL`, `bun run e2e:deployed`) does start a stack, and a small
  *  one: `targetedListeners()` keeps the rows marked `deployed` alone (`e2e/harness-listeners.ts`,
@@ -62,7 +61,6 @@
  *  (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:6597-6612 and
  *  6936-6961), so a refused or failed setup makes no directory to leave behind.
  */
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
@@ -243,11 +241,6 @@ async function requireOneCookieKey(url: string): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
-  // This run's own name, which every worker inherits: a hook that runs several rows' work at once
-  // keys the outcomes it stores to it, so a worker that replaces one later in the run reads them
-  // and one of another run does not (e2e/update-refused.multiprocess.e2e.ts). Fresh at every
-  // setup, a re-run of the user interface's included.
-  process.env.DISPATCH_E2E_RUN_ID = randomUUID();
   // The two runs that address servers this one does not start. The stub-only answer is read
   // exactly as the config reads it (`e2e/stub/selection.ts`): the config ran first, in this
   // process, so this asks the same question of the same command line and the same environment.

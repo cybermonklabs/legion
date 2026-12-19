@@ -163,7 +163,7 @@ The update-refused rows now share each stage's 30 s window (`SharedQuiet`, e2e/u
 define-lost-answer's lease shares no window: the row kills Dispatch A, which every update-refused page is pinned to and whose log and rooms those rows read.
 In the same pod, running the target's script as the step runs it (the server built with `go` in each run), a build Job for each commit, the step took 785 s at main 6ad3bb3e, 681 s at c42b45de and 786 s at bb1c0626; the update-refused rows, from the end of the row before them to the end of their last row, took 259 s, 166 s and 172 s.
 The rest of the step varies as much from one pod run to the next: against c42b45de's run, bb1c0626's spent 50 s more before its first row and 34 s more on the dashboard rows before the group, none of which either commit changed.
-On a runner, with every other job of the nightly skipped, the step took 510, 484 and 453 s at bf90bc0a (runs 50436946181, 50438852032 and 50440711997), each at most 521 s; whether the nightly stays at most 521 s is the nightlies' to show.
+On a runner, with every other job of the nightly skipped, the step took 510, 484 and 453 s at bf90bc0a's code (runs 50436946181, 50438852032 and 50440711997, at head 5a452d79: bf90bc0a and a commit that changes only the two workflow files, to turn the other jobs off), each at most 521 s; whether the nightly stays at most 521 s is the nightlies' to show.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
 The multiprocess, two-process witness and embedder steps pass HOME too, and the verified GitHub target inherits it: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent, but the multiprocess one, whose longest the paragraph above gives.
@@ -1693,7 +1693,7 @@ Witness mode, which runs every control and every case in every order, runs outsi
 
 Why a job of its own.
 Its rows are long: each runs two Dispatch processes and their edits through to the check.
-The multiprocess job's ceiling of 33 minutes leaves its browser step 10 minutes over a longest run of 431 s, and a ceiling rises only for a step whose measured maximum the sum cannot hold otherwise ([Bazel budgets](#bazel-budgets)), so that step's 15 per cent margin holds only a few such rows, not these.
+The multiprocess job's ceiling of 33 minutes leaves its browser step 10 minutes, which its measured longest, 613 s ([Bazel budgets](#bazel-budgets)), already overruns, and a ceiling rises only for a step whose measured maximum the sum cannot hold otherwise: that step has no margin for these rows, and could hold more rows only once it meets the condition that section gives, at most 521 s.
 This job runs on the full lane alone, as the multiprocess job does, and needs no other job, so it starts with the shard legs and runs beside them.
 
 How the file is held to this job.

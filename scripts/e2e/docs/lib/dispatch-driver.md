@@ -31,7 +31,9 @@ Argument parsing, source reconstruction, assertions and result layouts stay in e
 `dispatch_driver_fetch_history` fetches main and release-tag history from origin, unshallowing a shallow checkout.
 
 `dispatch_driver_playwright DIR REPORT PROJECT SPEC PATTERN` runs the selected spec from `DIR`, the dispatch package, with `PLAYWRIGHT_JSON_OUTPUT_NAME=REPORT`.
-It uses `--config=e2e/playwright.config.ts`, the explicit project, `--workers=1`, `--max-failures=0` and `--reporter=list,json`.
+It uses `--config=e2e/playwright.config.ts`, the explicit project, `--workers=1`, `--max-failures=0` and `--reporter=list,json,$root/packages/dispatch/e2e/run-id-reporter.ts`.
+The list replaces the config's, so it names `e2e/run-id-reporter.ts`: the witness caller's `--file` can name `e2e/update-refused.multiprocess.e2e.ts` under `--processes 2`, and that file refuses to run without the name the reporter gives each run.
+The reporter is the driver checkout's own (`$root`), because the witness caller runs in a source it rebuilt from `--source-commit`, which may hold no such file.
 A nonempty pattern becomes `--grep PATTERN`; an empty one adds no narrowing argument.
 The task-form caller intersects its fixed row pattern with the user's pattern before this call, and the witness caller passes the user's pattern directly.
 

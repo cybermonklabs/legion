@@ -118,12 +118,15 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # `./e2e/failure-reporter.ts` beside them, named here for the reason dispatch-browser-shard-suite.sh
 # gives: a `--reporter` on the command line replaces the config's list, so a leg that did not
 # name it would record no row and keep its run directory whether it passed or failed.
+# `./e2e/run-id-reporter.ts` beside it for the reason that script gives: $project is the caller's,
+# so under DISPATCH_E2E_PROCESSES=2 it can be `chromium`, whose rows include
+# e2e/update-refused.multiprocess.e2e.ts, which refuses to run without the name that reporter gives.
 #
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length, and its traces under
 # e2e/test-results/<target> (`--output`), for the reason that script gives too.
 rm -f "$work/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "e2e/test-results/$target" --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/run-id-reporter.ts 2>&1 ||
     echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
 [ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")
