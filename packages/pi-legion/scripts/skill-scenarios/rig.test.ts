@@ -4453,6 +4453,45 @@ describe("launch_rpc", () => {
     expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
     expect(Date.now() - started).toBeLessThan(20_000);
   });
+
+  // Catches: a background catch-up publisher that keeps polling after the run it serves has ended,
+  // past the caller's bound: it waits on a bound of its own (owner_cases_publish_notice), so a run
+  // whose owner never holds its role would leave it publishing into the next run's listener. The
+  // run's end stops it (rpc_end): its process is gone when launch_rpc returns. The control: the
+  // same run with that stop taken out of rpc_end, under which the publisher is still alive.
+  test("a catch-up publisher still polling when the run ends is stopped with it", () => {
+    const dir = freshDir("rpc-notice-pid");
+    const pidFile = path.join(dir, "pid");
+    // A script of its own, so `$$` is the publisher's pid, not the rig script's that builds the
+    // command (rpcRun's `bash -c`).
+    const publisher = path.join(dir, "publisher.sh");
+    writeFileSync(publisher, `echo $$ >${JSON.stringify(pidFile)}\nwhile :; do sleep 0.2; done\n`);
+    const run = rpcRun(
+      "rpc-notice-outlives",
+      {},
+      [],
+      {},
+      { bound: 3, notice: `bash ${publisher}` }
+    );
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      expect({ code: run.code, out: run.out, alive: alive() }).toEqual({
+        code: 0,
+        out: "exit=bound\n",
+        alive: false,
+      });
+    } finally {
+      if (alive()) process.kill(-pid, "SIGKILL");
+    }
+  });
 });
 
 describe("scored-job.sh", () => {
