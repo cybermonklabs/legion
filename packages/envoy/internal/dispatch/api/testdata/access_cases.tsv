@@ -5,7 +5,7 @@ case	request	reader	verdict	slice
 1	GET /api/v1/artifacts/{id} (an id written short that the private project's document alone carries)	bob	hidden	E1
 1	GET /api/v1/references/questions (an id written short that one ask of each project carries)	bob	hidden	F0
 1	GET /api/v2/comments/{id} (an id written short that a comment on the private project's document alone carries)	bob	hidden	F0
-2	GET /api/v1/issues/{key}	bob	hidden	E1
+2	GET /api/v1/issues/{key}	bob	leaks	E1
 2	GET /api/v2/issues/{key}	bob	hidden	E1
 2	GET /api/v1/asks/{id}	bob	hidden	E1
 2	GET /api/v1/comments/{id}	bob	hidden	E1
@@ -29,7 +29,7 @@ case	request	reader	verdict	slice
 3	GET /api/v1/references/questions (the private project's comment)	bob	hidden	E1
 11	GET /api/v1/references?to= (the private project's issue)	bob	leaks	9
 11	GET /api/v1/reference-targets?ref= (the private project's issue)	bob	leaks	9
-4	POST /api/v2/definitions (the private project's ask by ask_id)	bob	leaks	5
+4	POST /api/v2/definitions (the private project's ask by ask_id)	bob	hidden	5
 5	GET /api/v2/asks?project=	bob	leaks	5
 5	GET /api/v1/asks/open?project=	bob	leaks	5
 5	GET /api/v1/inbox	bob	leaks	5
