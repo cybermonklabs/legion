@@ -1,6 +1,7 @@
-// Shared helpers for the `c-page` corpus browser checks (`e2e/backlink-count-pages.e2e.ts` and
-// `e2e/backlink-count-awaited.e2e.ts`): viewport assertion, issue page loading, server access-log
-// reading, count-box/first-shown inspection, count-work settling, and mark-function statistics.
+// Shared helpers for the `c-page` browser checks (`e2e/backlink-count-pages.e2e.ts`,
+// `e2e/backlink-count-awaited.e2e.ts` and `e2e/backlink-count-first-drawing.e2e.ts`): viewport
+// assertion, issue page loading, server access-log reading, the backlink count's hold,
+// count-box/first-shown inspection, count-work settling, and mark-function statistics.
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -214,13 +215,32 @@ export async function awaitAccessLines(
   }
 }
 
-/** Calls `DELETE /api/v1/_test/backlink-hold` and asserts 204. */
-export async function releaseBacklinkHold(): Promise<void> {
-  const headers = await userHeaders("alice");
+/** `POST /api/v1/_test/backlink-hold`: adds `issues` to the keys the server's backlink count
+ *  leaves uncounted, beside the keys it holds already; a key that names no issue yet is held from
+ *  the issue's creation on. */
+export async function holdBacklinkIssues(issues: readonly string[]): Promise<void> {
   const response = await fetch(`${baseUrl}/api/v1/_test/backlink-hold`, {
-    headers,
-    method: "DELETE",
+    body: JSON.stringify({ issues }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
   });
+  expect(response.status, "POST /api/v1/_test/backlink-hold must answer 204").toBe(204);
+}
+
+/** `DELETE /api/v1/_test/backlink-hold`, asserting 204: with `issues` it frees only those keys,
+ *  so the holds of other rows on the same server stay; with none it frees every key. */
+export async function releaseBacklinkHold(issues?: readonly string[]): Promise<void> {
+  const headers = await userHeaders("alice");
+  const response = await fetch(
+    `${baseUrl}/api/v1/_test/backlink-hold`,
+    issues === undefined
+      ? { headers, method: "DELETE" }
+      : {
+          body: JSON.stringify({ issues }),
+          headers: { ...headers, "Content-Type": "application/json" },
+          method: "DELETE",
+        }
+  );
   expect(response.status, "DELETE /api/v1/_test/backlink-hold must answer 204").toBe(204);
 }
 
