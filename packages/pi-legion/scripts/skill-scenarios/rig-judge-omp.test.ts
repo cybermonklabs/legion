@@ -39,6 +39,16 @@ const judgeImage =
     ? {}
     : { SKILL_SCENARIOS_JUDGE_IMAGE: process.env.SKILL_SCENARIOS_JUDGE_IMAGE };
 
+// rig.sh bind-mounts each judge's directories, and the test Docker reads a mount's source on its
+// own host, which shares only /dev/shm with the sandbox (docs/testing/running-tests-with-bazel.md).
+// A work directory elsewhere would hand every judge empty directories, so a requires-docker run
+// whose work directory is not under /dev/shm stops here, naming it.
+if (process.env.SKILL_SCENARIOS_JUDGE_IMAGE !== undefined && !work.startsWith("/dev/shm/")) {
+  throw new Error(
+    `rig-judge-omp.test.ts: the work directory ${work} is not under /dev/shm, the one directory the sandbox shares with the test Docker, which reads each judge's bind mounts there`
+  );
+}
+
 let dirs = 0;
 /** A new directory under the file's work directory. */
 function freshDir(name: string): string {
@@ -216,8 +226,9 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   // most 15,772.79 ms, and no other judge-omp row took more than 3,342.44 ms. So this hook has a
   // guard of its own: each Docker call of the pull has JUDGE_IMAGE_CALL's bound, at least twice the
   // slowest pull CI read, which a row's own Docker bound (JUDGE_DOCKER_CALL) would refuse, and the
-  // hook waits for the pull's whole bound (JUDGE_IMAGE). Its one line of output is the pull's time,
-  // so each CI log records one more reading. A host that skips the rows skips the pull.
+  // hook waits for the pull's whole bound (JUDGE_IMAGE). Its one line of output is the pull's time.
+  // In a requires-docker target the loader has put the image in Docker under judgeImage's tag, so
+  // the hook finds it and pulls nothing. A host that skips the rows skips the pull.
   beforeAll(() => {
     if (skip) return;
     const start = performance.now();
