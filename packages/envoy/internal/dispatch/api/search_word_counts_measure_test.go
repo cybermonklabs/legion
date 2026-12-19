@@ -225,10 +225,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	var curve []keptCountsBacklogPoint
 	reached := false
 	next, created := 0, 0
-	for {
-		if !awaitKeptCountsBacklog(t, ctx, database.Pool, next, loadStarted.Add(keptCountsBacklogLongest)) {
-			break
-		}
+	for awaitKeptCountsBacklog(t, ctx, database.Pool, next, loadStarted.Add(keptCountsBacklogLongest)) {
 		point := keptCountsBacklogPoint{before: readKeptCountsBacklog(t, ctx, database.Pool)}
 		for range keptCountsBacklogCreates {
 			point.readings = append(point.readings, creates[created%len(creates)].read(t, ctx, srv, clock, project, created%len(creates)))

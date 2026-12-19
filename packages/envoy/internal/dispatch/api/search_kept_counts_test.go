@@ -1158,7 +1158,7 @@ func (w *wordCountWorld) walk(t *testing.T, pause func([]wordCountCursor) []func
 	defer func() {
 		cancel()
 		if !returned {
-			<-done
+			_ = <-done
 		}
 	}()
 	for {
