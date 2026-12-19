@@ -38,6 +38,31 @@ takenSt (anchor_takenSt, AnchorOut). Event level: TaskOut / JHOut / AnchorOut; j
 step_joinedHeadKept. settlePass moves only implementing or joinedCurrent tasks (hasHead_of_current,
 joinInputs_heads, RefJH).
 
+## State at the stop (e-wip after 25121a6e; date -u at commit)
+- Merged origin/infra-6532/progress 43fbfcde (replan: ours' hI/hR≤/hJI then theirs' rows-kept/within-line;
+  HeadsNarrowed.replan h1..h12; HeadsRoutes +2 args; KeptAll fields ... frame, joinedHead, pull; noPlan_releases).
+- Finding (sent to ProgressProof): merged joinIds makes joinedCurrent vacuous (JC.lean vacuous_current, kernel-checked).
+  Fix applied: JGt/Unjoined attestation case = WaitAttestation ∧ running ∧ firstAttesting ≤ at ∧ attestedInputs s u at ≠ [].
+  Unjoined now takes the reference state (Unjoined a T). hasHead_of_current uses joinIds_of_attested + waitGuard.
+- Walk split: Cores/Workflow/ProgressJoinedHeadWalk.lean (stepping walk) + ProgressJoinedHeadEvents.lean (events,
+  review writes). scratch/ReportG2/jh/walk-wip.lean is the old draft (delete once green).
+- TaskJH lemmas take every equality explicitly (autoParams blocked expected-type propagation).
+- Last Walk build (w2.log, before the merge) had 3 errors, all edited since: enter's run-head closer (hasHead_of_entered
+  with named holdsStart args), engineFinishPass (forIn_counter proof: name clash + counter var). w3.log = post-merge build.
+
+## Remaining (in order)
+1. Walk green (w3.log), then Events: compile; expected spots: anchor lemmas' TaskOut, jhOut_report RerunSafe,
+   step_joinedHeadKept/JHOut.kept (kept_of_parts), engineSettleReview/settleOut line bounds.
+2. Writes: new Cores/Workflow/ProgressJoinedHeadWrites.lean from scratch/ReportG2/jh/writes.lean: kept_congr (needs
+   attestedInputs_congr, out), kept_withTask via kept_of_parts + rerunSafe_withTask (map_set_eq helper), PassedJ per
+   write, RerunSafe per write (endTasks → ended; openChange/newRun/readmit runs = [] ; runStarted no done task;
+   engineMove: taskAt has a head), replan via Heads.implInputs_replan (as replan_failHeld) with StartsKept s,
+   reviewHandler/roundSettle RerunSafe via Heads.reviewHandler_ended (CalmAs) / reviewHandler_outOfWorkflow /
+   JHOut.doneNoRun, the new replan premises; factOf_joinedHeadKept with KeptAll's starts; update factOf_keptAll's call.
+3. acceptance_releases: derive hJ from JoinedHeadKept (drop hJ); register Walk/Events/Writes (modules.bzl generate,
+   step-workflow.json, README), guards; acceptance (both entries + archives, TestLean_ both, names both ways, go test,
+   generate -check).
+
 ## State at 2026-12-19 19:05Z (date -u); e-wip 5583ba2c
 - Go tests removed from e and pushed (494d0498; they live on progress-contract-tests 85cf6333).
 - CarriedJ dropped: the 8th conjunct is `RerunSafe s` (out ∨ Heads.EndedState ∨ DoneNoRun), defined in
