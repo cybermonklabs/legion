@@ -1,10 +1,7 @@
 # The server `LEGION_TEST_PG_DSN` names
 
 The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names.
-In CI, a Go test target that needs a Postgres starts its own, and no Go test target receives the URL of a server a CI job runs (`bazel/go/services.bzl#JOB_URLS`).
-Most name `services = ["postgres"]`, `//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded, `bazel/postgres/pg_server.sh`), which gives them `LEGION_TEST_PG_DSN`.
-`listener_natslive_test` and `core_natslive_test`, whose tests start containers in the closed test Docker (`requires-docker`), start the pinned pgvector-textsearch image Bazel loads there (`packages/envoy/internal/testpg`'s `Start` and `URL`).
-A test whose subject is the server, its configuration or its isolation starts it from the pinned binaries in its runfiles: the PostgreSQL 16 and PgBouncers of `ompsessions`, the own server of `packages/envoy/internal/cipher/store/storetest` (`ownServer`) and the launcher's `TestPGDisk` cluster.
+In CI, a Go test target that needs a Postgres starts its own, in one of the forms [Running tests with Bazel](running-tests-with-bazel.md#the-servers-a-test-reads) lists; most name `services = ["postgres"]`, `//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded, `bazel/postgres/pg_server.sh`), which gives them `LEGION_TEST_PG_DSN`.
 The test legs' `services:` Postgres in `.github/workflows/ci.yaml` serves the `external` non-Go tests that still read it: the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded).
 18 is Cloud SQL's major too.
 On a development box, start that image with the three lines the daemon's skip message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`):

@@ -123,12 +123,9 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs. No configuration passes them to every test: the shell and
-# Bun macros add them to the env_inherit of an external test that runs no Go test program
-# (EXTERNAL_INHERIT), so a test whose result may be reused reads no job's server. A Go test starts
-# its servers inside its target (its services, an image Bazel loads, or binaries in its runfiles),
-# never takes a job's: no macro gives a Go test target one, and the macros refuse one it names
-# (job_url_refusal).
+# The URLs of the servers a CI job runs. Only the tests that docs/testing/running-tests-with-bazel.md
+# ("The servers a test reads") names receive them (EXTERNAL_INHERIT, job_url_inherit), and the
+# macros refuse one a Go test target names (job_url_refusal).
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -151,12 +148,12 @@ def with_job_urls(env_inherit, urls):
 
 def job_url_refusal(target, env_inherit):
     """The refusal of the Go test target `target` (its macro and label) whose env_inherit names one
-    of JOB_URLS, or an empty string. A Go test target is a go_test, its parts and wrappers, a
-    dispatch_build_test, and a harness or step whose program is a Go test (go_program)."""
+    of JOB_URLS, or an empty string (docs/testing/running-tests-with-bazel.md, "The servers a test
+    reads")."""
     named = [key for key in JOB_URLS if key in env_inherit]
     if not named:
         return ""
-    return "%s: env_inherit names %s, the URL of a server a CI job runs: a Go test starts its servers inside its target (its services, an image Bazel loads, or binaries in its runfiles), never takes a job's" % (target, ", ".join(named))
+    return "%s: env_inherit names %s, the URL of a server a CI job runs, which no Go test target reads (docs/testing/running-tests-with-bazel.md, \"The servers a test reads\")" % (target, ", ".join(named))
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of

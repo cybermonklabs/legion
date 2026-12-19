@@ -21,8 +21,7 @@ def _owner_external(name, external, why):
     _require(not [tag for tag in tags if tag in SANDBOX_EXITS], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
 
 def _no_job_urls(name):
-    """The test `name` inherits none of JOB_URLS, external or not: a Go test starts its servers
-    inside its target, never takes a job's."""
+    """The test `name` inherits none of JOB_URLS, external or not."""
     env_inherit = native.existing_rule(name)["env_inherit"]
     _require(not [key for key in env_inherit if key in JOB_URLS], "%s inherits the URL of a server a CI job runs, got env_inherit %r" % (name, env_inherit))
 

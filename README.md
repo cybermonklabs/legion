@@ -242,22 +242,12 @@ Use the test result's `test.log` URI to locate its testlogs directory if the con
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
-Envoy's Go tests run NATS inside the test process (`packages/envoy/internal/testnats`, the
-nats-server the binary links in), and only a test whose subject is a NATS release image starts that
-image. Under `bazel test`, a Go test target that needs a Postgres starts its own, and no Go test
-target receives the URL of a server a CI job runs. Most name `services = ["postgres"]`,
-`//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded), which gives their tests
-`LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL`;
-`listener_natslive_test` and `core_natslive_test` start the pinned pgvector-textsearch image Bazel
-loads into the closed test Docker; and a test whose subject is the server starts it from the
-pinned binaries in its runfiles, as
-[docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-says. CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6
+Under `bazel test`, a Go test target starts each server it needs inside itself and reads no
+server a CI job starts, in one of the forms
+[docs/testing/running-tests-with-bazel.md](docs/testing/running-tests-with-bazel.md#the-servers-a-test-reads)
+lists. CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6
 with pgvector and `pg_textsearch` 1.5.1 preloaded), serves only the external non-Go tests that
-still read it; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
-nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
-(eight, for tests that hold servers at once) runs, and the few that test a published release itself
-run containers of it through the image helper. A `go test`
+still read it; a plan test can fail on another major. A `go test`
 outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
 endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares
