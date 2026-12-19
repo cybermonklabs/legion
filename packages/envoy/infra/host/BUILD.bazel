@@ -55,7 +55,7 @@ go_test(
 # (Pulumi over the held-port image the run builds, ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64
 # machine. Not race: the race build is host_test's. Its live tests run the provider plugin Bazel
 # built, Docker and Pulumi; TestLiveGoConsumersCanUseTheSDK runs the host go over the SDK the
-# plugin generates, with the runner's module cache.
+# plugin generates, with the runner's module and build caches.
 # keep
 go_test_part(
     name = "host_pulumilive_test",
