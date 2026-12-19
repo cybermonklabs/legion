@@ -1264,17 +1264,13 @@ func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
 
 // status is a status row's executor. It runs holding the issue's lock its validator took
 // (validateStatus) and releases it as it ends, so the row's checks, its reads and its write take
-// that lock once. The issue it is handed is the validator's read under that lock. A set-back first
-// settles the request it undoes (fenceUnlanded) and is judged by its own first attempt on the read
-// after that; a hand-over's first attempt makes its own write; every other kind's checks were its
-// validator's, and its write is made here.
+// that lock once. The issue it is handed is the validator's read under that lock, for a set-back
+// the read after the fence its validator may have posted (fenceUnlanded). A hand-over's first
+// attempt makes its own write; every other kind's checks were its validator's, and its write is
+// made here.
 func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read statusValidation) error {
 	defer read.unlock()
-	rule := read.rule
-	issue, err := r.fenceUnlanded(ctx, row, payload, read.issue)
-	if err != nil {
-		return err
-	}
+	rule, issue := read.rule, read.issue
 	proceed, err := rule.firstAttempt(ctx, r, row, payload, issue)
 	if err != nil || !proceed {
 		return err
@@ -1629,30 +1625,10 @@ func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload recor
 // (record.ReassertStatusRow).
 type reassertRule struct{}
 
-// firstAttempt asks every question of a set-back before its first write, since each judges the
-// read made after the fence the row may post first (fenceUnlanded), and so none is its validator's.
-// The question of this kind's own comes first: whether the status changed after the write this row
-// undoes (setBackOwed). It is asked before the stop at a third status that every kind shares
-// (statusMoved), because Dispatch can show the observed status again after a later move: the
-// owning architect's icebox and then backlog end where a worker's backlog stood, and only the
-// events between them say that the move came. When the issue read it is given ends at that write
-// (issue.LastSeq <= payload.ObservedSeq), no event follows the write, so the write is owed and the
-// events are not read. A change that lands after that read is refused ISSUE_CHANGED by the write,
-// which is fenced on the read's sequence (writeStatus), and stillWanted asks setBackOwed then. A
-// set-back that finds the issue moved to a third status finishes with the seeds the move may owe
-// (finishUnwrittenReading), and one over an acceptance or a close the daemon records finishes
-// having written nothing (overAcceptance).
-func (reassertRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
-	if issue.LastSeq > payload.ObservedSeq {
-		if owed, err := r.setBackStands(ctx, row, payload); err != nil || !owed {
-			return false, err
-		}
-	}
-	if statusMoved(payload, issue) {
-		return false, r.finishUnwrittenReading(ctx, row, payload)
-	}
-	over, err := r.overAcceptance(ctx, row, payload, issue)
-	return err == nil && !over, err
+// firstAttempt settles nothing: a set-back's fence and every check of it are its validator's
+// (fenceUnlanded, stale), which judged the read made after the fence.
+func (reassertRule) firstAttempt(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
+	return true, nil
 }
 
 func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, _ dispatch.Issue) (bool, error) {
@@ -1686,10 +1662,10 @@ func (r *outbox) setBackStands(ctx context.Context, row record.OutboxRow, payloa
 // the status the issue already shows changes no status, so the set-back still writes
 // (intake.StatusChangeOf). The write itself stays fenced on the sequence of the issue read made
 // before this check (writeStatus), so a change that lands after that read is refused
-// ISSUE_CHANGED, and the retry asks this again. For that reason the first attempt asks this only
-// when that read shows an event after the write the row undoes (reassertRule.firstAttempt). A row
-// with no sequence, which an earlier release queued, is owed its write as that release judged it,
-// and reads no events. It answers the events it read, nil where it read none.
+// ISSUE_CHANGED, and the retry asks this again. For that reason the validator asks this only when
+// that read shows an event after the write the row undoes (reassertRule.stale). A row with no
+// sequence, which an earlier release queued, is owed its write as that release judged it, and
+// reads no events. It answers the events it read, nil where it read none.
 func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, []json.RawMessage, error) {
 	if payload.ObservedSeq == 0 {
 		return true, nil, nil
@@ -1712,13 +1688,13 @@ func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload 
 
 // finishUnwrittenReading is finishUnwritten for a path that holds none of the issue's events: a
 // set-back (record.ReassertStatusRow) that finds the issue moved to a third status (statusMoved,
-// writeStatus) reads the events after the write it undoes (payload.ObservedSeq) once here. The
-// rule's first attempt (reassertRule.firstAttempt) can have read them already, through
-// setBackStands, but it gives none of them to this path. Every other kind finishes as it does,
-// settle's finish deleting the row, and reads nothing, and so does a set-back with no sequence,
-// which an earlier release queued and for which setBackOwed reads no events either. A read that
-// fails is logged, and the row finishes the same way, queuing no seed, rather than retrying while
-// it holds the issue's later status rows.
+// writeStatus) reads the events after the write it undoes (payload.ObservedSeq) once here. Its
+// validator (reassertRule.stale) can have read them already, through setBackStands, but it gives
+// none of them to this path. Every other kind finishes as it does, settle's finish deleting the
+// row, and reads nothing, and so does a set-back with no sequence, which an earlier release queued
+// and for which setBackOwed reads no events either. A read that fails is logged, and the row
+// finishes the same way, queuing no seed, rather than retrying while it holds the issue's later
+// status rows.
 func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
 	if payload.Kind != record.ReassertStatusRow || payload.ObservedSeq == 0 {
 		return nil
@@ -1884,7 +1860,8 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 // fenced on ObservedSeq can now move it. Once Dispatch is past ObservedSeq, the request's outcome is
 // final whatever its key's answer says, so nothing here sends it again or reads its key. A
 // session's set-back observes the session's own write at its sequence, so it never matches, and
-// every other row and read is answered as it stands.
+// every other row and read is answered as it stands. The row's validator asks this under the issue's
+// lock before any check (statusStands), so the checks and the write go on the read made after it.
 func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (dispatch.Issue, error) {
 	if payload.Kind != record.ReassertStatusRow || issue.LastSeq != payload.ObservedSeq || issue.Status == payload.ObservedStatus {
 		return issue, nil

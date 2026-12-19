@@ -16,7 +16,8 @@ import (
 // statusValidation is what a status row's validator (validateStatus) holds and read for its
 // executor (status): the release of the issue's lock it took, which the executor defers, the rule
 // of the row's kind (ruleFor), and the issue as Dispatch showed it under that lock, which the
-// row's checks judged and its first write is fenced on.
+// row's checks judged and its first write is fenced on. For a set-back that is the read made after
+// the fence it may post first (fenceUnlanded).
 type statusValidation struct {
 	unlock func()
 	rule   statusRowRule
@@ -25,11 +26,12 @@ type statusValidation struct {
 
 // validateStatus holds a status row, under its issue's lock, to what decides whether its write is
 // still owed, and drops one that is not: a row whose lease no longer holds once it has the lock,
-// then what its kind holds it to against the issue Dispatch shows (statusRowRule.stale). A row it
-// keeps goes to its executor holding the lock, whose release the executor defers; a row it drops,
-// or whose check fails, releases the lock here. The test seam and the checks of the outbox itself
-// (a Dispatch client, a rule for the row's kind) come first, before the lock, as they did when the
-// executor asked them.
+// then what its kind holds it to against the issue Dispatch shows (statusRowRule.stale), which for a
+// set-back is the read after the fence it may post first (fenceUnlanded). A row it keeps goes to its
+// executor holding the lock, whose release the executor defers; a row it drops, or whose check
+// fails, releases the lock here. The test seam and the checks of the outbox itself (a Dispatch
+// client, a rule for the row's kind) come first, before the lock, as they did when the executor
+// asked them.
 func (r *outbox) validateStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (statusValidation, outboxkit.Verdict, error) {
 	if r.dispatch == nil {
 		return statusValidation{}, outboxkit.Verdict{}, errors.New("dispatch status executor has no Dispatch client")
@@ -60,7 +62,9 @@ func (r *outbox) validateStatus(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // statusStands asks, holding the issue's lock, whether row's write is still owed: why it is not, or
-// nothing with the issue read its write is fenced on.
+// nothing with the issue read its write is fenced on. A set-back first settles the request it undoes
+// (fenceUnlanded), which may post a fence and read the issue again, so its checks judge, and its
+// write is fenced on, the read made after the fence; every other kind's read stands as it was made.
 func (r *outbox) statusStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule) (dispatch.Issue, string, error) {
 	// A row the lane claimed before it waited on the lock may have been deleted meanwhile: the
 	// set-back an acceptance queued before its request, which the act's fact drops once taken
@@ -84,6 +88,9 @@ func (r *outbox) statusStands(ctx context.Context, row record.OutboxRow, payload
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return dispatch.Issue{}, "", fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
+	}
+	if issue, err = r.fenceUnlanded(ctx, row, payload, issue); err != nil {
+		return dispatch.Issue{}, "", err
 	}
 	why, err := rule.stale(ctx, r, row, payload, issue)
 	return issue, why, err
@@ -122,10 +129,39 @@ func (personHandoverRule) stale(ctx context.Context, r *outbox, row record.Outbo
 	return r.statusSuperseded(ctx, row, payload, issue)
 }
 
-// stale holds a set-back to nothing here: each of its checks judges the read made after the fence
-// it may post first (fenceUnlanded), so all of them are its first attempt's.
-func (reassertRule) stale(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (string, error) {
-	return "", nil
+// stale holds a set-back to its checks on the read made after the fence it may post first
+// (fenceUnlanded, which statusStands asks before this), in this order. The question of this kind's
+// own comes first: whether the status changed after the write this row undoes (setBackOwed). It is
+// asked before the stop at a third status that every kind shares (statusMoved), because Dispatch
+// can show the observed status again after a later move: the owning architect's icebox and then
+// backlog end where a worker's backlog stood, and only the events between them say that the move
+// came. When the read ends at that write (issue.LastSeq <= payload.ObservedSeq), no event follows
+// the write, so the write is owed and the events are not read. A change that lands after the read
+// is refused ISSUE_CHANGED by the write, which is fenced on the read's sequence (writeStatus), and
+// stillWanted asks setBackOwed then. A set-back with no write left finishes with the seeds the
+// events it read may owe (setBackStands); one that finds the issue moved to a third status finishes
+// with the seeds the move may owe (finishUnwrittenReading); and one over an acceptance or a close
+// the daemon records finishes having written nothing (overAcceptance).
+func (reassertRule) stale(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (string, error) {
+	if issue.LastSeq > payload.ObservedSeq {
+		owed, err := r.setBackStands(ctx, row, payload)
+		if err != nil {
+			return "", err
+		}
+		if !owed {
+			return "its issue's status changed after the write it undoes", nil
+		}
+	}
+	if statusMoved(payload, issue) {
+		if err := r.finishUnwrittenReading(ctx, row, payload); err != nil {
+			return "", err
+		}
+		return "somebody moved its issue to another status since it was queued", nil
+	}
+	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || !over {
+		return "", err
+	}
+	return "the daemon records the acceptance or the close Dispatch shows", nil
 }
 
 // stale holds a hand-over to the child as Dispatch shows it and to its fence. A person's move
