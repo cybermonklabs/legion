@@ -269,8 +269,6 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 
 ### [Part two](docs/approved-version-news.md#part-two)
 
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
-
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)

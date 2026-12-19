@@ -1,0 +1,807 @@
+{
+  "repo": "cybermonklabs/legion",
+  "expected_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+  "run": {
+    "id": 49673787694,
+    "event": "push",
+    "head_branch": "automation/merge-bot/01a27c07-68e6-7ac9-abde-a0cf119e0427/1",
+    "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "path": ".github/workflows/ci.yaml",
+    "display_title": "build(merge-bot): drop the test dep the deleted required-checks parit…",
+    "created_at": "2026-12-15T23:26:40Z",
+    "updated_at": "2026-12-16T00:59:43Z",
+    "head_repository": {
+      "full_name": "cybermonklabs/legion"
+    },
+    "actor": {
+      "login": "sjawhar-agent[bot]",
+      "id": 329211056
+    },
+    "triggering_actor": {
+      "login": "sjawhar-agent[bot]",
+      "id": 329211056
+    }
+  },
+  "latest_attempt": 1,
+  "jobs": [
+    {
+      "id": 153004624720,
+      "name": "private-names",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153004624720"
+    },
+    {
+      "id": 153004625817,
+      "name": "targets",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153004625817"
+    },
+    {
+      "id": 153004627561,
+      "name": "github.event_name == 'workflow_dispatch' \u0026\u0026 'pr-title (dispatch)' || github.event_name == 'schedule' \u0026\u0026 'pr-title (schedule)' || 'pr-title'",
+      "status": "completed",
+      "conclusion": "skipped",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153004627561"
+    },
+    {
+      "id": 153010302662,
+      "name": "test-browser (6)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302662"
+    },
+    {
+      "id": 153010302689,
+      "name": "test-browser (4)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302689"
+    },
+    {
+      "id": 153010302702,
+      "name": "test-browser (3)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302702"
+    },
+    {
+      "id": 153010302754,
+      "name": "test-browser (1)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302754"
+    },
+    {
+      "id": 153010302789,
+      "name": "test-browser (2)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302789"
+    },
+    {
+      "id": 153010302844,
+      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302844"
+    },
+    {
+      "id": 153010302882,
+      "name": "test-browser (5)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302882"
+    },
+    {
+      "id": 153010302909,
+      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302909"
+    },
+    {
+      "id": 153010302920,
+      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302920"
+    },
+    {
+      "id": 153010302976,
+      "name": "test-arm64 (5)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302976"
+    },
+    {
+      "id": 153010302977,
+      "name": "test-arm64 (2)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010302977"
+    },
+    {
+      "id": 153010303002,
+      "name": "test-arm64 (4)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303002"
+    },
+    {
+      "id": 153010303036,
+      "name": "test-arm64 (8)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303036"
+    },
+    {
+      "id": 153010303037,
+      "name": "test-arm64 (3)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303037"
+    },
+    {
+      "id": 153010303143,
+      "name": "test-arm64 (12)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303143"
+    },
+    {
+      "id": 153010303166,
+      "name": "test-arm64 (6)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303166"
+    },
+    {
+      "id": 153010303194,
+      "name": "test-arm64 (7)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303194"
+    },
+    {
+      "id": 153010303242,
+      "name": "test-arm64 (10)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303242"
+    },
+    {
+      "id": 153010303244,
+      "name": "test-arm64 (1)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303244"
+    },
+    {
+      "id": 153010303245,
+      "name": "test-arm64 (11)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303245"
+    },
+    {
+      "id": 153010303273,
+      "name": "test-x86_64 (7)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303273"
+    },
+    {
+      "id": 153010303274,
+      "name": "test-arm64 (9)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303274"
+    },
+    {
+      "id": 153010303279,
+      "name": "envoy-go / envoy-go (leg 2)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303279"
+    },
+    {
+      "id": 153010303285,
+      "name": "test-x86_64 (11)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303285"
+    },
+    {
+      "id": 153010303286,
+      "name": "test-x86_64 (1)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303286"
+    },
+    {
+      "id": 153010303296,
+      "name": "test-x86_64 (6)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303296"
+    },
+    {
+      "id": 153010303298,
+      "name": "test-x86_64 (8)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303298"
+    },
+    {
+      "id": 153010303302,
+      "name": "test-x86_64 (4)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303302"
+    },
+    {
+      "id": 153010303313,
+      "name": "test-x86_64 (5)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303313"
+    },
+    {
+      "id": 153010303321,
+      "name": "test-x86_64 (12)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303321"
+    },
+    {
+      "id": 153010303338,
+      "name": "test-x86_64 (9)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303338"
+    },
+    {
+      "id": 153010303355,
+      "name": "envoy-go / envoy-go (leg 3)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303355"
+    },
+    {
+      "id": 153010303374,
+      "name": "envoy-go / envoy-go (leg 1)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303374"
+    },
+    {
+      "id": 153010303415,
+      "name": "test-x86_64 (10)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303415"
+    },
+    {
+      "id": 153010303450,
+      "name": "test-x86_64 (3)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303450"
+    },
+    {
+      "id": 153010303473,
+      "name": "test-x86_64 (2)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303473"
+    },
+    {
+      "id": 153010303599,
+      "name": "envoy-go / envoy-go (leg 4)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010303599"
+    },
+    {
+      "id": 153010304388,
+      "name": "envoy-go / envoy-go (leg 5)",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153010304388"
+    },
+    {
+      "id": 153051277099,
+      "name": "ci-ok",
+      "status": "completed",
+      "conclusion": "failure",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/153051277099"
+    }
+  ],
+  "caches": {
+    "bazel-bep-test-arm64-1": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "6778ca3f-5768-460a-9809-a2f2bb5f0b11",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-10": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "f8e9750f-8854-47ed-a776-615a15825578",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-11": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "731213ed-a357-4485-9159-7d241fa1a1c7",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-12": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "21673612-e7aa-4069-ad50-6822853d3a14",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-2": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "84a670a4-21ad-4d5c-91de-1f3c8e374126",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-3": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "05d62a19-82a7-40cb-a586-fea98ecb7971",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-4": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "69d9b983-af95-41e4-8f5c-d451bbe98bde",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-5": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "0ebe6461-80b9-4f0d-a9f4-ba92c12d5223",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-6": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "59f12d7d-26a9-4070-b22d-6ceb3f9a7f5e",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-7": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "b56cf8cc-dba7-4cc6-9f21-9b51f490a2ff",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-8": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "aa4afeeb-82a7-4880-85bc-e9345d4d7bd8",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-arm64-9": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "f0e1f5a2-9a2f-4797-936e-47d4d1836d0f",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-browser-1": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "8a39f2c0-4426-4362-9b8c-d8ba0834f710",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-browser-2": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "08e0dd7d-3f04-4202-bef5-193900626ef8",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-browser-3": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "5d7eb852-fef0-4ded-9f96-c6b6374b86d8",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-browser-4": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "3b76d388-5856-4763-8954-b4ae325bf5d8",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-browser-5": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "9eaca965-0d72-4239-8372-b3c421535cdd",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-browser-6": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "605445f9-2b98-4402-bb91-da45c2d2b528",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-1": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "c3b4ce88-7883-42a8-aeff-465d098a8766",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-10": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "60076a25-0586-4e4d-9535-7cd361117a1f",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-11": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "71bad55d-120b-4d24-a53e-847dd4bd74dc",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-12": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "b8289796-4741-415f-aa8c-750e660b22bd",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-2": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "7a5a0feb-0116-4a06-8d2e-89645bc64732",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-3": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "2e6074fa-388e-4b4a-b391-2e31db28025a",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-4": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "d8f6d944-59cb-4f53-be08-431f4303626c",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-5": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "c9e2a007-fcc2-4a31-b098-65c9de2c53cb",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-6": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "a5ec7a57-263d-47b9-9b86-097a953b593f",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-7": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "5e53764c-e65c-4bcc-877b-e4a0f332de9e",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-8": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "83ec71ca-7077-4652-83ed-7feab7a060bb",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-x86_64-9": {
+      "identity": {
+        "run_id": 49673787694,
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e"
+      },
+      "invocations": [
+        {
+          "id": "205031db-2c9c-4937-b95f-64badf73c1e3",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:9092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    }
+  }
+}
