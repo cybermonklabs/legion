@@ -50,6 +50,7 @@ go_test(
         "config_test.go",
         "edge_test.go",
         "file_refusal_test.go",
+        "introspectors_test.go",
         "minted_entry_test.go",
         "nats_callout_test.go",
         "nats_clickhouse_test.go",
