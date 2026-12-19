@@ -21,15 +21,49 @@
 # each try (line 139); the other input reads on, and the stream is read with no restart once the
 # durable appears.
 #
-# The CI input drops two kinds of message before the insert, which INFRA-3663 puts on the CI lane for
-# Dispatch's CI record and the store does not keep: every check_run, check_suite and status delivery,
-# by the last token of its subject (notifications.ci.<owner>.<repo>.<kind>); and every repair of one
-# of those kinds, which Dispatch publishes on notifications.ci.<owner>.<repo>.repair with the kind
-# it repairs in its payload's "kind", never on the repaired kind's subject. A message a processor
-# deletes is acknowledged at once (benthos v4.86.0 internal/pipeline/processor.go: a transaction
-# whose processors answer no message is acknowledged), so no kind waits unacknowledged on
-# clickhouse-ci, and no byte of the three kinds reaches ClickHouse. Every other kind is inserted as
-# it comes, workflow_job, workflow_run and their repairs among them.
+# Each input applies a message only if its publisher put it there (INFRA-3663's lane plan v32: W1-D
+# D5 for the CI lane, W1-A6 census row R7 for the notification lanes). Any user that may send a
+# JetStream API request names its reply subject, and the server publishes its answer there, where
+# the stream that captures the subject stores it: a direct get answers with bytes of the
+# requester's choosing, with the four direct-get headers or, asked for {"no_hdr":true}, with no
+# header at all, and a pull request copies a stored message, its subject and headers kept, onto
+# the reply. So read_lane_message reads each message once, and the input's rules drop:
+#   direct_get_header  a message carrying Nats-Stream, Nats-Sequence, Nats-Subject or
+#                      Nats-Time-Stamp, which only a direct get's answer carries;
+#   subject            CI: a message stored off notifications.ci.> (clickhouse-ci's filter delivers
+#                      none); notifications: one stored under neither its envelope's topic nor,
+#                      for Dispatch's issue events, the project form of that topic, which Dispatch's
+#                      outbox publishes the same envelope on too (outbox.OwnerSubjects);
+#   not_an_envelope    a body that does not decode as the listener's envelope (listenerwire.Envelope,
+#                      by each field's JSON type) naming its topic; CI: a topic under
+#                      notifications.ci. and a source_event_id;
+#   msg_id             a message whose Nats-Msg-Id is not its publisher's, or that id's republish
+#                      <id>.republish.<stream sequence> (laneaccept.RepublishOf's grammar): CI, the
+#                      envelope's source_event_id (bus.Client.PublishCI); notifications, the key
+#                      bus.envelopeMsgID takes (the dedupe key where it names its event,
+#                      contracts.DedupeKeyNamesTheUpstreamEvent, else the event id), ":" and the
+#                      subject it is stored under;
+#   duplicate          a message whose publisher's id this reader applied before from another stream
+#                      message (drop_applied): a stored copy of a message it already holds;
+#   replay             CI: a repair of reason replay, Dispatch's copy of a delivery the store holds,
+#                      which events.ci_jobs_mv would count twice (D5, v18).
+# The notification input judges Dispatch's lane, GitHub's lane and the Legion state lane alone
+# (laneaccept.Covers): every other subject it reads has publishers that store copies away from their
+# topic, and the store takes them as they come. Each drop is acknowledged and counted on /metrics as
+# legion_reader_dropped_total{stream, reason}. A message the rules leave is inserted.
+#
+# The CI input also drops, uncounted, the kinds INFRA-3663 puts on the CI lane for Dispatch's CI
+# record and the store does not keep: every check_run, check_suite and status delivery, by the last
+# token of its subject (notifications.ci.<owner>.<repo>.<kind>); and every repair of one of those
+# kinds, which Dispatch publishes on notifications.ci.<owner>.<repo>.repair with the kind it repairs
+# in its payload's "kind", never on the repaired kind's subject.
+#
+# A message a processor deletes is acknowledged at once (benthos v4.86.0
+# internal/pipeline/processor.go: a transaction whose processors answer no message is acknowledged),
+# so no dropped message waits unacknowledged on a durable, and no byte of it reaches ClickHouse.
+#
+# Every rule is written to drop where read_lane_message's verdict is missing, so a message it failed
+# to read is dropped and counted rather than inserted unjudged.
 input:
   broker:
     inputs:
@@ -45,6 +79,37 @@ input:
             password: "${LEGION_READER_NATS_PASSWORD}"
         processors:
           - mapping: 'meta legion_stream = "ENVOY_NOTIFICATIONS"'
+          - resource: read_lane_message
+          - label: notifications_refuse_direct_get
+            switch:
+              - check: '@legion_lane_owned != false && @legion_direct_get != false'
+                processors:
+                  - mapping: 'meta legion_dropped = "direct_get_header"'
+                  - resource: count_and_drop
+          - label: notifications_refuse_non_envelope
+            switch:
+              - check: '@legion_lane_owned != false && @legion_envelope != true'
+                processors:
+                  - mapping: 'meta legion_dropped = "not_an_envelope"'
+                  - resource: count_and_drop
+          - label: notifications_refuse_off_topic
+            switch:
+              - check: '@legion_lane_owned != false && @legion_owner_subject != true'
+                processors:
+                  - mapping: 'meta legion_dropped = "subject"'
+                  - resource: count_and_drop
+          - label: notifications_refuse_foreign_msg_id
+            switch:
+              - check: '@legion_lane_owned != false && @legion_notification_id_ok != true'
+                processors:
+                  - mapping: 'meta legion_dropped = "msg_id"'
+                  - resource: count_and_drop
+          - label: notifications_drop_applied
+            switch:
+              - check: '@legion_lane_owned != false && @legion_notification_id != ""'
+                processors:
+                  - mapping: 'meta legion_applied_key = @legion_notification_id'
+                  - resource: drop_applied
       - label: clickhouse_ci
         nats_jetstream:
           urls: [ "${LEGION_READER_NATS_URLS}" ]
@@ -57,6 +122,31 @@ input:
             password: "${LEGION_READER_NATS_PASSWORD}"
         processors:
           - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
+          - resource: read_lane_message
+          - label: ci_refuse_direct_get
+            switch:
+              - check: '@legion_direct_get != false'
+                processors:
+                  - mapping: 'meta legion_dropped = "direct_get_header"'
+                  - resource: count_and_drop
+          - label: ci_refuse_off_lane
+            switch:
+              - check: '!@nats_subject.has_prefix("notifications.ci.")'
+                processors:
+                  - mapping: 'meta legion_dropped = "subject"'
+                  - resource: count_and_drop
+          - label: ci_refuse_non_envelope
+            switch:
+              - check: '@legion_ci_envelope != true'
+                processors:
+                  - mapping: 'meta legion_dropped = "not_an_envelope"'
+                  - resource: count_and_drop
+          - label: ci_refuse_foreign_msg_id
+            switch:
+              - check: '@legion_ci_id_ok != true'
+                processors:
+                  - mapping: 'meta legion_dropped = "msg_id"'
+                  - resource: count_and_drop
           - label: drop_dispatch_kinds
             mapping: |
               if ["check_run", "check_suite", "status"].contains(@nats_subject.split(".").index(-1)) {
@@ -67,6 +157,110 @@ input:
               if @nats_subject.split(".").index(-1) == "repair" && ["check_run", "check_suite", "status"].contains(this.payload.parse_json().kind.catch("")) {
                 root = deleted()
               }
+          - label: ci_drop_replays
+            switch:
+              - check: '@nats_subject.split(".").index(-1) == "repair" && this.payload.parse_json().reason.catch("") == "replay"'
+                processors:
+                  - mapping: 'meta legion_dropped = "replay"'
+                  - resource: count_and_drop
+          - label: ci_drop_applied
+            switch:
+              - check: '@legion_ci_id != ""'
+                processors:
+                  - mapping: 'meta legion_applied_key = @legion_ci_id'
+                  - resource: drop_applied
+
+processor_resources:
+  # read_lane_message reads a message's headers, subject and body once, into the metadata the rules
+  # read. It never fails: a body that is no JSON reads as no envelope. Its definitions are Legion's:
+  #   - the envelope is listenerwire.Envelope as encoding/json decodes it: a JSON object whose
+  #     members are each of their field's JSON type (a string, an integer, a map of strings, the
+  #     sender object, expects_reply's false, "optional", "required" or "none"), or null, with a
+  #     topic that is not empty (laneaccept.Notification); it does not take a member under another
+  #     case of its name, as encoding/json would;
+  #   - the republish id is <id>.republish.<n>, n a decimal of no leading zero from 1 to 2^64-1, its
+  #     last ".republish." the one taken (laneaccept.RepublishOf);
+  #   - the notification lanes judged are laneaccept.Covers': notifications.dispatch.>,
+  #     notifications.github.> and notifications.legion.<token>.state, the token one subject token;
+  #   - the key of a notification's id is bus.envelopeMsgID's: the dedupe key where the source is
+  #     dispatch, where it matches contracts.MintedDedupeKeyPattern, or where it is the source and
+  #     the source event id joined by "." for a github or slack source; else the event id, and no id
+  #     where that is blank.
+  - label: read_lane_message
+    mapping: |
+      let subject = @nats_subject
+      let env = content().parse_json().catch(null)
+      let strings = ["event_id", "source", "source_event_id", "source_session", "topic", "dedupe_key", "role", "payload_summary", "payload_ref", "payload", "trace_id", "in_reply_to", "supersedes", "urgency"]
+      let integers = ["issued_at", "expires_at", "kept_at"]
+      let envelope = $env.type() == "object" && $strings.all(k -> ["string", "null"].contains($env.get(k).type())) && $integers.all(k -> $env.get(k).type() == "null" || ($env.get(k).type() == "number" && $env.get(k).floor() == $env.get(k))) && ($env.mention_dedupe_keys.type() == "null" || ($env.mention_dedupe_keys.type() == "object" && $env.mention_dedupe_keys.values().all(v -> ["string", "null"].contains(v.type())))) && ($env.sender.type() == "null" || ($env.sender.type() == "object" && ["session_id", "machine", "cwd", "title"].all(k -> ["string", "null"].contains($env.sender.get(k).type())) && ($env.sender.roles.type() == "null" || ($env.sender.roles.type() == "array" && $env.sender.roles.all(r -> ["string", "null"].contains(r.type())))))) && [null, false, "optional", "required", "none"].contains($env.expects_reply) && $env.topic.or("") != ""
+      let header = metadata("Nats-Msg-Id").or("")
+      let republish = "^(.+)\\.republish\\.([1-9][0-9]*)$"
+      let seq = if $header.re_match($republish) { $header.re_replace_all($republish, "$2") } else { "" }
+      let republish_of = if $seq != "" && ($seq.length() < 20 || ($seq.length() == 20 && $seq <= "18446744073709551615")) { $header.re_replace_all($republish, "$1") } else { "" }
+      let names = $envelope && ($env.source == "dispatch" || $env.dedupe_key.or("").re_match("^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$") || (["github", "slack"].contains($env.source) && $env.source_event_id.or("") != "" && $env.dedupe_key == $env.source + "." + $env.source_event_id))
+      let notification_id = if !$envelope { "" } else if $names { $env.dedupe_key.or("") + ":" + $subject } else if $env.event_id.or("").trim() == "" { "" } else { $env.event_id + ":" + $subject }
+      let event = if $envelope && $env.source == "dispatch" && $env.topic != $subject && $env.payload.type() == "string" { $env.payload.parse_json().catch(null) } else { null }
+      let project_form = $event.type() == "object" && $event.project.type() == "string" && $event.project != "" && $event.issue_key.type() == "string" && $event.type.type() == "string" && $event.artifact_id == null && $env.topic == "notifications.dispatch.issue." + $event.issue_key + "." + $event.type && $subject == "notifications.dispatch.issue." + $event.project + "." + $event.issue_key + "." + $event.type
+      let ci_id = if $envelope && $env.topic.has_prefix("notifications.ci.") && $env.source_event_id.type() == "string" { $env.source_event_id } else { "" }
+      meta legion_direct_get = ["Nats-Stream", "Nats-Sequence", "Nats-Subject", "Nats-Time-Stamp"].any(h -> metadata(h).or("") != "")
+      meta legion_lane_owned = $subject.has_prefix("notifications.dispatch.") || $subject.has_prefix("notifications.github.") || $subject.re_match("^notifications\\.legion\\.[^.]+\\.state$")
+      meta legion_envelope = $envelope
+      meta legion_owner_subject = $envelope && ($env.topic == $subject || $project_form)
+      meta legion_notification_id = $notification_id
+      meta legion_notification_id_ok = $notification_id != "" && ($header == $notification_id || $republish_of == $notification_id)
+      meta legion_ci_envelope = $ci_id != ""
+      meta legion_ci_id = $ci_id
+      meta legion_ci_id_ok = $ci_id != "" && ($header == $ci_id || $republish_of == $ci_id)
+
+  # drop_applied is rule (5): a message whose publisher's id (legion_applied_key) the reader applied
+  # from another stream message is a copy of one it holds, and is dropped as duplicate. The first
+  # stream message to bring a key leaves its stream sequence in applied under the key; the stream
+  # delivering that same message again, after an insert that failed or went unacknowledged, finds
+  # its own sequence there and is inserted again, so no delivery is lost to a failed insert. A key
+  # the cache lost (it holds the newest keys up to its cap, each at most the 72 hours a stream keeps
+  # a message), or one from before the reader's start, is taken as new: such a copy is stored again,
+  # and the typed tables, each keyed on its owner's id, keep one row of it. An input's processors
+  # run one message at a time (benthos v4.86.0 internal/pipeline/processor.go, one loop), and each
+  # input's keys carry its stream, so no other message reads or writes a key between the cached
+  # processor's read and its write. That processor answers the sequence in place of the body, so
+  # the body waits in legion_body; an answer that is no sequence, a read that failed, is no verdict.
+  - label: drop_applied
+    for_each:
+      - mapping: 'meta legion_body = content()'
+      - cached:
+          cache: applied
+          key: '${! @legion_stream }/${! @legion_applied_key }'
+          processors:
+            - mapping: 'root = @nats_sequence_stream'
+      - mapping: |
+          root = @legion_body
+          meta legion_body = deleted()
+          meta legion_applied_at = content().string()
+      - switch:
+          - check: '@legion_applied_at.re_match("^[0-9]+$") && @legion_applied_at != @nats_sequence_stream'
+            processors:
+              - mapping: 'meta legion_dropped = "duplicate"'
+              - resource: count_and_drop
+
+  - label: count_and_drop
+    for_each:
+      - metric:
+          type: counter
+          name: legion_reader_dropped_total
+          labels:
+            stream: '${! @legion_stream }'
+            reason: '${! @legion_dropped }'
+      - mapping: 'root = deleted()'
+
+# applied holds, for each input, the publisher's id of each message the reader applied, with the
+# stream sequence that brought it: the newest 100,000 at most, each for at most 72 hours, the age
+# both streams keep a message. 500,000 keys raised the reader's resident memory by 159 MB on
+# Redpanda Connect 4.123.0, so the cap holds about 32 MB.
+cache_resources:
+  - label: applied
+    ttlru:
+      cap: 100000
+      default_ttl: 72h
 
 # One insert at a time, of at most 100 messages or 100 ms of them, into events.bus_in. The table
 # is a Null table the role legion_bus_writer may insert into and select from, not events.bus:

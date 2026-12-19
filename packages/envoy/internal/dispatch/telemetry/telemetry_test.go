@@ -21,6 +21,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -358,8 +359,9 @@ type readerFile struct {
 					Bind    bool   `yaml:"bind"`
 				} `yaml:"nats_jetstream"`
 				Processors []struct {
-					Label   string `yaml:"label"`
-					Mapping string `yaml:"mapping"`
+					Label    string `yaml:"label"`
+					Mapping  string `yaml:"mapping"`
+					Resource string `yaml:"resource"`
 				} `yaml:"processors"`
 			} `yaml:"inputs"`
 		} `yaml:"broker"`
@@ -387,12 +389,25 @@ var readerVariables = []string{
 	"LEGION_READER_NATS_USER",
 }
 
+// readerRules are the processors each input runs after its tag and its read of the message
+// (read_lane_message), in order: the rules of INFRA-3663's lane plan v32, W1-D D5 on the CI lane
+// and W1-A6's row R7 on the notification lanes, and on the CI lane the kinds the store does not
+// keep (TestTheReaderTakesOnlyGenuineLaneMessages runs each rule and its control).
+var readerRules = map[string][]string{
+	"ENVOY_NOTIFICATIONS": {"notifications_refuse_direct_get", "notifications_refuse_non_envelope", "notifications_refuse_off_topic",
+		"notifications_refuse_foreign_msg_id", "notifications_drop_applied"},
+	"ENVOY_CI_EVENTS": {"ci_refuse_direct_get", "ci_refuse_off_lane", "ci_refuse_non_envelope", "ci_refuse_foreign_msg_id",
+		"drop_dispatch_kinds", "drop_dispatch_kind_repairs", "ci_drop_replays", "ci_drop_applied"},
+}
+
 // The reader's configuration binds the two durables as they are, tags each message with its
-// stream, drops on the CI input alone, after the tag, the two kinds of message Dispatch's intake
-// reads and the store does not (TestTheCIReaderDropsDispatchsKindsAndAcknowledgesThem runs both
-// rules), and inserts one batch at a time into events.bus_in's three columns, each insert bounded
-// above the 2.5 s a test holds it; and it reads exactly the environment variables the deployment
-// sets.
+// stream, reads it with read_lane_message and runs its input's rules after (readerRules), and
+// inserts one batch at a time into events.bus_in's three columns, each insert bounded above the
+// 2.5 s a test holds it; it reads exactly the environment variables the deployment sets; and its
+// rules hold Legion's own definitions as Legion writes them: contracts.MintedDedupeKeyPattern, as
+// a Bloblang string quotes it, the CI lane's and GitHub's lanes' prefixes, and Dispatch's issue
+// subjects (contracts.DispatchIssueSubject and LegacyDispatchIssueSubject's prefix), so a change
+// of one there fails here before the reader drops the messages it names.
 func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 	t.Parallel()
 	var file readerFile
@@ -406,16 +421,25 @@ func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 		if !input.NATS.Bind {
 			t.Errorf("the input of %s does not bind its durable, so it would make one", stream)
 		}
-		if want := `meta legion_stream = "` + stream + `"`; len(input.Processors) == 0 || input.Processors[0].Mapping != want {
-			t.Errorf("the input of %s tags its messages with %+v, want %q first", stream, input.Processors, want)
+		if want := `meta legion_stream = "` + stream + `"`; len(input.Processors) < 2 || input.Processors[0].Mapping != want || input.Processors[1].Resource != "read_lane_message" {
+			t.Errorf("the input of %s runs %+v first, want the tag %q, then read_lane_message", stream, input.Processors[:min(2, len(input.Processors))], want)
 		}
 		var labels []string
-		for _, processor := range input.Processors[min(1, len(input.Processors)):] {
+		for _, processor := range input.Processors[min(2, len(input.Processors)):] {
 			labels = append(labels, processor.Label)
 		}
-		if want := map[string][]string{"ENVOY_CI_EVENTS": {"drop_dispatch_kinds", "drop_dispatch_kind_repairs"}}[stream]; !slices.Equal(labels, want) {
-			t.Errorf("the input of %s runs the processors %v after its tag, want %v", stream, labels, want)
+		if want := readerRules[stream]; !slices.Equal(labels, want) {
+			t.Errorf("the input of %s runs the processors %v after its read, want %v", stream, labels, want)
 		}
+	}
+	for _, definition := range []string{strconv.Quote(contracts.MintedDedupeKeyPattern), `"` + contracts.CITopicPrefix + `"`,
+		`"` + contracts.GithubTopicPrefix + `"`, `"` + strings.TrimSuffix(contracts.LegacyDispatchIssueSubject("", ""), ".") + `"`} {
+		if !strings.Contains(string(ReaderConfig), definition) {
+			t.Errorf("the reader's configuration does not hold %s, Legion's definition its rules name", definition)
+		}
+	}
+	if got, want := contracts.DispatchIssueSubject("P", "K", "t"), "notifications.dispatch.issue.P.K.t"; got != want {
+		t.Errorf("contracts.DispatchIssueSubject is %s, not the project form read_lane_message builds, %s", got, want)
 	}
 	if want := map[string]string{"ENVOY_NOTIFICATIONS": "clickhouse-notifications", "ENVOY_CI_EVENTS": "clickhouse-ci"}; !maps.Equal(bound, want) {
 		t.Errorf("the reader binds %v, want %v", bound, want)
