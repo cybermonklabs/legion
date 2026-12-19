@@ -7,6 +7,7 @@ load("//bazel/sh:defs.bzl", "step_test")  # keep
 # fetches an evaluator it cannot find, and that read must fail here rather than pass.
 go_test(
     name = "deliverypromise_test",
+    timeout = "moderate",  # new test: its one passing run in CI took 58.6 s (run 50453155099), and short does not hold twice that
     srcs = ["trace_test.go"],
     data = [
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
@@ -26,6 +27,7 @@ go_test(
 # keep
 step_test(
     name = "formal_model_delivery_promise",
+    timeout = "moderate",  # new test with no passing run in CI: 129 s passing on a 4-CPU build Job (2026-12-19)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -59,6 +61,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_delivery_promise_restore_direct",
+    timeout = "long",  # new test with no passing run in CI: 312 s on a 4-CPU build Job (2026-12-19), its check stopped at the 5 m ci limit
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -92,6 +95,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_delivery_promise_restore_topic",
+    timeout = "long",  # new test with no passing run in CI: 240 s passing on a 4-CPU build Job (2026-12-19)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -125,6 +129,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_delivery_promise_notifications_restore",
+    timeout = "long",  # new test with no passing run in CI: 301 s passing on a 4-CPU build Job (2026-12-19)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -159,6 +164,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct",
+    timeout = "long",  # new test with no passing run in CI: 312 s on a 4-CPU build Job (2026-12-19), its check stopped at the 5 m ci limit
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -193,6 +199,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_topic",
+    timeout = "long",  # new test with no passing run in CI: 236 s passing on a 4-CPU build Job (2026-12-19)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -226,6 +233,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_fanout_restore",
+    timeout = "long",  # new test with no passing run in CI: 224 s passing on a 4-CPU build Job (2026-12-19)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
