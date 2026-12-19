@@ -163,6 +163,7 @@ import Cores.Workflow.MergeDoneWalk
 import Cores.Workflow.MergeDoneStep
 import Cores.Workflow.Faults.DropsTasks
 import Cores.Workflow.Faults.DoneEarly
+import Cores.Workflow.Faults.DoneOnStalePass
 import Cores.Workflow.Faults.MergeTakenOffMain
 import Cores.Workflow.Witnesses.DoneUnattested
 import Cores.Workflow.Faults.LateReportTaken
