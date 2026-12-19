@@ -494,6 +494,7 @@ MODULES = {
         "Cores.Workflow.Faults.DoneByPass",
         "Cores.Workflow.Faults.DoneEarly",
         "Cores.Workflow.Faults.DoneInputsWait",
+        "Cores.Workflow.Faults.DoneOnStalePass",
         "Cores.Workflow.Faults.DraftJudged",
         "Cores.Workflow.Faults.DropsTasks",
         "Cores.Workflow.Faults.EmptyFailedStays",
@@ -535,6 +536,7 @@ MODULES = {
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
+        "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
@@ -785,6 +787,9 @@ MODULES = {
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
+    "Cores.Workflow.Faults.DoneOnStalePass": [
+        "Cores.Workflow.DoneOnlyStep",
+    ],
     "Cores.Workflow.Faults.DraftJudged": [
         "Cores.Workflow.RoundRules",
         "Cores.Workflow.Witnesses.DraftLinked",
@@ -924,6 +929,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.OweAgain": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.PassedHoldEnd": [
+        "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
@@ -1485,6 +1493,7 @@ ENTRIES = {
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.DoneEarly",
+            "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",

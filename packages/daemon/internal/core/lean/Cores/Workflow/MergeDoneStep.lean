@@ -496,6 +496,7 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   all_goals first
     | exact (impl_facts ‹_›).1
     | exact (impl_facts ‹_›).2
+    | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
 theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (agentAvailable s at_ g point) := by

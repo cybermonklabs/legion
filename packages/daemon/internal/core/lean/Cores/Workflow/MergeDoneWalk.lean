@@ -1135,25 +1135,25 @@ theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          | exact TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)
          | exact KeepsMain.enter_at hp hti' rfl (TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)))
 
-/-- The end of a hold as a refusal (`endHold`, LEGION 2026-12-18 16:29Z and 17:48Z) of the task at `ti`, which stands
-at a step: its wait cleared and its count of returns raised, in its own state and place, it enters its place again. -/
+/-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, in its state and
+with its own pull request's facts, entered again at its place. -/
 theorem KeepsMain.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsMain a x)
-    (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true) :
-    KeepsMain a (endHold x ti reason w) := by
-  have hti : ti < x.s.tasks.length := by
-    refine Nat.lt_of_not_le fun hn => ?_
-    rw [getD_default_of_le hn] at hok
-    exact absurd hok (by kmn_dec)
-  let T : Task := { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 }
-  have hT : TaskMain a.s ti T :=
-    TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (show ("" : String) ≠ WaitAttestation by decide)
-  have hput : KeepsMain a { x with s.tasks := putTask x.s.tasks ti T } := KeepsMain.put h rfl hT
+    (hti : ti < x.s.tasks.length) : KeepsMain a (endHold x ti reason w) := by
+  have hT : TaskMain a.s ti
+      { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by kmn_dec)
+  have hP : KeepsMain a { x with s.tasks := (putTask x.s.tasks ti
+      { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 }) } :=
+    KeepsMain.put h rfl hT
+  have hE : EnterMain a
+      { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    EnterMain.waitOff (KeepsMain.fresh_at h hti) rfl rfl rfl rfl (by kmn_dec)
   unfold Workflow.endHold
-  dsimp only [Id.run, pure, bind]
-  exact KeepsMain.emit (KeepsMain.enter hput (KeepsMain.enter_at h hti rfl hT))
+  exact KeepsMain.emit (KeepsMain.enter hP hE)
 
-/-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z) of the task at `ti`, at a step that
-does not merge: a move on, then its passed head written, the loader's ancestry fact kept only at the same head. -/
+/-- The end of a hold as work on main (`applyOnMain`) of the task at `ti`, which stands at a step of its line that is
+no merge: a move on (`KeepsMain.moveOn`), then its passed head written, the loader's ancestry fact kept only at the
+head it was about (`TaskMain.record`). -/
 theorem KeepsMain.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
     {w : StepRecord} {head : String} (h : KeepsMain a x)
     (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)

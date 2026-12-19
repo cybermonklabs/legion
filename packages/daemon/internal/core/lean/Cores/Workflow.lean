@@ -79,6 +79,7 @@ import Cores.Workflow.Faults.SilentRound
 import Cores.Workflow.Faults.HeldForever
 import Cores.Workflow.Faults.OnMainHeldForever
 import Cores.Workflow.Faults.EndHoldOnMain
+import Cores.Workflow.Faults.PassedHoldEnd
 import Cores.Workflow.UnmergedHeads
 import Cores.Workflow.Faults.OnMainOutside
 import Cores.Workflow.Faults.OnMainRefusalSpends
@@ -170,6 +171,7 @@ import Cores.Workflow.MergeDoneWalk
 import Cores.Workflow.MergeDoneStep
 import Cores.Workflow.Faults.DropsTasks
 import Cores.Workflow.Faults.DoneEarly
+import Cores.Workflow.Faults.DoneOnStalePass
 import Cores.Workflow.Faults.MergeTakenOffMain
 import Cores.Workflow.Witnesses.DoneUnattested
 import Cores.Workflow.Faults.LateReportTaken

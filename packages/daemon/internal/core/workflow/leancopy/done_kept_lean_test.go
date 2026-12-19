@@ -80,6 +80,35 @@ func TestLean_Faults_DoneEarly_refuted(t *testing.T) {
 	doneEarly.Check(t, "Workflow.Faults.DoneEarly.refuted")
 }
 
+// 7a(1) at the passed head (#10082's Lean reviewer, finding B2; LEGION 2026-12-18 23:14Z).
+var doneOnStalePass = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DoneOnStalePass",
+	"Workflow.Faults.DoneOnStalePass.copy_keeps_passed", "Workflow.Faults.DoneOnStalePass.fires",
+	"Workflow.Faults.DoneOnStalePass.meets_no_head", "Workflow.Faults.DoneOnStalePass.attester_head_accepts",
+	"Workflow.Faults.DoneOnStalePass.refuted", "Workflow.Faults.DoneOnStalePass.control",
+	"Workflow.Faults.DoneOnStalePass.control_here")
+
+func TestLean_Faults_DoneOnStalePass_copy_keeps_passed(t *testing.T) {
+	doneOnStalePass.Check(t, "Workflow.Faults.DoneOnStalePass.copy_keeps_passed")
+}
+func TestLean_Faults_DoneOnStalePass_fires(t *testing.T) {
+	doneOnStalePass.Check(t, "Workflow.Faults.DoneOnStalePass.fires")
+}
+func TestLean_Faults_DoneOnStalePass_meets_no_head(t *testing.T) {
+	doneOnStalePass.Check(t, "Workflow.Faults.DoneOnStalePass.meets_no_head")
+}
+func TestLean_Faults_DoneOnStalePass_attester_head_accepts(t *testing.T) {
+	doneOnStalePass.Check(t, "Workflow.Faults.DoneOnStalePass.attester_head_accepts")
+}
+func TestLean_Faults_DoneOnStalePass_refuted(t *testing.T) {
+	doneOnStalePass.Check(t, "Workflow.Faults.DoneOnStalePass.refuted")
+}
+func TestLean_Faults_DoneOnStalePass_control(t *testing.T) {
+	doneOnStalePass.Check(t, "Workflow.Faults.DoneOnStalePass.control")
+}
+func TestLean_Faults_DoneOnStalePass_control_here(t *testing.T) {
+	doneOnStalePass.Check(t, "Workflow.Faults.DoneOnStalePass.control_here")
+}
+
 var mergeTakenOffMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeTakenOffMain",
 	"Workflow.Faults.MergeTakenOffMain.control", "Workflow.Faults.MergeTakenOffMain.one_fires",
 	"Workflow.Faults.MergeTakenOffMain.copy_owes_one", "Workflow.Faults.MergeTakenOffMain.one_refuted",

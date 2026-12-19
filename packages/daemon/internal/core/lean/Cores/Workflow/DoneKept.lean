@@ -13,8 +13,10 @@ every task of the state, with no filter.
 **7a.** Over every step (and every step of every run), a task the step makes done is made done only
 
 1. on a plan that attests, where it does not merge: through the settle of the attestations, with a pass from every
-   attester that reads it. This is `DoneOnlyThroughAttestation` (`DoneOnlyStep.lean`), proved there of the copy's
-   `step` (`done_only_through_attestation`), and cited here;
+   attester that reads it, at the task's passed head and read at a head of the attester's, as the gate reads it. This
+   is `DoneOnlyThroughAttestation` (`DoneOnlyStep.lean`), proved there of the copy's `step`
+   (`done_only_through_attestation`), and cited here; `Faults/DoneOnStalePass.lean` plants a settle that makes a task
+   done on a pass at another head, which the statement without the head admits, and is refuted;
 2. where it merges: once its work is on main (`MergingDoneOnMain`). Done here is `isDone`, verifying or done: the
    merge's take makes a task verifying (`takeMerge`), the move past a merging task's line makes it done (`moveOn`,
    through `doneState`). "On main" is the copy's one predicate, `onMain` (the task's own pull request merged to main,
@@ -93,7 +95,8 @@ done only past its last step. -/
 def UnattestedDonePastLast (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), (s.tasks.map (·.id)).Nodup → PastLastAt s (stepFn s e)
 
-/-- 7a(1) at one step: `DoneOnlyThroughAttestation`'s statement at the input `s` and the output `out`. -/
+/-- 7a(1) at one step: `DoneOnlyThroughAttestation`'s statement at the input `s` and the output `out`, every attester's
+pass at the task's passed head in `out` (`DoneOnly.AttestedByAll`). -/
 def AttestedAt (s : State) (out : State × List Effect) : Prop :=
   s.attests = true → ∀ T ∈ out.1.tasks, T.state = TaskDone → merges T = false →
     (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) → DoneOnly.AttestedByAll out.1 T.id
