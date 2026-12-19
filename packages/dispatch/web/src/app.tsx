@@ -1092,13 +1092,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
             takes the pointer. A socket Dispatch refuses carries no status the page can read, so
             nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. The corner stands at the right
-            edge of the page's column and no wider than it (`--column-start`, `--column-end`:
-            `hooks/useColumnEdges.ts`), beside the margin or its collapsed rail rather than over
-            them, and never nearer the window's edges than 1rem, where the page's column reaches
-            them, as the new issue page's frame's does. */}
+            offers a reload, and the page keeps trying underneath. The corner keeps 1rem from the
+            edges of the page's region (`--page-start`, `--page-end`: `hooks/useColumnEdges.ts`),
+            which are the window's where nothing stands beside the page, and stands beside the
+            margin, its collapsed rail or Details rather than over them. Its width is the region's
+            less those two rems: a corner narrower than that wraps its words onto more lines, and
+            one taller than the room between the update banner and an element stuck at the foot
+            - the Agents page's broadcast composer on a phone - is lifted above that element,
+            over content no end room can bring out from under it. */}
         <div
-          className="pointer-events-none fixed right-[max(1rem,var(--column-end,1rem))] bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_max(1rem,var(--column-start,1rem))_-_max(1rem,var(--column-end,1rem))))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />

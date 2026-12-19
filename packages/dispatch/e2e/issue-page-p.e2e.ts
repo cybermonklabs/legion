@@ -4176,11 +4176,11 @@ test("an approval entry's a approves its own document when an earlier entry also
   );
 });
 
-// The shell's status corner stands at the right edge of the page's column, and with Details open
-// beside the new page that edge is Details' own: Pending changes, holding a change Dispatch
-// refused, with the update banner up, stands left of Details and covers none of it, at five
-// widths, and inside the page's column with Details shut. On a phone Details is a dialog over the
-// whole page, so it is not read there.
+// The shell's status corner keeps off what stands beside the page, and with Details open beside
+// the new page Details stands there: Pending changes, holding a change Dispatch refused, with the
+// update banner up, stands left of Details and covers none of it, nor the icon rail, at five
+// widths, and inside the page with Details shut. On a phone Details is a dialog over the whole
+// page, so it is not read there.
 // SLOW(>=2s): a change refused on the issues table, and the new page read at five widths with
 // Details shut and open.
 test("Pending changes stands left of Details open beside the new issue page, at every width", async ({
@@ -4195,7 +4195,8 @@ test("Pending changes stands left of Details open beside the new issue page, at 
     await routeFloats(page, refused.key);
     await openWithFloats(page, refused.key, `/issues/${refused.key}`);
     const corner = {
-      beside: { Details: "aside[data-details]" },
+      beside: { Details: "aside[data-details]", "the icon rail": '[data-testid="icon-rail"]' },
+      box: "border" as const,
       column: "#main-content",
       float: '[data-testid="pending-writes"]',
     };

@@ -32,8 +32,14 @@ export const NAVIGATION_DRAWER = 'aside[role="dialog"][aria-label="Navigation"]'
 export interface ColumnAsk {
   /** The float. */
   readonly float: string;
-  /** The element whose content box is the column the float stands in. */
+  /** The element whose content box is the column the float stands in, or whose border box where
+   *  `box` says so. */
   readonly column: string;
+  /** Which box of `column` the float stands in: its content box, as a float of the page's column
+   *  does; or its border box, as a float kept from the edges of the page's region does - the
+   *  status corner, the chord indicator - which may stand in the gutter `<main>`'s padding keeps
+   *  and is kept off what stands beside the page by `beside`. The content box where none. */
+  readonly box?: "content" | "border";
   /** The boxes beside the page or the column, by name, that the float meets nowhere. */
   readonly beside?: Readonly<Record<string, string>>;
   /** The dialogs over the page, by name, drawn over the float wherever the two meet. */
@@ -73,14 +79,17 @@ function readColumn(ask: ColumnAsk): ColumnReading {
   if (columnElement !== null) {
     const box = columnElement.getBoundingClientRect();
     const style = getComputedStyle(columnElement);
-    column = {
-      left: Math.round(
-        box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
-      ),
-      right: Math.round(
-        box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)
-      ),
-    };
+    column =
+      ask.box === "border"
+        ? { left: Math.round(box.left), right: Math.round(box.right) }
+        : {
+            left: Math.round(
+              box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+            ),
+            right: Math.round(
+              box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)
+            ),
+          };
   }
   const shown: string[] = [];
   const met: string[] = [];

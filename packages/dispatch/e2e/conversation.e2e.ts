@@ -803,12 +803,13 @@ test("Jump to latest stands inside the Conversation's column, clear of the margi
   }
 });
 
-// The shell's status corner stands at the right edge of the page's column too: Pending changes,
-// holding a change Dispatch refused, with the update banner up, beside the margin's column or its
-// collapsed rail from `xl`, over neither, and never meeting Jump to latest, which stands above it.
+// The shell's status corner keeps off what stands beside the page too: Pending changes, holding a
+// change Dispatch refused, with the update banner up, stands inside `<main>`, beside the margin's
+// column or its collapsed rail from `xl`, over neither, and never meeting Jump to latest, which
+// stands above it.
 // SLOW(>=2s): forty messages seeded one at a time, a change refused on the issues table, and the
 // Conversation read at five widths and a phone's with the margin shown and hidden.
-test("Pending changes stands inside the page's column, clear of the margin, its collapsed rail and Jump to latest, at every width", async ({
+test("Pending changes stands inside the page, clear of the margin, its collapsed rail and Jump to latest, at every width", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -826,6 +827,7 @@ test("Pending changes stands inside the page's column, clear of the margin, its 
         "Jump to latest": '[data-testid="jump-to-latest"]',
         "the update banner": '[role="status"][aria-label="A new version is available"]',
       },
+      box: "border",
       column: "#main-content",
       float: '[data-testid="pending-writes"]',
     };
@@ -855,12 +857,13 @@ test("Pending changes stands inside the page's column, clear of the margin, its 
   }
 });
 
-// The chord indicator, shown while a chord is half typed, stands at the right edge of the page's
-// column too: beside the margin's column or its collapsed rail from `xl`, over neither, and over
-// none of the rail's Show margin. The chord times out in a second, so each reading's two reads
-// are 50 ms apart, and the chord is ended by a key bound to nothing (`F2`) before the next width.
+// The chord indicator, shown while a chord is half typed, keeps off what stands beside the page
+// too: it stands inside `<main>`, beside the margin's column or its collapsed rail from `xl`, over
+// neither, and over none of the rail's Show margin. The chord times out in a second, so each
+// reading's two reads are 50 ms apart, and the chord is ended by a key bound to nothing (`F2`)
+// before the next width.
 // SLOW(>=2s): an issue page read at five widths with the margin shown and hidden.
-test("the chord indicator stands inside the page's column, clear of the margin and its collapsed rail, at every width", async ({
+test("the chord indicator stands inside the page, clear of the margin and its collapsed rail, at every width", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -874,6 +877,7 @@ test("the chord indicator stands inside the page's column, clear of the margin a
     const chord = page.getByTestId("chord-indicator");
     const indicator: ColumnAsk = {
       beside: BESIDE_THE_PAGE,
+      box: "border",
       column: "#main-content",
       float: '[data-testid="chord-indicator"]',
     };
