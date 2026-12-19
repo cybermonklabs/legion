@@ -149,7 +149,7 @@ const meaningVectorReachSQL = `select p.key, k.kind,
 // ReadMeaningVectorReach answers, read on q, how a meaning arm of each of kinds reaches each of
 // projects (meaningVectorReachSQL): exactly where the project's partition holds at most exact
 // copies of the kind, through its graph where it holds more and the graph is one a search may walk,
-// and not at all otherwise. A search reads it in its own transaction (meaningVectorProjects in
+// and not at all otherwise. A search reads it in its own transaction (meaningVectorReachIn in
 // api), so the graphs it walks are the ones its snapshot's catalog names; ExplainSearch reads it in
 // the explain's. The answer holds every project and kind asked for.
 func ReadMeaningVectorReach(ctx context.Context, q Queryer, projects, kinds []string, exact int64) (map[string]map[string]MeaningVectorReach, error) {

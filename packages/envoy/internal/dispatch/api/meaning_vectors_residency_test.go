@@ -19,9 +19,10 @@ import (
 )
 
 // The residency lifecycle of the vector arms: which graphs a search walks as the database records
-// them read, what a prewarm pass reads and when, and how a pass meets a partition its hides took out
-// of search or left below the cap. The fixture they share with the arms' result, ranking,
-// visibility and plan tests (vectorArmWorld, graphs, prewarm) is in search_meaning_vectors_test.go.
+// them read, what a prewarm pass reads and when, and what a search answers, marked meaning_partial,
+// where a large project's graph is not ready. The fixture they share with the arms' result,
+// ranking, visibility and plan tests (vectorArmWorld, graphs, prewarm) is in
+// search_meaning_vectors_test.go.
 
 // TestASearchWalksNoGraphThatIsMissingColdRebuiltOrEmptiedByACrash holds the arms to the graphs the
 // database records as read into shared buffers (meaning_vectors_residency): a project whose

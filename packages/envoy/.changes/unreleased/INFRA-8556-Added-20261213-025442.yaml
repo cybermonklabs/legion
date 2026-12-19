@@ -1,55 +1,45 @@
 kind: Added
 body: |-
-  A search of the present finds comments and documents by meaning again. Their meaning arms walk
-  the HNSW graph of each searched project's meaning_vectors partition, 3,000 windows deep, and
-  re-rank by each window's full half-precision vector, leaving out a deleted document and a window
-  over a block the reader may not see. A search walks only the graphs a prewarm pass has read into
-  shared buffers with pg_prewarm, with the rows the arms read beside them: a startup pass bounded
-  at 10 minutes, then every minute. Each pass records what it read in the unlogged
-  meaning_vectors_residency (migration 20261215174226), by the partition's and the graph's files,
-  under the epoch of the server's start, so a crash restart or a clean restart drops every record
-  until a pass reads the partitions again. A write that hides an owner from its project's readers
-  (a move, a soft or hard delete, a document's deleted mark from a release before) writes a row
-  of the logged meaning_vectors_dirty (migration 20261215200438) in its own transaction, under its
-  transaction id, counting the owner's copies in that partition, read through the owner index under
-  no row lock; the owner repair's own rows count 0. A search walks the partition while those rows,
-  the hides since a build of its graph last passed them, count fewer than 2,000 copies
-  (store.MeaningVectorHiddenCopiesCap, an absolute count: each hidden copy near a query takes one
-  of the walk's 20,000 visits, and top-100 recall on the seeded INFRA partition held to 16,000
-  copies near one query); below it the walk's live-row re-check keeps every hidden copy out of
-  every answer and count. At or past the cap, or with an uncounted row, the graph is
-  out of search until the repairs those writes queued have swept and a rebuild of the graph past
-  the rows' mark (the xmax of the snapshot a pass first marked them in) has run. A pass asks the
-  index upkeep (INFRA-8789) for that rebuild once no transaction with an ID older than the mark
-  runs, and below the cap asks for none: the rows wait for the upkeep's own next rebuild. The
-  store's first build of a graph records its own horizon (meaning_vectors_graph_builds), and each
-  pass marks the rows of a partition with no graph yet, so the first build covers the rows written
-  before it. A process whose partition no upkeep holds leaves it out of search once its rows reach
-  the cap, and warns once. Migration 20261216122529 deletes the copies an earlier write left
-  unreadable and marks dirty, with no count, every partition that has a graph, valid or not, in a transaction
-  of its own that takes no lock on the owner tables, only the row locks of the stale copies it
-  deletes, held until it commits, and a move of an artifact that is no document queues its
-  comments' and asks' repairs. An owner repair of this release copies
-  at most 100 windows a call (meaning_vectors_repair_owner_batch), keeps its queue row until it
-  copies the rest, and goes behind the repairs queued after it after each such call (order_at,
-  where seen_at keeps its first observation), so a large owner's move finishes within the repair's
-  statement bound without holding the queue; meaning_vectors_repair_owner still copies an owner
-  whole, for the release before this one. A repair's wait for older transactions of the dispatch
-  login leaves out every maintenance backend (application_name dispatch-maintenance:...), the
-  prewarm pass's own among them, whose prewarms write no copy, and any backend of that login running
-  a VACUUM, a CREATE INDEX CONCURRENTLY or a REINDEX CONCURRENTLY, with its parallel workers, which
-  PostgreSQL runs outside a transaction block. A
-  repair whose work keeps failing is skipped and logged, and warned of after 10 minutes, so the
-  repairs behind it go on. A pass logs a partition it leaves out of search, held or waiting for its
-  rebuild, at INFO, warning of one still held 10 minutes after the write that took it out, or
-  waiting over 14 hours for the rebuild it asked for, and of a clean that fails. A project whose
-  graph is not walked keeps the meaning half it had before, and in a walked project a candidate the
-  walk cannot find yet keeps the meaning of its own windows. A search locks each searched partition and its indexes before it
-  reads the record, and walks no graph a concurrent rebuild swapped in after that read. The search
-  shape gets the suffix +vectors when the arms ran. pg_prewarm is created where the login may
-  (Cloud SQL's dispatch login); elsewhere a superuser creates it, or the arms stay off. Shared
-  buffers must hold every named partition and the rows the arms read; the store runbook gives the
-  check. Do not deploy to production before INFRA-8789's graph rebuilder, the embeddings cleanup
+  A search of the present finds comments and documents by meaning again, through the project
+  partitions of meaning_vectors, each of which holds only copies every reader of its project may
+  read. A write that hides an owner (a soft or hard delete of a post, a hard delete of an issue,
+  document or ask, and a document's deleted mark from a release before) deletes the owner's copies
+  in its own transaction, at its commit, through the owner index (migration 20261215200438); a
+  committed hide of 1,000 copies took 33.8 ms and of 10,000 took 209 ms, and production's largest
+  owner holds 1,834 windows. No route moves an item between projects, and no searchable kind holds
+  a block reserved for its author, so those writes are every write that hides a copy. The owner
+  repair queue stays for a re-embed, an undelete and a cleared mark, which hide nothing; an owner
+  repair copies at most 100 windows a call (meaning_vectors_repair_owner_batch), keeps its queue row
+  until it copies the rest, and goes behind the repairs queued after it after each such call
+  (order_at), and its wait for older transactions of the dispatch login leaves out every
+  maintenance backend and any VACUUM, CREATE INDEX CONCURRENTLY or REINDEX CONCURRENTLY. Migration
+  20261216122529 deletes the copies an earlier release left unreadable, in a transaction of its own
+  that takes no lock on the owner tables.
+
+  Each arm reaches each project per kind. A project whose partition holds at most 10,000 copies of
+  the kind is read exactly, every copy by its full vector's distance (store.MeaningVectorExactWindows:
+  10,000 copies took 42.9 ms at the median and 55.6 ms at the p95 on a loaded box). A larger one is
+  walked through its HNSW graph, 3,000 windows deep and re-ranked by each window's full half-precision
+  vector, once a prewarm pass has read the partition into shared buffers with pg_prewarm (a startup
+  pass bounded at 10 minutes, then every minute), recorded in the unlogged meaning_vectors_residency
+  (migration 20261215174226) by its files under the epoch of the server's start. A larger one whose
+  graph is not recorded so - in the seconds after a server starts, after a database restart, and
+  until the pass after a rebuild of the graph - is skipped, and the search's answer is marked
+  degraded: meaning_partial. No path walks a graph of every project's vectors for documents or
+  comments. A comment of no project is read exactly, its owner rule tested before any limit. In a
+  reached project a keyword candidate the arm can find takes its meaning from the arm, and one it
+  cannot find keeps the meaning of its own windows. A search locks each searched partition and its
+  indexes before it reads the record, and walks no graph a concurrent rebuild swapped in after that
+  read. The search shape gets the suffix +vectors when the arms ran.
+
+  A deleted copy's graph entry stays dead until the index upkeep (INFRA-8789) rebuilds the graph. A
+  dense group of dead entries with no live member among them, as a hidden owner's copies are, traps
+  pgvector's walk: on the seeded INFRA partition, 100 such copies near a query cost no recall, 200
+  cut top-100 recall to 0.21, and 500 left the walk one row; raising hnsw.max_scan_tuples does not
+  help, and re-embeds beside a live vector cost none. pg_prewarm is created where the login may
+  (Cloud SQL's dispatch login); elsewhere a superuser creates it, or every large project is skipped.
+  Shared buffers must hold every named partition and the rows the arms read; the store runbook gives
+  the check. Do not deploy to production before INFRA-8789's graph rebuilder, the embeddings cleanup
   and the 104 GiB database tier.
 time: 2026-12-13T02:54:42Z
 custom:

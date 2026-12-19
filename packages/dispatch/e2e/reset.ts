@@ -460,14 +460,10 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
-  meaning_vectors_dirty:
-    "the writes that hid an owner from its project's meaning-vector partition (migration 20261215200438), the reset's own deletes among them: each counts the copies it hid, and the partition is out of search once the copies its rows count reach store.MeaningVectorHiddenCopiesCap, until the index upkeep's rebuild of its graph passes the rows, so an emptied table would let a search walk a graph those entries crowd (internal/dispatch/api/meaning_vectors_residency.go)",
-  meaning_vectors_graph_builds:
-    "the horizon of the store's first build of each meaning-vector partition's graph (migration 20261215200438), keyed by catalog relations, which no scenario writes: emptied, the dirty rows that build covers would wait for the index upkeep's rebuild, and the partition would stay out of search until then (internal/dispatch/store/meaning_vectors_indexes.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   meaning_vectors_residency:
-    "which meaning-vector partitions a prewarm pass read into shared buffers, and the epoch of the server start it read them in (migration 20261215174226): a reset leaves shared buffers as they are, and an emptied record would make every search answer without the meaning-vector arms until the next pass reads every partition again (internal/dispatch/api/meaning_vectors_residency.go)",
+    "which meaning-vector partitions a prewarm pass read into shared buffers, and the epoch of the server start it read them in (migration 20261215174226): a reset leaves shared buffers as they are, and an emptied record would make every search skip the meaning-vector arms of each large project, marked meaning_partial, until the next pass reads every partition again (internal/dispatch/api/meaning_vectors_residency.go)",
   meaning_vectors_residency_epochs:
     "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261215174226), kept with them for the same reason",
   document_search_backfill:

@@ -985,7 +985,7 @@ type searchStatements struct {
 	bm25CountSeveralUntil string
 	// vectors is this set's meaning statements whose document and comment arms read meaning_vectors
 	// (searchMeaningVectorArms), which runMeaningSearch reads in place of this set's own where a
-	// project the search reads has a warm graph (meaningVectorProjects). A set that ranks neither
+	// vector arm reaches a project the search reads (meaningVectorReachIn). A set that ranks neither
 	// documents nor comments has no such arm, and vectors is the set's own meaning statements.
 	vectors *searchMeaningForms
 }
@@ -2605,7 +2605,7 @@ const (
 )
 
 // searchShapeVectors follows a meaning shape of the present whose statement's document and comment
-// arms walked meaning_vectors (runMeaningSearch, meaningVectorProjects): meaning-every+vectors, say.
+// arms read meaning_vectors (runMeaningSearch, meaningVectorReachIn): meaning-every+vectors, say.
 // A meaning shape without it ranked documents and comments by their keyword arms and the meaning of
 // their own windows alone.
 const searchShapeVectors = "+vectors"

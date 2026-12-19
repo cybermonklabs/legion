@@ -578,9 +578,10 @@ func searchOwnWindowBudgetDescription(lead string) string {
 }
 
 // searchVectorArmsLead is searchOwnWindowBudgetDescription's lead on the search rows: a search of
-// the present walks the meaning vector graph of each searched project whose graph is warm
-// (searchMeaningVectorArms, meaningVectorProjects).
-const searchVectorArmsLead = "A meaning search of the present finds comments and documents by meaning, a comment or a document that shares no word with the query among them, in each searched project whose meaning vector graph is built and read into the database's shared buffers, and names the block of the nearest window (block_id); in any other project it finds them by their words alone."
+// the present reads a small project's copies exactly and walks a large project's meaning vector
+// graph where it is warm, and skips a large project whose graph is not, marked meaning_partial
+// (searchMeaningVectorArms, meaningVectorReachIn).
+const searchVectorArmsLead = "A meaning search of the present finds comments and documents by meaning, a comment or a document that shares no word with the query among them, in each searched project, and names the block of the nearest window (block_id): it reads a small project's windows exactly, and a large project's through its meaning vector graph once that graph is read into the database's shared buffers. Where a large project's graph is not ready yet (after a server or database restart, or a rebuild of the graph), it finds that project's comments and documents by their words alone and marks the answer degraded: meaning_partial."
 
 // relatedVectorArmsLead is searchOwnWindowBudgetDescription's lead on the related-item rows, whose
 // statement walks no meaning vector graph.

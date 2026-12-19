@@ -238,10 +238,11 @@ type Deps struct {
 	// write committed before it.
 	SearchItemsWorkerRuns bool
 	// MeaningVectors is which meaning_vectors partitions this process has read into the database's
-	// shared buffers (cmd/dispatch runs RunMeaningVectorPrewarm on it). A search of the present walks
-	// the graphs of the warm partitions of the projects it reads for its document and comment arms
-	// (meaningVectorProjects); nil, as every server a test builds leaves it unless it says
-	// otherwise, walks none, and documents and comments are ranked as before those arms.
+	// shared buffers (cmd/dispatch runs RunMeaningVectorPrewarm on it). A search of the present reads
+	// a small project's copies exactly and walks the graph of a large project's warm partition for
+	// its document and comment arms (meaningVectorReachIn); nil, as every server a test builds leaves
+	// it unless it says otherwise, runs neither arm, and documents and comments are ranked by their
+	// keyword arms and the meaning of their own windows.
 	MeaningVectors *MeaningVectorResidency
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the

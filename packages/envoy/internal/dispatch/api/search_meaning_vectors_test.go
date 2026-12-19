@@ -176,12 +176,12 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 // their walk, the defence behind the writes that keep a walked partition's copies readable: a
 // window whose source text changed since it was embedded (embedded_hash is not content_hash), whose
 // owner moved to another project after its vector was copied, and of a project the reader may not
-// read (the arms' access test, held here at the statement, since meaningVectorProjects binds no
+// read (the arms' access test, held here at the statement, since meaningVectorReachIn binds no
 // project the reader may not read). A text change hides no owner, so its copy stays walked until
-// its new vector replaces it. A move writes a dirty row that takes the graph out of search and
-// queues the repair that removes the copies (migration 20261215200438), so the moved subtest
-// disables both, as a write they missed would leave the graph walked over the copies; each of the
-// two holds its search to the walk (+vectors). Each has a control: the same read before the
+// its new vector replaces it. No route moves an item between projects; a move made by hand queues
+// the owner repair that removes the copies (meaning_vectors_owner_changed), so the moved subtest
+// disables the repair's triggers, as a write they missed would leave the copies walked; each of
+// the two holds its search to the walk (+vectors). Each has a control: the same read before the
 // change, or as a reader who may read the project, finds the window.
 func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 	t.Parallel()

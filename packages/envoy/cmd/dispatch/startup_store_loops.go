@@ -81,13 +81,13 @@ func (startup *startupState) startStoreLoops() {
 	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
 	// database connections on which it builds the indexes.
 	go api.RunMeaningVectorIndexBuild(ctx, database)
-	// A search walks a project's meaning vector graph only once this process has read its
-	// partition into shared buffers: the first pass at start, bounded and logged, then every
-	// minute for graphs built or rebuilt since and after a server restart (api.MeaningVectorResidency).
-	// A process with no embedder runs no meaning search, so it reads none of them. A partition
-	// whose hidden copies reach store.MeaningVectorHiddenCopiesCap is walked again once a build of
-	// its graph has passed them, the index upkeep's rebuild, which the pass asks it for, or the
-	// store's own first build (store.CleanMeaningVectorPartition).
+	// A search walks a large project's meaning vector graph only once a pass has read its partition
+	// into shared buffers: the first pass at start, bounded and logged, then every minute for graphs
+	// built or rebuilt since and after a server restart (api.MeaningVectorResidency). Until then
+	// the search skips that project's document and comment meaning arms and marks its answer
+	// meaning_partial; a project of at most store.MeaningVectorExactWindows copies of a kind is read
+	// exactly and needs no pass. A process with no embedder runs no meaning search, so it reads none
+	// of them.
 	if startup.embedder != nil {
 		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors)
 	}
