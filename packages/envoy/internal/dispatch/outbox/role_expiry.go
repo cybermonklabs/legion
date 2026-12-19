@@ -182,11 +182,10 @@ func waitForPublisherHoldRow(ctx context.Context, deps Deps) error {
 				}
 				bound = min(bound, left)
 			}
-			tx, err := store.BeginTry(ctx, conn, "", store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
-			if err == nil {
-				_, err = conn.Exec(ctx, publisherHoldRowWait, publisherHold)
-				err = store.EndTry(ctx, tx, true, err)
-			}
+			try := &pgx.Batch{}
+			try.Queue(store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+			try.Queue(publisherHoldRowWait, publisherHold)
+			err := conn.SendBatch(ctx, try).Close()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
