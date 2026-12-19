@@ -11,8 +11,8 @@ import (
 )
 
 // v2Refusals is TestV2Refusals' walk, on a tour whose routes are table's, the composed routes with
-// their test hooks in (routeTour.walking), and is c-refusals of dispatch://INFRA-4071 as far as
-// the api package reaches it: a missing issue's comments are 404 ISSUE_NOT_FOUND; the route tour's
+// their test hooks in (routeTour.walking), and holds the /api/v2 refusals as far as the api package
+// reaches them: a missing issue's comments are 404 ISSUE_NOT_FOUND; the route tour's
 // missing-objects subtest covers every route whose path names an object Dispatch stores; a route
 // whose path names a session, and the app-installation read, answer as /api/v1 does; and a parent
 // loop and a dependency loop are declared with one code and answer it, each sent to PATCH

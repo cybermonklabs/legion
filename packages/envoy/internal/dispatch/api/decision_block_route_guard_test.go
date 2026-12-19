@@ -43,9 +43,9 @@ var decisionBlockGuardSees = []string{
 
 // everyRouteThatTakesABodyRefusesADecisionBlock is
 // TestEveryRouteThatTakesABodyRefusesADecisionBlock's walk of table, the composed routes with their
-// test hooks in, and holds R2 of INFRA-1201 — the rule is written once, and a writer added later
-// gets it — to the server's own route inventory rather than to a list of the paths that have it
-// today.
+// test hooks in, and holds the rule that a decision block is refused on every body - written once,
+// so a writer added later gets it - to the server's own route inventory rather than to a list of
+// the paths that have it today.
 //
 // The inventory is table, every module's routes with the test hooks in, read from the source that
 // declares them (tableRowsInSource) so that each row's handler is read with it, joined to the Go
