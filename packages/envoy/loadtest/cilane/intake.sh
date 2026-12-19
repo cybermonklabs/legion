@@ -341,8 +341,8 @@ if [ "$BACKLOG" != 0 ]; then
 elif [[ " ${report_args[*]} " == *" -peak 10x "* ]]; then
   check intake-10x-lag-zero-within-10m "$(jq -r '.peak_verdict // "UNKNOWN"' "$OUT/intake-report.json")" "$(grep '^report: after' "$OUT/intake-report.txt")"
 fi
-for row in $(jq -r '.phases[] | select(.samples_missing | not) | "\(.name):\(.applied_msgs_per_s):\(.batch_p99_s)"' "$OUT/intake-report.json"); do
-  note "intake-${row%%:*}-apply" PASS "applied $(cut -d: -f2 <<< "$row") a second, batch p99 $(cut -d: -f3 <<< "$row") s"
+for row in $(jq -r '.phases[] | select(.samples_missing | not) | "\(.name):\(.applied_msgs_per_s):\(.batch_p99_s):\(.full_batch_p99_s)"' "$OUT/intake-report.json"); do
+  note "intake-${row%%:*}-apply" PASS "applied $(cut -d: -f2 <<< "$row") a second, batch p99 $(cut -d: -f3 <<< "$row") s, full-batch p99 $(cut -d: -f4 <<< "$row") s"
 done
 
 log "==== AUDIT"

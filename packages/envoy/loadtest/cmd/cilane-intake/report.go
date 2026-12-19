@@ -96,12 +96,13 @@ func at(samples []sampleLine, ms int64) *sampleLine {
 	return nil
 }
 
-// bucketCounts is a histogram family's cumulative counts by upper bound, summed over its other labels.
-func bucketCounts(metrics map[string]float64, family string) map[float64]float64 {
+// bucketCounts is a histogram family's cumulative counts by upper bound, summed over its other
+// labels, of the series whose labels hold every pair of labels (`k="v"`).
+func bucketCounts(metrics map[string]float64, family string, want ...string) map[float64]float64 {
 	out := map[float64]float64{}
 	for series, v := range metrics {
 		name, labels, _ := strings.Cut(series, "{")
-		if name != family+"_bucket" {
+		if name != family+"_bucket" || !hasLabels(labels, want) {
 			continue
 		}
 		_, rest, ok := strings.Cut(labels, `le="`)
@@ -116,6 +117,15 @@ func bucketCounts(metrics map[string]float64, family string) map[float64]float64
 		out[le] += v
 	}
 	return out
+}
+
+func hasLabels(set string, labels []string) bool {
+	for _, l := range labels {
+		if !strings.Contains(set, l) {
+			return false
+		}
+	}
+	return true
 }
 
 // quantile is histogram_quantile over the difference of two cumulative bucket sets: q's value by
@@ -163,6 +173,8 @@ type phaseReport struct {
 	BatchP50       float64 `json:"batch_p50_s"`
 	BatchP99       float64 `json:"batch_p99_s"`
 	P99PastLast    bool    `json:"batch_p99_past_last_bucket,omitempty"`
+	FullBatches    float64 `json:"full_batches"`
+	FullBatchP99   float64 `json:"full_batch_p99_s"`
 	BatchMean      float64 `json:"batch_mean_s"`
 	DispatchCPU    float64 `json:"dispatch_cpu_cores"`
 	DBCommits      float64 `json:"db_commits_per_s"`
@@ -267,6 +279,13 @@ func buildReport(samples []sampleLine, phases []phaseSpan, peak string, backlogL
 		b0, b1 := bucketCounts(first.Metrics, applyFamily), bucketCounts(last.Metrics, applyFamily)
 		pr.BatchP50, _ = boundedQuantile(0.5, b0, b1)
 		pr.BatchP99, pr.P99PastLast = boundedQuantile(0.99, b0, b1)
+		// The intake counts a batch under its size class (delivery.ciBatchSize); "100" is a full
+		// batch, the size a backlog applies at.
+		f0, f1 := bucketCounts(first.Metrics, applyFamily, `size="100"`), bucketCounts(last.Metrics, applyFamily, `size="100"`)
+		pr.FullBatchP99, _ = boundedQuantile(0.99, f0, f1)
+		if inf := math.Inf(1); len(f1) > 0 {
+			pr.FullBatches = f1[inf] - f0[inf]
+		}
 		cpu0, _ := gauge(first, cpuFamily)
 		cpu1, _ := gauge(last, cpuFamily)
 		pr.DispatchCPU = (cpu1 - cpu0) / dt
@@ -444,8 +463,8 @@ func report(args []string) error {
 		if p.P99PastLast {
 			p99 = "above " + p99
 		}
-		fmt.Printf("report: phase %s: %.0f s, stream %.1f/s, applied %.1f/s, %.0f batches p50 %s s p99 %s s mean %s s, dispatch %.2f cores, db %.0f commits/s %.0f rows inserted/s, max lag %.0f, max num_pending %d, max oldest unacked %.0f s\n",
-			p.Name, p.Seconds, p.StreamRate, p.AppliedRate, p.Batches, number(p.BatchP50), p99, number(p.BatchMean),
+		fmt.Printf("report: phase %s: %.0f s, stream %.1f/s, applied %.1f/s, %.0f batches p50 %s s p99 %s s mean %s s, %.0f full batches p99 %s s, dispatch %.2f cores, db %.0f commits/s %.0f rows inserted/s, max lag %.0f, max num_pending %d, max oldest unacked %.0f s\n",
+			p.Name, p.Seconds, p.StreamRate, p.AppliedRate, p.Batches, number(p.BatchP50), p99, number(p.BatchMean), p.FullBatches, number(p.FullBatchP99),
 			p.DispatchCPU, p.DBCommits, p.DBInserts, p.MaxLag, p.MaxPending, p.MaxOldestAge)
 	}
 	fmt.Println("report: minute | phase | lag gauge | num_pending | num_ack_pending | oldest_pending_s | oldest_unacked_s | ack floor | stream last")

@@ -262,17 +262,7 @@ func metricValue(metrics map[string]float64, family string, labels ...string) (f
 	total, ok := 0.0, false
 	for series, v := range metrics {
 		name, rest, _ := strings.Cut(series, "{")
-		if name != family {
-			continue
-		}
-		match := true
-		for _, l := range labels {
-			if !strings.Contains(rest, l) {
-				match = false
-				break
-			}
-		}
-		if match && !math.IsNaN(v) {
+		if name == family && hasLabels(rest, labels) {
 			total += v
 			ok = true
 		}
