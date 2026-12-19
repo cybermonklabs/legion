@@ -164,16 +164,19 @@
 # differs, cache-base-bun), and where none was restored the step of the same name with -save
 # writes it after that fetch, if it is still absent. Every build account can replace a cache
 # object, so a Job uses a checkout object, in any run, only once its content is checked: it holds
-# the commit and no symbolic link, git fsck --full --strict finds every object it holds sound and
-# the commit's tree whole, and the checkout is made from a copy of those objects alone, with no
-# fetch from GitHub. A check run uses a bun-cache or playwright-chromium object only where
-# --cache-pin names it: the Job reads the pinned generation alone and checks its sha256, and reads
-# no unpinned one, so it fetches that dependency from npm or Playwright instead. A run that is no
-# check run reads unpinned objects too, and a Job that used one writes no object from then on. So a
-# pin's sha256 comes only from a Job's or a session's own build from upstream, by its own install
-# or download, never from reading an object already in the cache; the driver cannot tell where a
-# pin came from, so summary.json records every pin. An object over 2 GiB, or over 6 GiB unpacked,
-# is rejected. The installers still run after a restore, fetching only what it lacks. A cache step
+# the commit, files and directories alone and no file of more than one link, git fsck --full
+# --strict finds every object it holds sound and the commit's tree whole, and the checkout is made
+# from hard links to those objects alone, with no fetch from GitHub. A check run uses a bun-cache
+# or playwright-chromium object only where --cache-pin names it: the Job reads the pinned
+# generation alone and checks its sha256, and reads no unpinned one, so it fetches that dependency
+# from npm or Playwright instead. A run that is no check run reads unpinned objects too, and a Job
+# that used one writes no object from then on. So a pin's sha256 comes only from a Job's or a
+# session's own build from upstream, by its own install or download, never from reading an object
+# already in the cache; the driver cannot tell where a pin came from, so summary.json records every
+# pin. An object over 2 GiB, or whose tar stream is over 6 GiB, is rejected; so is a checkout
+# object whose files hold over 6 GiB, a sparse one counted whole, or whose objects inflate to over
+# 6 GiB, and each git command that reads its objects before git fsck has checked them ends after
+# 300 seconds. The installers still run after a restore, fetching only what it lacks. A cache step
 # that fails to read, write or unpack an object, or rejects one, still passes, and the Job fetches
 # from the network. The prefix should be one whose objects expire, since each commit adds a
 # checkout object; a Job writes an expired object again. Each Job's verdict.json, and summary.json
@@ -196,14 +199,15 @@
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
 # results bucket, tar, sha256sum, setsid, and bun with this checkout's node_modules for
 # compare-controls.ts; the script run unchanged from a checkout of this repository at --commit; the
-# image by digest (--image), holding bash, git, curl, jq, tar, bun, go, PostgreSQL 18 in
-# /usr/lib/postgresql/18 and /usr/share/postgresql/18 with pg_textsearch's library and extension
-# files (each Job adds the preload in a copy of it, as above) and Chromium's libraries, and, with
-# --cache, zstd and a tar that runs it, whose pods reach GitHub, the npm registry, Go's module
-# proxy, Playwright's browser download and the metadata server of a Google identity that may write
-# the results prefix (--results) and read and create objects under --cache; and the deployment's
-# compute class, labels and annotations (--node-selector, --label, --annotation); it starts 18
-# gVisor Jobs by default, each up to three hours, and nothing of its own.
+# image by digest (--image), holding bash, git, curl 8.4.0 or later (an older one lets a body of
+# unknown length past --max-filesize), jq, tar, bun, go, PostgreSQL 18 in /usr/lib/postgresql/18
+# and /usr/share/postgresql/18 with pg_textsearch's library and extension files (each Job adds the
+# preload in a copy of it, as above) and Chromium's libraries, and, with --cache, zstd and a tar
+# that runs it, whose pods reach GitHub, the npm registry, Go's module proxy, Playwright's browser
+# download and the metadata server of a Google identity that may write the results prefix
+# (--results) and read and create objects under --cache; and the deployment's compute class,
+# labels and annotations (--node-selector, --label, --annotation); it starts 18 gVisor Jobs by
+# default, each up to three hours, and nothing of its own.
 #
 # Exit statuses:
 #
@@ -218,8 +222,8 @@
 #      that its Job may not skip or a report row ran on the base side, or a Job's record names
 #      another commit or script than this driver's, or a file of its checkout that it ran differs
 #      from its blob at the commit. A controls or rows report that ran no test and holds an error
-#      is never one: it says the harness did not start, which is a 2 or, where it ran out of its
-#      wait, a 3.
+#      is never one: it says the harness did not start, which is a 2 or, where each of its errors
+#      is a wait that ran out, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
 #      --commit, this file, compare-controls.ts or scripts/e2e/lib/dispatch-driver.sh not
 #      committed there or changed, a manifest the namespace refused, a Job that started no pod, a
@@ -233,9 +237,9 @@
 #      Job that reached no verdict. Nothing is proved either way.
 #   3  a Job reached no verdict: its controls or its rows had not finished by its deadline, one of
 #      its steps reached its time budget, or the harness of its controls or rows did not start
-#      within its own wait, so their report ran no test. The rows such Jobs did not run, and a
-#      comparison their records are missing from, count here too where every other shard ran
-#      exactly its share. Nothing is proved either way.
+#      within its own wait, so their report ran no test and holds no other error. The rows such
+#      Jobs did not run, and a comparison their records are missing from, count here too where
+#      every other shard ran exactly its share. Nothing is proved either way.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
 # run, else 3; summary.json gives each Job's own verdict and reasons. Read the verdict from the Jobs'
@@ -977,10 +981,18 @@ structural_witness_postgres() {
 # used, wrote or rejected, by generation and by the sha256 of the bytes it read or wrote, since a
 # result depends on them and every build account can replace them.
 CACHE=$W/cache
-# The largest objects of these checks hold 415 MB compressed and 1.6 GB unpacked; an object over
-# these bounds is rejected before it can fill the Job's 18 GiB volume.
+# The largest objects of these checks hold 415 MB compressed and 1.6 GB unpacked. An object over
+# CACHE_MAX_OBJECT bytes, or whose tar stream is over CACHE_MAX_UNPACKED bytes, is rejected before
+# it is unpacked. The stream does not bound what a checkout object costs once it is unpacked: a
+# hard link names a file again, and a sparse member makes a file of any size, each in a few hundred
+# bytes of it, and git inflates an object to a thousand times its stored size or more; so
+# structural_witness_verify_checkout bounds those as well.
 CACHE_MAX_OBJECT=$((2 * 1024 * 1024 * 1024))
 CACHE_MAX_UNPACKED=$((6 * 1024 * 1024 * 1024))
+# git fsck of a checkout object takes 3 to 6 s in a Job; each git command that reads a checkout
+# object's objects before they are checked ends at this bound, so an object crafted to be slow to
+# read holds its step no longer.
+CACHE_CHECK_SECONDS=300
 # What a Job builds after it used an unpinned object may hold that object's bytes, so from then on
 # the Job writes no object.
 CACHE_UNPINNED_USED=$CACHE/unpinned-used
@@ -1045,9 +1057,9 @@ structural_witness_cache_pin_of() { # structural_witness_cache_pin_of <name>: th
 # content-checked. A dependency, whose <commit> is empty, is read at its pin's generation alone and
 # must have its sha256 where --cache-pin names it, and is recorded as pinned; an unpinned one is
 # read only where SWJ_CACHE_READ_UNPINNED is 1, and is recorded as unpinned. An object over
-# CACHE_MAX_OBJECT bytes, or over CACHE_MAX_UNPACKED bytes unpacked, is rejected, as is any object
-# read and not restored. Wherever no object is restored the marker is made, so the step after the
-# fetch writes the object if it is absent.
+# CACHE_MAX_OBJECT bytes, or whose tar stream is over CACHE_MAX_UNPACKED bytes, is rejected, as is
+# any object read and not restored. Wherever no object is restored the marker is made, so the step
+# after the fetch writes the object if it is absent.
 structural_witness_cache_restore() {
   local name=$1 dir=$2 marker=$3 commit=$4 archive=$CACHE/$1 unpack=$CACHE/unpack rc=0 start=$SECONDS
   local use=unpinned pin="" generation="" sha256="" reason="" unpacked step entry
@@ -1153,24 +1165,42 @@ structural_witness_cache_save() {
   return 0
 }
 # structural_witness_verify_checkout <dir> <commit>: 0 where <dir>, which holds the .git/objects of
-# a checkout object, then holds <commit>'s checkout made from them alone. A fresh repository takes a
-# copy of their packs and loose objects and nothing else, names the commit as HEAD and as its one
-# shallow commit, and checks out the commit's tree once git fsck has checked every object against
-# its hash and found that tree whole; git fsck failing is a rejected object. The object's index,
-# files, config, hooks and refs are never unpacked: any of them could carry other bytes than the
-# commit's past a check of HEAD, or run a command. A real object store holds no symbolic link, and
-# one in the object could lead the copy into the objects of another checkout of this Job, so any
-# link is a rejected object.
+# a checkout object, then holds <commit>'s checkout made from them alone. A real object store holds
+# files and directories alone, each file of one link, so anything else is a rejected object: a
+# symbolic link could lead the check into the objects of another checkout of this Job, a FIFO named
+# like a loose object holds git fsck at its open, and a file of many links is one file a copy writes
+# out once for each. The files' apparent size, which counts a sparse file whole, and the size their
+# objects inflate to are each held to CACHE_MAX_UNPACKED, and each git command that reads those
+# objects before git fsck has checked them ends at CACHE_CHECK_SECONDS. A fresh repository takes
+# hard links to the packs and loose objects and nothing else, so no byte of them is written again,
+# names the commit as HEAD and as its one shallow commit, and checks out the commit's tree once git
+# fsck has checked every object against its hash and found that tree whole; git fsck failing is a
+# rejected object. The object's index, files, config, hooks and refs are never unpacked: any of them
+# could carry other bytes than the commit's past a check of HEAD, or run a command.
 structural_witness_verify_checkout() {
-  local dir=$1 commit=$2 fresh=$1.verified step=$SECONDS
-  [ -z "$(find "$dir" -type l -print -quit)" ] || { echo "the object holds a symbolic link: $(find "$dir" -type l -print -quit)"; return 1; }
+  local dir=$1 commit=$2 fresh=$1.verified step=$SECONDS entry size rc=0
+  entry=$(find "$dir" ! -type f ! -type d -print -quit) || { echo "the object's files cannot all be read"; return 1; }
+  [ -z "$entry" ] || { echo "the object holds an entry that is neither a file nor a directory: $entry"; return 1; }
+  entry=$(find "$dir" -type f -links +1 -print -quit) || { echo "the object's files cannot all be read"; return 1; }
+  [ -z "$entry" ] || { echo "the object holds a file of more than one link: $entry"; return 1; }
+  size=$(du -s --apparent-size --block-size=1 -- "$dir" | cut -f 1) || { echo "the object's files cannot all be read"; return 1; }
+  [ "$size" -le "$CACHE_MAX_UNPACKED" ] || { echo "the object's files hold $size bytes, over $CACHE_MAX_UNPACKED"; return 1; }
   git init -q "$fresh" &&
     { [ ! -d "$dir/.git/objects/pack" ] ||
-      find "$dir/.git/objects/pack" -maxdepth 1 -type f \( -name '*.pack' -o -name '*.idx' \) -exec cp -t "$fresh/.git/objects/pack/" -- {} +; } &&
-    find "$dir/.git/objects" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' -exec cp -R -t "$fresh/.git/objects/" -- {} + &&
-    printf '%s\n' "$commit" > "$fresh/.git/shallow" &&
+      find "$dir/.git/objects/pack" -maxdepth 1 -type f \( -name '*.pack' -o -name '*.idx' \) -exec cp -l -t "$fresh/.git/objects/pack/" -- {} +; } &&
+    find "$dir/.git/objects" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' -exec cp -R -l -t "$fresh/.git/objects/" -- {} + ||
+    { echo "the object's objects could not be linked into a fresh repository"; return 1; }
+  # --foreground keeps git in the step's process group, which the step's time budget stops.
+  size=$(timeout --foreground "$CACHE_CHECK_SECONDS" git -C "$fresh" cat-file --batch-all-objects --batch-check='%(objectsize)' |
+    awk '{ size += $1 } END { printf "%.0f\n", size }') || { echo "listing the object's objects failed, or did not end within $CACHE_CHECK_SECONDS s"; return 1; }
+  [ "$size" -le "$CACHE_MAX_UNPACKED" ] || { echo "the object's objects inflate to $size bytes, over $CACHE_MAX_UNPACKED"; return 1; }
+  printf '%s\n' "$commit" > "$fresh/.git/shallow" &&
     git -C "$fresh" update-ref --no-deref HEAD "$commit" || { echo "the object holds no commit $commit"; return 1; }
-  if ! git -C "$fresh" fsck --full --strict --no-dangling --no-progress > "$fresh.fsck" 2>&1; then
+  timeout --foreground "$CACHE_CHECK_SECONDS" git -C "$fresh" fsck --full --strict --no-dangling --no-progress > "$fresh.fsck" 2>&1 || rc=$?
+  if [ "$rc" -eq 124 ]; then
+    echo "git fsck --full --strict did not end within $CACHE_CHECK_SECONDS s"
+    return 1
+  elif [ "$rc" -ne 0 ]; then
     head -n 20 "$fresh.fsck"
     echo "git fsck --full --strict failed after $((SECONDS - step)) s"
     return 1
@@ -1733,24 +1763,27 @@ structural_witness_status_of() { if [ -f "$1/statuses" ]; then awk -v key="$2" '
 structural_witness_read_file() { if [ -f "$1" ]; then tr -d '\n' < "$1"; fi; }
 structural_witness_ran_of() { jq -r 'if . == null then 0 else .expected + .unexpected + .skipped + .flaky end' <<< "$1"; }
 structural_witness_clean_of() { jq -r 'if . != null and .unexpected == 0 and .flaky == 0 and (.errors | length) == 0 then 1 else 0 end' <<< "$1"; }
-# structural_witness_unstarted_of <report>: why a Playwright report holds an error but ran no test
-# (expected, unexpected, skipped and flaky all 0): "late" where an error is the harness's refusal
-# for a start that did not finish inside its wait (startCheck's "did not <...> within <n> s",
-# packages/dispatch/e2e/local-instance-support.ts), "cannot" for any other error; nothing where a
-# test ran or the report holds no error. Such a report says the harness never started, so no test
-# of its step passed or failed.
-unstarted_filter='if . != null and .expected + .unexpected + .skipped + .flaky == 0 and (.errors | length) > 0 then
-    if any(.errors[]; test("^(Error: )?The Dispatch e2e harness cannot start: [^\n]* did not [^\n]* within [0-9.]+ s"))
-    then "late" else "cannot" end
-  else "" end'
-structural_witness_unstarted_of() { jq -r "$unstarted_filter" <<< "$1"; }
-# structural_witness_judge_unstarted <step> <report>: in structural_witness_judge_part, the verdict
-# of a step whose report ran no test and holds an error: no verdict where the harness ran out of
-# its wait to start, else could not run.
+# The jq functions `waited`, true of an error that is the harness's refusal for a start that did
+# not finish inside its wait (startCheck's "did not <...> within <n> s",
+# packages/dispatch/e2e/local-instance-support.ts), and `unstarted`, why a Playwright report holds
+# an error but ran no test (expected, unexpected, skipped and flaky all 0): "cannot" where an error
+# is any other, since could not run wins over no verdict, "late" where every error is one of those,
+# and nothing where a test ran or the report holds no error. Such a report says the harness never
+# started, so no test of its step passed or failed.
+unstarted_def='def waited: test("^(Error: )?The Dispatch e2e harness cannot start: [^\n]* did not [^\n]* within [0-9.]+ s");
+  def unstarted: if . != null and .expected + .unexpected + .skipped + .flaky == 0 and (.errors | length) > 0 then
+      if any(.errors[]; waited | not) then "cannot" else "late" end
+    else "" end;'
+structural_witness_unstarted_of() { jq -r "$unstarted_def unstarted" <<< "$1"; }
+# structural_witness_judge_unstarted <step> <report> <late|cannot>: the verdict of a step whose
+# report ran no test and holds an error, as structural_witness_unstarted_of read it, quoting the
+# error that decided it. It writes three locals of its caller, structural_witness_judge_part: late=1
+# where the harness ran out of its wait to start (no verdict), else cannot=1 (could not run), and
+# one more line in reasons.
 structural_witness_judge_unstarted() {
   local error
-  error=$(jq -r '.errors[0] | split("\n")[0] | .[0:300]' <<< "$2")
-  if [ "$(structural_witness_unstarted_of "$2")" = late ]; then
+  error=$(jq -r "$unstarted_def"' [.errors[] | select(waited | not)] + .errors | .[0] | split("\n")[0] | .[0:300]' <<< "$2")
+  if [ "$3" = late ]; then
     late=1
     reasons+=("no verdict: the $1 ran no test, since the harness did not start within its wait ($error)")
   else
@@ -1769,7 +1802,7 @@ structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
   local controls_report collect_report rows ran verdict path hashed ran_hash scripts='[]' skip_faults='[]' listing
-  local budget_step budget_reason listed_status shared
+  local budget_step budget_reason listed_status shared unstarted
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
@@ -1854,8 +1887,8 @@ structural_witness_judge_part() {
     elif [ "$controls_report" = null ]; then
       cannot=1
       reasons+=("the controls wrote no Playwright report (controls=$controls)")
-    elif [ -n "$(structural_witness_unstarted_of "$controls_report")" ]; then
-      structural_witness_judge_unstarted controls "$controls_report"
+    elif unstarted=$(structural_witness_unstarted_of "$controls_report") && [ -n "$unstarted" ]; then
+      structural_witness_judge_unstarted controls "$controls_report" "$unstarted"
     elif [ "$controls" != 0 ] || [ "$(structural_witness_clean_of "$controls_report")" != 1 ] ||
       [ "$(jq -r '.skipped' <<< "$controls_report")" != 0 ]; then
       fail=1
@@ -1879,8 +1912,8 @@ structural_witness_judge_part() {
     elif [ "$collect_report" = null ]; then
       cannot=1
       reasons+=("the rows wrote no Playwright report (collect=$collect)")
-    elif [ -n "$(structural_witness_unstarted_of "$collect_report")" ]; then
-      structural_witness_judge_unstarted rows "$collect_report"
+    elif unstarted=$(structural_witness_unstarted_of "$collect_report") && [ -n "$unstarted" ]; then
+      structural_witness_judge_unstarted rows "$collect_report" "$unstarted"
     else
       ran=$(structural_witness_ran_of "$collect_report")
       ran_part[$part]=$ran
@@ -2144,7 +2177,7 @@ jq -n \
   --argjson comparisons "$(if [ "${#comparisons[@]}" -gt 0 ]; then printf '%s\n' "${comparisons[@]}" | jq -sc '.'; else echo '[]'; fi)" \
   --arg verdict "$run_verdict" --argjson exit "$run_exit" \
   --arg cache "$cache" --argjson cache_pins "$cache_pins_json" --argjson cache_read_unpinned "$cache_read_unpinned" \
-  '{check_run: $check_run, not_a_check_run_because: $not_check_run,
+  "$unstarted_def"'{check_run: $check_run, not_a_check_run_because: $not_check_run,
     verdict: $verdict, exit: $exit,
     commit: $commit, base: $base, base_from: $base_from,
     driver: {repository: $repository, path: $driver_path, commit: $driver_commit, blob: $driver_blob,
@@ -2167,6 +2200,7 @@ jq -n \
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,
     controls: [$jobs[] | {part, job, controls: (if .controls == null or .statuses.controls == "timeout" then null
+      elif (.controls | unstarted) != "" then "not started"
       elif .statuses.controls == "0" and .controls.unexpected == 0 and .controls.flaky == 0 and .controls.skipped == 0 and (.controls.errors | length) == 0 then "pass"
       else "fail" end)}],
     rows: $coverage, comparisons: $comparisons}
