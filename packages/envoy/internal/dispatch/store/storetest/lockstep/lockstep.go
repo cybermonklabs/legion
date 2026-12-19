@@ -143,8 +143,10 @@ func HoldOwner(t testing.TB, database *store.Store, hold *Hold, owner store.Owne
 // at, which has to be the statement that takes hold's step, and the tables its transaction holds a
 // lock on, none of which may be a table of a later step. Postgres keeps every table lock a
 // transaction takes until it ends, so a step the writer has already taken shows as a lock on its
-// table, where the statement alone names only the step the writer is stopped at. run names the
-// writer for a failure.
+// table, where the statement alone names only the step the writer is stopped at. A writer stopped
+// at a node row or the tuple append writes the node and tuple store, which it does in one graph
+// transaction (INFRA-8072 R1), whose open took its heads before either: so its transaction holds
+// the lock the open's insert into graph_transactions took. run names the writer for a failure.
 func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, pid uint32, run string, hold *Hold) {
 	t.Helper()
 	running := strings.ToLower(WaitingStatement(t, database, pid))
