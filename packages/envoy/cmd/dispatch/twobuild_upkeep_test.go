@@ -176,18 +176,21 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	// The release before's block index starts before it registers, and its first pass can wait out
 	// a period the head's last pass served, so its registration can come first. The test holds the
 	// registry's lock, which each admission of processes.Register takes first
-	// (rankFirstRegistryLock), until the boot pass has written a window mark: the window that leaves
-	// marks standing opens on every run. While the head is stopped only that registration turns
-	// marking off, so marking off during the hold means the registration did not wait for the lock.
+	// (rankFirstRegistryLock), until the boot pass has written a comment or ask window mark: the
+	// routes count those windows, so a returning head that applied such a mark twice would show it,
+	// where a run whose standing marks were the document's alone compared no count they move. While
+	// the head is stopped only that registration turns marking off, so marking off during the hold
+	// means the registration did not wait for the lock.
+	const countedWindowMark = `select exists (select from search_upkeep_marks
+		where source = 'window' and kind in ('comment_block', 'ask_part') and id <> all(coalesce($1::bigint[], '{}')))`
 	registry := holdInTransaction(t, db, fmt.Sprintf("select pg_advisory_xact_lock(%d)", rankFirstRegistryLock))
 	older := b.launchPrevious(t, model.env)
-	testwait.Until(t, "the release before's boot block index to leave a window mark before it registers", func() (withOutput[bool], bool) {
+	testwait.Until(t, "the release before's boot block index to leave a comment or ask window mark before it registers", func() (withOutput[bool], bool) {
 		requireBooting(t, older)
 		if upkeepSQLBool(t, db, `select not marking from search_upkeep_state where id`) {
 			t.Fatalf("the release before registered while the test held the registry's lock. %s", older.Output)
 		}
-		marked := upkeepSQLBool(t, db, `select exists (select from search_upkeep_marks
-			where source = 'window' and kind = 'document_block' and id <> all(coalesce($1::bigint[], '{}')))`, setupMarks)
+		marked := upkeepSQLBool(t, db, countedWindowMark, setupMarks)
 		return readWith(marked, older.Output), marked
 	})
 	release(t, registry)
@@ -196,8 +199,9 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	// The marks of the writes made before the release before registered. They stay until a head
 	// activates again.
 	leftover := ownUpkeepMarks(t, db)
-	if !slices.ContainsFunc(leftover, func(id int64) bool { return !slices.Contains(setupMarks, id) }) {
-		t.Fatalf("the boot pass's marks were gone once the release before registered: marks %v, the setup's %v", leftover, setupMarks)
+	if !slices.ContainsFunc(leftover, func(id int64) bool { return !slices.Contains(setupMarks, id) }) ||
+		!upkeepSQLBool(t, db, countedWindowMark, setupMarks) {
+		t.Fatalf("the boot pass's comment or ask window marks were gone once the release before registered: marks %v, the setup's %v", leftover, setupMarks)
 	}
 	source := readCoverageOracles(t).before
 	assertUpkeepRoutes(t, db, source, older)
