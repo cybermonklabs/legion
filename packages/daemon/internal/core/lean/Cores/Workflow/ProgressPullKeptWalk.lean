@@ -79,6 +79,15 @@ theorem KeepsPQ.unX {a x : Stepping} {e : String} {ex : List String} (h : KeepsP
   · exact he hp t ht hte
   · exact h.done hp t ht fun hm => (List.mem_cons.1 hm).elim hte hid
 
+/-- The walk with the task of id `e` back where `e` is not excepted otherwise. -/
+theorem KeepsPQ.unXOut {a x : Stepping} {e : String} {ex : List String} (h : KeepsPQ a x (e :: ex))
+    (he : a.s.pullRequest.state = "" → e ∉ ex → ∀ t ∈ x.s.tasks, t.id = e → ¬ MergerDone x.s t) :
+    KeepsPQ a x ex := by
+  refine ⟨h.pn, h.roles, h.pr, h.sorted, fun hp t ht hid => ?_⟩
+  by_cases hte : t.id = e
+  · exact he hp (hte ▸ hid) t ht hte
+  · exact h.done hp t ht fun hm => (List.mem_cons.1 hm).elim hte hid
+
 /-- A record update that keeps the tasks, the rows and the pull request. -/
 theorem KeepsPQ.upd {a x : Stepping} {ex : List String} {S : State} {E : List Effect} {t : Core.Time}
     (h : KeepsPQ a x ex) (ht : S.tasks = x.s.tasks) (hr : S.rows = x.s.rows) (hp : S.pullRequest = x.s.pullRequest) :
@@ -189,6 +198,27 @@ theorem rowHeld_of_found {x : Stepping} {task : String} {place : Int64} {role : 
   rw [h1, h2, hrole, rowAt_of_found h]
   exact hc
 
+/-- Where `rowOf` finds no row it answers the default one. -/
+theorem rowOf_fst_of_not_found : ∀ {rows : List Row} {task : String} {place : Int64} {role : String},
+    (rowOf rows task place role).2 = false → (rowOf rows task place role).1 = default
+  | [], _, _, _, _ => rfl
+  | x :: rows, task, place, role, h => by
+    rw [rowOf_cons] at h ⊢
+    split at h
+    · simp at h
+    · rename_i hc
+      rw [if_neg hc]
+      exact rowOf_fst_of_not_found h
+
+/-- A row the copy read of the stepping it writes, found or not (`rowOf`'s default row has no completion). -/
+theorem rowHeld_rowOf (x : Stepping) (task : String) (place : Int64) (role : String) :
+    RowHeld x (rowOf x.s.rows task place role).1 := by
+  cases hf : (rowOf x.s.rows task place role).2
+  · intro _ hc
+    rw [rowOf_fst_of_not_found hf] at hc
+    exact absurd rfl hc
+  · exact rowHeld_of_found hf
+
 theorem completed_bind {α : Type} (x : Id α) (f : α → Id (Row × Bool))
     (h : ∀ a, (f a).run.1.completed = 0) : (x >>= f).run.1.completed = 0 := h x.run
 
@@ -213,6 +243,17 @@ theorem enteredRow_completed (s : State) (t : Task) (step : LineStep) : (entered
       · apply completed_bind
         intro a
         split <;> split <;> rfl
+
+/-- A completed row an entry wrote is a contradiction. -/
+theorem enteredRow_absurd {s : State} {t : Task} {step : LineStep} {P : Prop}
+    (h : (enteredRow s t step).1.completed ≠ 0) : P :=
+  absurd (enteredRow_completed s t step) h
+
+/-- A task whose id the walk excepts by its head is a contradiction where its id is said not excepted. -/
+theorem absurd_mem_cons {a : String} {l : List String} {P : Prop} (h : a ∉ a :: l) : P :=
+  absurd List.mem_cons_self h
+
+theorem absurd_ne_self {α : Type} {a : α} {P : Prop} (h : a ≠ a) : P := absurd rfl h
 
 /-! ### Through the copy's `do` blocks -/
 
@@ -472,6 +513,8 @@ theorem rows_tellEnded {n : Notice} : (tellEnded x n).s.rows = x.s.rows := by
   unfold Workflow.tellEnded; split
   · exact rows_emit
   · rfl
+theorem rows_mootAgentTask {task : String} {by_ : Core.Withdrawal} : (mootAgentTask x task by_).s.rows = x.s.rows := by
+  obtain ⟨ws, L, m, hq⟩ := mootAgentTask_eq x task by_; rw [hq]
 
 theorem rows_ite {c : Prop} [Decidable c] {y z : Stepping} :
     (if c then y else z).s.rows = if c then y.s.rows else z.s.rows := by
@@ -492,6 +535,9 @@ theorem tasks_tellEnded {n : Notice} : (tellEnded x n).s.tasks = x.s.tasks := by
   unfold Workflow.tellEnded; split
   · exact tasks_emit
   · rfl
+theorem tasks_mootAgentTask {task : String} {by_ : Core.Withdrawal} :
+    (mootAgentTask x task by_).s.tasks = x.s.tasks := by
+  obtain ⟨ws, L, m, hq⟩ := mootAgentTask_eq x task by_; rw [hq]
 theorem tasks_ite {c : Prop} [Decidable c] {y z : Stepping} :
     (if c then y else z).s.tasks = if c then y.s.tasks else z.s.tasks := by
   split <;> rfl
@@ -502,7 +548,7 @@ end
 macro "pq_eq" : tactic => `(tactic| first
   | rfl
   | (simp only [tasks_ite, tasks_emit, tasks_owe, tasks_mootOwed, tasks_closeOwed, tasks_forgetRunningAgent,
-      tasks_rememberRunningAgent, tasks_tellEnded, ite_self]; done))
+      tasks_rememberRunningAgent, tasks_tellEnded, tasks_mootAgentTask, ite_self]; done))
 
 theorem withoutDeferred_task (row : Row) : (withoutDeferred row).task = row.task := by
   unfold withoutDeferred; dsimp only [Id.run]; split <;> rfl
@@ -524,7 +570,7 @@ macro "pq_field" : tactic => `(tactic| first
 macro "pq_rows" : tactic => `(tactic| first
   | rfl
   | (simp only [rows_ite, rows_emit, rows_owe, rows_mootOwed, rows_closeOwed, rows_forgetRunningAgent,
-      rows_rememberRunningAgent, rows_tellEnded, ite_self]; done))
+      rows_rememberRunningAgent, rows_tellEnded, rows_mootAgentTask, ite_self]; done))
 
 /-- Closes a side goal of `KeepsPQ.put` (`¬ MergerDone` of the written task, its id not in the exception list) or of
 `KeepsPQ.row` (no task the walk reads stands running at the merge whose row the write completes). Each alternative
@@ -532,13 +578,17 @@ closes its goal or fails as a tactic: no alternative holds a nested `by` block, 
 would log instead of passing to `first`. -/
 macro "pq_side" : tactic => `(tactic| first
   | (refine nmd_state ?_; dsimp only; decide)
-  | (refine Or.inl ?_; apply rowHeld_side; case hrow => first | assumption | (apply rowHeld_of_found; assumption)
+  | (refine nmd_state ?_; exact C5Reach.doneState_ne _ _)
+  | (refine Or.inl ?_; apply rowHeld_side
+     case hrow => first | assumption | (apply rowHeld_of_found; assumption)
+     all_goals first | pq_rows | pq_field | assumption)
+  | (refine Or.inl ?_; apply rowHeld_side (hrow := rowHeld_rowOf _ _ _ _)
      all_goals first | pq_rows | pq_field | assumption)
   | (refine Or.inr fun _ _ _ _ _ hst => absurd hst.1 ?_; dsimp only; decide)
   | (refine absurd (?_ : _ = Merger) ?_; assumption; dsimp only; decide)
-  | (refine absurd rfl ?_; assumption)
-  | (refine absurd List.mem_cons_self ?_; assumption)
-  | (refine absurd (enteredRow_completed _ _ _) ?_; assumption)
+  | (apply absurd_ne_self; assumption)
+  | (apply absurd_mem_cons; assumption)
+  | (apply enteredRow_absurd; assumption)
   | (intro hst; refine absurd hst.1 ?_; dsimp only; decide)
   | assumption)
 
@@ -594,7 +644,8 @@ elab "kq_step" : tactic => withMainContext do
            all_goals rfl)
         | (apply TaskPN.notPassed; case hT => assumption
            case hsh => rfl
-           case hst => (dsimp only; decide))))
+           case hst => (dsimp only; decide))
+        | fail "kq_step: no closer"))
       return
     if hd == some ``Workflow.SettleAttest.Rejoined then
       evalTactic (← `(tactic| first
@@ -608,7 +659,8 @@ elab "kq_step" : tactic => withMainContext do
     if hd == some ``List.getD then
       evalTactic (← `(tactic| first
         | refine EnterPN.fresh ?_ ?_ _
-        | (refine EnterPN.fresh_ref ?hN _; case hN => assumption)))
+        | (refine EnterPN.fresh_ref ?hN _; case hN => assumption)
+        | fail "kq_step: no closer"))
       return
     if hd == some ``Workflow.Task.mk then
       evalTactic (← `(tactic| first
@@ -616,7 +668,8 @@ elab "kq_step" : tactic => withMainContext do
         | (refine EnterPN.notPassed (EnterPN.fresh ?_ ?_ _) rfl ?hst; case hst => (dsimp only; decide))
         | (refine EnterPN.congr (EnterPN.fresh_ref ?hN _) rfl rfl; case hN => assumption)
         | (refine EnterPN.notPassed (EnterPN.fresh_ref ?hN _) rfl ?hst; case hN => assumption
-           case hst => (dsimp only; decide))))
+           case hst => (dsimp only; decide))
+        | fail "kq_step: no closer"))
       return
     throwError "kq_step: no closer for {T}"
   unless pred == some ``Workflow.KeepsPQ || pred == some ``Workflow.KeepsPQP ||
@@ -626,7 +679,9 @@ elab "kq_step" : tactic => withMainContext do
   -- the stepping is the second-to-last argument of `KeepsPQ a x ex`, the last of the others
   let x := if pred == some ``Workflow.KeepsPQ then tgt.appFn!.appArg!.consumeMData else tgt.appArg!.consumeMData
   if x.isFVar then
-    evalTactic (← `(tactic| assumption))
+    evalTactic (← `(tactic| first
+      | assumption
+      | (apply KeepsPQ.mono; assumption; intro _ hm; simp only [List.mem_cons, hm, or_true])))
     return
   if x.isLet then
     evalTactic (← `(tactic| dsimp only))
@@ -705,7 +760,8 @@ elab "kq_step" : tactic => withMainContext do
              case hst => pq_eq
              case hl => pq_eq)
           | (refine KeepsPQ.put ?_ rfl rfl rfl ?_ ?hD; case hD => try (intros; pq_side))
-          | (refine KeepsPQ.row ?_ rfl rfl rfl ?hw; case hw => try (intros; pq_side)))
+          | (refine KeepsPQ.row ?_ rfl rfl rfl ?hw; case hw => try (intros; pq_side))
+          | fail "kq_step: no record update")
       else do
         let nm := Name.str `Workflow.KeepsPQ c.componentsRev.head!.toString
         unless env.contains nm do throwError "kq_step: no lemma {nm}"
@@ -1020,6 +1076,262 @@ theorem KeepsPQ.rowsIf {e : String} {T : Task} {step : LineStep} (h : KeepsPQ a 
     cases hf : (rowOf x.s.rows T.id T.«at» step.role).2
     · rfl
     · exact absurd (enteredRow_stands_of_found hf) hst
+
+theorem KeepsPQ.takeMerge {t : Task} {step : LineStep} {claim : String} {n : Notice} (h : KeepsPQ a x ex)
+    (ht : EnterPN a t) : KeepsPQ a (takeMerge x t step claim n) ex := by
+  have hti : TaskPN a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.pn.index]; exact ht
+  ok_unfold [Workflow.takeMerge]
+  repeat' kq_step
+  all_goals exact TaskPN.notPassed hti rfl (by dsimp only; decide)
+
+/-- A task of the id written at the index of that id is the written one, where the ids stay distinct. -/
+theorem putTask_id_eq {L : List Task} {u v : Task} {e : String}
+    (hN : ((putTask L (taskIndex L e).1 u).map (·.id)).Nodup) (hu : u.id = e)
+    (hv : v ∈ putTask L (taskIndex L e).1 u) (hve : v.id = e) : v = u := by
+  rcases mem_putTask hv with rfl | hvL
+  · rfl
+  · have hm : e ∈ L.map (·.id) := hve ▸ List.mem_map_of_mem hvL
+    obtain ⟨-, hlt, -⟩ := Workflow.taskIndex_found hm
+    have huL : u ∈ putTask L (taskIndex L e).1 u := by
+      unfold putTask
+      exact List.mem_iff_getElem.2 ⟨(taskIndex L e).1, by simpa using hlt, by simp⟩
+    exact C5Frames.eq_of_ids_nodup hN hv huL (hve.trans hu.symm)
+
+theorem rows_waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} :
+    (Workflow.waitAgent x t step start since).s.rows = x.s.rows := by
+  unfold Workflow.waitAgent
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, rows_emit, rows_mootAgentTask]
+
+/-- `waitAgent` writes the task it enters with its wait, as the walk read it where its id is not excepted. -/
+theorem KeepsPQ.waitAgent {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : KeepsPQ a x ex)
+    (ht : EnterPN a t) (hD : a.s.pullRequest.state = "" → t.id ∉ ex → ¬ MergerDone x.s t) :
+    KeepsPQ a (Workflow.waitAgent x t step start since) ex := by
+  have hW : KeepsPQ a (Workflow.waitAgent x t step start since) (t.id :: ex) := by
+    have h' : KeepsPQ a x (t.id :: ex) := h.mono fun _ he => List.mem_cons_of_mem _ he
+    ok_unfold [Workflow.waitAgent]
+    repeat' kq_step
+    all_goals (rw [(KeepsPN.emit (KeepsPN.mootAgentTask h.pn)).index]; exact TaskPN.congr ht rfl rfl)
+  refine KeepsPQ.unXOut hW fun hp hne u hu hue => ?_
+  have hN := hW.pn.nodup
+  rw [Rows.waitAgent_tasks] at hu hN
+  rw [putTask_id_eq hN rfl hu hue]
+  exact nmd_congr (hD hp hne) rows_waitAgent rfl rfl rfl rfl
+
+theorem KeepsPQ.enterReady {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
+    {c : Handoff} {n : Notice} {failed : FailedInput} (h : KeepsPQ a x ex) (ht : EnterPN a t) :
+    KeepsPQ a (enterReady x t step claim mb c reason n fromAgent failed) ex := by
+  ok_unfold [Workflow.enterReady]
+  dsimp only
+  repeat' kq_step
+  all_goals exact ht
+
+/-- `enterReady` of a task the walk moved, from a stepping whose every task of the moved id is the entered one: its
+row written afresh (`KeepsPQ.rowsIf`), the walk has the id back. -/
+theorem KeepsPQ.enterReadyEntered {e : String} {T : Task} {step : LineStep} {claim reason : String} {mb : Bool}
+    {c : Handoff} {n : Notice} {failed : FailedInput} (h : KeepsPQ a x (e :: ex))
+    (hT : ∀ u ∈ x.s.tasks, u.id = e → u = T) (hs : step = (stepAt T T.«at»).1) (ht : EnterPN a T) :
+    KeepsPQ a (Workflow.enterReady x T step claim mb c reason n false failed) ex := by
+  have h2 := KeepsPQ.rowsIf (KeepsPQ.mootAgentTask (task := T.id) (by_ := Core.EntrySuperseded) h)
+    (by rw [tasks_mootAgentTask]; exact hT) hs
+  ok_unfold [Workflow.enterReady]
+  dsimp only
+  simp only [Bool.not_false, ↓reduceIte, rowsIf_ite]
+  generalize Rows.EnterExact.rowsIf (Workflow.mootAgentTask x T.id Core.EntrySuperseded) T step = Y at h2 ⊢
+  repeat' kq_step
+  all_goals exact ht
+
+/-- `holdsStart` of a task whose id the walk excepts: its write of the task keeps the exception. -/
+theorem KeepsPQ.holdsStart {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : KeepsPQ a x (t.id :: ex))
+    (ht : EnterPN a t) : KeepsPQP a (t.id :: ex) (Workflow.holdsStart x t mb c n) := by
+  have hti : TaskPN a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.pn.index]; exact ht
+  ok_unfold [Workflow.holdsStart]
+  repeat' kq_step
+  all_goals first
+    | exact hti
+    | exact TaskPN.congr hti rfl rfl
+
+/-- What `holdsStart` answers: a hold of the task, by `holdRetro` or `awaitChildren`, or none, with the task's retro
+notices cleared or not. -/
+theorem holdsStart_cases (x : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    ((holdsStart x t mb c n).1 = true ∧
+      ((∃ hold, (holdsStart x t mb c n).2 = holdRetro x (taskIndex x.s.tasks t.id).1 t hold n) ∨
+        (holdsStart x t mb c n).2 = awaitChildren x (taskIndex x.s.tasks t.id).1 t mb c n)) ∨
+    (holdsStart x t mb c n).1 = false := by
+  unfold holdsStart
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  split
+  · exact Or.inl ⟨rfl, Or.inl ⟨_, rfl⟩⟩
+  · split
+    · exact Or.inl ⟨rfl, Or.inr rfl⟩
+    · split <;> exact Or.inr rfl
+
+/-- `holdRetro` and `awaitChildren` write the task they hold, of its id, in a state that does not run. -/
+theorem holdRetro_held (x : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
+    ∃ u : Task, u.id = t.id ∧ u.state ≠ TaskRunning ∧ (holdRetro x ti t hold n).s.tasks = putTask x.s.tasks ti u := by
+  unfold holdRetro
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  split
+  · exact ⟨{ t with state := TaskHeldForChildren, retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) },
+      rfl, by show TaskHeldForChildren ≠ TaskRunning; decide, by tasks_kept⟩
+  · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by show TaskHeldForChildren ≠ TaskRunning; decide,
+      by tasks_kept⟩
+
+theorem awaitChildren_held (x : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    ∃ u : Task, u.id = t.id ∧ u.state ≠ TaskRunning ∧
+      (awaitChildren x ti t mb c n).s.tasks = putTask x.s.tasks ti u := by
+  refine ⟨{ t with state := TaskAwaitingChildren }, rfl, by show TaskAwaitingChildren ≠ TaskRunning; decide, ?_⟩
+  unfold awaitChildren
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+  tasks_kept
+
+/-- **The entry of a task the walk moved** (`enter`): a hold writes it in a state that does not run, an acceptance
+steps no merge, and the other entries write its row afresh (`KeepsPQ.rowsIf`): the walk has its id back. -/
+theorem KeepsPQ.enter {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice} (h : KeepsPQ a x (t.id :: ex))
+    (ht : EnterPN a t) : KeepsPQ a (Workflow.enter x t mb c r n) ex := by
+  have h0 : KeepsPQ a (Workflow.forgetRunningAgent x t.id) (t.id :: ex) := h.forgetRunningAgent
+  have hH : KeepsPQ a (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2 (t.id :: ex) :=
+    KeepsPQ.holdsStart h0 ht
+  ok_unfold [Workflow.enter]
+  dsimp only
+  rcases holdsStart_cases (Workflow.forgetRunningAgent x t.id) t mb c n with ⟨h1, hh⟩ | h1
+  · simp only [h1, ↓reduceIte]
+    refine KeepsPQ.rememberHeldRetroAgent (KeepsPQ.unX hH fun _ v hv hve => ?_)
+    obtain ⟨u, hu, hst, hts⟩ : ∃ u : Task, u.id = t.id ∧ u.state ≠ TaskRunning ∧
+        (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2.s.tasks =
+          putTask (Workflow.forgetRunningAgent x t.id).s.tasks
+            (taskIndex (Workflow.forgetRunningAgent x t.id).s.tasks t.id).1 u := by
+      rcases hh with ⟨hold, he⟩ | he
+      · rw [he]; exact holdRetro_held _ _ _ _ _
+      · rw [he]; exact awaitChildren_held _ _ _ _ _ _
+    have hN := hH.pn.nodup
+    rw [hts] at hv hN
+    rw [putTask_id_eq hN hu hv hve]
+    exact nmd_state hst
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    generalize (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2 = Y at hH ⊢
+    have hTall : ∀ u ∈ Y.s.tasks, u.id = t.id → u = Y.s.tasks.getD (taskIndex Y.s.tasks t.id).1 default :=
+      fun u hu hue => hH.taskOfId hu hue
+    have hE : EnterPN a (Y.s.tasks.getD (taskIndex Y.s.tasks t.id).1 default) := EnterPN.fresh hH.pn hH.pn t.id
+    generalize hTd : Y.s.tasks.getD (taskIndex Y.s.tasks t.id).1 default = T at hTall hE ⊢
+    generalize hsd : (stepAt T T.«at»).1 = step
+    simp only [rowsIf_ite]
+    split
+    · rename_i hacc
+      refine KeepsPQ.tellEnded (KeepsPQ.upd (KeepsPQ.unX hH fun _ u hu hue => ?_) rfl rfl rfl)
+      rw [hTall u hu hue]
+      refine nmd_phase fun hm => ?_
+      unfold phaseAt at hm
+      rw [hsd] at hm
+      rw [hm] at hacc
+      exact absurd hacc (by decide)
+    · split
+      · have h2 := KeepsPQ.rowsIf hH hTall hsd.symm
+        refine KeepsPQ.tellEnded (KeepsPQ.waitAgent (KeepsPQ.mootOwed h2) hE fun hp hid => ?_)
+        have hm := h2.nmd_getD (taskIndex Y.s.tasks t.id).1 hp (by rw [rowsIf_tasks, hTd]; exact hid)
+        rw [rowsIf_tasks, hTd] at hm
+        exact nmd_congr hm rows_mootOwed rfl rfl rfl rfl
+      · exact KeepsPQ.enterReadyEntered hH hTall hsd.symm hE
+
+/-! ### The moves: each writes its task where it moves, then enters it (`KeepsPQ.enter`) -/
+
+theorem KeepsPQ.moveOn {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsPQ a x ex) :
+    KeepsPQ a (Workflow.moveOn x ti c n w) ex := by
+  have hp : KeepsPN a (Workflow.passAttested x ti).2 := KeepsPN.passAttested h.pn
+  ok_unfold [Workflow.moveOn]
+  repeat' kq_step
+  all_goals
+    rename_i hc
+    by_cases hti : ti < (Workflow.passAttested x ti).2.s.tasks.length
+    · exact EnterPN.congr (KeepsPN.fresh_at hp hti) rfl rfl
+    · exfalso
+      rw [getD_default_of_le (by omega)] at hc
+      exact hc (by decide)
+
+theorem KeepsPQ.releaseHeldRetro (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.releaseHeldRetro x) ex := by
+  ok_unfold [Workflow.releaseHeldRetro]
+  repeat' kq_step
+  all_goals
+    rename_i ti y hy hc _ _
+    by_cases hti : ti < y.s.tasks.length
+    · exact EnterPN.notPassed (KeepsPN.fresh_at hy.pn hti) rfl (by dsimp only; decide)
+    · exfalso
+      rw [getD_default_of_le (by omega)] at hc
+      exact hc (by decide)
+
+/-- The return of a task to its last implementing place (`returnMoved`, `ProofsReturn.lean`): written there running,
+then entered. -/
+theorem KeepsPQ.returnMoved {id : String} {why : FailedInput} (h : KeepsPQ a x ex) :
+    KeepsPQ a (Workflow.returnMoved x id why) ex := by
+  unfold Workflow.returnMoved
+  dsimp only
+  have hs : (returnedInput x.s id).state ≠ TaskPassed := by simp only [returnedInput]; decide
+  have hput : KeepsPQ a { x with s.tasks := putTask x.s.tasks (taskIndex x.s.tasks id).1 (returnedInput x.s id) }
+      ((returnedInput x.s id).id :: ex) :=
+    KeepsPQ.putX h rfl rfl rfl (TaskPN.notPassed (h.pn.task _) rfl hs)
+  exact KeepsPQ.markAgentWait (KeepsPQ.oweFailedFrom
+    (KeepsPQ.enter hput (EnterPN.notPassed (KeepsPN.fresh_id h.pn id) rfl hs)))
+
+theorem KeepsPQ.returnInputStep {t : Task} {row : Row} {carried : Handoff} {id : String} (h : KeepsPQ a x ex) :
+    KeepsPQ a (Workflow.returnInputStep x t row carried id) ex := by
+  unfold Workflow.returnInputStep
+  dsimp only
+  split
+  · exact h
+  · have hs : (returnedInput x.s id).state ≠ TaskPassed := by simp only [returnedInput]; decide
+    have hput : KeepsPQ a { x with s.tasks := putTask x.s.tasks (taskIndex x.s.tasks id).1 (returnedInput x.s id) }
+        ((returnedInput x.s id).id :: ex) :=
+      KeepsPQ.putX h rfl rfl rfl (TaskPN.notPassed (h.pn.task _) rfl hs)
+    exact KeepsPQ.markAgentWait (KeepsPQ.oweFailedFrom
+      (KeepsPQ.enter hput (EnterPN.notPassed (KeepsPN.fresh_id h.pn id) rfl hs)))
+
+/-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`), as
+`KeepsPN.returnAttested` walks it. -/
+theorem KeepsPQ.returnAttested {ti : Nat} {c : Handoff} (h : KeepsPQ a x ex) :
+    KeepsPQP a ex (Workflow.returnAttested x ti c) := by
+  show KeepsPQ a (Workflow.returnAttested x ti c).2 ex
+  by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
+      (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
+  · unfold Workflow.returnAttested
+    simp only [Id.run_pure, hg, ↓reduceIte]
+    exact h
+  by_cases hf : (failedFor x ti).length == 0
+  · unfold Workflow.returnAttested
+    simp only [hg, Bool.false_eq_true, ↓reduceIte]
+    simp only [failedFor] at hf
+    simp only [hf, ↓reduceIte]
+    exact h
+  have hg' := Bool.of_not_eq_true hg
+  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
+  obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
+  have hf' : failedFor x ti ≠ [] := by
+    intro hn
+    rw [hn] at hf
+    exact hf rfl
+  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
+  refine forIn_inv (fun y => KeepsPQ a y ex) ?_ fun _ _ p hp => KeepsPQ.returnInputStep hp
+  unfold failedTells
+  exact forIn_inv (fun y => KeepsPQ a y ex) (KeepsPQ.waitAttestation h) fun _ _ p hp => KeepsPQ.tellInputHead hp
+
+theorem KeepsPQ.returnWork {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice} {w : StepRecord}
+    (h : KeepsPQ a x ex) (hti : ti < x.s.tasks.length) : KeepsPQ a (Workflow.returnWork x ti rt c reason n w) ex := by
+  have hr : KeepsPN a (Workflow.returnAttested x ti c).2 := KeepsPN.returnAttested h.pn
+  have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.1, ← h.pn.2.1]; exact hti
+  ok_unfold [Workflow.returnWork]
+  repeat' kq_step
+  all_goals exact EnterPN.congr (KeepsPN.fresh_at hr hti') rfl rfl
+
+theorem KeepsPQ.returnInput {id : String} {place : Int64} {why : FailedInput} {carried : Handoff}
+    (h : KeepsPQ a x ex) : KeepsPQ a (Workflow.returnInput x id place why carried) ex := by
+  ok_unfold [Workflow.returnInput]
+  repeat' kq_step
+  all_goals first
+    | exact EnterPN.notPassed (KeepsPN.fresh_id h.pn id) rfl (by dsimp only; decide)
+    | exact TaskPN.notPassed (h.pn.task _) rfl (by dsimp only; decide)
+
+theorem KeepsPQ.returnInputs {ids : List String} {base : FailedInput} {carried : Handoff} (h : KeepsPQ a x ex) :
+    KeepsPQ a (Workflow.returnInputs x ids base carried) ex := by
+  ok_unfold [Workflow.returnInputs]
+  repeat' kq_step
 
 end
 
