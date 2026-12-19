@@ -26,9 +26,10 @@ type knownSessions struct {
 }
 
 // knownSessionsStatement answers, in one statement, which of the session ids $1 names Dispatch
-// holds any record of, in the order of $1, with the title the registry copy holds. Each record is
-// read through an index keyed by the session, so a batch of a hundred ids costs a hundred probes
-// of each index and never a scan of a table that grows with use:
+// holds any record of, in the order of $1, with the title the registry copy holds and the roles it
+// lists beside that title (knownTitlesSeenBy). Each record is read through an index keyed by the
+// session, so a batch of a hundred ids costs a hundred probes of each index and never a scan of a
+// table that grows with use:
 //
 //   - the registry copy: the route_roster row's sessions, the listener's last list of live and
 //     unresponsive sessions that GET /api/v1/agents lists (migration 0159), read whatever its age,
@@ -63,11 +64,11 @@ type knownSessions struct {
 const knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
-		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
+		       entry->>'session_id' as id, nullif(entry->>'title', '') as title, entry->'roles' as roles
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
 		order by entry->>'session_id'
 	)
-	select asked.id, listed.title
+	select asked.id, listed.title, listed.roles
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
 	where listed.id is not null
@@ -96,9 +97,9 @@ const knownSessionIDMax = text.MaxTargetBytes
 //
 // The record of a session belongs to no project, so every authenticated caller reads it, as every
 // caller reads the people list (listUsers). Its title is the listener's word on the session, so a
-// session that is the agent of a project the caller does not see answers with none
-// (knownTitlesSeenBy). The route takes no `session` parameter, so one a request sends is read by
-// nothing.
+// session that is the agent of a project the caller does not see, by the stored copy the title
+// comes from or by the listener's current list, answers with none (knownTitlesSeenBy). The route
+// takes no `session` parameter, so one a request sends is read by nothing.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -110,9 +111,9 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
+	sessions, listed, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
 	if err == nil {
-		err = s.knownTitlesSeenBy(r, sessions)
+		err = s.knownTitlesSeenBy(r, sessions, listed)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -125,25 +126,27 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 // (listKnownSessionsV2) both do once each has authenticated its caller: asked held to
 // the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
 // sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
-func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
+// listed is each of those sessions as the registry copy its title came from lists it, by its id and
+// the roles that copy lists beside the title, none where the copy does not list it.
+func (s *server) knownSessionsOf(ctx context.Context, asked []string) (sessions []knownSession, listed []envoy.Session, err error) {
 	switch {
 	case len(asked) == 0:
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, nil, errorf(apicode.InvalidQuery,
 			"id is required: name each session id asked about in an id parameter of its own, 1 to %d of them",
 			contracts.KnownSessionsMax)
 	case len(asked) > contracts.KnownSessionsMax:
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, nil, errorf(apicode.InvalidQuery,
 			"id names at most %d session ids (%d named)", contracts.KnownSessionsMax, len(asked))
 	}
 	ids := make([]string, 0, len(asked))
 	for _, id := range asked {
 		if len(id) > knownSessionIDMax {
-			return nil, errorf(apicode.InvalidQuery,
+			return nil, nil, errorf(apicode.InvalidQuery,
 				"id names a session id of %d bytes, and no reference in text names one longer than %d",
 				len(id), knownSessionIDMax)
 		}
 		if !text.IsSessionID(id) {
-			return nil, errorf(apicode.InvalidQuery,
+			return nil, nil, errorf(apicode.InvalidQuery,
 				"id %q is not a session id: one is not empty and holds no whitespace, no control "+
 					"character and none of the characters that end a reference in text", id)
 		}
@@ -154,18 +157,20 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 
 	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	sessions := []knownSession{}
+	sessions = []knownSession{}
 	for rows.Next() {
 		var session knownSession
-		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
-			return nil, err
+		var roles []string
+		if err := rows.Scan(&session.SessionID, &session.Title, &roles); err != nil {
+			return nil, nil, err
 		}
 		sessions = append(sessions, session)
+		listed = append(listed, envoy.Session{SessionID: session.SessionID, Roles: roles})
 	}
-	return sessions, rows.Err()
+	return sessions, listed, rows.Err()
 }
 
 // knownSessionsV2Query is GET /api/v2/known-sessions's query: the session ids asked about, as GET
@@ -184,9 +189,9 @@ func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[knownSessionsV2Query](r)
-	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
+	sessions, listed, err := s.knownSessionsOf(r.Context(), query.ID)
 	if err == nil {
-		err = s.knownTitlesSeenBy(r, sessions)
+		err = s.knownTitlesSeenBy(r, sessions, listed)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -196,20 +201,27 @@ func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // knownTitlesSeenBy blanks the title of each of sessions that the caller of r may not read
-// (hiddenSessions): a session that holds a Legion role of a project the caller does not see, by the
-// route roster's record of it. The title is the listener's word on that project's agent; the
-// session's id, which the caller asked about, stays. Where no session asked about holds a Legion
-// role, nothing more is read, so the batch stays one statement.
-func (s *server) knownTitlesSeenBy(r *http.Request, sessions []knownSession) error {
-	if len(sessions) == 0 {
+// (hiddenSessions): a session that holds a Legion role of a project the caller does not see, by
+// listed, the roles the registry copy lists beside the title (knownSessionsOf), or by the roles the
+// listener's current list names for it where the listener answered (routeRosterOrUnknown). The
+// title and the copy's roles are one entry of one stored copy, so while the listener does not
+// answer, and when its newer list no longer names the session, a title still shows only where the
+// copy it came from says its session held no such role; and a copy taken after the session
+// registered its title and before it claimed its role shows no title once the listener names that
+// role. The title is the listener's word on that project's agent; the session's id, which the
+// caller asked about, stays. Where no session asked about has a title nothing more is read, and
+// where no session holds a Legion role by either list the caller's projects are not read.
+func (s *server) knownTitlesSeenBy(r *http.Request, sessions []knownSession, listed []envoy.Session) error {
+	if !slices.ContainsFunc(sessions, func(known knownSession) bool { return known.Title != nil }) {
 		return nil
 	}
-	roster := s.routeRosterOrUnknown(r.Context())
-	listed := make([]envoy.Session, len(sessions))
-	for index, known := range sessions {
-		listed[index] = envoy.Session{SessionID: known.SessionID}
-		if at, held := roster.entries[known.SessionID]; held {
-			listed[index] = roster.sessions[at]
+	if roster := s.routeRosterOrUnknown(r.Context()); roster.answered {
+		for index := range listed {
+			if at, held := roster.entries[listed[index].SessionID]; held {
+				// The roster's sessions are shared and read-only, so the two lists join in a
+				// slice of this read's own.
+				listed[index].Roles = append(slices.Clone(listed[index].Roles), roster.sessions[at].Roles...)
+			}
 		}
 	}
 	if !holdALegionRole(listed) {

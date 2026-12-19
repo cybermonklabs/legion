@@ -551,14 +551,23 @@ session, and nothing is sent or queued for it. An answer to an ask is sent to no
 session that holds one, that its text names and the answerer may not reach: the answer is taken,
 and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
 the issue being the post: a route to such a role or session is refused `400 ROUTE_INVALID`, as a
-route that does not parse is, so the outbox sends no event of the issue to that agent.
+route that does not parse is, so the outbox sends no event of the issue to that agent. A read of
+whether the writer may reach the role that fails is no answer about the route: a send fails with
+`dispatch: could not read whether this post may reach <route>` and nothing is read, sent or
+published for the route, an answer leaves the party out, and a route write is refused
+`500 INTERNAL` and stores nothing.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,
 `GET /api/v2/agents/states` and an issue's or a document's subscriber list leave such a session
 out, `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, and an
 issue's or an ask's route reach, and a `route_status` listing in either order, read its holder as
-no holder (`route_status` `no_holder`, `route_holder` null).
+no holder (`route_status` `no_holder`, `route_holder` null). The known-sessions reads judge a
+title by the roles Dispatch's stored copy of the listener's sessions lists beside it, the copy the
+title comes from, and by the roles the listener's current list names for the session where the
+listener answers. So a listener that does not answer, or whose newer list no longer names the
+session, shows no such title, and neither does a copy taken after the session registered its
+title and before it claimed its role.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
