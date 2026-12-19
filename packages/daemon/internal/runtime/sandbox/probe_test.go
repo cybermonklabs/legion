@@ -65,6 +65,13 @@ func newProbeRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption
 	// finishes its pods itself, and an autoStart turned off once newRig had returned left a pass in
 	// that gap that could make a seeded Running Sandbox's pod scheduled and Running.
 	g := &probeRig{rig: newRig(t, objects, append([]rigOption{withoutAutoStart()}, options...)...), finishedUID: map[types.UID]bool{}}
+	g.standIn()
+	return g
+}
+
+// standIn answers the probe's log reads and Sandbox creates from what the probe rig holds, and
+// starts its stand-in for the probe's container and the garbage collector (containerAndCollector).
+func (g *probeRig) standIn() {
 	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if action.GetSubresource() != "log" {
 			return false, nil, nil
@@ -86,7 +93,6 @@ func newProbeRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption
 		return false, nil, nil
 	})
 	go g.containerAndCollector()
-	return g
 }
 
 // with edits what the stand-ins answer.
@@ -1535,6 +1541,8 @@ func TestProbeImageRefusesAnOperatorVolumeThePodCannotMount(t *testing.T) {
 // waited out to the budget: with no event yet, the first read leaves the attempt waiting and no
 // read follows while the clock stands; once the event exists and the clock has moved past
 // mountRecheck, the next pass reads again and refuses, one Sandbox created, two event reads made.
+// The attempt's wait runs on the rig's fake clock, so the passes while the rig's present stands
+// are a few rechecks the test moves it by (step), each one a pass of the wait loop.
 func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 	t.Parallel()
 	volume := corev1.Volume{Name: "operator-route", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-route"}}}}
@@ -1542,6 +1550,8 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 		o.Pod.Volumes = []corev1.Volume{volume}
 		o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: volume.Name, MountPath: "/etc/legion-operator/" + volume.Name, ReadOnly: true}}
 	}))
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
 	var eventReads atomic.Int32
 	g.kube.PrependReactor("list", "events", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
 		eventReads.Add(1)
@@ -1549,33 +1559,28 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 	})
 	g.waits("ContainerCreating")
 	message := `MountVolume.SetUp failed for volume "operator-route" : configmap "legion-operator-route" not found`
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() {
-		// The kubelet's turn: after the first read, the event, then time passes.
-		for eventReads.Load() == 0 {
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-		}
-		time.Sleep(50 * time.Millisecond) // a few passes of the wait loop with the clock still
-		if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
-			ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
-			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
-			Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
-		}, metav1.CreateOptions{}); err != nil {
-			t.Error(err)
-			return
-		}
-		g.advance(mountRecheck)
-		if pod := g.pod(probeSandboxName); pod != nil {
-			g.update(pod, func(*corev1.Pod) {}) // nudge the wait loop rather than waiting on its tick
-		}
-	}()
+	result := make(chan error, 1)
+	go func() { result <- g.probe(probeOptions(t)) }()
+	ended := func() bool { return len(result) > 0 }
 
-	err := g.probe(probeOptions(t))
+	// The kubelet's turn: after the first read, the event, then time passes.
+	g.eventually("the probe's first read of the pod's events", func() bool { return ended() || eventReads.Load() > 0 })
+	for range 3 {
+		g.step(fc, ended) // a pass of the wait loop with the rig's present still
+	}
+	if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
+		Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(mountRecheck)
+	if pod := g.pod(probeSandboxName); pod != nil {
+		g.update(pod, func(*corev1.Pod) {}) // nudge the wait loop rather than waiting on its tick
+	}
+
+	err := testwait.Receive(t, "the probe", result)
 
 	wantContains(t, err, `cannot mount volume "operator-route"`, `ConfigMap "legion-operator-route"`, message)
 	if err != nil && strings.Contains(err.Error(), "never completed within its retry budget") {
