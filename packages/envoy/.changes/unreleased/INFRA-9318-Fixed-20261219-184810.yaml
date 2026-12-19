@@ -9,7 +9,9 @@ body: |-
   text, which every release of the version holds or names, but for five files edited in a statement
   before the pre-merge check refused that, which record the earliest text with their statements;
   the broker's runner does so for 0063_oauth_refresh_tokens_redeemable alone. Databases that
-  already exist keep their rows, and the notes stay in the migrations' headers.
+  already exist keep their rows, and the notes stay in the migrations' headers. A database that
+  legion-envoy-v40.30.1 migrated keeps the edited texts it recorded, so a release before #7055
+  still refuses it.
 time: 2026-12-19T18:48:10Z
 custom:
     Issue: INFRA-9318
