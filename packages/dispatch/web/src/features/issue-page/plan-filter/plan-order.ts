@@ -228,7 +228,8 @@ export interface GanttSpan {
   readonly to: number;
 }
 
-/** Why a row draws no planned bar: an unknown dependency end, else no estimate. */
+/** Why a row draws no planned bar: an unknown dependency end, else no estimate. A done row with
+ *  an estimate and no known planned start has neither, and no reason. */
 export type GanttReason =
   | { readonly kind: "waits"; readonly key: string }
   | { readonly kind: "no-estimate" };
@@ -315,12 +316,24 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
       const other = rowOf.get(key);
       return other === undefined || walking.has(other.key) ? [] : [timesOf(other).end];
     });
-    const start = row.start ?? (blockers.length === 0 ? (row.plansFrom ?? now) : latest(blockers));
     const open = row.end === undefined && row.ended !== true;
+    // The planned start: the actual start, else the latest end of the row's blockers, else where
+    // it plans from, and now for an open row blocked by nothing. A row that is done never plans
+    // from now, and one whose end came before its start (records land in either order) has no
+    // planned start at all: it is done whichever record arrived first.
+    const start =
+      row.start ??
+      (row.end !== undefined
+        ? undefined
+        : blockers.length === 0
+          ? (row.plansFrom ?? (open ? now : undefined))
+          : latest(blockers));
     const plannedEnd =
       start === undefined || row.estimate === undefined ? undefined : start + row.estimate * MINUTE;
-    // The actual end, else the planned end, held at now while the row is open.
-    let end = row.end;
+    // The actual end, never before the actual start (a server clock ahead of the browser's, or a
+    // close before the first record), else the planned end, held at now while the row is open.
+    let end =
+      row.end === undefined || row.start === undefined ? row.end : Math.max(row.start, row.end);
     if (end === undefined && plannedEnd !== undefined) {
       end = open ? Math.max(plannedEnd, now) : plannedEnd;
     }
@@ -342,10 +355,12 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
       start === undefined || plannedEnd === undefined || end === undefined
         ? undefined
         : { from: start, to: plannedEnd };
+    // A done row waits on nothing: one with no planned start says why only where it holds no
+    // estimate.
     let reason: GanttReason | undefined;
     if (planned === undefined) {
       const waitsOn =
-        start === undefined
+        start === undefined && open
           ? dependenciesOf(row)
               .filter((key) => {
                 const other = rowOf.get(key);
@@ -357,12 +372,15 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
                   (drawnAt.get(other) ?? Number.POSITIVE_INFINITY)
               )[0]
           : undefined;
-      reason = waitsOn === undefined ? { kind: "no-estimate" } : { key: waitsOn, kind: "waits" };
+      if (waitsOn !== undefined) reason = { key: waitsOn, kind: "waits" };
+      else if (open || row.estimate === undefined) reason = { kind: "no-estimate" };
     }
     return {
       kind: "row",
       row,
-      ...(row.start === undefined ? {} : { actual: { from: row.start, to: row.end ?? now } }),
+      ...(row.start === undefined
+        ? {}
+        : { actual: { from: row.start, to: Math.max(row.start, row.end ?? now) } }),
       ...(planned === undefined ? {} : { planned }),
       ...(planned === undefined || !open || now <= planned.to
         ? {}

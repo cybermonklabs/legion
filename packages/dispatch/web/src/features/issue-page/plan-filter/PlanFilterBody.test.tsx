@@ -61,6 +61,7 @@ import { treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { treeEnterKey } from "../useTreeKeymap";
 import { axisTicksFor, GanttChart } from "./GanttChart";
+import { SHAPE_MIN_WIDTH, spanStyle } from "./GanttTimeMarks";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 import { type GanttRow, planChart, planOrder } from "./plan-order";
 
@@ -2263,6 +2264,94 @@ test("only the arrow whose actual times break its order carries `data-plan-link-
   } finally {
     view.unmount();
   }
+});
+
+// R6539 M2: the actual bar, the overrun and the arrows are hidden from a screen reader, so each row
+// says in words what they show, and its name reads them. Y, which ran from 17:00 to 18:30, says when
+// it started and ended. X, which started at 18:00 while Y was open and is past its planned end of
+// 18:30, says when it started, that it is past its planned end and that it started before the end
+// of Y. Z, which has not started and is not past its planned end, says none of these. The arrow
+// from Y to X, in the warning colour, is dashed, so its colour is not all that tells it apart; the
+// arrow from Y to Z is not.
+test("a row's name says when it ran, that it is past its planned end and which row it started before the end of, and its warning arrow is dashed", () => {
+  const view = renderChart(
+    [
+      {
+        dependsOn: [],
+        end: NOW - 30 * MINUTE,
+        estimate: 60,
+        key: "Y",
+        label: "Y",
+        start: NOW - 120 * MINUTE,
+      },
+      { dependsOn: ["Y"], estimate: 30, key: "X", label: "X", start: NOW - 60 * MINUTE },
+      { dependsOn: ["Y"], estimate: 30, key: "Z", label: "Z" },
+    ],
+    { now: NOW }
+  );
+  try {
+    const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const format = new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      hour: "2-digit",
+      hourCycle: "h23",
+      minute: "2-digit",
+      month: "short",
+      timeZone,
+    });
+    // The label, then the row's words, matched as they are written.
+    const named = (label: string, words: string) =>
+      new RegExp(
+        `^${label}${words === "" ? "" : `\\s*${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`}$`
+      );
+    expect(chartRow(view, "Y")).toHaveAccessibleName(
+      named(
+        "Y",
+        `${PLAN_WORDS.started} ${format.format(NOW - 120 * MINUTE)} ${PLAN_WORDS.ended} ${format.format(NOW - 30 * MINUTE)}`
+      )
+    );
+    expect(chartRow(view, "X")).toHaveAccessibleName(
+      named(
+        "X",
+        `${PLAN_WORDS.started} ${format.format(NOW - 60 * MINUTE)} ${PLAN_WORDS.past_planned_end} ${PLAN_WORDS.started_before_end_of} Y`
+      )
+    );
+    expect(chartRow(view, "Z")).toHaveAccessibleName(named("Z", ""));
+    const dash = (key: string) =>
+      view.container.querySelector(`[data-plan-link="Y ${key}"]`)?.getAttribute("stroke-dasharray");
+    expect(["X", "Z"].map(dash)).toEqual(["5 3", null]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// TD6539 F2: an actual bar whose end `planChart` holds at its start - here a step the server
+// started 3 minutes after the browser's now - has no length; it is drawn from its start at the
+// narrowest width a shape takes. A shape of no length at the axis's end grows to the left from
+// there, so it stays inside the column.
+test("an actual bar with no length is drawn from its start at the narrowest width, inside its column", () => {
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const started = NOW + 3 * MINUTE;
+  const layout = planChart(planOrder([{ dependsOn: [], key: "S", label: "S", start: started }]), {
+    now: NOW,
+    ticks: 12,
+    timeZone,
+  });
+  const line = layout.rows[0];
+  const actual = line?.kind === "row" ? line.actual : undefined;
+  expect(actual).toEqual({ from: started, to: started });
+  const { axis } = layout;
+  const at = ((started - axis.from) / (axis.to - axis.from)) * 100;
+  expect(actual === undefined ? undefined : spanStyle(axis, actual)).toEqual({
+    left: `${at}%`,
+    minWidth: SHAPE_MIN_WIDTH,
+    width: "0%",
+  });
+  expect(spanStyle(axis, { from: axis.to, to: axis.to })).toEqual({
+    minWidth: SHAPE_MIN_WIDTH,
+    right: "0%",
+    width: "0%",
+  });
 });
 
 test("ticks follow the reader's clock across local midnight", () => {

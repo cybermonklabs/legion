@@ -1252,6 +1252,12 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
       "the chart draws a curve at 390 px"
     ).toHaveCount(0);
 
+    // Each card's estimate words, read once the cards' count and order have settled just above.
+    const estimates = new Map(
+      (await planChartRows(page))
+        .filter((row) => row.kind === "bar")
+        .map((row) => [row.id, row.estimate] as const)
+    );
     // The cards are settled here: their count and their order are each awaited just above.
     for (const card of await stepLayouts(page)) {
       const at = `the card of ${card.id}`;
@@ -1268,7 +1274,10 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
           card.bar.bottom <= card.track.bottom + 0.5,
         `${at}'s track does not hold its planned bar`
       ).toBe(true);
-      expect(card.line.estimate, `${at} does not say its estimate`).not.toBeNull();
+      expect(card.line.estimate, `${at} draws no estimate on its line`).not.toBeNull();
+      expect(estimates.get(card.id), `${at} does not say its estimate, ${SIZED.words}`).toBe(
+        SIZED.words
+      );
       expect(
         [card.line.estimate ?? -1, ...card.line.needs, ...card.line.serves].filter(
           (top) => top < card.track.bottom

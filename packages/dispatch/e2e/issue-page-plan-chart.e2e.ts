@@ -35,7 +35,8 @@ import { asUser } from "./users";
  *   `[data-plan-due]` and "Now" `[data-plan-now]`, each with `data-at`.
  *
  * Each time is an instant as `Date.prototype.toISOString` writes it. A task's size is the `size`
- * attribute of its `plan_task` block, written as the author writes it and read back in minutes.
+ * attribute of its `plan_task` block, written as a whole number of minutes (`size="60"`), which
+ * the chart writes in words (`1h`).
  */
 
 /** The reader's time zone: each row's context runs in it, and the chart names its times in it. */
@@ -173,10 +174,10 @@ async function seedTimedPlan(): Promise<TimedPlanSeed> {
   });
   const needs = (id: string) => `needs="${taskAddress(issue.key, id)}"`;
   const tasks = await writePlan(issue.key, [
-    { attributes: ['size="1h"'], id: "a", words: "Lay the track." },
-    { attributes: ['size="2h"', needs("a")], id: "b", words: "Run the first train." },
+    { attributes: ['size="60"'], id: "a", words: "Lay the track." },
+    { attributes: ['size="120"', needs("a")], id: "b", words: "Run the first train." },
     { attributes: [], id: "c", words: "Paint the stations." },
-    { attributes: ['size="45m"', needs("b")], id: "d", words: "Open the line." },
+    { attributes: ['size="45"', needs("b")], id: "d", words: "Open the line." },
   ]);
   await putStep(
     issue.key,
@@ -311,6 +312,56 @@ function warningColours(
         arrow: arrow === null ? null : getComputedStyle(arrow).stroke,
         overrun: overrun === null ? null : getComputedStyle(overrun).backgroundColor,
         waiting,
+      };
+    },
+    { key, link }
+  );
+}
+
+/** What `key`'s actual bar and now line, its overrun and the arrow `link` paint with, beside a
+ *  probe painted with each system colour, whether the page reads `forced-colors: active`. */
+function forcedPaint(
+  page: Page,
+  key: string,
+  link: string
+): Promise<{
+  readonly actual: string | null;
+  readonly arrow: string | null;
+  readonly canvas: string;
+  readonly canvasText: string;
+  readonly forced: boolean;
+  readonly highlight: string;
+  readonly now: string | null;
+  readonly overrun: string | null;
+}> {
+  return page.evaluate(
+    ({ key, link }) => {
+      const system = (colour: string) => {
+        const probe = document.createElement("span");
+        probe.style.color = colour;
+        document.body.append(probe);
+        const painted = getComputedStyle(probe).color;
+        probe.remove();
+        return painted;
+      };
+      const chart = "[data-issue-page] [data-plan-chart]";
+      const row = document.querySelector(`${chart} [data-plan-bar-row="${key}"]`);
+      const background = (mark: string) => {
+        const shape = row?.querySelector(`[${mark}]`) ?? null;
+        return shape === null ? null : getComputedStyle(shape).backgroundColor;
+      };
+      const arrow = document.querySelector(
+        `${chart} svg[data-plan-links] path[data-plan-link="${link}"]`
+      );
+      return {
+        actual: background("data-plan-actual"),
+        arrow: arrow === null ? null : getComputedStyle(arrow).stroke,
+        canvas: system("Canvas"),
+        canvasText: system("CanvasText"),
+        forced: matchMedia("(forced-colors: active)").matches,
+        highlight: system("Highlight"),
+        now: background("data-plan-now"),
+        overrun: background("data-plan-overrun"),
       };
     },
     { key, link }
@@ -655,10 +706,10 @@ async function seedLegionRuns(): Promise<LegionRunsSeed> {
   });
   const needs = (id: string) => `needs="${taskAddress(runs.key, id)}"`;
   const defaultTasks = await writePlan(runs.key, [
-    { attributes: ['size="30m"'], id: "ta", words: "Survey the route." },
-    { attributes: ['size="15m"', needs("ta")], id: "tb", words: "Stake the route out." },
+    { attributes: ['size="30"'], id: "ta", words: "Survey the route." },
+    { attributes: ['size="15"', needs("ta")], id: "tb", words: "Stake the route out." },
     { attributes: [], id: "tc", words: "Name the stops." },
-    { attributes: ['size="45m"', needs("tb")], id: "td", words: "Open the route." },
+    { attributes: ['size="45"', needs("tb")], id: "td", words: "Open the route." },
   ]);
   await putStep(
     runs.key,
@@ -673,7 +724,7 @@ async function seedLegionRuns(): Promise<LegionRunsSeed> {
     title: "A plan its owner wrote",
   });
   const ownersTasks = await writePlan(owned.key, [
-    { attributes: ['size="1h"'], id: "t", words: "Lay the siding." },
+    { attributes: ['size="60"'], id: "t", words: "Lay the siding." },
   ]);
   await putStep(
     owned.key,
@@ -688,7 +739,7 @@ async function seedLegionRuns(): Promise<LegionRunsSeed> {
     title: "A plan written after Legion's run stopped",
   });
   const replacedTasks = await writePlan(replaced.key, [
-    { attributes: ['size="1h"'], id: "t2", words: "Relay the siding." },
+    { attributes: ['size="60"'], id: "t2", words: "Relay the siding." },
   ]);
   await putStep(
     replaced.key,
@@ -703,7 +754,7 @@ async function seedLegionRuns(): Promise<LegionRunsSeed> {
     title: "A plan whose second task started before its first ended",
   });
   const warnedTasks = await writePlan(warned.key, [
-    { attributes: ['size="30m"'], id: "tp", words: "Pour the platform." },
+    { attributes: ['size="30"'], id: "tp", words: "Pour the platform." },
     {
       attributes: [`needs="${taskAddress(warned.key, "tp")}"`],
       id: "tq",
@@ -731,11 +782,16 @@ async function seedLegionRuns(): Promise<LegionRunsSeed> {
 // beside its planned bar, and no other row stands for its Legion task. On the third issue, whose
 // `default` stopped and whose owner's task started an hour later, "Legion's run" ends at the end
 // of its stopped record, and T2's actual bar runs from its record's start to now; it draws those
-// two rows alone. On the fourth issue, P runs past its planned end, so it draws an overrun to now,
-// and Q started while P was open, so the arrow from P to Q warns; both are drawn in the page's
-// waiting colour, as the browser computes it.
-// SLOW(>=2s): four issues seeded with their plans and records, and four Plan views read.
-test("the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour", async ({
+// two rows alone. Each of these three issues is read at 1440x900 and then on the phone, which
+// draws the same rows in the same order with the same marks, and a screenshot is taken of each at
+// both sizes. On the fourth issue, at 1440x900, P runs past its planned end, so it draws an
+// overrun to now, and Q started while P was open, so the arrow from P to Q warns; both are drawn
+// in the page's waiting colour, as the browser computes it, and the arrow is dashed. Under forced
+// colours, P's actual bar and the now line take the system's text colour, and P's overrun and the
+// arrow its highlight, so none paints like the page under it.
+// SLOW(>=2s): four issues seeded with their plans and records, and four Plan views read, three of
+// them at two sizes with a screenshot at each.
+test("the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour @phone", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -744,69 +800,114 @@ test("the Plan view's chart plans the default plan's tasks from Legion's run, dr
   const span = (from: number, to: number): Span => ({ from: fromRuns(from), to: fromRuns(to) });
   const keysOf = async (page: Page) => Object.keys(await marksByKey(page)).sort();
   await inTheReadersZone(browser, now, DESKTOP, async (page) => {
+    // Opens `key`'s Plan view at 1440x900, where `wide` reads what k6 names of it, and takes a
+    // screenshot; then reads that the phone draws the same rows in the same order with the same
+    // marks, and takes a screenshot there.
+    const atBothSizes = async (key: string, name: string, wide: () => Promise<void>) => {
+      await page.setViewportSize(DESKTOP);
+      await openPlan(page, key, now);
+      await wide();
+      const drawn = Object.entries(await marksByKey(page));
+      await assertPageFits(page);
+      await screenshot(page, `plan-chart-k6-${name}-${DESKTOP.width}x${DESKTOP.height}`);
+      await page.setViewportSize(PHONE);
+      await expect(
+        planChart(page).locator("[data-plan-head]"),
+        `on the phone the ${name} issue's chart draws its head row`
+      ).toBeHidden();
+      await expect
+        .poll(async () => Object.entries(await marksByKey(page)), {
+          message: `on the phone the ${name} issue's chart does not draw the rows it draws at 1440 px, in the same order, with the same marks`,
+        })
+        .toEqual(drawn);
+      await assertPageFits(page);
+      await screenshot(page, `plan-chart-k6-${name}-phone`);
+    };
+
     const { ta, tb, tc, td } = seeded.defaultPlan.tasks;
-    await openPlan(page, seeded.defaultPlan.key, now);
-    await expect
-      .poll(() => keysOf(page), {
-        message:
-          "the issue that runs the default plan does not draw its four tasks and Legion's run, and no other row",
-      })
-      .toEqual([DEFAULT_TASK, ta ?? "", tb ?? "", tc ?? "", td ?? ""].sort());
     const due = [DUE_AT];
-    await expect
-      .poll(() => marksByKey(page), {
-        message:
-          "Legion's run does not run from its first record to now, A does not plan from its start " +
-          "and end now, B does not plan from A's end, D from B's end, C does not say no estimate, " +
-          "or a track draws no due mark at the end of the due day",
-      })
-      .toMatchObject({
-        [DEFAULT_TASK]: { actual: span(-180, -30), due, words: PLAN_WORDS.legion_run },
-        [ta ?? ""]: { due, end: fromRuns(-30), planned: span(-180, -150) },
-        [tb ?? ""]: { due, end: fromRuns(-15), planned: span(-30, -15) },
-        [tc ?? ""]: {
-          due,
-          estimate: PLAN_WORDS.no_estimate,
-          planned: null,
-          reason: "no-estimate",
-          says: PLAN_WORDS.no_estimate,
-        },
-        [td ?? ""]: { due, end: fromRuns(30), planned: span(-15, 30) },
-      });
+    await atBothSizes(seeded.defaultPlan.key, "default-plan", async () => {
+      await expect
+        .poll(() => keysOf(page), {
+          message:
+            "the issue that runs the default plan does not draw its four tasks and Legion's run, and no other row",
+        })
+        .toEqual([DEFAULT_TASK, ta ?? "", tb ?? "", tc ?? "", td ?? ""].sort());
+      await expect
+        .poll(() => marksByKey(page), {
+          message:
+            "Legion's run does not run from its first record to now, A does not plan from its start " +
+            "and end now, B does not plan from A's end, D from B's end, C does not say no estimate, " +
+            "or a track draws no due mark at the end of the due day",
+        })
+        .toMatchObject({
+          [DEFAULT_TASK]: { actual: span(-180, -30), due, words: PLAN_WORDS.legion_run },
+          [ta ?? ""]: {
+            due,
+            end: fromRuns(-30),
+            planned: span(-180, -150),
+            words: "Survey the route.",
+          },
+          [tb ?? ""]: {
+            due,
+            end: fromRuns(-15),
+            planned: span(-30, -15),
+            words: "Stake the route out.",
+          },
+          [tc ?? ""]: {
+            due,
+            estimate: PLAN_WORDS.no_estimate,
+            planned: null,
+            reason: "no-estimate",
+            says: PLAN_WORDS.no_estimate,
+            words: "Name the stops.",
+          },
+          [td ?? ""]: { due, end: fromRuns(30), planned: span(-15, 30), words: "Open the route." },
+        });
+    });
 
     const { t } = seeded.ownersPlan.tasks;
-    await openPlan(page, seeded.ownersPlan.key, now);
-    await expect
-      .poll(() => marksByKey(page), {
-        message:
-          "T's actual bar does not run from its step record's start to its merge's end, beside its planned bar",
-      })
-      .toMatchObject({ [t ?? ""]: { actual: span(-240, -170), planned: span(-240, -180) } });
-    expect(await keysOf(page), "a row other than T's stands for T's Legion task").toEqual([t]);
+    await atBothSizes(seeded.ownersPlan.key, "owners-plan", async () => {
+      await expect
+        .poll(() => marksByKey(page), {
+          message:
+            "T's actual bar does not run from its step record's start to its merge's end, beside its planned bar",
+        })
+        .toMatchObject({
+          [t ?? ""]: {
+            actual: span(-240, -170),
+            planned: span(-240, -180),
+            words: "Lay the siding.",
+          },
+        });
+      expect(await keysOf(page), "a row other than T's stands for T's Legion task").toEqual([t]);
+    });
 
     const { t2 } = seeded.replaced.tasks;
-    await openPlan(page, seeded.replaced.key, now);
-    await expect
-      .poll(() => marksByKey(page), {
-        message:
-          "Legion's run, which stopped before T2 started, does not end at its stopped record's end, " +
-          "or T2's actual bar does not run from its record's start to now",
-      })
-      .toMatchObject({
-        [DEFAULT_TASK]: {
-          actual: span(-300, -240),
-          end: fromRuns(-240),
-          words: PLAN_WORDS.legion_run,
-        },
-        [t2 ?? ""]: { actual: span(-180, -30) },
-      });
-    expect(
-      await keysOf(page),
-      "the third issue draws a row other than T2's and Legion's run"
-    ).toEqual([DEFAULT_TASK, t2 ?? ""].sort());
+    await atBothSizes(seeded.replaced.key, "replaced-run", async () => {
+      await expect
+        .poll(() => marksByKey(page), {
+          message:
+            "Legion's run, which stopped before T2 started, does not end at its stopped record's end, " +
+            "or T2's actual bar does not run from its record's start to now",
+        })
+        .toMatchObject({
+          [DEFAULT_TASK]: {
+            actual: span(-300, -240),
+            end: fromRuns(-240),
+            words: PLAN_WORDS.legion_run,
+          },
+          [t2 ?? ""]: { actual: span(-180, -30), words: "Relay the siding." },
+        });
+      expect(
+        await keysOf(page),
+        "the third issue draws a row other than T2's and Legion's run"
+      ).toEqual([DEFAULT_TASK, t2 ?? ""].sort());
+    });
 
     const { tp, tq } = seeded.warned.tasks;
     const link = `${tp ?? ""} ${tq ?? ""}`;
+    await page.setViewportSize(DESKTOP);
     await openPlan(page, seeded.warned.key, now);
     await expect
       .poll(() => marksByKey(page), {
@@ -830,6 +931,28 @@ test("the Plan view's chart plans the default plan's tasks from Legion's run, dr
       { arrow: colours.arrow, overrun: colours.overrun },
       "P's overrun or the arrow from P to Q is not in the page's waiting colour"
     ).toEqual({ arrow: colours.waiting, overrun: colours.waiting });
+    await expect(
+      planChart(page).locator(`svg[data-plan-links] path[data-plan-link="${link}"]`),
+      "the arrow from P to Q, which warns, is not dashed"
+    ).not.toHaveCSS("stroke-dasharray", "none");
+
+    await page.emulateMedia({ forcedColors: "active" });
+    const forced = await forcedPaint(page, tp ?? "", link);
+    expect(forced.forced, "the page does not read forced colours").toBe(true);
+    expect(
+      [forced.canvasText, forced.highlight],
+      "the system's text colour or its highlight is the colour of the page under the chart"
+    ).not.toContain(forced.canvas);
+    expect(
+      { actual: forced.actual, arrow: forced.arrow, now: forced.now, overrun: forced.overrun },
+      "under forced colours P's actual bar or the now line is not in the system's text colour, or P's overrun or the arrow from P to Q is not in its highlight"
+    ).toEqual({
+      actual: forced.canvasText,
+      arrow: forced.highlight,
+      now: forced.canvasText,
+      overrun: forced.highlight,
+    });
+    await page.emulateMedia({ forcedColors: "none" });
   });
 });
 

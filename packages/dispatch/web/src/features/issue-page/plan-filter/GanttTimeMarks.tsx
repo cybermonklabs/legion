@@ -1,8 +1,8 @@
 import { type CSSProperties, memo, type ReactNode, useMemo } from "react";
 
 import {
+  pageGanttNow,
   pageGuideLineBg,
-  pageInkBg,
   pageInkBorder,
   pageMarkBg,
   pagePaperBg,
@@ -29,10 +29,26 @@ function placeOn(axis: GanttAxis, at: number): number {
   return ((at - axis.from) / (axis.to - axis.from)) * 100;
 }
 
-/** A shape from `span.from` to `span.to` on `axis`. */
+/** The narrowest a shape is drawn, so a shape of no length is still seen: an actual bar whose
+ *  end `planChart` holds at its start (a server clock ahead of the browser's, or a close before
+ *  the task's first record). */
+export const SHAPE_MIN_WIDTH = "4px";
+
+/** The share of the axis, in percent, that can be narrower than `SHAPE_MIN_WIDTH`: the narrowest
+ *  track, at 761 px and on a 320 px phone, is about 280 px wide, of which 2% is 5.6 px. */
+const SHORT = 2;
+
+/** A shape from `span.from` to `span.to` on `axis`, never narrower than `SHAPE_MIN_WIDTH`. It is
+ *  placed by its start, and grows to the right where it is shorter than that; a short shape that
+ *  ends in the axis's last `SHORT` percent is placed by its end, and grows to the left, so it
+ *  stays inside the column. */
 export function spanStyle(axis: GanttAxis, span: GanttSpan): CSSProperties {
   const left = placeOn(axis, span.from);
-  return { left: `${left}%`, width: `${placeOn(axis, span.to) - left}%` };
+  const right = placeOn(axis, span.to);
+  const width = `${right - left}%`;
+  return right - left < SHORT && right > 100 - SHORT
+    ? { minWidth: SHAPE_MIN_WIDTH, right: `${100 - right}%`, width }
+    : { left: `${left}%`, minWidth: SHAPE_MIN_WIDTH, width };
 }
 
 /** A line one pixel wide at `at` on `axis`: one at the axis's end is drawn against the column's
@@ -136,7 +152,7 @@ export const AxisHead = memo(function AxisHead({
       )}
       <i
         aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageInkBg}`}
+        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
         style={lineStyle(axis, now)}
       />
       <span
@@ -170,7 +186,7 @@ export function TimeMarks({
     <>
       <i
         aria-hidden="true"
-        className={`absolute inset-y-0 w-px ${pageInkBg}`}
+        className={`absolute inset-y-0 w-px ${pageGanttNow}`}
         data-at={iso(now)}
         data-plan-now=""
         style={lineStyle(axis, now)}

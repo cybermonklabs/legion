@@ -377,7 +377,7 @@ export const PLAN_ORDER_TASKS = {
 } as const;
 
 /** The estimate `planOrderDocument` writes, in minutes, on each task the order places where it is
- *  asked to (`sized`): one written form of the `size` attribute (`30m`) for each. */
+ *  asked to (`sized`): one `size` attribute, a whole number of minutes (`30`), for each. */
 export const PLAN_ORDER_MINUTES = 30;
 
 /** A plan whose tasks are written in an order their `needs` refuse: `t1` needs `t2` and `t2`
@@ -400,7 +400,7 @@ export function planOrderDocument(
   const block = (id: string, serves: string, needs?: string, alsoServes?: string) =>
     `:::plan_task{#${id} serves="${specBlockRef(issueKey, serves)}` +
     `${alsoServes === undefined ? "" : ` ${specBlockRef(issueKey, alsoServes)}`}"` +
-    `${sizedTasks.includes(id) ? ` size="${PLAN_ORDER_MINUTES}m"` : ""}` +
+    `${sizedTasks.includes(id) ? ` size="${PLAN_ORDER_MINUTES}"` : ""}` +
     `${needs === undefined ? "" : ` needs="${task(needs)}"`}}\n` +
     `Task ${id} of the redesign is one step of the build.\n:::`;
   const blocks = [

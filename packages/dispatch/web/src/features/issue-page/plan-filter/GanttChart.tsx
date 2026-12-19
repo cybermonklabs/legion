@@ -13,9 +13,9 @@ import {
   pageGanttLink,
   pageGanttLinkFocused,
   pageGanttLinkWarning,
+  pageGanttOverrun,
   pageGanttPlanned,
   pagePaperBg,
-  pageWaitingBg,
 } from "../../../theme/classes";
 import {
   pageInkText,
@@ -25,7 +25,7 @@ import {
 } from "../../../theme/shell-classes";
 import { useReleaseFocus } from "../IssueTree";
 import { useRowOnScreen } from "../NodeRow";
-import { pageChrome } from "../page-structure";
+import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
 import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
@@ -45,17 +45,23 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * The head row's groups are, in this order: the heading over the rows' labels; the axis, with
  * the words of each tick along its foot, "Due" and the date along its top, and "Now" under them;
  * and the third column's heading, where the caller gives a third column. A row's groups are, in
- * this order: its words, which are its label and then its line of facts; its track; and the
- * caller's third column, where it gives one. A cycle's row is one group, the caller's line for
- * the rows that depend on each other.
+ * this order: its words, which are its label, its line of facts and the line of its times; its
+ * track; and the caller's third column, where it gives one. A cycle's row is one group, the
+ * caller's line for the rows that depend on each other.
  *
  * The track draws, on the chart's one axis: the planned bar, the step's tint inside a solid rule;
  * the actual bar, solid in the step's colour; the overrun in the page's orange, from the planned
- * end to now; the axis's lines, the now line and the due mark. A row that draws no planned bar
- * says why in its track, in muted words: "Waits on" and the label of the row it waits on, or "No
- * estimate". Each arrow joins the end of the row depended on to the start of the dependent,
- * measured from where the browser laid out the shapes it joins, in the page's orange where the
- * actual times break its order. The head row names the axis's ticks in the reader's time zone - a
+ * end to now; the axis's lines, the now line and the due mark. Every shape is at least a few
+ * pixels wide (`spanStyle`). A row that draws no planned bar says why in its track, in muted
+ * words: "Waits on" and the label of the row it waits on, or "No estimate"; a done row whose
+ * planned start is not known says nothing there. Each arrow joins the end of the row depended on
+ * to the start of the dependent,
+ * measured from where the browser laid out the shapes it joins, in the page's orange and dashed
+ * where the actual times break its order. Each shape stands beside words, since the shapes are
+ * hidden from a screen reader and forced colours change their colours: under its facts a row says
+ * when it started and ended in the reader's time zone, that it is past its planned end where it
+ * draws an overrun, and the label of each row whose arrow into it warns, which it started before
+ * the end of. The head row names the axis's ticks in the reader's time zone - a
  * tick at the start of a day by its date, each other by its hour - and "Now" and "Due" with the
  * date at their lines, each ending at its line.
  *
@@ -185,6 +191,13 @@ interface DrawnLinks {
 }
 
 const NO_LINKS: DrawnLinks = { height: 0, paths: [], width: 0 };
+
+/** No rows: what a row that started before the end of none says. */
+const NO_ROWS: readonly GanttRow[] = [];
+
+/** The dash of an arrow whose actual times break its order, so its colour is not all that tells
+ *  it from the other arrows. */
+const WARNING_DASH = "5 3";
 
 /** The box of the first shape of `row` whose `side` is `at`, where one is drawn. */
 function shapeAt(
@@ -361,6 +374,28 @@ export function GanttChart({
           }).format(due - 1),
     [due, timeZone]
   );
+  // The instants a row's times are written in: the date and the hour in the reader's zone.
+  const when = useMemo(() => {
+    const format = new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      hour: "2-digit",
+      hourCycle: "h23",
+      minute: "2-digit",
+      month: "short",
+      timeZone,
+    });
+    return (at: number) => format.format(at);
+  }, [timeZone]);
+  // The rows each row started before the end of: the rows of its warning arrows.
+  const startedEarly = useMemo(() => {
+    const early = new Map<string, GanttRow[]>();
+    for (const arrow of layout.arrows) {
+      const before = rowOf.get(arrow.from);
+      if (!arrow.warning || before === undefined) continue;
+      early.set(arrow.to, [...(early.get(arrow.to) ?? []), before]);
+    }
+    return early;
+  }, [layout.arrows, rowOf]);
   return (
     <div
       className={`relative min-w-0 rounded-[10px] border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
@@ -411,18 +446,21 @@ export function GanttChart({
               onFocus={() => takeFocus(place)}
               renderFacts={renderFacts}
               renderLabel={renderLabel}
+              startedEarly={startedEarly.get(place.key) ?? NO_ROWS}
               tabStop={tabStop === place.key}
               third={third}
               waitsOn={
                 place.line.reason?.kind === "waits" ? rowOf.get(place.line.reason.key) : undefined
               }
+              when={when}
             />
           )
         )}
       </div>
-      {/* Decoration over the rows: each row's facts and reason say what it waits on. The arrows of
-          the row the reader is on are drawn heavier in the step's colour, an arrow whose actual
-          times break its order in the page's orange, and the rest in the quiet grey. */}
+      {/* Decoration over the rows: each row's facts and times say what it waits on and which row
+          it started before the end of. The arrows of the row the reader is on are drawn heavier
+          in the step's colour, an arrow whose actual times break its order in the page's orange
+          and dashed, and the rest in the quiet grey. */}
       <svg
         aria-hidden="true"
         className="pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden"
@@ -444,6 +482,7 @@ export function GanttChart({
               data-to={iso(arrow.toAt)}
               fill="none"
               key={`${arrow.from} ${arrow.to}`}
+              strokeDasharray={arrow.warning ? WARNING_DASH : undefined}
               strokeWidth={mine ? 2 : 1.4}
             />
           );
@@ -522,11 +561,71 @@ function Reason({
   );
 }
 
+/** What a row says of its shapes, which are hidden from a screen reader: when its actual times
+ *  started and ended, that it is past its planned end where it draws an overrun, and the label of
+ *  each row it started before the end of; nothing where it has none of these. At 760 px and below
+ *  its parts join the card's line after the facts. A space stands between two parts, so the row's
+ *  name reads them apart; the line's flex box draws no space of its own there. */
+function RowTimes({
+  bars,
+  renderLabel,
+  startedEarly,
+  when,
+}: {
+  bars: GanttBars;
+  renderLabel: GanttChartProps["renderLabel"];
+  startedEarly: readonly GanttRow[];
+  when: (at: number) => string;
+}): ReactNode {
+  const { actual, end, overrun, row } = bars;
+  const ended = row.end === undefined ? undefined : end;
+  const parts = [
+    ...(actual === undefined
+      ? []
+      : [
+          <span key="started">
+            <span {...pageChrome}>{PLAN_WORDS.started}</span>{" "}
+            <span {...authorText}>{when(actual.from)}</span>
+          </span>,
+        ]),
+    ...(ended === undefined
+      ? []
+      : [
+          <span key="ended">
+            <span {...pageChrome}>{PLAN_WORDS.ended}</span>{" "}
+            <span {...authorText}>{when(ended)}</span>
+          </span>,
+        ]),
+    ...(overrun === undefined
+      ? []
+      : [
+          <span key="overrun" {...pageChrome}>
+            {PLAN_WORDS.past_planned_end}
+          </span>,
+        ]),
+    ...startedEarly.map((before) => (
+      <span key={`early ${before.key}`}>
+        <span {...pageChrome}>{PLAN_WORDS.started_before_end_of}</span> {renderLabel(before)}
+      </span>
+    )),
+  ];
+  if (parts.length === 0) return null;
+  return (
+    <p
+      className={`mt-px flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-[18px] ${pageQuietText} max-[761px]:contents`}
+      data-plan-times=""
+    >
+      {parts.flatMap((part, index) => (index === 0 ? [part] : [" ", part]))}
+    </p>
+  );
+}
+
 /**
  * One row of the chart (the prototype's `.prow`, and its `.pitem` card at 760 px and below): its
- * words - its label and its line of facts - its track, and the third column. The row's name is
- * what it draws, which begins with its label. The track draws the row's shapes on the chart's one
- * axis, its reason where it draws no planned bar, the axis's lines, the now line and the due mark.
+ * words - its label, its line of facts and the line of its times - its track, and the third
+ * column. The row's name is what it draws, which begins with its label. The track draws the row's
+ * shapes on the chart's one axis, its reason where it draws no planned bar, the axis's lines, the
+ * now line and the due mark.
  *
  * At 761 px and above the row is the chart's columns. At 760 px and below it is one card that
  * draws, from the top, the label, the track, and one line, wrapping where it must, with the facts
@@ -554,9 +653,11 @@ function BarRow({
   onFocus,
   renderFacts,
   renderLabel,
+  startedEarly,
   tabStop,
   third,
   waitsOn,
+  when,
 }: {
   axis: GanttAxis;
   bars: GanttBars;
@@ -569,10 +670,14 @@ function BarRow({
   onFocus: () => void;
   renderFacts: GanttChartProps["renderFacts"];
   renderLabel: GanttChartProps["renderLabel"];
+  /** The rows it started before the end of: the rows of its arrows in the warning colour. */
+  startedEarly: readonly GanttRow[];
   tabStop: boolean;
   third: GanttChartProps["third"];
   /** The row it waits on, where it draws no planned bar for want of that row's end. */
   waitsOn: GanttRow | undefined;
+  /** An instant in the words of the reader's zone. */
+  when: (at: number) => string;
 }): ReactNode {
   const { actual, end, overrun, planned, reason, row } = bars;
   const ref = useRef<HTMLDivElement | null>(null);
@@ -607,6 +712,7 @@ function BarRow({
         >
           {renderFacts(row)}
         </p>
+        <RowTimes bars={bars} renderLabel={renderLabel} startedEarly={startedEarly} when={when} />
       </div>
       <div
         className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-[3px] max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-[5px] max-[761px]:bg-page-mark"
@@ -616,7 +722,7 @@ function BarRow({
         {overrun === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`absolute top-[18px] block h-1 ${pageWaitingBg} max-[761px]:top-1.5`}
+            className={`absolute top-[18px] block h-1 ${pageGanttOverrun} max-[761px]:top-1.5`}
             data-from={iso(overrun.from)}
             data-plan-overrun={row.key}
             data-to={iso(overrun.to)}

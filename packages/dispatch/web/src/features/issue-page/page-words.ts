@@ -483,8 +483,9 @@ export type StatementState = keyof typeof VERIFICATION_WORDS.states;
  * build-rulings-md, `plan-filter/`), and the words of its Gantt chart
  * (`plan-filter/GanttChart.tsx`): the two ways it draws the plan, which its one control switches
  * between, the chart's two headings, the line for tasks that need each other, the row of
- * Legion's run, what a row with no estimate and a row that waits on another say, and the words
- * of the now line and of the due mark.
+ * Legion's run, what a row with no estimate and a row that waits on another say, what a row says
+ * of its actual times, its overrun and its warning arrows, and the words of the now line and of
+ * the due mark.
  */
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   /** The chart of time: one row per task, after every task it needs (R26). */
@@ -493,6 +494,8 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   cycle: "Steps that need each other",
   /** Before the date of the due mark: the end of the issue's due day. */
   due: "Due",
+  /** Before the instant a row's actual times end. */
+  ended: "Ended",
   /** The chart's row of Legion's task `default`, the one task Legion runs on an issue with no
    *  owner's plan, which carries the plan's tasks Legion does not run on their own
    *  (`plan-filter/gantt-rows.ts`' `planTaskRows`). */
@@ -504,8 +507,15 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   no_estimate: "No estimate",
   /** The line that marks now on the chart's axis. */
   now: "Now",
+  /** A row still open after its planned end: what its overrun, from that end to now, shows. */
+  past_planned_end: "Past its planned end",
   /** The heading over the statements each step serves. */
   serves: "Serves",
+  /** Before the instant a row's actual times start. */
+  started: "Started",
+  /** Before the label of a row this row is blocked by, which had not ended when this row
+   *  started: what the arrow between them in the warning colour shows. */
+  started_before_end_of: "Started before the end of",
   /** The heading over each step's words, and the control that draws the plan as ordered
    *  steps. */
   steps: "Steps",

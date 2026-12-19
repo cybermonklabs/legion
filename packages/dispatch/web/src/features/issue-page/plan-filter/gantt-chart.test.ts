@@ -1936,3 +1936,83 @@ test("plan-chart-fixture.json's INFRA-1253: 65 tasks whose latest planned end is
   const latest = Math.max(...[...bars.values()].map((line) => line.planned?.to ?? 0));
   expect((latest - readAt) / MINUTE).toBe(1453);
 });
+
+/** The chart of a plan of task `s`, of an hour, and task `u`, of 30 minutes, that needs `s`, with
+ *  `records` of `s` and none of `u`, on an issue closed at `closedAt` where one is given. */
+function sThenU(records: StepRecord[], closedAt: string | null = null): GanttLayout {
+  return chartOf(
+    planTaskRows({
+      blocks: blocks({ s: 60, u: 30 }),
+      issue: theIssue(closedAt),
+      steps: steps(
+        { needs: [], steps: records, task: "s" },
+        { needs: ["s"], steps: [], task: "u" }
+      ),
+      tasks: [task("s"), task("u", { chips: needs("s") })],
+    })
+  );
+}
+
+// An actual end never comes before the actual start (TD6539 F2). A step the server started at
+// 19:03, after the browser's now of 19:00, draws its actual bar from 19:03 to 19:03, which the
+// chart draws at its narrowest width, and plans from there. On an issue closed at 17:00, before its
+// task's first record started at 18:00, the task ends at 18:00, where its actual bar starts; the
+// task that needs it, which never started, ends at the close and draws no planned bar.
+test("an actual bar never ends before it starts: a start after the browser's now, or a close before the first record, ends at that start", () => {
+  expect(drawing(sThenU([record("s", "step", clock("19:03"), null, "")]))).toEqual({
+    "Task s.": {
+      actual: [t("19:03"), t("19:03")],
+      end: t("20:03"),
+      planned: [t("19:03"), t("20:03")],
+    },
+    "Task u.": { end: t("20:33"), planned: [t("20:03"), t("20:33")] },
+  });
+  expect(drawing(sThenU([record("s", "step", clock("18:00"), null, "")], clock("17:00")))).toEqual({
+    "Task s.": {
+      actual: [t("18:00"), t("18:00")],
+      end: t("18:00"),
+      planned: [t("18:00"), t("19:00")],
+    },
+    "Task u.": { end: t("17:00") },
+  });
+});
+
+// Step records land in either order (TD6539 F3). A task whose passed merge has landed and whose
+// start has not is done: it draws no planned bar from now and says no reason, and the task that
+// needs it draws what it draws once the start has landed, its overrun included. Legion's run
+// with only its end ends the tasks it carries, which then plan from nothing: no planned bar from
+// now, and no "Waits on".
+test("a task with an end is done whichever record lands first: no planned bar from now, and the task after it as once both have landed", () => {
+  const merge = record("s", "merge", null, clock("18:00"), "passed");
+  const endFirst = drawing(sThenU([merge]));
+  const both = drawing(
+    sThenU([
+      record("s", "step", clock("17:00"), clock("17:50"), "passed"),
+      record("s", "merge", clock("17:50"), clock("18:00"), "passed"),
+    ])
+  );
+  expect(endFirst["Task s."]).toEqual({ end: t("18:00") });
+  expect(both["Task u."]).toEqual({
+    end: t("19:00"),
+    overrun: [t("18:30"), t("19:00")],
+    planned: [t("18:00"), t("18:30")],
+  });
+  expect(endFirst["Task u."]).toEqual(both["Task u."]);
+  const carried = chartOf(
+    planTaskRows({
+      blocks: blocks({ a: 60, b: 30 }),
+      issue: theIssue(),
+      steps: steps({
+        needs: null,
+        steps: [record("default", "merge", null, clock("18:30"), "passed")],
+        task: "default",
+      }),
+      tasks: [task("a"), task("b", { chips: needs("a") })],
+    })
+  );
+  expect(drawing(carried)).toEqual({
+    [PLAN_WORDS.legion_run]: { end: t("18:30"), reason: "no-estimate" },
+    "Task a.": {},
+    "Task b.": {},
+  });
+});
