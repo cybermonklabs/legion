@@ -2,9 +2,9 @@
 # dispatch-priorities-both-forms.test.sh: proves the reading and the verdict of
 # dispatch-priorities-both-forms.sh, the check c-both-forms, on fixture files, with no server, no
 # database and no Job. It writes a server's log, in the order of attributes production's request
-# line has (packages/envoy/cmd/dispatch/README.md, "Access log"), commit among them, and rows of
-# pg_stat_statements as the script's psql prints them, and runs the script's --reading on them and
-# its --read on Jobs' logs.
+# line has (the field constants of packages/envoy/internal/dispatch/accesslog/accesslog.go), commit
+# among them, and rows of pg_stat_statements as the script's psql prints them, and runs the
+# script's --reading on them and its --read on Jobs' logs.
 #
 # The cases, each asserting the exit status and the line that names its result:
 #

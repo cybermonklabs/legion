@@ -22,6 +22,15 @@
 -- `events_session_title`, the trigger on events, calls `priority_members_lock_shared`. Each process
 -- of this release connects as the owner, which keeps its own EXECUTE, so each of those calls works
 -- as before; a role that is not the owner needs EXECUTE on those three functions.
+-- TestThePriorityMembersKeepingFunctionsRunAsTheirOwner in internal/dispatch/api holds each of them
+-- to its owner's rights, its search_path and no EXECUTE for PUBLIC, and holds that no statement of
+-- the priorities read names a function that runs as its owner.
+--
+-- Each row of priority_members carries its member issue's project (project_key). Every process
+-- reads as the table's owner today, so each reader reads every stored row; once row security
+-- filters the table on project_key, a reader reads the rows of the projects it may read, and a
+-- member issue that inherits a priority through an issue of a project that reader may not read
+-- stays counted for it (TestThePriorityMembersCarryTheirMemberIssuesProject).
 --
 -- The release before sends no statement that names these rights, and its writes fire the same
 -- triggers, so it serves beside them; a rollback to it leaves them.
