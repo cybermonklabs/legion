@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -129,9 +128,19 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// The restart returns for the main connection's loss before entering this wait, holding
 	// neither its turn nor the session's lock.
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
-	infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelInfo()
-	if _, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID); err != nil {
+	// The session-consumer connection is back once it answers. The reconnect ForceReconnect
+	// started may still be under way here: the relay's restart reaches this wait once the main
+	// connection's loss answers, which needs nothing of the session-consumer connection, and on a
+	// loaded machine a read sent before that reconnect completed was lost with the connection
+	// ("the request was lost with its NATS connection: … nats: connection closed"). So a read the
+	// reconnect cut off is sent again once the connection is connected (bus.Reconnected), as the
+	// listener's own consumer calls send theirs, within the test's bound.
+	ctx := testwait.Context(t)
+	_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
+	for bus.Reconnected(ctx, err) {
+		_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
+	}
+	if err != nil {
 		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
 	}
 	if client.Connection().IsConnected() {
