@@ -421,8 +421,12 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	write := op.write
 	// An agent edit's batch takes its verdicts over the whole document from the totals a stored
 	// version holds of the rendering it starts from, read here, before the speculation, so no
-	// block it does not touch is measured for them (version_totals.go).
+	// block it does not touch is measured for them (version_totals.go). The batch's copy of the
+	// layout and the totals it read serve this operation alone, and a write outlives its
+	// operations, so both are let go when the operation ends: the copy holds the record of every
+	// block an owed measure read.
 	write.batchLayout = nil
+	defer func() { write.batchLayout, write.totals = nil, nil }()
 	if batch != nil {
 		if err := loadHeldTotals(ctx, artifactID, write); err != nil {
 			return err
