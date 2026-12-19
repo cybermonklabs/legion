@@ -123,17 +123,19 @@ noncomputable instance (u : Task) : Decidable (LastAccept u) :=
 step place is an acceptance. It reads `a` and `u`'s line alone. -/
 def Reads (a : Bool) (u : Task) : Prop := a = true ∧ implements u = false ∧ LastAccept u
 
-/-- `u` keeps the field on a plan whose attests is `a`: where the field reads it, it has a joined head, or it runs and
-waits for its join, or it runs and waits for its attestation at or past its first attesting place (a request for
-changes at its first join writes that wait with no joined head, `fj_moves`, and the settle rejoins it once its inputs
-pass again, LEGION 2026-12-19 11:30:16Z, `FirstJoinRules.fj_settle_rejoins`: back to its first attesting place, never
-forward), or it has not started, or it ended (done or verifying: the end of every task, `EngineWrite.endTasks`, ends
-one that waits for its first join too; no write moves an ended task back to a step but a rejoin, which waits for its
-join). -/
-def JGt (a : Bool) (u : Task) : Prop :=
-  Reads a u → u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ u.state = TaskRunning) ∨
-    (u.wait = WaitAttestation ∧ u.state = TaskRunning ∧ firstAttesting u ≤ u.«at») ∨ Unstarted u ∨
-    u.state = TaskDone ∨ u.state = TaskVerifying
+/-- `u` keeps the field in `s`: where the field reads it, it has a joined head, or it runs and waits for its join, or it
+runs and waits for its attestation at or past its first attesting place, attesting an input there (a request for
+changes at its first join writes that wait with no joined head, `fj_moves`, of a task the handler's contract
+`AttestsAnInput` makes attest an input, and the settle rejoins it once its inputs pass again, LEGION 2026-12-19
+11:30:16Z, `FirstJoinRules.fj_settle_rejoins`: back to its first attesting place, never forward; an attested input is
+no carried need that did not merge, so the task's join reads it, and no join is current on the task while it holds no
+joined head, ProgressProof 2026-12-19, for the merged copy's `joinIds`), or it has not started, or it ended (done or
+verifying: the end of every task, `EngineWrite.endTasks`, ends one that waits for its first join too; no write moves an
+ended task back to a step but a rejoin, which waits for its join). -/
+def JGt (s : State) (u : Task) : Prop :=
+  Reads s.attests u → u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ u.state = TaskRunning) ∨
+    (u.wait = WaitAttestation ∧ u.state = TaskRunning ∧ firstAttesting u ≤ u.«at» ∧
+      attestedInputs s u u.«at» ≠ []) ∨ Unstarted u ∨ u.state = TaskDone ∨ u.state = TaskVerifying
 
 /-- A task of `s` with a run at or before its current place has a joined head where the field reads it. The runs are
 the issue's generation's (the loader drops a run of another generation, `corerun/workflowcore/load.go:604-607`), so the
@@ -179,7 +181,7 @@ which `Inv` carries: no retro implements, so a line walked beside its merge impl
 `runStarted`); a task the field reads with a passed head has a joined head (`PassedJ`: the merge gate's wait,
 `EngineWrite.waitAttest`, takes a task with a passed head); and the settle's rerun is safe (`RerunSafe`). -/
 def JoinedHeadKept (s : State) : Prop :=
-  (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ (∀ u ∈ s.tasks, JGt s.attests u) ∧
+  (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ (∀ u ∈ s.tasks, JGt s u) ∧
     InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ (∀ u ∈ s.tasks, Rows.ImplementsAtSteps u) ∧
     PassedJ s.attests s ∧ RerunSafe s
 
@@ -187,7 +189,7 @@ def JoinedHeadKept (s : State) : Prop :=
 it with `decide +kernel`. -/
 
 noncomputable instance (a : Bool) (u : Task) : Decidable (Reads a u) := by unfold Reads; infer_instance
-noncomputable instance (a : Bool) (u : Task) : Decidable (JGt a u) := by unfold JGt Unstarted; infer_instance
+noncomputable instance (s : State) (u : Task) : Decidable (JGt s u) := by unfold JGt Unstarted; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (RunJ a s) := by unfold RunJ; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (InputsJ a s) := by unfold InputsJ; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (PassedJ a s) := by unfold PassedJ; infer_instance
