@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The role prompts' jj rule and their one-workspace rule say that they are for the issue's own
+    repository. Work that lands in another repository goes in a clone of that repository under
+    `$TMPDIR`, outside `$LEGION_WORKSPACE`, as the worker skill says. Before, an implementer whose
+    code lands in a second repository read "Use jj, never git mutations" and "LEGION_WORKSPACE is the
+    only workspace you change" as forbidding that clone, and published through the GitHub API.
+time: 2026-12-02T17:35:57Z
+custom:
+    Issue: INFRA-5392

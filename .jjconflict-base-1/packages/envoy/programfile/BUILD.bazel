@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "programfile",
+    srcs = ["programfile.go"],
+    importpath = "github.com/sjawhar/envoy/programfile",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "programfile_test",
+    srcs = ["programfile_test.go"],
+    deps = [
+        ":programfile",
+        "//packages/envoy/testexec",
+    ],
+)

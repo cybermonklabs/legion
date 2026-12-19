@@ -1,0 +1,131 @@
+{
+  "get": {
+    "description": "Test hook: whether a backlink_count subscription of ?issue= stands at this process's hold now, joined to the relay and before its reads: {held: true|false}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV2TestBacklinkSubscribeHold",
+    "parameters": [
+      {
+        "name": "issue",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BacklinkSubscribeHoldState"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true
+  },
+  "post": {
+    "description": "Test hook: {issue} holds this process's next backlink_count subscription of the issue once it has joined the backlink count relay and before it reads the issue's generations and its reader's stored count for its first frame; 204 once armed, 409 PAUSE_ARMED while a hold of the issue is armed already. GET of the same path answers whether a subscription stands held there, and DELETE lets it go.",
+    "operationId": "postApiV2TestBacklinkSubscribeHold",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/BacklinkSubscribeHoldInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  },
+  "delete": {
+    "description": "Test hook: let go the backlink_count subscription of ?issue= that this process's hold stopped, which then reads and sends its first frame, and disarm the hold; 204 whether or not one was held.",
+    "operationId": "deleteApiV2TestBacklinkSubscribeHold",
+    "parameters": [
+      {
+        "name": "issue",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  }
+}

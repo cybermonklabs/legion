@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "owed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "owed"
+  ],
+  "type": "object"
+}

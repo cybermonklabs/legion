@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The `dispatch_search` description and its `as_of` argument say that a search at a past time
+  finds comments and documents by their words alone, with no own-window meaning score and no
+  `block_id` on those hits. A past-time search of only comments, documents or both takes no
+  meaning slot, makes no embedding call and answers with no `degraded` marker, and issues, asks
+  and messages at a past time still match by their words and by meaning. The OpenAPI descriptions
+  of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results` say the
+  same. The Go generator emits the tool's text into
+  `packages/envoy/internal/dispatch/toolspec/dispatch_tool_dispatch_search_generated.go`.
+  No request or response shape changed.
+time: 2026-12-13T07:44:47Z
+custom:
+    Issue: INFRA-9123

@@ -1,0 +1,38 @@
+{
+  "data": [
+    {
+      "type": "rum",
+      "id": "event-1",
+      "attributes": {
+        "timestamp": "2026-12-20T09:00:00.000Z",
+        "tags": ["env:prod", "version:index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": {
+            "aid": "rewrite",
+            "outcome": "shown",
+            "first_word_ms": 2100,
+            "whole_ms": 2100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-2",
+      "attributes": {
+        "timestamp": "2026-12-20T10:00:00.000Z",
+        "tags": ["env:prod", "version:index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": { "type": "custom", "target": { "name": "dispatch.model-aid" } },
+          "context": { "aid": "rewrite", "outcome": "failed" }
+        }
+      }
+    }
+  ],
+  "meta": { "status": "done", "page": {} }
+}

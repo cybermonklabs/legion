@@ -1,0 +1,489 @@
+// packages/envoy/internal/cipher/proxy/grant_read_bound_test.go
+//
+// The bound on the airlock's grant reads, the line a read that did not happen writes, and how its
+// answer is counted. A read whose caller went away first (context.Canceled) writes the proxy's
+// caller-ended line at INFO and no ERROR, and its answer is counted cancelled, since that is the
+// caller's leaving and no failure of the broker's; a read that outlasts its bound (grantReads,
+// wire.ReleaseDeadline) writes the ERROR line and is answered 503, counted failed. Each row
+// stalls one read until its context ends, as a store that does not answer does: a grant read of a
+// proxied request (serveBound), the hold check of a CONNECT (serveProxy), the reads and the hold
+// check of a carried call's check (carryRefusal, carryHold), and the read of a leftover
+// placeholder's grant (placeholderGrant). Every row's proxy writes through a logger and counts on
+// a registry of its own, so the rows run in parallel.
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// shortBound is the bound a row that reads past it gives the proxy in place of
+// wire.ReleaseDeadline: long beside the reads that answer, and short beside the shared wait.
+const shortBound = 200 * time.Millisecond
+
+// holdPerson is the person the hold rows' grant acts for.
+const holdPerson = "ada@example.com"
+
+// stalledGrants is the rig's fake grants with the reads a row stalls: every connection read after
+// the first answered, and every read of a leftover placeholder's grant. A stalled read waits until
+// its context ends and answers that context's error, wrapped as a store's failed read wraps it,
+// and the first one closes stalled.
+type stalledGrants struct {
+	*fakeGrants
+	answered  int32
+	connReads atomic.Int32
+	stalled   chan struct{}
+	once      sync.Once
+}
+
+func newStalledGrants(answered int32) *stalledGrants {
+	return &stalledGrants{fakeGrants: newFakeGrants(), answered: answered, stalled: make(chan struct{})}
+}
+
+func (g *stalledGrants) stall(ctx context.Context) error {
+	g.once.Do(func() { close(g.stalled) })
+	<-ctx.Done()
+	return fmt.Errorf("store: the read did not answer: %w", ctx.Err())
+}
+
+func (g *stalledGrants) AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error) {
+	if g.connReads.Add(1) <= g.answered {
+		return g.fakeGrants.AirlockConnection(ctx, placeholder)
+	}
+	return requests.AirlockConnection{}, g.stall(ctx)
+}
+
+func (g *stalledGrants) ProxyPlaceholderGrant(ctx context.Context, _ string) (string, error) {
+	return "", g.stall(ctx)
+}
+
+// stalledKeeper is the store the hold gate's Dispatch client keeps its answers in
+// (projectaccess.Keeper) with its read of a person's last hold answer stalled as stalledGrants
+// stalls a read, the first such read closing stalled. It keeps nothing else and reads nothing else.
+type stalledKeeper struct {
+	stalled chan struct{}
+	once    sync.Once
+}
+
+func (k *stalledKeeper) PersonStanding(ctx context.Context, _ string) (store.Standing, bool, error) {
+	k.once.Do(func() { close(k.stalled) })
+	<-ctx.Done()
+	return store.Standing{}, false, fmt.Errorf("store: read person_standing: %w", ctx.Err())
+}
+
+func (*stalledKeeper) KeepPersonAnswer(context.Context, string, string, *bool, time.Time, *time.Time) error {
+	return nil
+}
+
+func (*stalledKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
+	return store.MemberKind{}, false, nil
+}
+
+func (*stalledKeeper) KeepProjectStanding(context.Context, string, string, store.ProjectStanding) error {
+	return nil
+}
+
+func (*stalledKeeper) KeptProjectStanding(context.Context, string, string) (store.ProjectStanding, bool, error) {
+	return store.ProjectStanding{}, false, nil
+}
+
+// stalledHold is a hold gate whose Dispatch cannot be asked, at an address that refuses every
+// connection, so each check of a person reads that person's last answer from a stalledKeeper, the
+// one it answers.
+func stalledHold(t *testing.T) (*hold.Gate, *stalledKeeper) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("take a port for a Dispatch that refuses: %v", err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+	keeper := &stalledKeeper{stalled: make(chan struct{})}
+	client := projectaccess.New("http://"+address, projectaccesstest.StaticAccount("broker"), nil)
+	client.Keep(keeper, slog.New(slog.DiscardHandler), nil)
+	return hold.New(hold.Config{Access: client, Log: slog.New(slog.DiscardHandler)}), keeper
+}
+
+// heldConnection is the rig's grant acting for holdPerson, so each request of it asks the hold.
+func heldConnection() requests.AirlockConnection {
+	conn := testConnection()
+	conn.Operator = holdPerson
+	return conn
+}
+
+// lineOf waits for the proxy's first line under any of messages and answers every line it wrote
+// under each of them by then, so a row reads which of the two lines of one read was written.
+func lineOf(t *testing.T, logs *logCapture, messages ...string) []logLine {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the proxy to write one of %q", messages), func() ([]logLine, bool) {
+		var lines []logLine
+		for _, message := range messages {
+			lines = append(lines, logs.lines(message)...)
+		}
+		return lines, len(lines) > 0
+	})
+}
+
+// wantOneLine fails t unless lines are one line under message at level whose error names the end
+// of the read's context, cause, and whose fields hold named, given as key and value pairs.
+func wantOneLine(t *testing.T, lines []logLine, message string, level slog.Level, cause error, named ...string) {
+	t.Helper()
+	if len(lines) != 1 || lines[0].message != message || lines[0].level != level {
+		t.Fatalf("the read wrote %s; want one %q line at %v", describe(lines), message, level)
+	}
+	for i := 0; i+1 < len(named); i += 2 {
+		if got := fmt.Sprint(lines[0].fields[named[i]]); got != named[i+1] {
+			t.Fatalf("the %q line names %s=%q; want %q", message, named[i], got, named[i+1])
+		}
+	}
+	if got := fmt.Sprint(lines[0].fields["error"]); !strings.Contains(got, cause.Error()) {
+		t.Fatalf("the %q line's error is %q; want it to name %q", message, got, cause)
+	}
+}
+
+// describe is lines as a failure names them: each one's message, level and fields.
+func describe(lines []logLine) string {
+	described := make([]string, 0, len(lines))
+	for _, line := range lines {
+		fields := make([]string, 0, len(line.fields))
+		for key, value := range line.fields {
+			fields = append(fields, fmt.Sprintf("%s=%q", key, fmt.Sprint(value)))
+		}
+		slices.Sort(fields)
+		described = append(described, fmt.Sprintf("%q at %v %s", line.message, line.level, strings.Join(fields, " ")))
+	}
+	return "[" + strings.Join(described, "; ") + "]"
+}
+
+// noErrorLine fails t when the proxy wrote any line at ERROR.
+func noErrorLine(t *testing.T, logs *logCapture) {
+	t.Helper()
+	for _, record := range logs.Records() {
+		if record.Level >= slog.LevelError {
+			t.Fatalf("the proxy wrote %q at %v; want no ERROR line", record.Message, record.Level)
+		}
+	}
+}
+
+// airlockAnswers is the labels of broker_answers_total's sample of the proxy port's answers under
+// outcome and code.
+func airlockAnswers(outcome, code string) string {
+	return `outcome="` + outcome + `",code="` + code + `",caller_class="` + answer.CallerAirlock + `"`
+}
+
+// countedOnceAs fails t unless registry counts the proxy's one answer under code once, as outcome,
+// and never as other. The proxy counts an answer once its handler returns, which is after the line
+// a row waits on, so this waits for the first count under either outcome.
+func countedOnceAs(t *testing.T, registry *metrics.Registry, code, outcome, other string) {
+	t.Helper()
+	counts := testwait.Until(t, "the proxy to count its "+code+" answer", func() ([2]int, bool) {
+		counts := [2]int{answersCounted(t, registry, airlockAnswers(outcome, code)), answersCounted(t, registry, airlockAnswers(other, code))}
+		return counts, counts[0]+counts[1] > 0
+	})
+	if counts != [2]int{1, 0} {
+		t.Fatalf("broker_answers_total counts the %s answer %d times as %s and %d times as %s; want once as %s and never as %s",
+			code, counts[0], outcome, counts[1], other, outcome, other)
+	}
+}
+
+// TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline: cmd/cipherd builds
+// the proxy with New, which bounds its grant reads at the release route's own bound.
+func TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline(t *testing.T) {
+	t.Parallel()
+	if got := New(Options{}).grantReadBound; got != wire.ReleaseDeadline {
+		t.Fatalf("New bounds the grant reads at %s; want wire.ReleaseDeadline, %s", got, wire.ReleaseDeadline)
+	}
+}
+
+// TestAGrantReadWhoseCallerWentAwayWritesNoError: a request on a bound connection whose grant read
+// waits until its context ends, and whose command then goes away, writes the caller-ended line at
+// INFO, naming the read, and no ERROR line; the command is answered 503 GRANT_UNREADABLE or not at
+// all, and that answer is counted cancelled and never failed. The bound is the production one
+// (New), which this read never reaches.
+//
+// The controls: grantRefusal writing its ERROR line whatever ended the read's context, and the
+// row fails naming that line; the proxy's count reading no request context, and the row fails
+// naming the answer counted failed.
+func TestAGrantReadWhoseCallerWentAwayWritesNoError(t *testing.T) {
+	t.Parallel()
+	grants := newStalledGrants(1)
+	registry := metrics.New()
+	r := newRig(t, Options{Grants: grants, Answers: answer.NewAnswers(registry)})
+	client := r.client(workerPlaceholder)
+	ctx, leave := context.WithCancel(testwait.Context(t))
+	defer leave()
+	request, err := newRequest(ctx, http.MethodGet, "https://"+boundHost+"/v1/things", "", "Authorization", "Bearer "+workerPlaceholder)
+	if err != nil {
+		t.Fatalf("build the request: %v", err)
+	}
+	done := make(chan called, 1)
+	go func() {
+		reply, err := client.Do(request)
+		if err != nil {
+			done <- called{err: err}
+			return
+		}
+		defer reply.Body.Close()
+		body, err := io.ReadAll(reply.Body)
+		done <- called{answer: reply, body: string(body), err: err}
+	}()
+	testwait.Receive(t, "the request's grant read to start", grants.stalled)
+	leave()
+	got := testwait.Receive(t, "the command's call to end", done)
+	if got.err == nil && (got.answer.StatusCode != http.StatusServiceUnavailable || got.answer.Header.Get(codeHeader) != codeGrantUnreadable) {
+		t.Fatalf("the command that went away was answered %d %s %q; want 503 %s or no answer", got.answer.StatusCode, got.answer.Header.Get(codeHeader), got.body, codeGrantUnreadable)
+	}
+	wantOneLine(t, lineOf(t, r.logs, grantReadCallerEnded, grantReadFailed), grantReadCallerEnded, slog.LevelInfo, context.Canceled, "read", "connection")
+	noErrorLine(t, r.logs)
+	countedOnceAs(t, registry, codeGrantUnreadable, "cancelled", "failed")
+}
+
+// TestAGrantReadPastItsBoundWritesItsError: a request on a bound connection whose grant read
+// outlasts the bound is answered 503 GRANT_UNREADABLE in the broker's words, counted failed and
+// never cancelled, writes the read's ERROR line, naming the read and the bound's end, and no
+// caller-ended line, and reaches no service.
+//
+// The control: serveBound reading its grant on the request's own context, with no bound; the
+// read waits until the command gives up, and the row fails naming the command's own timeout.
+func TestAGrantReadPastItsBoundWritesItsError(t *testing.T) {
+	t.Parallel()
+	grants := newStalledGrants(1)
+	registry := metrics.New()
+	r := newRig(t, Options{Grants: grants, Answers: answer.NewAnswers(registry)})
+	r.proxy.grantReadBound = shortBound
+	reply, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
+	if reply.StatusCode != http.StatusServiceUnavailable || reply.Header.Get(codeHeader) != codeGrantUnreadable || !strings.Contains(body, grantUnreadable) {
+		t.Fatalf("the request whose read outlasted its bound was answered %d %s %q; want 503 %s in the words %q", reply.StatusCode, reply.Header.Get(codeHeader), body, codeGrantUnreadable, grantUnreadable)
+	}
+	wantOneLine(t, lineOf(t, r.logs, grantReadCallerEnded, grantReadFailed), grantReadFailed, slog.LevelError, context.DeadlineExceeded, "read", "connection")
+	if seen := r.requests(); len(seen) != 0 {
+		t.Fatalf("the bound host was sent %d requests; want none", len(seen))
+	}
+	countedOnceAs(t, registry, codeGrantUnreadable, "failed", "cancelled")
+}
+
+// connectHeld writes one CONNECT to the bound host with the grant's password on a connection of
+// its own, with the shared wait's deadline on it, and answers that connection.
+func connectHeld(t *testing.T, r *rig) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", r.addr)
+	if err != nil {
+		t.Fatalf("dial the proxy: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(readDeadline(t))
+	target := net.JoinHostPort(boundHost, "443")
+	if _, err := conn.Write([]byte("CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n" + basic(workerPlaceholder) + "\r\n")); err != nil {
+		t.Fatalf("write the CONNECT: %v", err)
+	}
+	return conn
+}
+
+// TestAHoldCheckWhoseCallerWentAwayWritesNoError: a CONNECT whose hold check waits until its
+// context ends - Dispatch cannot be asked, and the person's last answer cannot be read - and whose
+// command then closes its connection writes the hold's caller-ended line at INFO, naming the
+// person, and no ERROR line, and its answer, 503 HOLD_UNCHECKABLE to nobody, is counted cancelled
+// and never failed.
+//
+// The controls: holdRefusal writing holdUnreadable at ERROR whatever ended the check's context,
+// and the row fails naming that line; the proxy's count reading no request context, and the row
+// fails naming the answer counted failed.
+func TestAHoldCheckWhoseCallerWentAwayWritesNoError(t *testing.T) {
+	t.Parallel()
+	gate, keeper := stalledHold(t)
+	registry := metrics.New()
+	r := newRig(t, Options{Hold: gate, Answers: answer.NewAnswers(registry)})
+	r.grants.setConnection(workerPlaceholder, heldConnection())
+	conn := connectHeld(t, r)
+	testwait.Receive(t, "the CONNECT's hold check to start", keeper.stalled)
+	conn.Close()
+	wantOneLine(t, lineOf(t, r.logs, holdCallerEnded, holdUnreadable), holdCallerEnded, slog.LevelInfo, context.Canceled, "person", holdPerson)
+	noErrorLine(t, r.logs)
+	countedOnceAs(t, registry, hold.CodeUncheckable, "cancelled", "failed")
+}
+
+// TestAHoldCheckPastItsBoundWritesItsError: a CONNECT whose hold check outlasts the bound is
+// answered 503 HOLD_UNCHECKABLE, counted failed and never cancelled, and writes holdUnreadable at
+// ERROR, naming the person and the bound's end, and no caller-ended line.
+//
+// The control: serveProxy asking the hold on the request's own context, with no bound; the check
+// waits until the row's own deadline, and the row fails reading no answer.
+func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
+	t.Parallel()
+	gate, _ := stalledHold(t)
+	registry := metrics.New()
+	r := newRig(t, Options{Hold: gate, Answers: answer.NewAnswers(registry)})
+	r.proxy.grantReadBound = shortBound
+	r.grants.setConnection(workerPlaceholder, heldConnection())
+	conn := connectHeld(t, r)
+	reply, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatalf("read the answer to the CONNECT: %v", err)
+	}
+	reply.Body.Close()
+	if reply.StatusCode != http.StatusServiceUnavailable || reply.Header.Get(codeHeader) != hold.CodeUncheckable {
+		t.Fatalf("the CONNECT whose hold check outlasted its bound was answered %d %s; want 503 %s", reply.StatusCode, reply.Header.Get(codeHeader), hold.CodeUncheckable)
+	}
+	wantOneLine(t, lineOf(t, r.logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded, "person", holdPerson)
+	countedOnceAs(t, registry, hold.CodeUncheckable, "failed", "cancelled")
+}
+
+// carriedCall is the connection and the pair of a call the proxy carries for the rig's grant.
+func carriedCall(grant requests.AirlockConnection) (connInfo, pair) {
+	return connInfo{password: workerPlaceholder, grant: grant}, pair{name: workerName, slot: requests.SlotValue}
+}
+
+// checkInBackground runs one check of a carried call on a goroutine of its own, as watchCarried
+// does, and answers the channel its answer arrives on.
+func checkInBackground(s *Server, watch context.Context, grant requests.AirlockConnection) <-chan *cutCall {
+	done := make(chan *cutCall, 1)
+	info, chosen := carriedCall(grant)
+	go func() { done <- s.carryRefusal(watch, info, chosen) }()
+	return done
+}
+
+// TestACarriedCallsCheckWhoseCallEndedWritesNoError: a check of a carried call whose connection
+// read waits until its context ends, and whose call then ends, cancelling the watch, ends nothing
+// and writes the caller-ended line at INFO, naming the read, and no ERROR line.
+//
+// The control: grantRefusal writing its ERROR line whatever ended the read's context; the row
+// fails naming that line.
+func TestACarriedCallsCheckWhoseCallEndedWritesNoError(t *testing.T) {
+	t.Parallel()
+	grants := newStalledGrants(0)
+	logs := newLogCapture()
+	s := New(Options{Grants: grants, Log: slog.New(logs)})
+	watch, end := context.WithCancel(t.Context())
+	defer end()
+	done := checkInBackground(s, watch, testConnection())
+	testwait.Receive(t, "the check's connection read to start", grants.stalled)
+	end()
+	if cut := testwait.Receive(t, "the check to return", done); cut != nil {
+		t.Fatalf("the check whose call ended cut it with %+v; want nothing", cut)
+	}
+	wantOneLine(t, lineOf(t, logs, grantReadCallerEnded, grantReadFailed), grantReadCallerEnded, slog.LevelInfo, context.Canceled, "read", "connection")
+	noErrorLine(t, logs)
+}
+
+// TestACarriedCallsCheckPastItsBoundWritesItsError: a check of a carried call whose connection read
+// outlasts the check's own bound returns, though the watch goes on, ends nothing, and writes the
+// read's ERROR line, naming the read and the bound's end, and no caller-ended line.
+//
+// The control: carryRefusal reading on the watch's own context, with no bound; the check never
+// returns, and the row fails at the shared wait.
+func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
+	t.Parallel()
+	grants := newStalledGrants(0)
+	logs := newLogCapture()
+	s := New(Options{Grants: grants, Log: slog.New(logs)})
+	s.grantReadBound = shortBound
+	if cut := testwait.Receive(t, "the check to return at its bound", checkInBackground(s, t.Context(), testConnection())); cut != nil {
+		t.Fatalf("the check whose read outlasted its bound cut the call with %+v; want nothing", cut)
+	}
+	wantOneLine(t, lineOf(t, logs, grantReadCallerEnded, grantReadFailed), grantReadFailed, slog.LevelError, context.DeadlineExceeded, "read", "connection")
+}
+
+// TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a carried call
+// (carryHold) that waits until its context ends, whose call then ends, leaves the call alone and
+// writes the hold's caller-ended line at INFO, naming the person, and no ERROR line.
+//
+// The control: carryHold writing holdUnreadable at ERROR whatever ended the check's context; the
+// row fails naming that line.
+func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
+	t.Parallel()
+	gate, keeper := stalledHold(t)
+	logs := newLogCapture()
+	s := New(Options{Grants: newFakeGrants(), Hold: gate, Log: slog.New(logs)})
+	watch, end := context.WithCancel(t.Context())
+	defer end()
+	done := make(chan *cutCall, 1)
+	go func() { done <- s.carryHold(watch, holdPerson) }()
+	testwait.Receive(t, "the hold check to start", keeper.stalled)
+	end()
+	if cut := testwait.Receive(t, "the hold check to return", done); cut != nil {
+		t.Fatalf("the hold check whose call ended cut it with %+v; want nothing", cut)
+	}
+	wantOneLine(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdCallerEnded, slog.LevelInfo, context.Canceled, "person", holdPerson)
+	noErrorLine(t, logs)
+}
+
+// TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a check of a carried call whose hold check
+// outlasts the check's own bound returns, leaves the call to the reads after it, which carry it,
+// and writes holdUnreadable at ERROR, naming the person and the bound's end, and no caller-ended
+// line.
+//
+// The control: carryRefusal asking the hold on the watch's own context, with no bound; the check
+// never returns, and the row fails at the shared wait.
+func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
+	t.Parallel()
+	gate, _ := stalledHold(t)
+	grants := newFakeGrants()
+	grants.setConnection(workerPlaceholder, heldConnection())
+	logs := newLogCapture()
+	s := New(Options{Grants: grants, Hold: gate, Log: slog.New(logs)})
+	s.grantReadBound = shortBound
+	if cut := testwait.Receive(t, "the check to return at its bound", checkInBackground(s, t.Context(), heldConnection())); cut != nil {
+		t.Fatalf("the check whose hold check outlasted its bound cut the call with %+v; want nothing", cut)
+	}
+	wantOneLine(t, lineOf(t, logs, holdCallerEnded, holdUnreadable), holdUnreadable, slog.LevelError, context.DeadlineExceeded, "person", holdPerson)
+}
+
+// TestAPlaceholderGrantReadThatFailedWritesItsLineByWhatEndedIt: the read of the grant a
+// placeholder left after the swap was minted for takes a bound of its own from the request's
+// context it is given, names no grant when it fails, and writes its line at INFO when its caller
+// went away first (context.Canceled) and at ERROR when its own bound ended it.
+//
+// The control: placeholderGrant reading on the context it is given, with no bound of its own; the
+// read never returns, and the row fails at the shared wait.
+func TestAPlaceholderGrantReadThatFailedWritesItsLineByWhatEndedIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		leftEarly bool
+		message   string
+		level     slog.Level
+		cause     error
+	}{
+		{"the caller went away", true, placeholderGrantCallerEnded, slog.LevelInfo, context.Canceled},
+		{"the read outlasted its bound", false, placeholderGrantFailed, slog.LevelError, context.DeadlineExceeded},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := newLogCapture()
+			s := New(Options{Grants: newStalledGrants(0), Log: slog.New(logs)})
+			s.grantReadBound = shortBound
+			request, leave := context.WithCancel(t.Context())
+			defer leave()
+			if row.leftEarly {
+				leave()
+			}
+			done := make(chan string, 1)
+			go func() { done <- s.placeholderGrant(request, workerPlaceholder) }()
+			if grant := testwait.Receive(t, "the read of the placeholder's grant to return", done); grant != "" {
+				t.Fatalf("placeholderGrant = %q; want none, since the read failed", grant)
+			}
+			wantOneLine(t, lineOf(t, logs, placeholderGrantCallerEnded, placeholderGrantFailed), row.message, row.level, row.cause)
+		})
+	}
+}

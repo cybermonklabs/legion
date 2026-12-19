@@ -1,0 +1,8 @@
+{
+  "type": "subscribe",
+  "sub": "backlink-count-1",
+  "view": {
+    "kind": "backlink_count",
+    "issue": "ACME-1"
+  }
+}

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `LegionOperatorClaimsResponse` reads `next`, the token of the last claim of a page of
+  `GET /legion/v1/operator/claims` after which more claims follow (contract entry
+  20261205113131 operator-claims-page). The last page, and every answer that is no page, carry
+  none.
+time: 2026-12-05T11:33:09Z
+custom:
+    Issue: INFRA-7786

@@ -1,0 +1,249 @@
+{
+  "day": {
+    "from": "2026-11-30T04:00:00Z",
+    "to": "2026-12-01T04:00:00Z"
+  },
+  "rule": "A document is open while at least one document socket (GET /ws/doc/{room}, status=101) to it is open (open = time - elapsed_ms <= t < time), counted once across processes; readings every 15 s from day.from; peak is the highest reading (first on a tie).",
+  "source": {
+    "log": "Dispatch's access log in Cloud Logging: the `_Default` bucket (30 days), or the deployment's 90-day request-log view",
+    "query": "resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"dispatch\" AND resource.labels.container_name=\"envoy-dispatch\" AND textPayload:\"route=/ws/doc/{room}\" AND timestamp>=\"2026-11-30T04:00:00Z\" AND timestamp<\"2026-12-02T16:00:00Z\"",
+    "view_after_30_days": "For a day older than 30 days, pass -view projects/<project>/locations/global/buckets/<bucket>/views/<view>.",
+    "sizes": "Dispatch API GET /api/v1/artifacts/{id}: the size of the newest version with created_at <= peak.at (model.VersionSize)."
+  },
+  "readings_s": 15,
+  "peak": {
+    "documents": 35,
+    "at": "2026-11-30T23:13:45Z",
+    "sockets": 49
+  },
+  "rows": [
+    {
+      "bytes": 278519,
+      "sockets": 1
+    },
+    {
+      "bytes": 129499,
+      "sockets": 1
+    },
+    {
+      "bytes": 118774,
+      "sockets": 2
+    },
+    {
+      "bytes": 52707,
+      "sockets": 1
+    },
+    {
+      "bytes": 50397,
+      "sockets": 1
+    },
+    {
+      "bytes": 42551,
+      "sockets": 1
+    },
+    {
+      "bytes": 41304,
+      "sockets": 7
+    },
+    {
+      "bytes": 38217,
+      "sockets": 1
+    },
+    {
+      "bytes": 35756,
+      "sockets": 2
+    },
+    {
+      "bytes": 29545,
+      "sockets": 1
+    },
+    {
+      "bytes": 29487,
+      "sockets": 1
+    },
+    {
+      "bytes": 22758,
+      "sockets": 1
+    },
+    {
+      "bytes": 17323,
+      "sockets": 1
+    },
+    {
+      "bytes": 12394,
+      "sockets": 1
+    },
+    {
+      "bytes": 11278,
+      "sockets": 2
+    },
+    {
+      "bytes": 9403,
+      "sockets": 1
+    },
+    {
+      "bytes": 8998,
+      "sockets": 2
+    },
+    {
+      "bytes": 7846,
+      "sockets": 1
+    },
+    {
+      "bytes": 6672,
+      "sockets": 1
+    },
+    {
+      "bytes": 6642,
+      "sockets": 1
+    },
+    {
+      "bytes": 6509,
+      "sockets": 1
+    },
+    {
+      "bytes": 6383,
+      "sockets": 2
+    },
+    {
+      "bytes": 4493,
+      "sockets": 1
+    },
+    {
+      "bytes": 3687,
+      "sockets": 1
+    },
+    {
+      "bytes": 3200,
+      "sockets": 1
+    },
+    {
+      "bytes": 2732,
+      "sockets": 1
+    },
+    {
+      "bytes": 2143,
+      "sockets": 1
+    },
+    {
+      "bytes": 1858,
+      "sockets": 1
+    },
+    {
+      "bytes": 877,
+      "sockets": 2
+    },
+    {
+      "bytes": 486,
+      "sockets": 1
+    },
+    {
+      "bytes": 379,
+      "sockets": 1
+    },
+    {
+      "bytes": 322,
+      "sockets": 1
+    },
+    {
+      "bytes": 173,
+      "sockets": 1
+    },
+    {
+      "bytes": 135,
+      "sockets": 1
+    },
+    {
+      "bytes": 0,
+      "sockets": 3
+    }
+  ],
+  "bands": [
+    {
+      "by": "size",
+      "label": "under 4 KiB",
+      "min": 0,
+      "max": 4096,
+      "documents": 12,
+      "share": 34.3,
+      "sockets": 15
+    },
+    {
+      "by": "size",
+      "label": "4 KiB to 16 KiB",
+      "min": 4096,
+      "max": 16384,
+      "documents": 10,
+      "share": 28.6,
+      "sockets": 13
+    },
+    {
+      "by": "size",
+      "label": "16 KiB to 64 KiB",
+      "min": 16384,
+      "max": 65536,
+      "documents": 10,
+      "share": 28.6,
+      "sockets": 17
+    },
+    {
+      "by": "size",
+      "label": "64 KiB to 256 KiB",
+      "min": 65536,
+      "max": 262144,
+      "documents": 2,
+      "share": 5.7,
+      "sockets": 3
+    },
+    {
+      "by": "size",
+      "label": "256 KiB or more",
+      "min": 262144,
+      "max": null,
+      "documents": 1,
+      "share": 2.8,
+      "sockets": 1
+    },
+    {
+      "by": "sockets",
+      "label": "1 socket",
+      "min": 1,
+      "max": 1,
+      "documents": 27,
+      "share": 77.1
+    },
+    {
+      "by": "sockets",
+      "label": "2 sockets",
+      "min": 2,
+      "max": 2,
+      "documents": 6,
+      "share": 17.1
+    },
+    {
+      "by": "sockets",
+      "label": "3 sockets",
+      "min": 3,
+      "max": 3,
+      "documents": 1,
+      "share": 2.9
+    },
+    {
+      "by": "sockets",
+      "label": "4 to 6 sockets",
+      "min": 4,
+      "max": 6,
+      "documents": 0,
+      "share": 0
+    },
+    {
+      "by": "sockets",
+      "label": "7 or more sockets",
+      "min": 7,
+      "max": null,
+      "documents": 1,
+      "share": 2.9
+    }
+  ],
+  "reading": "dispatch://INFRA-7432/artifact/open-documents-2026-11-30-md"
+}

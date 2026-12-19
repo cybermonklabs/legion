@@ -1,0 +1,92 @@
+{
+  "header": "/nodes/0/attributes,/nodes/0/author,/nodes/0/checks,/nodes/0/made_at,/nodes/0/no_conversation,/nodes/0/parent,/nodes/0/placement_seq,/nodes/0/rank,/nodes/0/state,/nodes/0/visibility,/nodes/1/attributes,/nodes/1/author,/nodes/1/checks,/nodes/1/made_at,/nodes/1/no_conversation,/nodes/1/parent,/nodes/1/placement_seq,/nodes/1/rank,/nodes/1/state,/nodes/1/visibility,/nodes/2/attributes,/nodes/2/author,/nodes/2/checks,/nodes/2/made_at,/nodes/2/no_conversation,/nodes/2/parent,/nodes/2/placement_seq,/nodes/2/rank,/nodes/2/state,/nodes/2/visibility,/nodes/3/anchor/occurrence,/nodes/3/attributes,/nodes/3/placement_seq,/nodes/3/rank,/nodes/3/state,/nodes/3/visibility,/tuples,/view_of",
+  "body": {
+    "issue": "HIST-1",
+    "view": "spec",
+    "version": 1,
+    "converted": false,
+    "tree": null,
+    "history": {
+      "content": "markdown",
+      "boundary": "recording_event",
+      "membership": "complete",
+      "incomplete": []
+    },
+    "documents": {
+      "spec": "80720000-0000-4000-8000-000000000001",
+      "verification": null,
+      "plan": null
+    },
+    "nodes": [
+      {
+        "kind": "block",
+        "id": "HIST-1/spec#r-one",
+        "block_id": "r-one",
+        "supertag": "requirement",
+        "role": "query",
+        "text": ":::requirement{#r-one}\nCafé 🧪 echo echo.\n:::",
+        "document": {
+          "artifact_id": "80720000-0000-4000-8000-000000000001",
+          "slug": "spec",
+          "position": 0
+        }
+      },
+      {
+        "kind": "block",
+        "id": "history:v1:80720000-0000-4000-8000-000000000001:1:p1",
+        "block_id": "history-v1-p1",
+        "supertag": "requirement",
+        "role": "query",
+        "text": ":::requirement\nSame words.\n:::",
+        "document": {
+          "artifact_id": "80720000-0000-4000-8000-000000000001",
+          "slug": "spec",
+          "position": 2
+        }
+      },
+      {
+        "kind": "block",
+        "id": "history:v1:80720000-0000-4000-8000-000000000001:1:p2",
+        "block_id": "history-v1-p2",
+        "supertag": "requirement",
+        "role": "query",
+        "text": ":::requirement\nSame words.\n:::",
+        "document": {
+          "artifact_id": "80720000-0000-4000-8000-000000000001",
+          "slug": "spec",
+          "position": 4
+        }
+      },
+      {
+        "kind": "comment",
+        "id": "80720000-0000-4000-8000-000000000304",
+        "supertag": "comment",
+        "role": "context",
+        "parent": {
+          "kind": "block",
+          "id": "HIST-1/spec#r-one",
+          "supertag": "requirement",
+          "first_line": "Café 🧪 echo echo."
+        },
+        "author": [
+          {
+            "kind": "user",
+            "id": "alice"
+          }
+        ],
+        "made_at": "2026-10-01T00:00:20Z",
+        "text": "Comment.",
+        "anchor": {
+          "artifact_id": "80720000-0000-4000-8000-000000000001",
+          "block_id": "r-one",
+          "mark_id": "m-lost",
+          "version": 1,
+          "quote": "echo",
+          "orphaned": false
+        }
+      }
+    ],
+    "cursor": null,
+    "comments_before": null
+  }
+}

@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
+index ac0a397..3f82fa7 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
+@@ -132,7 +132,10 @@ function sendRow(
+   const bound = slot.kind === "bound" && !slot.held;
+   return {
+     awaitsTurn: stream === undefined && (bound || !noTurn) && takesTurn(slot) ? true : undefined,
+-    bound: bound ? true : undefined,
++    // Mutant for the c-send-order case-1 control: an accepted Send this tab pressed keeps the
++    // placement of one whose stored message is not drawn yet, at its press place, until a reload;
++    // a Send a reload restored is placed as on the head.
++    bound: bound && slot.restored ? true : undefined,
+     message: {
+       ...message,
+       id: sendRowId(slot.rowKey),

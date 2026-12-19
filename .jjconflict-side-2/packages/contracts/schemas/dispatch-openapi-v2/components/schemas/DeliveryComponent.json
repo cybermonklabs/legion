@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "parent"
+  ],
+  "type": "object"
+}

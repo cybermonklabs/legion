@@ -1,0 +1,664 @@
+{
+  "turnFrames": [
+    {
+      "name": "running and stoppable",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": true,
+        "turnId": "turn-1",
+        "stoppable": true
+      }
+    },
+    {
+      "name": "idle and stoppable",
+      "valid": true,
+      "value": { "v": 1, "kind": "turn", "seq": 2, "running": false, "stoppable": true }
+    },
+    {
+      "name": "running and not stoppable",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 3,
+        "running": true,
+        "turnId": "turn-2",
+        "stoppable": false,
+        "reason": "The session does not support stopping turns."
+      }
+    },
+    {
+      "name": "idle and not stoppable at the highest safe sequence",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 9007199254740991,
+        "running": false,
+        "stoppable": false,
+        "reason": "The session does not support stopping turns."
+      }
+    },
+    {
+      "name": "turn id and reason at the Unicode limit",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 4,
+        "running": true,
+        "turnId": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀",
+        "stoppable": false,
+        "reason": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀"
+      }
+    },
+    {
+      "name": "not an object",
+      "valid": false,
+      "value": null
+    },
+    {
+      "name": "unknown version",
+      "valid": false,
+      "value": { "v": 2, "kind": "turn", "seq": 1, "running": false, "stoppable": true }
+    },
+    {
+      "name": "wrong frame kind",
+      "valid": false,
+      "value": { "v": 1, "kind": "settings", "seq": 1, "running": false, "stoppable": true }
+    },
+    {
+      "name": "missing sequence",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "running": false, "stoppable": true }
+    },
+    {
+      "name": "string sequence",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": "1", "running": false, "stoppable": true }
+    },
+    {
+      "name": "zero sequence",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 0, "running": false, "stoppable": true }
+    },
+    {
+      "name": "negative sequence",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": -1, "running": false, "stoppable": true }
+    },
+    {
+      "name": "fractional sequence",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1.5, "running": false, "stoppable": true }
+    },
+    {
+      "name": "unsafe sequence",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 9007199254740992,
+        "running": false,
+        "stoppable": true
+      }
+    },
+    {
+      "name": "missing running flag",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1, "stoppable": true }
+    },
+    {
+      "name": "nonboolean running flag",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1, "running": "false", "stoppable": true }
+    },
+    {
+      "name": "running without a turn id",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1, "running": true, "stoppable": true }
+    },
+    {
+      "name": "idle with a turn id",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "turnId": "turn-1",
+        "stoppable": true
+      }
+    },
+    {
+      "name": "idle with a null turn id",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "turnId": null,
+        "stoppable": true
+      }
+    },
+    {
+      "name": "empty turn id",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": true,
+        "turnId": "",
+        "stoppable": true
+      }
+    },
+    {
+      "name": "nonstring turn id",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1, "running": true, "turnId": 1, "stoppable": true }
+    },
+    {
+      "name": "turn id past the Unicode limit",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": true,
+        "turnId": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀x",
+        "stoppable": true
+      }
+    },
+    {
+      "name": "missing stoppable flag",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1, "running": false }
+    },
+    {
+      "name": "nonboolean stoppable flag",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1, "running": false, "stoppable": 0 }
+    },
+    {
+      "name": "not stoppable without a reason",
+      "valid": false,
+      "value": { "v": 1, "kind": "turn", "seq": 1, "running": false, "stoppable": false }
+    },
+    {
+      "name": "stoppable with a reason",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "stoppable": true,
+        "reason": "No stop."
+      }
+    },
+    {
+      "name": "stoppable with a null reason",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "stoppable": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "not stoppable with an empty reason",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "stoppable": false,
+        "reason": ""
+      }
+    },
+    {
+      "name": "not stoppable with a nonstring reason",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "stoppable": false,
+        "reason": []
+      }
+    },
+    {
+      "name": "reason past the Unicode limit",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "kind": "turn",
+        "seq": 1,
+        "running": false,
+        "stoppable": false,
+        "reason": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀x"
+      }
+    }
+  ],
+  "interrupts": [
+    {
+      "name": "stop a named turn",
+      "valid": true,
+      "value": { "v": 1, "type": "interrupt", "turnId": "turn-1" }
+    },
+    {
+      "name": "turn id at the Unicode limit",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "type": "interrupt",
+        "turnId": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀"
+      }
+    },
+    {
+      "name": "not an object",
+      "valid": false,
+      "value": []
+    },
+    {
+      "name": "unknown version",
+      "valid": false,
+      "value": { "v": 2, "type": "interrupt", "turnId": "turn-1" }
+    },
+    {
+      "name": "replay is not a stop",
+      "valid": false,
+      "value": { "v": 1, "type": "replay", "turnId": "turn-1" }
+    },
+    {
+      "name": "watch is not a stop",
+      "valid": false,
+      "value": { "v": 1, "type": "watch", "turnId": "turn-1" }
+    },
+    {
+      "name": "missing turn id",
+      "valid": false,
+      "value": { "v": 1, "type": "interrupt" }
+    },
+    {
+      "name": "empty turn id",
+      "valid": false,
+      "value": { "v": 1, "type": "interrupt", "turnId": "" }
+    },
+    {
+      "name": "nonstring turn id",
+      "valid": false,
+      "value": { "v": 1, "type": "interrupt", "turnId": 42 }
+    },
+    {
+      "name": "turn id past the Unicode limit",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "type": "interrupt",
+        "turnId": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀x"
+      }
+    }
+  ],
+  "interruptAnswers": [
+    {
+      "name": "stopped without withdrawals",
+      "valid": true,
+      "value": { "v": 1, "outcome": "stopped", "withdrawn": [] }
+    },
+    {
+      "name": "stopped with withdrawals",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": [
+          "11111111-1111-4111-8111-111111111111",
+          "22222222-2222-4222-8222-222222222222"
+        ]
+      }
+    },
+    {
+      "name": "stopped with 100 withdrawals",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": [
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10",
+          "11",
+          "12",
+          "13",
+          "14",
+          "15",
+          "16",
+          "17",
+          "18",
+          "19",
+          "20",
+          "21",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "28",
+          "29",
+          "30",
+          "31",
+          "32",
+          "33",
+          "34",
+          "35",
+          "36",
+          "37",
+          "38",
+          "39",
+          "40",
+          "41",
+          "42",
+          "43",
+          "44",
+          "45",
+          "46",
+          "47",
+          "48",
+          "49",
+          "50",
+          "51",
+          "52",
+          "53",
+          "54",
+          "55",
+          "56",
+          "57",
+          "58",
+          "59",
+          "60",
+          "61",
+          "62",
+          "63",
+          "64",
+          "65",
+          "66",
+          "67",
+          "68",
+          "69",
+          "70",
+          "71",
+          "72",
+          "73",
+          "74",
+          "75",
+          "76",
+          "77",
+          "78",
+          "79",
+          "80",
+          "81",
+          "82",
+          "83",
+          "84",
+          "85",
+          "86",
+          "87",
+          "88",
+          "89",
+          "90",
+          "91",
+          "92",
+          "93",
+          "94",
+          "95",
+          "96",
+          "97",
+          "98",
+          "99",
+          "100"
+        ]
+      }
+    },
+    {
+      "name": "nothing to stop",
+      "valid": true,
+      "value": { "v": 1, "outcome": "nothing_to_stop" }
+    },
+    {
+      "name": "cannot stop with a reason",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "outcome": "cannot_stop",
+        "reason": "The session does not support stopping turns."
+      }
+    },
+    {
+      "name": "cannot stop with a reason at the Unicode limit",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "outcome": "cannot_stop",
+        "reason": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀"
+      }
+    },
+    {
+      "name": "not an object",
+      "valid": false,
+      "value": "stopped"
+    },
+    {
+      "name": "unknown version",
+      "valid": false,
+      "value": { "v": 2, "outcome": "stopped", "withdrawn": [] }
+    },
+    {
+      "name": "missing outcome",
+      "valid": false,
+      "value": { "v": 1 }
+    },
+    {
+      "name": "unknown outcome",
+      "valid": false,
+      "value": { "v": 1, "outcome": "no_answer" }
+    },
+    {
+      "name": "stopped without a list",
+      "valid": false,
+      "value": { "v": 1, "outcome": "stopped" }
+    },
+    {
+      "name": "stopped with a null list",
+      "valid": false,
+      "value": { "v": 1, "outcome": "stopped", "withdrawn": null }
+    },
+    {
+      "name": "stopped with a nonstring in the list",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111", 42]
+      }
+    },
+    {
+      "name": "stopped with a null in the list",
+      "valid": false,
+      "value": { "v": 1, "outcome": "stopped", "withdrawn": [null] }
+    },
+    {
+      "name": "stopped with 101 withdrawals",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": [
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10",
+          "11",
+          "12",
+          "13",
+          "14",
+          "15",
+          "16",
+          "17",
+          "18",
+          "19",
+          "20",
+          "21",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "28",
+          "29",
+          "30",
+          "31",
+          "32",
+          "33",
+          "34",
+          "35",
+          "36",
+          "37",
+          "38",
+          "39",
+          "40",
+          "41",
+          "42",
+          "43",
+          "44",
+          "45",
+          "46",
+          "47",
+          "48",
+          "49",
+          "50",
+          "51",
+          "52",
+          "53",
+          "54",
+          "55",
+          "56",
+          "57",
+          "58",
+          "59",
+          "60",
+          "61",
+          "62",
+          "63",
+          "64",
+          "65",
+          "66",
+          "67",
+          "68",
+          "69",
+          "70",
+          "71",
+          "72",
+          "73",
+          "74",
+          "75",
+          "76",
+          "77",
+          "78",
+          "79",
+          "80",
+          "81",
+          "82",
+          "83",
+          "84",
+          "85",
+          "86",
+          "87",
+          "88",
+          "89",
+          "90",
+          "91",
+          "92",
+          "93",
+          "94",
+          "95",
+          "96",
+          "97",
+          "98",
+          "99",
+          "100",
+          "101"
+        ]
+      }
+    },
+    {
+      "name": "stopped with a reason",
+      "valid": false,
+      "value": { "v": 1, "outcome": "stopped", "withdrawn": [], "reason": "No stop." }
+    },
+    {
+      "name": "nothing to stop with withdrawals",
+      "valid": false,
+      "value": { "v": 1, "outcome": "nothing_to_stop", "withdrawn": [] }
+    },
+    {
+      "name": "nothing to stop with a null reason",
+      "valid": false,
+      "value": { "v": 1, "outcome": "nothing_to_stop", "reason": null }
+    },
+    {
+      "name": "cannot stop without a reason",
+      "valid": false,
+      "value": { "v": 1, "outcome": "cannot_stop" }
+    },
+    {
+      "name": "cannot stop with an empty reason",
+      "valid": false,
+      "value": { "v": 1, "outcome": "cannot_stop", "reason": "" }
+    },
+    {
+      "name": "cannot stop with a null reason",
+      "valid": false,
+      "value": { "v": 1, "outcome": "cannot_stop", "reason": null }
+    },
+    {
+      "name": "cannot stop with a reason past the Unicode limit",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "cannot_stop",
+        "reason": "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggghhhhhhhhhhiiiiiiiiiijjjjjjjjjjkkkkkkkkkkllllllllllmmmmmmmmmmnnnnnnnnnnooooooooooppppppppppqqqqqqqqqqrrrrrrrrrrssssssssssttttttttt😀x"
+      }
+    },
+    {
+      "name": "cannot stop with withdrawals",
+      "valid": false,
+      "value": { "v": 1, "outcome": "cannot_stop", "reason": "No stop.", "withdrawn": [] }
+    }
+  ]
+}

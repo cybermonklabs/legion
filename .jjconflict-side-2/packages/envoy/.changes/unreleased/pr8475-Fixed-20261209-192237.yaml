@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Approval carry uses at most half of a merge-window pass's existing worker budget, with time reserved for live account reads before conflict questions run.
+  Forward-merge requests can carry a deadline; the worker returns completed pairs before it and an error for each unfinished pair, without waiting on blocked pair work.
+  The client retains answers from completed requests when another request fails.
+  Git commands bound their wait for output pipes after cancellation or process exit.
+  Deadline tests use an owned fake clock.
+  Timing assertions count scheduler stalls only inside the measured interval.
+time: 2026-12-09T19:22:37Z
+custom:
+  Issue: pr8475

@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue"
+  ],
+  "type": "object"
+}
