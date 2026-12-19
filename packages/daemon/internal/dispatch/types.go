@@ -1159,6 +1159,12 @@ func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
 
+// DocumentDeletedSinceRead is Dispatch's own spelling of the 409 a content write gets when it names
+// a count of deletes below the document's: the document was deleted and restored since the read
+// the write was made from (packages/envoy/internal/dispatch/api/apicode, DocumentDeletedSinceRead).
+// No mechanism shares a value between this module and Dispatch's, so the spellings change together.
+const DocumentDeletedSinceRead = "DOCUMENT_DELETED_SINCE_READ"
+
 // Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
 // the issue carrying it, its phase word (plan, implement, test or review; phase.Handoff), its
 // version among that phase's records, and the actor that wrote it. The record's text is not read

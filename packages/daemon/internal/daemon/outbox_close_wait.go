@@ -21,6 +21,7 @@ import (
 // Dispatch refused the same way on every attempt, which finished the row.
 const (
 	closeWaitEditReplaced = "outbox close-wait.md changed since its token was read; the daemon's version replaced it"
+	closeWaitReadAgain    = "outbox close-wait.md was deleted and restored since its token was read; the daemon read it again and wrote its version"
 	closeWaitRefused      = "outbox close-wait.md write refused by Dispatch; the row finishes and the record keeps the wait"
 	closeWaitNoneStored   = "outbox close-wait.md row found no stored wait to write; the row finishes"
 	closeWaitUnwritable   = "outbox close-wait.md cannot be written by its slug; the row finishes and the record keeps the wait"
@@ -46,9 +47,11 @@ const closeWaitStaleAttempts = 5
 // that read gave. The first write names none, since no document stands. A token the document moved
 // past since the read, a person's edit say, is refused with the token that stands
 // (dispatch.StaleDocument). The row then writes once more over that token, at the same count, so
-// the daemon's version replaces the edit, and logs that it did. A refusal Dispatch makes the same
-// way on every attempt (dispatch.PermanentRefusal), a closed issue's ISSUE_CLOSED and a count a
-// delete moved past among them, is logged and finishes the row: the record keeps the wait, and
+// the daemon's version replaces the edit, and logs that it did. A delete and a restore since the
+// read are refused with DOCUMENT_DELETED_SINCE_READ: the row reads the token and the count again
+// and writes once more over what that read gave, and logs that it did. A refusal Dispatch makes the
+// same way on every attempt (dispatch.PermanentRefusal), a closed issue's ISSUE_CLOSED and a
+// document deleted now among them, is logged and finishes the row: the record keeps the wait, and
 // `legion state` shows it. Every other failure fails the run, and the row runs again on its backoff.
 func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, payload record.CloseWaitPublish) error {
 	if r.dispatch == nil {
@@ -89,6 +92,14 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		r.log.Warn(closeWaitEditReplaced, "row", row.ID, "issue", row.Issue, "read", over.Token, "standing", stale.Current)
 		over.Token = stale.Current
 		err = r.uploadCloseWait(ctx, row, content, over)
+	}
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) && refusal.Code == dispatch.DocumentDeletedSinceRead {
+		if again, readErr := r.dispatch.ArtifactToken(ctx, row.Issue, record.CloseWaitDocumentSlug); readErr == nil {
+			r.log.Warn(closeWaitReadAgain, "row", row.ID, "issue", row.Issue, "read", over.Token, "standing", again.Token)
+			over = again
+			err = r.uploadCloseWait(ctx, row, content, over)
+		}
 	}
 	if err != nil {
 		if cannotWriteCloseWait(row, err) {
