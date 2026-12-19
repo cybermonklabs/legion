@@ -1,0 +1,33 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -19,6 +20,9 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingOnce runs the C-4947-change-111 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -499,6 +503,12 @@
+ // concurrently and out of revision order, so changed reads the session's current state (Get) rather
+ // than trusting the order of its calls, and it must not block. stop unregisters it.
+ func (r *SessionRegistry) OnChange(changed func(sessionID string)) (stop func()) {
++	// C-4947-change-111: the first call waits 35 s before it takes changeMu, so the expiry timer
++	// that hold armed for 30 s fires first.
++	forcingOnce.Do(func() {
++		fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-change-111")
++		time.Sleep(35 * time.Second)
++	})
+ 	return r.register(&r.onChange, changed)
+ }
+ 

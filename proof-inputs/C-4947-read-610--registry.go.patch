@@ -1,0 +1,40 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,9 +7,11 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -20,6 +22,13 @@
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
+ 
++// The C-4947-read-610 forcing (forced-run.sh): forcingTTLOnce prints its marker once, and
++// forcingTTLTaken is set by the first call of TTL.
++var (
++	forcingTTLOnce  sync.Once
++	forcingTTLTaken atomic.Bool
++)
++
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+ // more than the writers of one session's entry at once - its processes registering and heartbeating
+@@ -890,6 +899,11 @@
+ // TTL returns the maximum age of the backing session bucket, the backstop the registry expires a
+ // cached row by. It is not the window a session's state is measured in (LiveWindow).
+ func (r *SessionRegistry) TTL() time.Duration {
++	// C-4947-read-610: the first call of TTL (the test's own) waits 65 s before it answers.
++	if forcingTTLTaken.CompareAndSwap(false, true) {
++		forcingTTLOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-610") })
++		time.Sleep(65 * time.Second)
++	}
+ 	r.mu.RLock()
+ 	defer r.mu.RUnlock()
+ 	return r.ttl
