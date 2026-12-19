@@ -146,7 +146,10 @@ export interface PendingEdits {
   /** In one transaction, created at the call: marks each row `holdPending` names that is still stored as
    * one kept unsent (as the method `holdPending` does), and appends each of `add` as this client's next row. The
    * store holds every change or, should the transaction fail, none. */
-  replace(change: { holdPending: readonly PendingKey[]; add: readonly NewPendingRow[] }): Promise<void>;
+  replace(change: {
+    holdPending: readonly PendingKey[];
+    add: readonly NewPendingRow[];
+  }): Promise<void>;
   /** Marks each row `keys` names that is still stored as one kept unsent, in one transaction, and
    * moves each such row of the old form to the new form in it. */
   holdPending(keys: readonly PendingKey[]): Promise<void>;

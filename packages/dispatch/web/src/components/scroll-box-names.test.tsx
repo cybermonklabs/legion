@@ -433,7 +433,10 @@ test("a scroller held out for a row that does not hold the focus is marked resti
     const pre = view.container.querySelector("[data-node-words] pre");
     const table = view.container.querySelector("[data-node-words] table");
     const restingScrollers = () => [isResting(pre), isResting(table)];
-    expect(restingScrollers(), "a row that holds no focus does not mark its scrollers resting").toEqual([true, true]);
+    expect(
+      restingScrollers(),
+      "a row that holds no focus does not mark its scrollers resting"
+    ).toEqual([true, true]);
     expect(readScroller(pre).tabIndex).toBe("-1");
 
     // The row takes the focus: both are kept, and no longer held aside.
@@ -443,7 +446,10 @@ test("a scroller held out for a row that does not hold the focus is marked resti
     expect(restingScrollers(), "a kept scroller stays marked resting").toEqual([false, false]);
 
     view.rerender(draw(false));
-    expect(restingScrollers(), "a scroller the row gave back is not marked resting again").toEqual([true, true]);
+    expect(restingScrollers(), "a scroller the row gave back is not marked resting again").toEqual([
+      true,
+      true,
+    ]);
 
     // The text is drawn with tab stops: the watcher that held its scrollers out ends.
     view.rerender(draw(false, true));

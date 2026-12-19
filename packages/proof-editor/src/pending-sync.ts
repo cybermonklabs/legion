@@ -1229,7 +1229,10 @@ export function startPendingSync({
         const recoveryKeeps = restoredRows.filter(
           (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
         );
-        const holdPending = [...setAsideRows.map((row) => row.key), ...recoveryKeeps.map((row) => row.key)];
+        const holdPending = [
+          ...setAsideRows.map((row) => row.key),
+          ...recoveryKeeps.map((row) => row.key),
+        ];
         await edits.replace({ add: [{ kind: "recovery", update: recovery }], holdPending });
         const gone = new Set(holdPending.map(keyText));
         const keptSeqs = new Set(

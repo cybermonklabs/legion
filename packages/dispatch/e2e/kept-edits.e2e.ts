@@ -135,7 +135,11 @@ test("edits saved against a history the document was rebuilt from are kept unsen
       .toEqual({ missing: [], backInWorkflow: [] });
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
     await expect(line).toBeVisible();
-    await storedTextStays(document.id, stored, "the stored text, while the page holds rows set aside");
+    await storedTextStays(
+      document.id,
+      stored,
+      "the stored text, while the page holds rows set aside"
+    );
 
     await line.click();
     let panel = keptEditsPanel(page);

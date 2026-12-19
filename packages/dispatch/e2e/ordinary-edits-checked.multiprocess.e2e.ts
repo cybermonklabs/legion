@@ -1155,9 +1155,10 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
         timeout: 30_000,
       })
       .toBeDefined();
-    expect(await textOn("b", id, "live"), "U is pending on B: its room shows neither").not.toContain(
-      "U-edit"
-    );
+    expect(
+      await textOn("b", id, "live"),
+      "U is pending on B: its room shows neither"
+    ).not.toContain("U-edit");
     expect(await pendingRanges(author, id, [u]), "U is still a pending row").toEqual([true]);
     await expectNothingRefused([author, observer], "U pending");
     expectNoServerClose(author, "U pending");

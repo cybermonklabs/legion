@@ -12,7 +12,11 @@
  * access can be checked for it then; a read that was refused or failed shows it to no one.
  */
 
-import { type KeptRow, rowBelowDeleteCount, rowStillPending } from "@legion/proof-editor/pending-store";
+import {
+  type KeptRow,
+  rowBelowDeleteCount,
+  rowStillPending,
+} from "@legion/proof-editor/pending-store";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";

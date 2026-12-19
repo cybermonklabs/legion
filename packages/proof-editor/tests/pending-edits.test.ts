@@ -348,7 +348,11 @@ test("holdPending marks a row of this build's form and moves a row of v36.7.0's 
   await writer.record(edit(62, "new")).written;
   const reader = await open(artifact, 9, 0, alice);
 
-  await reader.holdPending([[artifact, 61, 1], newFormKey(artifact, 62, 1), newFormKey(artifact, 63, 1)]);
+  await reader.holdPending([
+    [artifact, 61, 1],
+    newFormKey(artifact, 62, 1),
+    newFormKey(artifact, 63, 1),
+  ]);
 
   expect(await v36Reach(artifact)).toBe(0);
   const stored = await storedRowsOf(artifact);

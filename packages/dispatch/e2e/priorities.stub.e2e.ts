@@ -1,4 +1,5 @@
-/** The priorities page over one recorded answer of the priorities read: the tab of priority work
+/** @stack stub
+ *  The priorities page over one recorded answer of the priorities read: the tab of priority work
  *  in backlog or icebox with the row of an issue that states a live priority and stands in
  *  backlog, the priorities table sorted by the column an older link names and drawn by the layout
  *  a reader's browser kept under that column's former id, the list's layout kept under the key it
@@ -6,8 +7,8 @@
  *  former id and under its id now, beside a second live priority under which no issue stands.
  *  Each reads what the browser draws from that fixed answer and what it keeps in its own storage,
  *  and none of it is a claim about what the server decides, so the row runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). Each load
- *  after the first starts from a storage seeded as the release before left it: each table's
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  Each load after the first starts from a storage seeded as the release before left it: each table's
  *  layout moves before the app's first render (`moveFormerPriorityLayouts`,
  *  `web/src/features/priorities/former-layouts.ts`, which `web/src/main.tsx` calls), and the
  *  priorities table reads an address's sort by the column's former id the same way
@@ -76,7 +77,7 @@ const test = stubbed(async () => {
   return { issue: issue.key, priority: priority.title, second: second.title, title: issue.title };
 });
 
-test("the priorities page lists priority work in backlog or icebox and moves the layouts a reader kept @pr", async ({
+test("the priorities page lists priority work in backlog or icebox and moves the layouts a reader kept", async ({
   page,
   scene,
 }) => {

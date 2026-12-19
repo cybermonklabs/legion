@@ -19,8 +19,8 @@ import {
   elementsNamed,
   lastFrameIndexThrough,
   lastSocket,
-  paragraphText,
   leftPendingOn,
+  paragraphText,
   QUIET_MS,
   refusalCloses,
   refusalLogLines,
@@ -532,22 +532,29 @@ async function refusedRow(
   // Before anything is sent: B, another client's edit, builds on the invalid update, A and D do
   // not, and C is the invalid update's client continuing after it in another block.
   expect(buildsOn(rows.b.update, rows.invalid.range), "B builds on the invalid update").toBe(true);
-  expect(leftPendingOn(document.state, [rows.a.update, rows.b.update]), "B waits for it").toBe(true);
+  expect(leftPendingOn(document.state, [rows.a.update, rows.b.update]), "B waits for it").toBe(
+    true
+  );
   expect(buildsOn(rows.a.update, rows.invalid.range), "A builds on nothing new").toBe(false);
-  expect(leftPendingOn(document.state, [rows.a.update]), "A applies to the stored state").toBe(false);
+  expect(leftPendingOn(document.state, [rows.a.update]), "A applies to the stored state").toBe(
+    false
+  );
   for (const row of setAside) {
     expect(buildsOn(rows.d.update, row.range), "D builds on nothing the refusal sets aside").toBe(
       false
     );
   }
-  expect(leftPendingOn(document.state, [rows.d.update]), "D applies to the stored state").toBe(false);
+  expect(leftPendingOn(document.state, [rows.d.update]), "D applies to the stored state").toBe(
+    false
+  );
   expect(rows.c.range.from, "C continues the invalid update's client after it").toBe(
     rows.invalid.range.to
   );
   expect(buildsOn(rows.c.update, rows.invalid.range), "C changes another block").toBe(false);
-  expect(leftPendingOn(document.state, [rows.a.update, rows.c.update]), "C waits for x's clocks").toBe(
-    true
-  );
+  expect(
+    leftPendingOn(document.state, [rows.a.update, rows.c.update]),
+    "C waits for x's clocks"
+  ).toBe(true);
 
   const context = await contextOn(browser, "a");
   try {
