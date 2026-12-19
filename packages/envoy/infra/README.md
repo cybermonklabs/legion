@@ -6687,16 +6687,23 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
-with the auth callout, none of those entries configures a static user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
+user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
 `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one account of the
 OSS Verify find-index runner and of the Job that makes its consumer. List `topology/-/*=<account>`
 once for each account of the provisioning Job that runs `envoy-infra topology apply`; that account
-holds no other entry for the user `service`, so the Job runs under an account of its own. List at
-most one `proof-frontier` entry for the dedicated Kubernetes workload below. A client asks for a
+holds no other entry for the user `service`, so the Job runs under an account of its own. List
+`consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
+ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
+most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
+reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
+that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
+answered with `natsgrant.ClickHouse`. A client asks for a
 `stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
 `natscred.StepDown` presents) and for an entry of every other kind with the user `service`. The
 user selects one entry when an account has both a `stepdown` entry and one entry of another kind.

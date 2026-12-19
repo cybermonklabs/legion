@@ -245,9 +245,10 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 // present naming comments alone, with a slot free and an embedder that never answers, to what any
 // meaning search does (runSearch, embedQuery): it takes a meaning slot, which it holds while it
 // waits, so the process's four slots still bound the embedding calls such searches make; its
-// embedding ends at searchEmbedTimeout; and it answers its keyword hits marked
-// embedder_unavailable, its record naming embed_timeout. The control is the search taking no slot,
-// under which every slot is still free while it waits.
+// embedding ends at searchEmbedTimeout, or sooner where the search's bound less what it keeps for
+// its page statement ends first (searchEmbedWaitReserve, queryEmbedding.collect); and it answers its
+// keyword hits marked embedder_unavailable, its record naming embed_timeout. The control is the
+// search taking no slot, under which every slot is still free while it waits.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)
@@ -268,8 +269,10 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 		t.Errorf("%s holds no meaning slot while it waits on the embedder: its embedding calls are bounded by nothing", target)
 	}
 	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the search's answer", answered))
-	if waited := time.Since(started); waited < searchEmbedTimeout {
-		t.Errorf("%s answered after %v, want no sooner than the embedding's bound, %v", target, waited, searchEmbedTimeout)
+	bound := min(searchEmbedTimeout, served.statementBound()-searchEmbedWaitReserve)
+	if waited := time.Since(started); waited < bound {
+		t.Errorf("%s answered after %v, want no sooner than the earlier of the embedding's bound and the search's bound less its page statement's share, %v",
+			target, waited, bound)
 	}
 	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
 		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {

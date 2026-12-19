@@ -7,6 +7,7 @@ require (
 	cloud.google.com/go/auth v0.24.4
 	cloud.google.com/go/auth/oauth2adapt v0.3.1
 	cloud.google.com/go/iam v1.15.1
+	cloud.google.com/go/kms v1.33.0
 	cloud.google.com/go/secretmanager v1.22.0
 	github.com/1password/onepassword-sdk-go v0.4.1
 	github.com/anthropics/anthropic-sdk-go v1.84.0
@@ -77,7 +78,9 @@ require (
 )
 
 require (
+	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
+	cloud.google.com/go/longrunning v1.5.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect

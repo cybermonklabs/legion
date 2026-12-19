@@ -235,14 +235,20 @@ func meaningCatalogBoundOf(first string) (time.Duration, bool) {
 // the read took, so its milliseconds differ in every transaction.
 var meaningCatalogNumbers = regexp.MustCompile(`[0-9]+`)
 
-// meaningCatalogBM25Texts is every text of the bm25 read (readBM25), in its exact and its capped
-// form, for every set of kinds and each of its forms, the several-projects and Until ones.
+// meaningCatalogBM25Texts is every text of the bm25 read (readBM25), in its exact form on each path
+// and in its capped form, for every set of kinds and each of its forms, the several-projects and
+// Until ones.
 var meaningCatalogBM25Texts = sync.OnceValue(func() map[string]bool {
 	texts := map[string]bool{}
 	for kinds := range searchStatementsByKinds {
 		statements := searchKinds(kinds).statements()
-		for _, text := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil,
-			statements.bm25Capped, statements.bm25CappedSeveral, statements.bm25CappedUntil, statements.bm25CappedSeveralUntil} {
+		for path := range searchBM25Paths {
+			for _, text := range []string{statements.bm25Read[path], statements.bm25ReadSeveral[path], statements.bm25ReadUntil[path],
+				statements.bm25ReadSeveralUntil[path]} {
+				texts[text] = true
+			}
+		}
+		for _, text := range []string{statements.bm25Capped, statements.bm25CappedSeveral, statements.bm25CappedUntil, statements.bm25CappedSeveralUntil} {
 			texts[text] = true
 		}
 	}
@@ -250,9 +256,10 @@ var meaningCatalogBM25Texts = sync.OnceValue(func() map[string]bool {
 })
 
 // meaningCatalogBM25Read reports whether statement is one readBM25 sends and a query: the query's
-// reading (readSearchEngine) or the read itself. Its plan settings and their reset are settings.
+// reading (readSearchEngine), the read's share of its projects (searchBM25PathFor) or the read
+// itself. Its plan settings and their reset are settings.
 func meaningCatalogBM25Read(statement string) bool {
-	return statement == searchEngineReadingSQL || meaningCatalogBM25Texts()[statement]
+	return statement == searchEngineReadingSQL || statement == searchBM25ProjectShares || meaningCatalogBM25Texts()[statement]
 }
 
 // meaningCatalogSources is each meaning statement the server builds, by its text, with the names

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  An architect's `release_children` takes a child the daemon records in another tree whose root is
+  parked (in backlog or icebox, its linger run out), where it answered `409 CHILD_IN_OTHER_TREE`,
+  or, for a child Dispatch shows in progress, testing, under review or in retro,
+  `409 ISSUE_ALREADY_RELEASED` (contract entry 20261218203636, parked-tree-adoption). The release
+  moves the child into the architect's tree in any phase, with every record of the parked tree
+  beneath it, and writes it todo, which runs it again there at its next generation; the rest of the
+  parked tree stays where it stands. A moved record beneath it that Dispatch shows in one of those
+  statuses is released the same way later. `register_plan` and the architect's other routes take
+  the moved issues. A member of a live tree, or of a tree still in its linger, keeps its refusal,
+  and so does a child Dispatch shows done.
+time: 2026-12-18T20:36:36Z
+custom:
+  Issue: INFRA-7180
