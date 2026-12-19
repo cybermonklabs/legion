@@ -410,7 +410,7 @@ fleet_reads H1 "$head_commit"
 # hold after B1, and not the versions above the base's newest. A version is its migration's
 # timestamp, and the base may be a commit holding every unmerged branch this child builds on, whose
 # newest migration can sort after every one of this head's; the store applies each version
-# schema_migrations does not record, wherever it sorts (store.go, migrate).
+# schema_migrations does not record, wherever it sorts (migrate.go, migrate).
 query H1 "read the versions of schema_migrations after this head's boot" \
   "select version from schema_migrations order by version"
 printf '%s\n' "$answer" >"$work/head.migrations"

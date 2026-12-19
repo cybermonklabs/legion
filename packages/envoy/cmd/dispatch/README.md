@@ -3766,7 +3766,7 @@ If the catalog read fails, Dispatch logs a warning and continues to start.
 
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
-nothing at boot refuses a schema newer than the binary knows, since the runner applies or skips the versions it has not recorded and judges only the versions it has a file of (`internal/dispatch/store/store.go`, `migrate`).
+nothing at boot refuses a schema newer than the binary knows, since the runner applies or skips the versions it has not recorded and judges only the versions it has a file of (`internal/dispatch/store/migrate.go`, `migrate`).
 A later release records the identity of each version's first file (`pgmigrate.Migration.RecordedIdentity`, "A recorded version under another file" below), so what it records of a version the old build has a file of is an identity that file accepts.
 So a schema change is expand-then-contract across two releases.
 The expanding migration adds, with a default or a backfill, and the release that ships it writes both shapes;
@@ -4440,7 +4440,7 @@ Its own deploy stopped the earlier release, or scaled it to zero, before the new
 A failed deploy recovers forward, not by rolling the image back.
 Only the new release's API holds the limit; nothing in the database does.
 Boot has no check that refuses a schema newer than the binary knows:
-the runner reads every recorded row and judges identities only for versions this build has a file for, leaving other versions unchanged; it applies or skips its own unrecorded versions (`internal/dispatch/store/store.go`, `migrateThrough`; `pgmigrate.ReconcileRecorded`).
+the runner reads every recorded row and judges identities only for versions this build has a file for, leaving other versions unchanged; it applies or skips its own unrecorded versions (`internal/dispatch/store/migrate.go`, `migrateThrough`; `pgmigrate.ReconcileRecorded`).
 So an earlier release left serving after `0113`, or started again over it by a rollback, writes as it always did, and can build a chain past the limit again.
 Such a chain, or one written by direct SQL, fails every read of its issues with `500`, a project's list included.
 The API repairs an acyclic one: `PATCH` an ancestor that still reads (its `GET` answers `200`) with `{"parent": null}`.
@@ -4519,7 +4519,7 @@ Nothing validates it later — every row below the migration carries no sequence
 `0120` also creates `artifact_reviews_by_artifact_event_seq` on `(artifact_id, event_seq desc nulls
 last, created_at desc, id desc)`, `docs.ReviewOrder` per document, so the newest-review reads (`docs.LatestApprovedReview`, `docs.NewestReview`) take one index entry rather than sort every review of the document.
 It is a plain `create index`, not `concurrently`:
-this unmarked migration runs inside one transaction (`internal/dispatch/store/store.go`, `pgmigrate.Exec`), where `concurrently` cannot run.
+this unmarked migration runs inside one transaction (`internal/dispatch/store/migrate.go`, `pgmigrate.Exec`), where `concurrently` cannot run.
 The build takes no lock the migration does not already hold
 — its `alter table` statements hold `artifact_reviews`' `ACCESS EXCLUSIVE` — and holds it while it reads the table's rows;
 the build refuses and rewrites no row.
@@ -4581,7 +4581,7 @@ A B-tree entry holds at most 2704 bytes, and both indexes keyed the id itself, s
 under the 32-byte key every such write is written.
 `asks_block_id_unique` still keeps `(block_artifact_id, block_id)` unique under its name, and each index keeps the first column every read of it leads with, so the earlier release writes and reads through them as before.
 Each drop holds `asks` `ACCESS EXCLUSIVE` until the migration commits, so every read and write of an ask waits while the two indexes build over its rows.
-Each rebuild is a plain `create index`, not `concurrently`, which cannot run inside this unmarked migration's transaction (`internal/dispatch/store/store.go`, `pgmigrate.Exec`).
+Each rebuild is a plain `create index`, not `concurrently`, which cannot run inside this unmarked migration's transaction (`internal/dispatch/store/migrate.go`, `pgmigrate.Exec`).
 How long that wait lasts under production-scale data is unmeasured:
 this entry claims no duration, since a run on a throwaway Postgres gives a number off other disks, another cache and no live workload, which a deployer must not plan a lock window by.
 It refuses and rewrites no row: rows the old unique index held apart differ in their id, so they differ in its SHA-256.
