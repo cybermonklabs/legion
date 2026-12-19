@@ -1,6 +1,14 @@
-import { mkdir, readFile, rename, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { blocks, type Fields, fields } from "./live-conversation-runtime";
+import {
+  blocks,
+  digest,
+  type Fields,
+  fields,
+  type Journal,
+  readObject,
+  text,
+} from "./live-conversation-runtime";
 
 /** Where a delivery stands in a Codex session's inbox directory, `<PLUGIN_DATA>/codex-inbox/
  *  <thread>`, as `codex-inbox.ts` in packages/claude-envoy/src/codex lays it out: waiting for the
@@ -68,4 +76,50 @@ export async function removeTaken(
     moved.push(name);
   }
   return moved;
+}
+
+/** A record the plugin kept of what it handed Codex, its words left out: the messages of a hook
+ *  context (`contextRecord`), or whose message one line it queued was (`sent/<client id>.json`). */
+export async function inboxRecord(file: string): Promise<Fields[]> {
+  try {
+    const kept = readObject(await readFile(file, "utf8"));
+    return (Array.isArray(kept.items) ? blocks(kept.items) : [kept]).map((entry) => {
+      const { content: _content, ...rest } = entry;
+      return rest;
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * What the plugin kept of the hook context of text `context` on row `line` of the rollout
+ * `journal` reads, from the session's inbox directory `inbox`; none where that row holds no such
+ * context. Each hook writes its record under the digest of the text and the byte the rollout ended
+ * at then (`contexts/<sha256>/<byte>-<random>.json`), and the plugin's reader (`recorded` in
+ * `inboxDeliveries`, packages/claude-envoy/src/codex/codex-inbox.ts) asks of each context of the
+ * text in rollout order, each taking the earliest record at or before the byte its row starts at
+ * that no earlier one took. A hook handed no `transcript_path` writes none.
+ */
+export async function contextRecord(
+  inbox: string,
+  journal: Journal,
+  line: number,
+  context: string
+): Promise<Fields[]> {
+  const folder = join(inbox, "contexts", digest(context));
+  const records = (await readdir(folder).catch((): string[] => []))
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => ({ from: Number.parseInt(name, 10), name }))
+    .filter(({ from }) => Number.isSafeInteger(from) && from >= 0)
+    .sort((left, right) => left.from - right.from);
+  for (const row of await journal.read()) {
+    if (row.line > line) break;
+    if (!hookContextParts(row).some((part) => text(part.text) === context)) continue;
+    const start = journal.startOf(row.line);
+    const index = records.findIndex(({ from }) => from <= start);
+    const [taken] = index < 0 ? [] : records.splice(index, 1);
+    if (row.line === line) return taken === undefined ? [] : inboxRecord(join(folder, taken.name));
+  }
+  return [];
 }

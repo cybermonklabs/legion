@@ -53,7 +53,7 @@ import {
   sessionStartContexts,
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
-import { inboxItems, removeTaken } from "./live-conversation-codex-inbox";
+import { contextRecord, inboxItems, removeTaken } from "./live-conversation-codex-inbox";
 import { pairContextProblems } from "./live-conversation-codex-stages";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { appendixAnswer } from "./live-conversation-native-pi";
@@ -61,6 +61,7 @@ import {
   blocks,
   type Fields,
   fields,
+  Journal,
   type TranscriptRow,
   text,
   watchPaneInputs,
@@ -3266,6 +3267,72 @@ test("The earlier release's queued record names a line by its position and order
   expect(earlierQueuedRecord(rows, records, 9)?.take).toEqual({ messageId: "send-1" });
   expect(earlierQueuedRecord(rows, records, 12)?.take).toEqual({ messageId: "send-2" });
   expect(earlierQueuedRecord(rows, records, 15)).toBeUndefined();
+});
+
+test("A hook context's record is the earliest of its words' records written at or before its first byte that no earlier context of those words named, as the plugin names them", async () => {
+  const directory = temporary();
+  const inbox = join(directory, "codex-inbox", "a-thread");
+  const cardWords = "Messages delivered to this session while it worked:\n\nSO6 MAIN-1 card.";
+  const startWords = "Envoy is connected for this session.";
+  const context = (id: string, said: string) =>
+    JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "message",
+        id,
+        role: "developer",
+        content: [{ type: "input_text", text: said }],
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["hooks.additional_context"],
+        },
+      },
+    });
+  const output = (said: string) =>
+    JSON.stringify({
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "call-1", output: said },
+    });
+  const lines = [
+    JSON.stringify({ type: "session_meta", payload: { id: "a-thread" } }),
+    context("ctx-card-1", cardWords),
+    // Two-byte characters, so a start counted in characters falls short of the bytes.
+    output("café crème"),
+    context("ctx-card-2", cardWords),
+    output(""),
+    context("ctx-start", startWords),
+  ];
+  const rollout = join(directory, "rollout.jsonl");
+  writeFileSync(rollout, `${lines.join("\n")}\n`);
+  const startOf = (line: number) =>
+    lines.slice(0, line - 1).reduce((sum, earlier) => sum + Buffer.byteLength(earlier) + 1, 0);
+  const keep = (words: string, name: string, record: Fields) => {
+    const folder = join(
+      inbox,
+      "contexts",
+      new Bun.CryptoHasher("sha256").update(words).digest("hex")
+    );
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, name), JSON.stringify(record));
+  };
+  // Both hooks of the card's words ran before the first context of them was written.
+  keep(cardWords, "10-0a1b2c3d.json", {
+    items: [{ content: "SO6 MAIN-1 card.", eventId: "first" }],
+  });
+  keep(cardWords, "20-4e5f6a7b.json", {
+    items: [{ content: "SO6 MAIN-1 card.", eventId: "second" }],
+  });
+  keep(startWords, `${startOf(6)}-11223344.json`, { start: true });
+  keep(startWords, `${startOf(6) + 1}-55667788.json`, { start: true, late: true });
+  // No plugin of this checkout writes a record beside a digest's folder.
+  const digestOf = new Bun.CryptoHasher("sha256").update(cardWords).digest("hex");
+  writeFileSync(join(inbox, "contexts", `${digestOf}.json`), JSON.stringify({ eventId: "beside" }));
+  const journal = new Journal(rollout);
+  await journal.read();
+  expect(await contextRecord(inbox, journal, 2, cardWords)).toEqual([{ eventId: "first" }]);
+  expect(await contextRecord(inbox, journal, 4, cardWords)).toEqual([{ eventId: "second" }]);
+  expect(await contextRecord(inbox, journal, 6, startWords)).toEqual([{ start: true }]);
+  expect(await contextRecord(inbox, journal, 3, cardWords)).toEqual([]);
+  expect(await contextRecord(inbox, journal, 2, startWords)).toEqual([]);
 });
 
 // The stand-in runs the plugin's SessionStart hooks and logs each one's command, exit status and

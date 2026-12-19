@@ -212,19 +212,33 @@ export class Journal {
   private partial = "";
   private readonly decoder = new TextDecoder();
   private readonly rows: TranscriptRow[] = [];
+  /** The byte after each row's newline, by the row's line less one. */
+  private readonly ends: number[] = [];
+  private readonly first: number;
   /** The read that runs now, which every caller meanwhile shares, so no two read the same bytes. */
   private reading: Promise<TranscriptRow[]> | undefined;
 
   constructor(
     private readonly path: string,
     private offset = 0
-  ) {}
+  ) {
+    this.first = offset;
+  }
 
   read(): Promise<TranscriptRow[]> {
     this.reading ??= this.append().finally(() => {
       this.reading = undefined;
     });
     return this.reading;
+  }
+
+  /** The byte of the file at which row `line`, one this journal has read, starts. */
+  startOf(line: number): number {
+    const start = line === 1 ? this.first : this.ends[line - 2];
+    if (start === undefined || line > this.ends.length) {
+      throw new Error(`The journal has read no row ${line}`);
+    }
+    return start;
   }
 
   /** Reads the bytes after the offset, then decodes and appends their complete lines. */
@@ -248,7 +262,10 @@ export class Journal {
     }
     const lines = (this.partial + chunk).split("\n");
     this.partial = lines.pop() ?? "";
-    for (const line of lines) this.rows.push({ ...readObject(line), line: this.rows.length + 1 });
+    for (const line of lines) {
+      this.rows.push({ ...readObject(line), line: this.rows.length + 1 });
+      this.ends.push((this.ends.at(-1) ?? this.first) + Buffer.byteLength(line) + 1);
+    }
     return this.rows;
   }
 }

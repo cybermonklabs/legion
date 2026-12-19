@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report } from "./live-conversation-check";
 import { type CodexDelivery, cardCase, personCase, userMessageOf } from "./live-conversation-codex";
-import { inboxItems } from "./live-conversation-codex-inbox";
+import { contextRecord, inboxItems } from "./live-conversation-codex-inbox";
 import {
   type NativeCodex,
   type NativeCodexThread,
@@ -13,7 +13,6 @@ import {
 import { startLocalRealtimeBackend } from "./live-conversation-realtime-backend";
 import {
   blocks,
-  digest,
   type Fields,
   fields,
   type Rig,
@@ -41,8 +40,8 @@ async function kept(file: string): Promise<Fields[]> {
 
 /** The real PostToolUse context after line `after`: a developer item Codex itself marks
  *  `hooks.additional_context`, which the plugin recorded as handing Codex a delivery `matches`
- *  selects. Answers its row, the id its items take (`contextEvents` and `hookEvents` in the
- *  plugin's `codex-transcript.ts`) and what the plugin recorded of it. */
+ *  selects (`contextRecord`). Answers its row, the id its items take (`contextEvents` and
+ *  `hookEvents` in the plugin's `codex-transcript.ts`) and what the plugin recorded of it. */
 async function hookContext(
   runtime: NativeCodex,
   target: NativeCodexThread,
@@ -62,12 +61,9 @@ async function hookContext(
         const kinds = fields(payload.internal_chat_message_metadata_passthrough).content_item_kinds;
         for (const [index, part] of parts.entries()) {
           if (!Array.isArray(kinds) || kinds[index] !== "hooks.additional_context") continue;
-          const file = join(inbox(runtime, target), "contexts", `${digest(text(part.text))}.json`);
-          const record = await kept(file).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return undefined;
-            throw error;
-          });
-          if (record === undefined || !record.some(matches)) continue;
+          const directory = inbox(runtime, target);
+          const record = await contextRecord(directory, target.journal, row.line, text(part.text));
+          if (!record.some(matches)) continue;
           const id = text(payload.id);
           return { row, base: parts.length === 1 ? id : `${id}:${index}`, record };
         }

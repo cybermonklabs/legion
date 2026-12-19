@@ -13,6 +13,7 @@ import {
   type Report,
   unreportedFailures,
 } from "./live-conversation-check";
+import { contextRecord, inboxRecord } from "./live-conversation-codex-inbox";
 import {
   blocks,
   type CodexRuntime,
@@ -237,20 +238,6 @@ async function waitingWords(codex: CodexRuntime): Promise<string[]> {
     }
   }
   return words;
-}
-
-/** A record the plugin kept of what it handed Codex, its words left out: the messages of a hook
- *  context (`contexts/`), or whose message one line it queued was (`sent/<client id>.json`). */
-async function inboxRecord(file: string): Promise<Fields[]> {
-  try {
-    const kept = readObject(await readFile(file, "utf8"));
-    return (Array.isArray(kept.items) ? blocks(kept.items) : [kept]).map((entry) => {
-      const { content: _content, ...rest } = entry;
-      return rest;
-    });
-  } catch {
-    return [];
-  }
 }
 
 /** The record that names the user message the plugin queued on line `line` with the client id
@@ -588,7 +575,7 @@ async function hookCall(
 }
 
 /** The rollout row of the hook context `taken`, and what the plugin kept of that one context's
- *  text (`contexts/<sha256>.json`). */
+ *  text (`contextRecord`). */
 async function hookContext(
   step: CodexStep,
   taken: { payloadId: string; context: string },
@@ -600,9 +587,7 @@ async function hookContext(
     30000,
     step.signal
   );
-  const record = await inboxRecord(
-    join(inboxOf(step.codex), "contexts", `${digest(taken.context)}.json`)
-  );
+  const record = await contextRecord(inboxOf(step.codex), step.journal, row.line, taken.context);
   return { line: row.line, record };
 }
 
@@ -645,10 +630,11 @@ export async function sessionStartContexts(
  * Writes each context the session's own `SessionStart` hooks gave Codex (`sessionStartContexts`)
  * into the rollout as Codex writes a hook's context (`hookContextLine`), in the order the hooks
  * ran, under entry ids that name `tag`. Answers each with its entry id, its hook's command, its
- * text and what the plugin kept of that text (`contexts/<sha256>.json`).
+ * text and what the plugin kept of that one context (`contextRecord`).
  */
 async function sessionStart(
   codex: CodexRuntime,
+  journal: Journal,
   tag: string
 ): Promise<{ payloadId: string; command: string; context: string; record: Fields[] }[]> {
   const contexts = await sessionStartContexts(codex.hookLog);
@@ -663,13 +649,16 @@ async function sessionStart(
     codex,
     written.map(({ payloadId, context }) => hookContextLine(payloadId, context))
   );
+  const rows = await journal.read();
   return Promise.all(
-    written.map(async (started) => ({
-      ...started,
-      record: await inboxRecord(
-        join(inboxOf(codex), "contexts", `${digest(started.context)}.json`)
-      ),
-    }))
+    written.map(async (started) => {
+      const row = rows.find((row) => payloadIdOf(row) === started.payloadId);
+      if (row === undefined) throw new Error(`The rollout holds no row of ${started.payloadId}`);
+      return {
+        ...started,
+        record: await contextRecord(inboxOf(codex), journal, row.line, started.context),
+      };
+    })
   );
 }
 
@@ -950,7 +939,8 @@ export async function codexHistoryScenario(
         "c-codex-frames' committed frames hold no row of the fixture's SessionStart context"
       );
     }
-    for (const [index, { context, ...kept }] of (await sessionStart(codex, tag)).entries()) {
+    const written = await sessionStart(codex, journal, tag);
+    for (const [index, { context, ...kept }] of written.entries()) {
       started.push(kept);
       cases.push({
         baseline: "missing",
