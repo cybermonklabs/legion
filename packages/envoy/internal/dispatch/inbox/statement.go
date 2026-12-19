@@ -380,6 +380,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	ctes += `,
 	paged as materialized (
 		select e.kind, e.id, e.type, e.at from entries e
+		where (select pg_sleep(1.5)) is not null
 		order by e.at desc, e.id desc
 	)`
 	columns := []string{`array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
