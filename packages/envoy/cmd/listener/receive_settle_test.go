@@ -159,7 +159,9 @@ func (rig *receiverRig) unsettledCount() int {
 // outstanding message, well before its cap, and the record then says the new holder subscribed
 // beside a stale binding and is no longer unsettled.
 func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStreamOrder(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: the older message's ack wait times the row. Its lease is patient
+	// (patientLeaseTiming): the row holds one term from the take to its last check, and a term that
+	// ended on one late renewal would drop the held newer message and see it come back as delivery 2.
 	uri := testnats.URL(t)
 	const machineID = "box-expired"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -167,10 +169,11 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 	pushed := publishToTheDeadHolder(t, client, machineID, "older")
 
 	handle, received := recordingHandler()
-	rig := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	rig := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
 	waitFor(t, "pod-b to take the expired lease", rig.lease.Holding)
-	if status := rig.lease.Status(); status.How != leaseTakenExpired || !status.Settle {
-		t.Fatalf("pod-b's lease = %+v, want taken over an expired record, settling", status)
+	taken := rig.lease.Status()
+	if taken.How != leaseTakenExpired || !taken.Settle {
+		t.Fatalf("pod-b's lease = %+v, want taken over an expired record, settling", taken)
 	}
 	subscribed := rig.awaitState(t, receiveActive, 5*time.Second)
 	if after := subscribed.Sub(pushed); after >= consumerAckWait {
@@ -179,7 +182,16 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 	if !strings.Contains(rig.logs.String(), "receiving beside it") {
 		t.Fatalf("pod-b did not log receiving beside the dead holder's binding:\n%s", rig.logs.String())
 	}
-	// The newer message reaches pod-b at once; the older one only when its ack wait runs out.
+	// The newer message reaches pod-b at once; the older one only when its ack wait runs out. The
+	// newer one goes out at least 2 s after the durable pushed the older one, so its own ack wait
+	// ends 2 s after the hold does, which leaves the hold that long to deliver it and its handler to
+	// acknowledge it. Published at once instead, after a take that came as late as the older push (the
+	// record expires its ttl after the row wrote it, and a loaded machine's setup can take as long),
+	// both ack waits ended together, and the newer message came back as delivery 2 while the hold
+	// was delivering it (1 of 15 runs).
+	if wait := time.Until(pushed.Add(2 * time.Second)); wait > 0 {
+		time.Sleep(wait)
+	}
 	publishDurable(t, client, "newer")
 
 	first := awaitReceived(t, received, consumerAckWait+5*time.Second, "pod-b's first message")
@@ -188,6 +200,10 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 	// out when it was published, while pod-b's settle hold held both.
 	redelivered := deliveredLast(t, client, bus.ListenerDurable(machineID))
 	second := awaitReceived(t, received, 5*time.Second, "pod-b's second message")
+	if now := rig.lease.Status(); now.Term != taken.Term {
+		t.Fatalf("pod-b's lease left term %d for term %d during the row (its renewals failed for the lease's validity), so a message it held came back as a redelivery; the row holds one term:\n%s",
+			taken.Term, now.Term, rig.logs.String())
+	}
 	if first.data != "older" || first.delivered != 2 || second.data != "newer" || second.delivered != 1 {
 		t.Fatalf("pod-b delivered %q (delivery %d) then %q (delivery %d), want the older message redelivered, then the newer one",
 			first.data, first.delivered, second.data, second.delivered)
