@@ -52,7 +52,8 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 // from nodes reserved for another author and from a private project (seedReferencesPlants), on the
 // one-hop fixture, whose content holds every kind of link the read reads (newOneHopFixture), and on
 // 50 random graphs (loadRandomGraphs), whose links reach documents, blocks and blocks no version
-// holds.
+// holds. A separate fixture puts direct block-source rows in refs, including a block whose document
+// moved, so the inbound statement sends both block ids to the frozen and current block loaders.
 //
 // It is not vacuous: on each shape the answers hold rows of each list, of documents, comments,
 // asks and messages linking in, and alice's answer differs from bob's, since the shapes reserve
@@ -61,10 +62,9 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 // the issue, the ask or the message loader taken out, the comparison fails. Its control: main's in
 // statement with its test that a link read by a range ends at a current block of the issue's
 // content taken out, which then answers the links into the blocks no row holds, fails the
-// comparison with main on the shapes. The issue-references read's block_refs arm names a link
-// from a document block by its document, so a moved-document block is not itself resolved through
-// that arm. TestTheEdgeReadResolvesBlocksAsMain2847aebb holds the block loader to main's on an
-// edge read that resolves the block itself.
+// comparison with main on the shapes. The block-source fixture compares the two loaders through
+// Closure itself and fails when the sparse-list document filter is removed; the edge-read oracle
+// TestTheEdgeReadResolvesBlocksAsMain2847aebb exercises the same moved document through refs.Edges.
 func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,6 +109,50 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 			}
 		})
 	}
+	t.Run("direct references from blocks after a document moves", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		seedMovedDocument(t, database.Pool)
+		// The refs table preserves its source kind and has no constraint excluding block. These
+		// direct rows exercise that arm of Closure, independently of block_refs' source-to-document
+		// reduction. The outside document provides a second block that main must resolve.
+		seedInOneTransaction(t, ctx, database.Pool, "direct block references", []struct{ what, statement string }{
+			{"create an outside document", `
+				insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+				values (md5('mov-outside')::uuid, 'MOV-2', 'MOV', 'outside', 'Outside', 'doc', '{"kind":"user","id":"alice"}')`},
+			{"version the outside document", `
+				insert into artifact_versions (artifact_id, number, authors)
+				values (md5('mov-outside')::uuid, 1, '[{"kind":"user","id":"alice"}]')`},
+			{"write its block", `
+				insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				values (md5('mov-outside')::uuid, 'b1', 'MOV-2/outside#b1', 'paragraph', 'sha', 'Outside block', 1, now())`},
+			{"link the issue directly from both blocks", `
+				insert into refs (from_kind, from_id, to_kind, to_id, kind) values
+				('block', 'MOV-1/moved#b1', 'issue', 'MOV-1', 'mentions'),
+				('block', 'MOV-2/outside#b1', 'issue', 'MOV-1', 'mentions')`},
+		})
+		sources := []plantedSource{
+			{BlockNodeKind, "MOV-1/moved#b1", "a block whose document moved"},
+			{BlockNodeKind, "MOV-2/outside#b1", "a block whose document stayed"},
+		}
+		for _, who := range closureReaders {
+			want, err := main2847aebbClosure(t, ctx, database.Pool, who, "MOV-1", closureOrigins)
+			if err != nil {
+				t.Fatalf("main's read for %s: %v", closureReaderName(who), err)
+			}
+			named := linkedFrom(want, sources)
+			if len(named) != 1 || named[0].id != "MOV-2/outside#b1" {
+				t.Fatalf("main's read for %s names %v; want only the outside block, so the comparison exercises the moved block", closureReaderName(who), named)
+			}
+			got, err := Closure(ctx, database.Pool, who, "MOV-1", closureOrigins)
+			if err != nil {
+				t.Fatalf("the read for %s: %v", closureReaderName(who), err)
+			}
+			if marshalReferences(t, got) != marshalReferences(t, want) {
+				t.Errorf("the references of MOV-1 for %s differ from main's:\n%s", closureReaderName(who), referencesDiff(t, got, want))
+			}
+		}
+	})
 	t.Run("the one-hop fixture", func(t *testing.T) {
 		t.Parallel()
 		fixture := newOneHopFixture(t)
