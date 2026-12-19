@@ -90,7 +90,7 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 	w.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": w.cfg.Project, "title": "Tag a note: list the notes of one tag",
 		"parent": approved.Key, "repo": w.repo("notes").full(), "force": true}, http.StatusCreated, &child)
 	w.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
-	w.clone(w.repo("notes"), w.rt.workDir(child.Key))
+	w.clone(w.repo("notes"), w.rt.workDir(w.repo("notes").full(), child.Key))
 	tokens := map[string]claim.Token{
 		"approved": w.token(approved.Key, claim.RoleArchitect), "waiting": w.token(waiting.Key, claim.RoleArchitect),
 		"child": w.token(child.Key, claim.RoleArchitect),

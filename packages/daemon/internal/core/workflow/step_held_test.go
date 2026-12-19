@@ -42,6 +42,165 @@ func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
 	}
 }
 
+// LEGION 2026-12-18 16:29Z and 20:12Z (INFRA-3570): a merge holds no completion. The completion
+// held at h2 whose pull request then merges into another issue's branch at another head ends as
+// the refusal it would have had at its own time: the implementer's start is owed again at its
+// place, moved back, with the words that name the merged head and no report; the held run ends
+// failed, returned to that place; the task stays there, its pass count raised; and its implementer's
+// row no longer holds the completion. Merged to main at another head, the hold ends by applying the
+// task's step as work on main: it moves on, its pass count kept, its passed head the merged head, and
+// the implementer's row keeps the held commit h2. At the merged head itself the completion applies,
+// whichever branch the pull request merged into.
+func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
+	t.Parallel()
+	words := "pull request acme/widgets#42 of task a is merged at head h1, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
+		"If h1 holds your work, complete again with a report whose head is h1; otherwise your architect decides this issue's phase."
+	intoIssue := heldPullRequest("h1")
+	intoIssue.State, intoIssue.MergedIntoIssueBase = PullRequestMerged, true
+	got, effects := Step(held(), pullRequestAt(300, intoIssue, true))
+	var owes, ends bool
+	for _, f := range effects {
+		switch f.Kind {
+		case EffectOweTask:
+			owes = f.Owe.Task == "a" && f.Owe.Place == 2 && f.Owe.Role == Implementer && f.Owe.MovedBack && f.Owe.Reason == words &&
+				f.Owe.Report == (Handoff{})
+		case EffectEndStep:
+			ends = f.Step.Task == "a" && f.Step.Place == 2 && f.Step.Role == Implementer && f.Step.Result == ResultFailed &&
+				f.Step.ReturnedTo == 2 && f.Step.Commit == "h2"
+		}
+	}
+	if !owes || !ends {
+		t.Errorf("merged into another issue's branch at h1, the merge emitted\n%s\nwant the implementer's start owed again at place 2, moved back, with %q and no report, and the held run ended failed, returned to place 2",
+			encoded(effects), words)
+	}
+	if got.Tasks[0].At != 2 || got.Tasks[0].Pass != held().Tasks[0].Pass+1 {
+		t.Errorf("merged into another issue's branch at h1, task a is at %d with pass %d, want it at 2, its pass raised", got.Tasks[0].At, got.Tasks[0].Pass)
+	}
+	if row := rowAt(got.Rows, "a", 2, Implementer); row.Commit != "" || row.Record != "" {
+		t.Errorf("merged into another issue's branch at h1, the implementer's row still holds the completion: %+v", row)
+	}
+	toMain := heldPullRequest("h1")
+	toMain.State = PullRequestMerged
+	for _, start := range []State{held(), with(held(), func(s *State) { s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, "h1" })} {
+		got, effects := Step(start, pullRequestAt(300, toMain, true))
+		for _, f := range effects {
+			if f.Kind == EffectRefuse || f.Kind == EffectOweTask && f.Owe.Role == Implementer {
+				t.Errorf("merged to main at h1, the merge emitted %s: the hold ends as work on main, with no refusal and no implementer owed", encoded([]Effect{f}))
+			}
+		}
+		if got.Tasks[0].At != 3 || got.Tasks[0].Pass != start.Tasks[0].Pass || got.Tasks[0].PassedHead != "h1" {
+			t.Errorf("merged to main at h1, task a is at %d with pass %d and passed head %q; want it at 3, its pass kept, its passed head h1",
+				got.Tasks[0].At, got.Tasks[0].Pass, got.Tasks[0].PassedHead)
+		}
+		if row := rowAt(got.Rows, "a", 2, Implementer); row.Commit != "h2" {
+			t.Errorf("merged to main at h1, the implementer's row holds commit %q; want h2, the held commit on no merged head", row.Commit)
+		}
+	}
+	mergedHere := heldPullRequest("h2")
+	mergedHere.State, mergedHere.MergedIntoIssueBase = PullRequestMerged, true
+	if got, _ := Step(held(), pullRequestAt(300, mergedHere, true)); got.Tasks[0].At != 3 {
+		t.Errorf("the merge at the completion's own head h2 into another issue's branch left task a at %d, want 3: the completion applies", got.Tasks[0].At)
+	}
+}
+
+// LEGION 2026-12-18 17:48Z (INFRA-3570): a close holds no completion either, a reopen being a new
+// pull request. The completion held at h2 whose pull request then closes without merging, at another
+// head or at its own, ends as the refusal it would have had at its own time, closed without merging:
+// the implementer's start is owed again at its place, moved back, with those words and no report,
+// and the held run ends failed, returned to that place. While the tree lingers, nothing ends.
+func TestACloseEndsAHeldCompletion(t *testing.T) {
+	t.Parallel()
+	words := "pull request acme/widgets#42 of task a is closed without merging, so this completion cannot move the task; nothing was recorded. " +
+		"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
+	for _, head := range []string{"h1", "h2"} {
+		closed := heldPullRequest(head)
+		closed.State = PullRequestClosed
+		got, effects := Step(held(), pullRequestAt(300, closed, true))
+		var owes, ends bool
+		for _, f := range effects {
+			switch f.Kind {
+			case EffectOweTask:
+				owes = f.Owe.Task == "a" && f.Owe.Place == 2 && f.Owe.Role == Implementer && f.Owe.MovedBack && f.Owe.Reason == words &&
+					f.Owe.Report == (Handoff{})
+			case EffectEndStep:
+				ends = f.Step.Task == "a" && f.Step.Place == 2 && f.Step.Result == ResultFailed && f.Step.ReturnedTo == 2
+			}
+		}
+		if !owes || !ends || got.Tasks[0].At != 2 {
+			t.Errorf("closed at %s: the close emitted\n%s\nand left task a at %d; want the implementer's start owed again at place 2 with %q and no report, the held run ended failed, and a at 2",
+				head, encoded(effects), got.Tasks[0].At, words)
+		}
+		lingering := held()
+		lingering.Lingers = true
+		if _, effects := Step(lingering, pullRequestAt(300, closed, true)); len(effects) != 0 {
+			t.Errorf("closed at %s while the tree lingers: the close emitted\n%s\nwant nothing", head, encoded(effects))
+		}
+	}
+}
+
+// A task whose steps passed holds no completion, so its own pull request's close (or its merge at
+// another head) ends no hold. Standing reads a passed task at its implementation step as
+// implementing, so without the guard the step would owe the implementer's start again and leave
+// the task passed, which the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
+// Its control: the same state with the task still running its step, where the close ends the hold.
+func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
+	t.Parallel()
+	implementing := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	passed := State{
+		Attests: true, RunningAgentsKnown: true, Generation: 1,
+		PullRequest: PullRequest{State: PullRequestClosed, Head: "a1", Repo: "acme/widgets", Number: 42},
+		Tasks: []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskPassed, PassedHead: "a1",
+			JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: PullRequestClosed,
+			PullHead: "a1"}},
+		Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Commit: "a1", Completed: 1}},
+		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
+	}
+	got, effects := Step(passed, pullRequestAt(300, passed.PullRequest, true))
+	if len(effects) != 0 || !reflect.DeepEqual(got.Tasks, passed.Tasks) || len(got.Owed) != 0 ||
+		len(got.RunningAgents) != 0 || len(got.AgentWaiters) != 0 {
+		t.Errorf("the close of a passed task's own pull request emitted\n%s\nand left tasks %+v, owed %+v, agents %+v and waiters %+v;"+
+			" want nothing emitted and the task, the owed and the agents as they were: a passed task holds no completion to end",
+			encoded(effects), got.Tasks, got.Owed, got.RunningAgents, got.AgentWaiters)
+	}
+	running := passed
+	running.Tasks = []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskRunning, PullState: PullRequestClosed,
+		PullHead: "a1"}}
+	if _, effects := Step(running, pullRequestAt(300, running.PullRequest, true)); len(effects) == 0 {
+		t.Errorf("the close of a running task's own pull request emitted nothing; want the hold ended, its implementer owed again")
+	}
+}
+
+// The loader computes PassedHeadOnMain at the task's passed head (WF-OM1), so the end of a hold as
+// work on main, which writes the head on main as the passed head, keeps the fact only where that
+// head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
+// Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
+// pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
+// loader never read, so the fact falls. The control: the pull request closed without merging ends
+// the hold at h0, the head on main the fact was computed at, where it stays.
+func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
+	t.Parallel()
+	start := with(held(), func(s *State) { s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h0", true })
+	toMain := heldPullRequest("h1")
+	toMain.State = PullRequestMerged
+	closed := heldPullRequest("h1")
+	closed.State = PullRequestClosed
+	for _, c := range []struct {
+		name   string
+		pr     PullRequest
+		head   string
+		onMain bool
+	}{
+		{"merged to main at h1", toMain, "h1", false},
+		{"closed without merging", closed, "h0", true},
+	} {
+		got, _ := Step(start, pullRequestAt(300, c.pr, true))
+		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
+			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
+				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		}
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
@@ -203,23 +362,36 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			name:    "a synchronize of a pull request the record holds closed moves nothing at the completion's commit",
-			control: "the move on a pull request event does not ask whether the pull request lets an implementation move",
-			start:   held(),
+			// LEGION 2026-12-18 17:48Z (INFRA-3570): a pull request closed without merging ends the hold, at the
+			// completion's commit too, as the close's refusal (TestACloseEndsAHeldCompletion, closed at h2); while
+			// the tree lingers it ends nothing, and the close at the completion's commit moves nothing either.
+			name:    "a pull request closed at the completion's commit moves nothing and ends nothing while the tree lingers",
+			control: "the end of a hold does not read Lingers; or the move on a pull request event does not ask whether the pull request lets an implementation move",
+			start:   lingering,
 			steps: []step{
-				{pullRequestAt(300, closedAtCommit, true), atPullRequest(held(), closedAtCommit), nil},
+				{pullRequestAt(300, closedAtCommit, true), atPullRequest(lingering, closedAtCommit), nil},
 			},
 		},
 		{
-			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
-			// so the refusal is the implementer's next move.
-			name:    "the implementer's completion on a pull request merged into another issue's branch is refused and records nothing",
-			control: "MergedIntoIssueBase is not read, so a merge into another issue's branch moves the implementation on; or the completion is taken and moves nothing",
+			// LEGION 2026-12-18 15:40Z (INFRA-3570): a pull request merged, into any branch, holds no
+			// completion; at its merged head the completion applies.
+			name:    "the implementer's completion at the head of a pull request merged into another issue's branch moves on to testing",
+			control: "a merge into another issue's branch holds the completion forever; or the completion is refused",
 			start:   atPullRequest(heldAt("h2"), stacked),
 			steps: []step{
-				{NewReport(200, implementerReport()), with(atPullRequest(heldAt("h2"), stacked), func(s *State) { s.LastEffect = 1 }),
-					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "pull request acme/widgets#42 of task a is merged into another issue's branch, "+
-						"so this completion cannot move the task; nothing was recorded. Open a pull request of the task's branch to its base and complete again.")}},
+				{NewReport(200, implementerReport()), with(atPullRequest(heldAt("h2"), stacked), func(s *State) {
+					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
+					s.Rows = append(s.Rows, implementerRow(200))
+					s.MovedAt = 200
+					s.Tasks[0].At = 3
+					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
+					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
+					s.LastEffect = 4
+				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
+					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
+						Record: "rec-impl", Commit: "h2"})}},
 			},
 		},
 	}

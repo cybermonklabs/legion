@@ -519,7 +519,7 @@ const DaemonAPIFirstFloor = 293
 // worker's completion of its current file-backed phase names one; store migration 20261101144900_handoff_records keeps it
 // on the phase row. A 44 plugin posts a commit and no record, which this daemon refuses, and its
 // strict reader refuses a state carrying `handoffRecord`, so the boot gate and `legion
-// probe-image` refuse the mixed pair. Entry 20261215183019 (one-call-completion) moves the write
+// probe-image` refuse the mixed pair. Entry 20261218082828 (one-call-completion) moves the write
 // into the completion: the completion carries `report`, the daemon writes the record under the
 // claim's session, and the read-back, its refusals, `HANDOFF_NOT_NEW` and `handoffId` go. (This branch took 40 and store migration 0055; main then
 // landed `awaiting_person` at 40 with store migrations 0055 to 0058, and `issue_ancestry` as store

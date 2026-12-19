@@ -469,7 +469,10 @@ theorem mergeAttested_fixed (st : Stepping) (ti : Nat) :
       (mergeAttested st ti).2.s.owed = st.s.owed := by
   have h : GateFrame st (mergeAttested st ti).2 := by
     rw [SettleAttest.mergeAttested_reads]
-    exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _)
+    dsimp only
+    split
+    · exact finishRounds_gate _ st
+    · exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _)
   obtain ⟨tasks, told, L, e⟩ := h
   rw [e]
   exact ⟨rfl, rfl, rfl, rfl⟩
@@ -674,7 +677,7 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   by_cases hf : failedFor st ti = []
   · rw [hA.2.2 ha himp hin hf]; exact h
   rw [returnAttested_input_trace st ti carried ha himp hin hf, returnInputTrace_loop]
-  have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s := by
+  have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s := by
     unfold failedTells
     refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
     intro _ _ q hq
@@ -711,6 +714,34 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     · exact keeps_emit _ hR
     · exact hR
 
+/-- A merge's end of a hold keeps the invariant: the task entered again at its place (`endHold`). -/
+theorem endHold_keeps (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord)
+    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) : AgentInv (endHold st ti reason worked).s := by
+  unfold endHold
+  dsimp only [Id.run, pure, bind]
+  exact keeps_emit _ (move_entry_inv st ti _ hti (by rfl) (h.but _) true default reason default)
+
+/-- A write of a task's passed head and of the loader's fact keeps the invariant: the task stays alike. -/
+theorem keeps_passedHead (M : Stepping) (ti : Nat) (head : String) (flag : Bool) (h : AgentInv M.s) :
+    AgentInv { M.s with
+      tasks := putTask M.s.tasks ti
+        { M.s.tasks.getD ti default with passedHead := head, passedHeadOnMain := flag } } := by
+  refine keeps_alikeAll (X := M.s)
+    (Y := { M.s with
+      tasks := putTask M.s.tasks ti
+        { M.s.tasks.getD ti default with passedHead := head, passedHeadOnMain := flag } })
+    rfl rfl rfl (fun _ ho => ho) ?_ h
+  exact alikeAll_set M.s.tasks ti
+    (x := { M.s.tasks.getD ti default with passedHead := head, passedHeadOnMain := flag })
+    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+/-- The end of a hold as work on main keeps the invariant: a move on, then the moved task's passed head written
+(`applyOnMain`). -/
+theorem applyOnMain_keeps (st : Stepping) (at' : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) (head : String) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (applyOnMain st at' ti carried ended worked head).s :=
+  keeps_passedHead _ ti head _ (moveOn_keeps { st with s.movedAt := at' } ti carried ended worked hti h)
+
 /-! ## The review round -/
 
 theorem fixed_evidence {st p : Stepping} (h : EvidenceOnly st p) : Fixed st.s p.s := by
@@ -731,6 +762,7 @@ theorem fixed_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat)
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 set_option backward.split false in
+set_option maxHeartbeats 4000000 in
 /-- The review round keeps the invariant: a rejection returns the work, an approval moves on, and the rest writes
 only rows, decisions of linked pull requests and effects. -/
 theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at' : Core.Time)
@@ -744,18 +776,21 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
     rw [hrej.1]; exact hti
   have happL : ti < (approveAttestation st (st.s.tasks.getD ti default) row).2.s.tasks.length := by
     rw [happ.1]; exact hti
-  unfold settleRound
+  have hO : ∀ (X : Stepping) (w : StepRecord), Fixed st.s X.s → AgentInv (openRound X ti w).s := by
+    intro X w hf
+    obtain ⟨last, he⟩ := openRound_state X ti w
+    exact Fixed.keeps (by rw [he]; exact hf) h
+  unfold settleRound stuckRound
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
-    | exact h
-    | exact hrejK
-    | exact happK
     | exact returnWork_keeps _ _ _ _ _ _ _ hrejL hrejK
     | exact moveOn_keeps _ _ _ _ _ happL happK
-    | exact (fixed_tellStuckMergeState _ _ _ _).keeps h
-    | exact (fixed_tellRejection _ _ _ _).keeps hrejK
-    | exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
+    | exact hO _ _ (hrej.trans (fixed_tellRejection _ _ _ _))
+    | exact hO _ _ happ
+    | exact hO _ _ (fixed_tellStuckMergeState _ _ _ _)
+    | exact hO _ _ (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
+    | exact h
 
 /-! ## The axioms check -/
 

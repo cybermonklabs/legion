@@ -19,16 +19,23 @@ Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
-- `staging` checks a push run's SHA, two-level staging ref, selection, job set,
-  shared-cache reads and native Bazel writes. It reads attempt 1 only. The run,
-  the staging gates and every selected leg must pass. Each
-  non-empty leg supplies its log and `bazel-bep-<job>-<leg>` archive.
-  The archive's `attempt.json` must identify the same run, attempt, job, leg,
-  check run and head; the checker reads invocation options only from
-  `ordinary/bep.json`. Each invocation must name a remote cache and enable
-  `--remote_upload_local_results`. Disabled cache reads or test-result reuse
-  fail the check. Unreadable or replaced evidence gives UNKNOWN.
-  Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
+- `staging` checks the merge bot's staging push run of `.github/workflows/ci.yaml`: a `push`
+  run on a two-level staging ref `automation/merge-bot/<staging>/<n>`, at the staging's SHA. It
+  reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
+  5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
+  identity fails, and a missing or unreadable one gives UNKNOWN. A re-run, by anyone, is caught
+  by the later-attempt rule below. The run and its job `ci-ok` must pass: `ci-ok` is ci.yaml's
+  own verdict over every job the run's graph route started, and it decides a staging as main's
+  ruleset decides a merge group. A `pr-title` job, which does not run on that push, or a verdict
+  job under a `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>`
+  artifact the run's test legs uploaded must be this run's at this head, as GitHub's artifact
+  listing names them, and the run must have no later attempt, whose legs would replace the
+  artifacts. Each holds the leg's ordinary Bazel run's BEP at `ordinary/bep.json`, from which the
+  checker reads invocation options only, or `empty-part` for a leg that ran no test. Each
+  invocation must name a remote cache and enable
+  `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
+  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
+  endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks that ruleset 12331919 is active and requires exactly
   `pr-title` from App 15368 and `merge-bot` from App 5341240, with
@@ -86,9 +93,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 ## In ci.yaml: a failure the group did not cause
 
-Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging run. Only a
+Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging push. Only a
 merge group lands on their pass: the bot still splits a staging group whose run concluded failure
-(`dispatchFailed` in `internal/dispatch/mergebot/staging.go`).
+(`internal/dispatch/mergebot/staging.go`).
 
 `failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`).
 It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,
@@ -131,47 +138,6 @@ UNKNOWN. An unreadable input or an empty population cannot produce PASS.
 `go run` reports a child exit status but returns its own nonzero status. Build the
 binary when a caller needs to distinguish exit 3 from exit 1.
 
-## Measure a scratch merge queue
-
-`github-groups` writes. Use an explicitly named scratch repository whose queue:
-
-- Builds and merges up to 50 entries with `HEADGREEN` grouping and `SQUASH` merges.
-- Has a minimum group size of 1 and a minimum-size wait of 0 minutes.
-- Has a recorded positive check-response timeout.
-- Requires `pr-title` and `merge-bot`.
-
-The recording must retain all these settings. An absent setting gives UNKNOWN.
-Use an installation token in `GH_TOKEN` that can create refs, commits, pull
-requests and check runs, and enqueue pull requests.
-For each pull request, retain the head check made with that same enqueue token.
-Its `app.id` must identify GitHub App 5341240 and its head must match the pull request.
-Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
-Before it enters any pull request, the checker waits up to 10 minutes for every required
-check other than `merge-bot` to succeed at each pull request's head, from the pinned App if the
-ruleset names one. It does not post `pr-title` itself: the scratch repository's Actions workflow
-must post that check. Missing, unfinished or failed checks give UNKNOWN on timeout, naming the
-pull request and check; no entry is attempted.
-
-```sh
-go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --record groups.json
-go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --last-group-differs --record different.json
-go run ./cmd/merge-bot-check github-groups --from-file different.json --last-group-differs
-```
-
-The command refuses `cybermonklabs/legion`. It creates one-file pull requests,
-posts checks and enqueues them. It records the merge groups, their trees, check
-results, merge times and queue timeline. Every earlier prefix group must have a
-recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
-needs every pull request to merge together after the final group's check. The
-different-tree control keeps failing every newly formed merge group, including rebuilt groups,
-until every entry has left the queue, and passes only when none merged. Its recording includes
-the final queue; an unreadable or missing final queue gives UNKNOWN.
-If the measurement deadline expires, the command reports UNKNOWN with the timeout, including when
-an in-flight GitHub request is interrupted.
-On every exit the command dequeues its own entries still queued, including after a timeout or
-partial enqueue; it does not dequeue unrelated entries. It retains the scratch refs and pull
-requests as evidence and does not alter a repository's rulesets.
-
 ## Local tests
 
 ```sh
@@ -181,5 +147,4 @@ go vet ./cmd/merge-bot-check/
 ```
 
 The fixture tests cover the failing controls. Transport tests collect and replay
-inputs through local HTTP servers, including both scratch-queue outcomes. They
-do not write to GitHub or prove GitHub's queue behavior.
+inputs through local HTTP servers. They do not write to GitHub.

@@ -125,7 +125,7 @@ theorem facts :
     AttestRules.AllOnMain row8.s (attestedInputs row8.s cTask cTask.«at») ∧ implements cTask = false ∧
     (rejectedOld site4 (mTask PullRequestMerged) { reviewerRow "m" (decision DecisionApproved "m1") with place := 2 }).1 =
       true ∧
-    onMainByOwnPullRequest (mTask PullRequestMerged) = true ∧
+    onMain (mTask PullRequestMerged) = true ∧
     rejectionTell row8.s cTask (reviewerRow "c" (decision DecisionApproved "c1")) 1 =
       some (ToldFailureOnMain, ["a"]) ∧
     rejectionTell undecided.s cTask (reviewerRow "c" default) 1 = some (ToldLinkedUndecided, []) ∧

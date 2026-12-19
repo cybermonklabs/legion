@@ -268,14 +268,13 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 // runs in the workspace. The kind driver runs no supervisor, so it makes that Spawn itself: the
 // same spec with no resume field and InPlaceOfResume set.
 //
-// A maker runtime whose contract is one below the task-branch-adoption entry makes the issue's pod
-// on the configured image, on a worker stream of its own, and starts the architect and a stand-in
-// reviewer there, so the template records that maker. That contract is below the floor the daemon
-// now runs at (one-call-completion), and such a pod is kept until its update round replaces it (a
-// launch keeps a covered pod whatever its drift), so a resume into it still reaches the sandbox
-// refusal this stage shows. The stage uses the issue's own branch and no merged heads: lacking
-// task-branch adoption and merged-head handling therefore holds no launch (taskBranchWaitsForItsPod,
-// mergedHeadsDrift).
+// A maker runtime whose contract is one below the task-branch-adoption entry, and whose floor is
+// no higher than its own contract, as every earlier release's was, makes the issue's pod on the
+// configured image, on a worker stream of its own, and starts the architect and a stand-in
+// reviewer there, so the template records that maker. The pod is below this daemon's floor too,
+// which only a supervisor's sweep reads, and the driver runs none.
+// The stage uses the issue's own branch and no merged heads: lacking task-branch adoption
+// and merged-head handling therefore holds no launch (taskBranchWaitsForItsPod, mergedHeadsDrift).
 // Then the daemon restarts as a later release configured on another worker image would: the
 // maker and its stream end, so the pod's launchers and shims dial again, and a resumer runtime,
 // with the daemon's own contracts (sandboxContracts) and the same image under another reference
@@ -302,7 +301,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	making, endMaker := context.WithCancel(l.ctx)
 	defer endMaker()
 	makerRT, _, err := burstableLiveRuntime(making, cfg, l.restConfig, makerStream, l.leakCheckAPI, log, l.repo, sharedReviewAgent,
-		func(o *sandbox.Options) { o.Contracts.Daemon = maker })
+		func(o *sandbox.Options) { o.Contracts.Daemon, o.Contracts.Floor = maker, maker })
 	if err != nil {
 		t.Fatalf("the maker runtime at contract %d: %v", maker, err)
 	}

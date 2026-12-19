@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -239,7 +240,7 @@ func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dis
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -336,7 +337,7 @@ func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.
 	return nil
 }
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -1401,5 +1402,63 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 			tree.spawn.gate.open()
 			testwait.Eventually(t, "both starts ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 		})
+	}
+}
+
+// The daemon's outbox (workflowRuntime.newOutbox) lists the core-point lane on the daemon's one
+// clock and every other lane on the wall clock, which the store writes those rows due by: a
+// pause's stops and releases are due at the database's now() (store's insertOutboxRow). The
+// daemon's clock here stands an hour behind the wall, as a test's clock that stands still falls
+// behind it. A notice written due at the database's now() is due on its lane at once; on the
+// core-point lane a point due on the daemon's clock is due, and one due on the wall clock is not.
+// Each lane's moment is the one its drain lists at (outbox.drain), read on an issue with no rows,
+// so nothing runs.
+func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const issue, empty = "LEGION-208", "LEGION-209"
+	behind := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
+	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(),
+		log: quietLogger(), now: func() time.Time { return behind }}
+	out := w.newOutbox(nil, nil, nil, nil, false)
+
+	notice := mustOutboxRow(t, issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, behind)
+	var noticeID int64
+	if err := pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, 0, now(), '', '') returning id`, string(notice.Kind), issue, string(notice.Payload)).Scan(&noticeID); err != nil {
+		t.Fatalf("write the notice due at the database's now(): %v", err)
+	}
+	point := func(id int64, due time.Time) record.OutboxRow {
+		return mustOutboxRow(t, issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: id, Due: due.UnixMilli(),
+			Obligation: record.ObligationRef{Kind: "step", Subject: issue + "/default/1/implementer/1", Episode: 1}, Point: "work"}, due)
+	}
+	enqueueOutbox(t, pool, records, point(1, behind.Add(-time.Minute)))
+	enqueueOutbox(t, pool, records, point(2, time.Now().UTC()))
+
+	due := func(lane record.OutboxLane) []record.OutboxRow {
+		t.Helper()
+		kinds := record.LaneKinds(lane)
+		drained, at := out.drain(ctx, empty, kinds)
+		if !drained {
+			t.Fatalf("the %s lane of %s, which has no rows, did not drain", lane, empty)
+		}
+		rows, err := out.listDue(ctx, issue, kinds, at)
+		if err != nil {
+			t.Fatalf("list the %s lane of %s at %s: %v", lane, issue, at, err)
+		}
+		return rows
+	}
+	if rows := due(record.LaneOf(record.OutboxKindNotice)); len(rows) != 1 || rows[0].ID != noticeID {
+		t.Fatalf("the notice lane lists %+v, want the notice %d written due at the database's now(): the lane reads the wall clock", rows, noticeID)
+	}
+	rows := due(record.LaneCorePoint)
+	if len(rows) != 1 {
+		t.Fatalf("the core-point lane lists %+v, want the one point due on the daemon's clock: the lane reads the daemon's clock", rows)
+	}
+	decoded, err := record.DecodeOutboxPayload(rows[0])
+	if p, ok := decoded.(record.CorePoint); err != nil || !ok || p.ID != 1 {
+		t.Fatalf("the core-point lane lists %+v (%v), want point 1, due on the daemon's clock, and not point 2, due on the wall clock", decoded, err)
 	}
 }

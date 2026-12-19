@@ -191,9 +191,6 @@ type source struct {
 	// the plan of a claim's issue through tx, the state's own snapshot (stateNoPluginInstall),
 	// since State runs inside that transaction.
 	noPluginInstall func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
-	// The lane and its count must judge turns against the same process start, so a restored turn
-	// cannot count as a new one in only one reader.
-	started time.Time
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -249,10 +246,10 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		gatedSteps:   cfg.Gates.Steps(),
 		experiments:  cfg.ExperimentsDeclared(),
 		settings:     api.SettingsOf(cfg),
-		// The count must use the lane's install rule and process start, but read plans through its
-		// own snapshot rather than acquiring another connection.
+		// The same rule the lane itself reads, over the same configuration, so the count the state
+		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
+		// NoPluginInstall option).
 		noPluginInstall: stateNoPluginInstall(cfg),
-		started:         p.started,
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
@@ -407,7 +404,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.noPluginInstall != nil {
 		noInstall = func(ctx context.Context, c supervise.Claim) (bool, error) { return s.noPluginInstall(ctx, tx, c) }
 	}
-	if state.ClaimsToRefresh, err = claimsToRefresh(ctx, claims, noInstall, s.started); err != nil {
+	if state.ClaimsToRefresh, err = claimsToRefresh(ctx, claims, noInstall); err != nil {
 		return api.State{}, nil, fmt.Errorf("count the claims the stale-plugin lane has left to refresh: %w", err)
 	}
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):

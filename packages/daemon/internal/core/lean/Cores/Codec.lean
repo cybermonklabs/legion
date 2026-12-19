@@ -109,8 +109,14 @@ instance : Wire Bool where
     | [] => none
   get_put b rest := by cases b <;> simp
 
+/-- The writer reads a string's bytes with `String.toUTF8`, never `String.toByteArray`. Lean 4.35's
+`Init/Prelude.lean` declares `toByteArray`'s runtime function, `lean_string_to_utf8`, as taking the
+string owned, while the runtime only borrows it, so compiled code that reads the bytes with
+`toByteArray` never frees the string; `String.toUTF8` (`Init/Data/String/Defs.lean`) declares the
+same function borrowed. Lean 4.36 fixes the declaration (leanprover/lean4#15654). leancodec's
+`TestLeanEncodeFreesStrings` fails on the leak. -/
 instance : Wire String where
-  put s rest := putCount s.toByteArray.size (s.toByteArray.data.toList ++ rest)
+  put s rest := putCount s.toUTF8.size (s.toUTF8.data.toList ++ rest)
   get bs := match getCount bs with
     | some (n, rest) =>
       let body := rest.take n
@@ -122,7 +128,8 @@ instance : Wire String where
   get_put s rest := by
     have hlen : s.toByteArray.data.toList.length = s.toByteArray.size := rfl
     have hb : ByteArray.mk s.toByteArray.data.toList.toArray = s.toByteArray := rfl
-    simp only [getCount_putCount, List.take_left' hlen, List.drop_left' hlen, hlen, ite_true, hb]
+    simp only [String.toUTF8, getCount_putCount, List.take_left' hlen, List.drop_left' hlen, hlen,
+      ite_true, hb]
     rw [dite_eq_left_of_eq_true (eq_true s.isValidUTF8)]
     rfl
 

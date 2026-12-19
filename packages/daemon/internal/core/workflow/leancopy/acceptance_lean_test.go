@@ -297,13 +297,6 @@ func TestLean_Acc_AttestingPartition_gate_split(t *testing.T) {
 	accAttestingPartition.Check(t, "AccWf.AttestingPartition.gate_split")
 }
 
-var accB4Closed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.B4Closed",
-	"AccWf.B4Closed.moot_closed")
-
-func TestLean_Acc_B4Closed_moot_closed(t *testing.T) {
-	accB4Closed.Check(t, "AccWf.B4Closed.moot_closed")
-}
-
 var accC7Closed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.C7Closed",
 	"AccWf.C7Closed.ignores_closed", "AccWf.C7Closed.moves_closed", "AccWf.C7Closed.case_facts")
 

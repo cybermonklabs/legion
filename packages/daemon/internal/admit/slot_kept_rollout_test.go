@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -68,7 +69,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	// The start is made in a fact and settled as a fact's application settles it: the engine hands
 	// a promoted start to the workflow core, which makes it at the fact's settle (INFRA-3570 S2).
 	acceptingIssue := issue(t, pool, accepting)
-	if err := store.Transact(old.engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(old.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		s, err := old.engine.PromotedScope(ctx, tx, acceptingIssue, claim.RoleArchitect)
 		if err != nil {
 			return fmt.Errorf("scope the accepting start: %w", err)

@@ -173,7 +173,7 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // migrations above them that were never on main and change the step runs' rows or schema
 // (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads the rows the step runs make,
 // 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts, and
-// 20261217002200_step_sign_off_time, which adds a column to their step_sign_offs. The
+// 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs. The
 // step runs change step_starts in place (they rename agent to claim, add each run's columns and key
 // a row by its run), so each run they find keeps the commits its start and its end named, and the
 // record reads them (record.Run.StartCommit and EndCommit). A rollback to main runs the way back of

@@ -26,10 +26,10 @@ func planned(t *testing.T) (*rig, workflow.Report) {
 	t.Helper()
 	r := newRig(t, phase.Planning, nil)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan the work", Given: "plan the work"})
-	planner := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RolePlanner))
+	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	return r, workflow.Report{Key: "handoff:LEGION-208:7:7:7:planner:planning:default:0:1:c1:", Claim: planner.Claim,
 		Role: string(claim.RolePlanner), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c1", Summary: "planned",
-		Body: planBody, Write: workflow.WriteWritten, Record: "rec-plan", Version: 1, Session: "ses-planner"}
+		Body: planBody, Record: "rec-plan", Version: 1, Session: "ses-planner"}
 }
 
 // A taken report owes the next step's task to its worker, carrying the report: the start the
@@ -130,13 +130,13 @@ func TestAnEntryGoesOnFromAnEarlierReleasesRow(t *testing.T) {
 func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
-	implementer := r.load(workflow.NewRestart(0)).Tasks[0].Line[1].Claim
+	implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
 	owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 9, Report: planned}
 	_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At = 2 },
 		workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 			Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}}).Apply(r.t.Context(), issueKey, "move",
-		workflowcore.Event(issueKey, workflow.NewRestart(0)))
+		workflowcore.Event(issueKey, workflow.Event{}))
 	if err == nil || !strings.Contains(err.Error(), "the core owes entry 9, and the engine's start left that place's run at entry 1") {
 		t.Fatalf("the apply answered %v, want its failure naming entry 9 owed and entry 1 raised", err)
 	}
@@ -178,7 +178,7 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	r.requireTableEntry(composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/1", Episode: 1}, true)
 	if n := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1 and payload->>'core' = 'workflow'
 		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`, issueKey); n != 3 {
-		t.Fatalf("points of the first report's open = %d, want its work, controller and outage points", n)
+		t.Fatalf("points of the first report's open = %d, want its work, alert and outage points", n)
 	}
 	if n := r.count(`select count(*) from core_live_obligations where core = 'workflow' and issue = $1`, issueKey); n != 1 {
 		t.Fatalf("open obligations of the issue = %d, want the first report's one", n)
@@ -194,10 +194,10 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	r := newRig(t, phase.Implementing, nil)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement round 1", Given: "implement round 1"})
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 2, Task: "implement round 2", Given: "implement round 2", MovedBack: true})
-	implementer := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RoleImplementer))
+	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
 	stale := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c-old:", Claim: implementer.Claim,
 		Role: string(claim.RoleImplementer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c-old",
-		Body: `{"head":"c-old"}`, Write: workflow.WriteWritten, Record: "rec-old", Version: 1, Session: "ses-implementer"}
+		Body: `{"head":"c-old"}`, Record: "rec-old", Version: 1, Session: "ses-implementer"}
 	result := r.apply(stale.Key, workflow.NewReport(0, stale))
 	answer := workflowcore.AnswerOf(result)
 	if answer.Recorded || answer.Refusal == nil || answer.Refusal.Status != 409 || answer.Refusal.Code != "HANDOFF_STALE_ENTRY" {
@@ -205,7 +205,7 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	}
 	owed := workflow.Owe{Claim: implementer.Claim, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 2, MovedBack: true}
 	effects := workflowEffects(result.Effects)
-	if len(effects) != 2 || effects[0].Kind != workflow.EffectOweEntry || effects[0].Owe != owed || effects[1].Kind != workflow.EffectRefuse {
+	if len(effects) != 2 || effects[0].Kind != workflow.EffectOweEntry || !reflect.DeepEqual(effects[0].Owe, owed) || effects[1].Kind != workflow.EffectRefuse {
 		t.Fatalf("the stale report emitted %+v, want the owed entry %+v and the refusal", result.Effects, owed)
 	}
 	ref := composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/2", Episode: int64(effects[0].ID)}
@@ -225,7 +225,7 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	resent := owed
 	resent.Resent = true
 	againEffects := workflowEffects(again.Effects)
-	if len(againEffects) != 2 || againEffects[0].Kind != workflow.EffectOweEntry || againEffects[0].Owe != resent ||
+	if len(againEffects) != 2 || againEffects[0].Kind != workflow.EffectOweEntry || !reflect.DeepEqual(againEffects[0].Owe, resent) ||
 		againEffects[1].Kind != workflow.EffectRefuse || againEffects[1].Refuse.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the stale report sent again emitted %+v, want the owed entry sent again and the refusal", again.Effects)
 	}
@@ -250,11 +250,8 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	owe := workflowEffects(r.apply(report.Key, workflow.NewReport(0, report)).Effects)[0]
-	if restarted := r.apply("restart:boot-2", workflow.NewRestart(0)); len(restarted.Effects) != 0 {
-		t.Fatalf("the restart emitted %+v, want nothing", restarted.Effects)
-	}
 	want := []workflow.Owed{{Effect: owe.ID, Claim: owe.Owe.Claim, Task: "default", Place: 2, Role: "implementer", Entry: 1}}
-	if owed := r.load(workflow.NewRestart(0)).Owed; !reflect.DeepEqual(owed, want) {
+	if owed := r.load(workflow.Event{}).Owed; !reflect.DeepEqual(owed, want) {
 		t.Fatalf("after the restart the issue owes %+v, want %+v", owed, want)
 	}
 	delivered := r.apply(workflowcore.DeliveredKey(owe.ID), workflow.NewDelivered(0, owe.ID))
@@ -262,7 +259,7 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 		t.Fatalf("the delivery emitted workflow effects %+v, want its close consumed into the table", effects)
 	}
 	r.requireTableEntry(composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/1", Episode: int64(owe.ID)}, false)
-	if owed := r.load(workflow.NewRestart(0)).Owed; owed != nil {
+	if owed := r.load(workflow.Event{}).Owed; owed != nil {
 		t.Fatalf("after the delivery the issue owes %+v, want nothing", owed)
 	}
 	if kept := r.keptIDs(); len(kept) != 0 {
@@ -272,8 +269,7 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 
 // A report of the owed step taken before its task's delivery closes the task's wait as advanced,
 // and the close settles the owed task the runner kept. The task's pull request stands open at the
-// report's commit, since an implementer's completion that no pull request lets move is refused
-// (HANDOFF_NO_PULL_REQUEST), so the task moves on and its tester's start is the one owed after it.
+// report's commit, so the task moves on and its tester's start is the one owed after it.
 func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -281,7 +277,7 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
 	implemented := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: owe.Owe.Claim,
 		Role: string(claim.RoleImplementer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2",
-		Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
+		Body: `{"head":"c2"}`, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
 	got := r.apply(implemented.Key, workflow.NewReport(0, implemented))
 	effects := workflowEffects(got.Effects)
 	kinds := make([]workflow.EffectKind, len(effects))
@@ -293,7 +289,7 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 		t.Fatalf("the implementer's report emitted workflow effects %+v, want its close consumed into the table and the move on: the tester's owed start, the phase notice and the step's end", effects)
 	}
 	r.requireTableEntry(composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/1", Episode: int64(owe.ID)}, false)
-	for _, owed := range r.load(workflow.NewRestart(0)).Owed {
+	for _, owed := range r.load(workflow.Event{}).Owed {
 		if owed.Effect == owe.ID {
 			t.Fatalf("after the report the issue still owes the implementer's start: %+v", owed)
 		}
@@ -314,10 +310,10 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		r := newRig(t, phase.Reviewing, nil)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 		r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3"})
-		reviewer := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RoleReviewer))
+		reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))
 		reviewed := workflow.Report{Key: "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:", Claim: reviewer.Claim,
 			Role: string(claim.RoleReviewer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c3",
-			Body: `{"head":"c3"}`, Write: workflow.WriteWritten, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
+			Body: `{"head":"c3"}`, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
 		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
 		// The round answers nothing, so the review-stuck notice is followed by the round's ask (site
@@ -333,10 +329,10 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		t.Parallel()
 		r := newRig(t, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
 		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
-		tester := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RoleTester))
+		tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
 		late := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c4:pass", Claim: tester.Claim,
 			Role: string(claim.RoleTester), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c4", Verdict: workflow.VerdictPass,
-			Body: `{"head":"c4"}`, Write: workflow.WriteWritten, Record: "rec-test", Version: 1, Session: "ses-tester"}
+			Body: `{"head":"c4"}`, Record: "rec-test", Version: 1, Session: "ses-tester"}
 		got := r.apply(late.Key, workflow.NewReport(0, late))
 		answer := workflowcore.AnswerOf(got)
 		if answer.Refusal == nil || answer.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
