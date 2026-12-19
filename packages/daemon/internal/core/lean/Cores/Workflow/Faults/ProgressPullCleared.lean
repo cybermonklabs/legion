@@ -1,5 +1,6 @@
 import Cores.Workflow.Faults.ProgressTreeClearStall
 import Cores.Workflow.ProgressCloseCx
+import Cores.Workflow.ProgressKeptAll
 
 /-!
 # ProgressPullCleared: the routes that emptied the pull request of a merge whose merger reported
@@ -295,7 +296,10 @@ its merge (`ClearedPulls`, LEGION 2026-12-19 09:35:20Z, part (A)) and resets eve
 part (2')). -/
 theorem clear_control : ¬ ClearedPulls takenClosed treeCleared ∧ ¬ ClearedRows treeCleared.rows := by
   constructor
-  · unfold ClearedPulls; decide +kernel
+  · rintro ⟨h | ⟨hn, -⟩, -, -⟩
+    · have hh := congrArg PullRequest.head h.2
+      exact absurd hh (by decide +kernel)
+    · exact hn ⟨takenClosed.tasks.getD 0 default, by decide +kernel, by decide +kernel⟩
   · unfold ClearedRows; decide +kernel
 
 end Workflow.Faults.ProgressPullCleared

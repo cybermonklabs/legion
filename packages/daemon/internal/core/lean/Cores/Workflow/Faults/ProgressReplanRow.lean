@@ -68,7 +68,8 @@ theorem refutes :
         t.«at» ≤ Int64.ofNat t.line.length)) ∧
     PullKept before ∧ PullLoaded after ∧ Heads.RowsSorted after.rows ∧ ¬ MergerKept after ∧
     Close.MergeAtClosedPull after mergeTask := by
-  decide +kernel
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /-- **control**: the version writes a row `before` does not hold, which `replan` refuses. -/
 theorem control : ¬ ∀ w ∈ [writtenRow], w ∈ before.rows := by
