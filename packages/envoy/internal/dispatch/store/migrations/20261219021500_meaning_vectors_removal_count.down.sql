@@ -15,6 +15,7 @@ begin
   if current_setting('transaction_isolation') <> 'read committed' then
     raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
   end if;
+  -- One advisory lock per distinct owner, not per row.
   for v_owner in
     select distinct d.kind, split_part(d.id, '#', 1) as owner
       from deleted d
@@ -23,6 +24,7 @@ begin
   loop
     perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || v_owner.kind || '/' || v_owner.owner, 0));
   end loop;
+  -- One delete per partition named by an owner's current project or a deleted row's project_key.
   for v_project in
     select o.project_key
       from deleted d
@@ -46,6 +48,9 @@ begin
      ) s
      where v.kind = s.kind and v.id = s.id and v.project_key = v_project;
   end loop;
+  -- A statement that deletes a source and inserts it again with a vector (a data-modifying CTE)
+  -- leaves an embedded row under the deleted (kind, id) when this trigger runs. Queue its owner's
+  -- repair, as the per-row sync did; for an ordinary delete the row is gone and nothing is queued.
   insert into public.meaning_vectors_owner_repairs (kind, owner_id)
   select distinct d.kind,
          case when d.kind = 'issue' then d.id else split_part(d.id, '#', 1) end

@@ -186,8 +186,7 @@ $$;
 --     windows whose id the new set lacks and upserts the rest in one data-modifying statement, whose
 --     inserts this AFTER STATEMENT trigger sees, so a rewrite under fresh block ids nets 0.
 -- The clear trigger (meaning_vectors_embedding_clear_stmt) observes nothing: it sees a model's clear
--- by the coverage pass as it sees one owner's, and cannot tell them apart. The body holds no comment,
--- as 20261212052520's says.
+-- by the coverage pass as it sees one owner's, and cannot tell them apart.
 create or replace function public.meaning_vectors_embedding_delete_stmt() returns trigger
 language plpgsql set plan_cache_mode = force_custom_plan as $$
 declare

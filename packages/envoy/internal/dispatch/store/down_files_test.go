@@ -20,7 +20,11 @@ import (
 // with the one that stood before the up file. For each migration with a down file it migrates the
 // database through the migration before it, dumps the schema (schemaDump), migrates through the
 // migration itself, applies the down file on a connection of its own outside any transaction
-// (applyStatements), as an operator's psql runs it, and dumps the schema again. It then deletes the
+// (applyStatements), as an operator's psql runs it, and dumps the schema again. applyStatements
+// sends each statement as pgmigrate.Statements gives it, with its comments blanked, the comments in
+// the body of a function the down file restores included, so the two dumps are compared with their
+// comments blanked the same way (pgmigrate.WithoutComments): a comment in a body is no part of the
+// schema, and a down file that restores a landed function restores its words. It then deletes the
 // migration's version row, so the next migrateThrough applies the up file again and the walk goes
 // on over the schema the runner leaves. 20261125125702_after_merge_states.down.sql deletes its own
 // row, and the delete then finds none.
@@ -70,7 +74,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string
 		ran = append(ran, migration.DownName)
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+		} else if diff := schemaDiff(pgmigrate.WithoutComments(before), pgmigrate.WithoutComments(schemaDump(t, databaseURL))); diff != "" {
 			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
