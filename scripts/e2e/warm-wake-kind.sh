@@ -58,11 +58,16 @@
 # workspace-init logs.
 # WARM_WAKE_CLUSTER_PREFIX (default legion-warm-wake) names the cluster, <prefix>-<pid>, so runs
 # beside another of this script's are told apart, and WARM_WAKE_WORK_PARENT (default /tmp) is where
-# the run's work directory, and so its volumes, go.
+# the run's work directory, and so its volumes, go. WARM_WAKE_REPOSITORY (default
+# rust-lang/crates.io-index) and WARM_WAKE_DEFAULT_BRANCH (default master) name another public
+# repository and its default branch: a smaller one gives a start whose fill is short, which the
+# overlap measurement (WARM_WAKE_ROLES_DURING_FILL) needs where the box cannot check out
+# crates.io-index's 389,000 files within the driver's bound.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-repository=rust-lang/crates.io-index default_branch=master proof="warm wake kind e2e"
+repository=${WARM_WAKE_REPOSITORY:-rust-lang/crates.io-index} default_branch=${WARM_WAKE_DEFAULT_BRANCH:-master}
+proof="warm wake kind e2e"
 if [ "$#" -gt 0 ]; then
   echo "usage: bash scripts/e2e/warm-wake-kind.sh" >&2
   exit 2
