@@ -856,13 +856,13 @@ func (s stat) MarshalJSON() ([]byte, error) {
 	if !s.noP95 {
 		return json.Marshal(plain(s))
 	}
+	// The p95 here hides plain's own, as UnmarshalJSON's does (encoding/json takes the shallower of
+	// two fields of one name), and a nil one is left out: every other field of stat is written as
+	// plain writes it, a field stat gains among them.
 	return json.Marshal(struct {
-		N   int     `json:"n"`
-		P50 float64 `json:"p50"`
-		P90 float64 `json:"p90"`
-		P99 float64 `json:"p99"`
-		Max float64 `json:"max"`
-	}{s.N, s.P50, s.P90, s.P99, s.Max})
+		plain
+		P95 *float64 `json:"p95,omitempty"`
+	}{plain: plain(s)})
 }
 
 // measuredP95 is the stat's P95, or NaN when its summary.json held none (noP95): num shows NaN as
