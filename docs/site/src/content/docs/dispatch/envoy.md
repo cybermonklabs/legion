@@ -305,6 +305,14 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
+Dispatch appends one `check.state_changed` on an issue each time the state of one of its
+`before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored
+each state, and the first start of a release that appends it publishes one event for each of
+those stored states. None of them is a change anybody made then, so each such event carries
+`quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
+shown it. A state that changes after that start is not quiet. The stream keeps every one, so a
+reader that follows each issue's check states, such as the Legion daemon, reads them there.
+
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
 `ask.follower_removed`, `ask.rewriting` and `ask.rewrite_failed`) carries `scope_artifact_id`: the

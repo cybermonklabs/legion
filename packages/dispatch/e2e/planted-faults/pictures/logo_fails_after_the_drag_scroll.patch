@@ -1,0 +1,40 @@
+The drag row scrolls the drop paragraph into view before the logo's load has ended, and the logo
+fails just after that scroll, as a slow failure to resolve its host did on a loaded runner. The
+browser draws the broken logo 25 px taller than it drew the logo while the load was open, so it
+pushes the paragraph out of view again; `dragTo` scrolls it back in after the press, and the drag
+moves the unversioned picture that scroll brought under the press. It fails pictures.e2e.ts "a
+picture line the browser cannot draw, at a version or not, shows a link; a web picture stays an
+<img>" in chromium: the versioned line stays before the unversioned one.
+
+--- a/packages/dispatch/e2e/pictures.e2e.ts
++++ b/packages/dispatch/e2e/pictures.e2e.ts
+@@ -337,6 +337,12 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
+   const alice = await asUser(browser, "alice");
+   try {
+     const page = await alice.newPage();
++    // Planted: the logo's request fails only once the row has scrolled to the drop.
++    const scrolled = Promise.withResolvers<void>();
++    await page.route("https://example.invalid/logo.png", async (route) => {
++      await scrolled.promise;
++      await route.abort("namenotresolved");
++    });
+     await openSpec(page, issue.key, "Below the pictures.");
+     const editor = documentEditor(page);
+     const linkName = `${issue.key} notes-md`;
+@@ -365,7 +371,6 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
+     // it stands above the paragraph the drag below drops onto.
+     const logo = editor.getByRole("img", { name: "logo" });
+     await expect(logo).toHaveAttribute("src", "https://example.invalid/logo.png");
+-    await expect(logo).toHaveJSProperty("complete", true);
+ 
+     // A drag that starts on the link moves the picture node, as one on an `<img>` does, and the
+     // link's own words never reach the document: dropped onto the last paragraph, the versioned
+@@ -379,6 +384,8 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
+     // scroll had brought under the press.
+     const below = editor.getByText("Below the pictures.");
+     await below.evaluate((paragraph) => paragraph.scrollIntoView({ block: "nearest" }));
++    scrolled.resolve();
++    await expect(logo).toHaveJSProperty("complete", true);
+     await expect(versionedLink).toBeInViewport();
+     await versionedLink.dragTo(below);
+     const versionedLine = `![notes.md](${versioned})`;
