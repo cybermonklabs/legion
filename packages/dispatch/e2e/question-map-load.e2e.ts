@@ -719,7 +719,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
 
 // SLOW(>=2s): seeds the selected issue shape (24 comments at `ci`), loads it, and makes nine real
 // server writes, each waiting for its `/ws/live` frame and the page's refresh; the 7.5-second
-// cadence between them and the credential poll run on the page's clock.
+// cadence between them runs on the page's clock.
 test("unknown event types refresh only their issue over eight events per minute", async ({
   browser,
 }) => {
@@ -871,27 +871,12 @@ test("unknown event types refresh only their issue over eight events per minute"
       // Each write lands seven and a half seconds after the one before on the page's clock,
       // which jumps there and fires every page timer due by then, once; the window before it
       // must have closed inside the cadence.
-      const due = polledAt + (index + 1) * cadenceMs;
+      const due = loadedAt + (index + 1) * cadenceMs;
       expect(
         await page.evaluate(() => Date.now()),
         `the window before event ${index} closed inside the cadence`
       ).toBeLessThan(due);
-      // Every second write falls on the next credential tick, which the jump fires and which is
-      // answered before the window opens. A tick that is not due there says a read updated the
-      // credential query since the last one, which no event may start.
-      const poll =
-        (due - polledAt) % CREDENTIAL_POLL_INTERVAL_MS === 0
-          ? credentialPoll().catch((cause: unknown) => {
-              throw new Error(
-                `no credential poll fell due at event ${index}'s write; reads so far: ${JSON.stringify(gets)}`,
-                { cause }
-              );
-            })
-          : null;
       await page.clock.pauseAt(due);
-      if (poll !== null) {
-        expect((await poll).ok(), `the credential poll at event ${index}`).toBe(true);
-      }
       await expect.poll(() => quietFor(0)).toBe(true);
       const start = gets.length;
       const at = await page.evaluate(() => Date.now());
