@@ -293,10 +293,11 @@ func IsLegionWakeSubject(topic string) bool {
 // message whose keep asks for receipts is reported there (Keep.Receipts, which the publish route
 // sets for a daemon's publish under its own session, legion-daemon:<project>); every other
 // sender's dead letter stays on its agent subject. It is a leaf under notifications.legion.>,
-// which the stream already carries, and a subject no edge listener's grant publishes and no
-// session's grant publishes (natsgrant.Edge, natsgrant.Session), so a report there was stored by a
-// listener user - a listener's own, or a host user its sessions share, which reaches every wake
-// subject today too. The listener's publish route refuses it to every caller
+// which the stream already carries. A shared listener's grant publishes every project's report
+// subject, an edge listener's only the report subjects of the projects it serves (natsgrant.Edge),
+// and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
+// a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
+// reaches every wake subject today too. The listener's publish route refuses it to every caller
 // (IsLegionReportSubject). The daemon's notice core reads it alone.
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"

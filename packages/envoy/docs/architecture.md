@@ -882,7 +882,8 @@ the publish route forwarded at once, and when the session took it. The dead lett
 sender asked for receipts goes to that report subject too, with the sender's key in
 `source_dedupe_key`; every other sender's dead letter stays on its agent subject and carries no
 key. A Legion daemon's notice core reads the report subject alone and maps each report to its
-notice by that key, so the controller gets no copy of a notice the recipient took. Who may write
+notice by that key: a receipt ends the notice, and a dead letter ends its wait at that recipient,
+so the core decides its next step without reading the report's text. Who may write
 there is the trust boundary of the notice core's reports: a shared listener's grant publishes every
 project's report subject; an edge listener's grant publishes the report subject of each project it
 serves alone (`natsgrant.Edge`), beside that project's role subjects, so its relay's receipt of a

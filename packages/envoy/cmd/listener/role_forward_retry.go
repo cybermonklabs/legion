@@ -35,9 +35,11 @@ import (
 // nothing yet: the send forwards the frame past the withdrawal to the role's holder as it resolves
 // it now (sendToRole, pastWithdrawn), in a window of its own, and answers that forward, so the
 // message reaches the role's one holder and the send never answers the 504 that would tell its
-// sender nothing was stored. The frame stays on the former holder's subject, and that holder's
-// relay sends it nothing more: a relay sends a role frame only while its session holds the role
-// (takeOverFrame). A forward that could be neither withdrawn nor left standing is the 503
+// sender nothing was stored. The frame stays on the former holder's subject. A shared listener's
+// relay of that holder sends it nothing more: it sends a role frame only while its session holds
+// the role, and copies or drops one it does not (takeOverFrame). An edge relay reads no claim and
+// sends every frame, so a former holder on an edge may receive the withdrawn frame too, under the
+// message's one event id: at least once (docs/architecture.md). A forward that could be neither withdrawn nor left standing is the 503
 // maybe_stored, since a takeover may still copy it or no pass may ever copy it; and a forward the
 // frame's role's holder still holds the role for, or that a takeover's copy already carries,
 // answers nothing here, and the send is answered as delivered. The forward stored a copy, which
