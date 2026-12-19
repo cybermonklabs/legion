@@ -83,17 +83,24 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's term list.
-    harness_test(
+    # Job test-arm64: the private-name check's term list. Its audited-match cases copy six files of
+    # the compound-engineering package from the install the Bun runner puts in the target's copy
+    # (bazel/bun/runner.sh), so they read the files bun.lock pins.
+    bun_script_test(
         name = "check_private_names_terms_test",
-        src = "check-private-names-terms.test.sh",
+        command = [
+            "bash",
+            ".github/scripts/check-private-names-terms.test.sh",
+        ],
         data = [
             "check-pr-text.sh",
             "check-private-names.sh",
+            "check-private-names-terms.test.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],
+        directory = "",
     )
 
     # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
