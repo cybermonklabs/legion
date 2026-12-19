@@ -15,7 +15,7 @@ import {
   restoreContentCapability,
   servedContentCapability,
 } from "./block-schema";
-import { corpusMarkdown } from "./content-shapes-corpus";
+import { answerAndAddReadings, corpusMarkdown, withoutAskReadings } from "./content-shapes-corpus";
 import { contextOn, routedPage, servingCommits } from "./document-checks";
 import { insertMenu } from "./document-pages";
 import { connectedDot, documentEditor, mountedEditorHandle, paste, placeCaret } from "./editor";
@@ -233,8 +233,14 @@ test("a reader page adds no list through either build", async ({ browser }, test
       type: "serving commits, main as A",
     });
     await createProject({ key: PROJECT, name: "Typed block lists" });
-    const issue = await createIssue({ project: PROJECT, spec: PAGE_SEED, title: "A reader page" });
+    const seed = withoutAskReadings(PAGE_SEED);
+    const issue = await createIssue({
+      project: PROJECT,
+      spec: seed.markdown,
+      title: "A reader page",
+    });
     const id = issue.primary_artifact_id;
+    await answerAndAddReadings(issue.key, id, seed.readings);
     const { context, page } = await openOn(
       browser,
       "b",

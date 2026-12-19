@@ -29,7 +29,7 @@ import {
   restoreContentCapability,
   servedContentCapability,
 } from "./block-schema";
-import { corpusMarkdown } from "./content-shapes-corpus";
+import { answerAndAddReadings, corpusMarkdown, withoutAskReadings } from "./content-shapes-corpus";
 import { documentEditor } from "./editor";
 import { inboxPane } from "./inbox-pane";
 import { gotoIssue } from "./issue-page";
@@ -39,6 +39,10 @@ import { expect, type Locator, test } from "./test";
 
 /** The shapes Task 1's corpus holds of each type. */
 const SHAPES = ["paragraph-then-list", "list-only", "nested-list", "heading-quote-code"] as const;
+
+/** The open ask the spec holds, at which the Inbox opens the spec: the ask the reading stands in
+ *  is answered before the reading is written, so the row opens the document at this one. */
+const INBOX_ASK = "q-inbox";
 
 /** The excerpt of a block that a mention and a graph name show: its first 480 runes
  *  (`refs.BlockExcerpt`). */
@@ -140,6 +144,7 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
   const spec = [
     ...SHAPES.map((shape) => corpusMarkdown("requirement", shape)),
     ...SHAPES.map((shape) => corpusMarkdown("reading", shape)),
+    `:::ask{#${INBOX_ASK} urgency="med" multiple="false"}\nWhich block does the Inbox open the spec at?\n:::\n`,
   ].join("\n");
   const plan = SHAPES.map((shape) => corpusMarkdown("plan_task", shape)).join("\n");
   const verification = SHAPES.map((shape) => corpusMarkdown("check", shape)).join("\n");
@@ -160,7 +165,13 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
   const seeded = await (async () => {
     try {
       await expect.poll(() => servedContentCapability()).toBe(builtSchemaVersion);
-      const issue = await createIssue({ project: "READ", spec, title: "Readers of lists" });
+      const unread = withoutAskReadings(spec);
+      const issue = await createIssue({
+        project: "READ",
+        spec: unread.markdown,
+        title: "Readers of lists",
+      });
+      await answerAndAddReadings(issue.key, issue.primary_artifact_id, unread.readings);
       await createIssueArtifact(issue.key, { content: plan, name: "plan.md" });
       await createIssueArtifact(issue.key, { content: verification, name: "verification.md" });
       const priority = await createPriority({ description, owner: "alice", title: "A held list" });
@@ -236,21 +247,22 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
     await expectDrawn(typedBlock(version, widened), widened, "the version page");
   });
 
-  await test.step("the Inbox pane draws the reading under the ask", async () => {
+  await test.step("the Inbox pane's document draws the reading under the answered ask", async () => {
     let ask: string | undefined;
     await expect
       .poll(
         async () => {
           ask = ((await getIssue(issue.key)).open_asks ?? []).find(
-            (row) => row.block_id === "q-paragraph-then-list"
+            (row) => row.block_id === INBOX_ASK
           )?.id;
           return ask;
         },
-        { message: "the ask holding the reading is indexed" }
+        { message: "the spec's open ask is indexed" }
       )
       .toBeDefined();
     await page.goto(`/?item=${encodeURIComponent(ask ?? "")}`);
     const pane = inboxPane(page).getByRole("article", { exact: true, name: "Document" });
+    await typedBlock(pane, askReading).scrollIntoViewIfNeeded();
     await expectDrawn(typedBlock(pane, askReading), askReading, "the Inbox pane");
   });
 
