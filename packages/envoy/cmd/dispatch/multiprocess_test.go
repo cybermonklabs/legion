@@ -3960,8 +3960,8 @@ func tryReadDurableBinding(ctx context.Context, pair *dispatchPair, js natsgo.Je
 // fails the test where the listing cannot be read.
 func natsSubscribers(t *testing.T, server *testnats.Server, subject string) []string {
 	t.Helper()
-	// t.Context bounds the GET, so a monitor that answers late on a loaded machine costs the test
-	// time, and only the binary's -timeout ends one that never answers.
+	// The GET runs on t.Context, which ends only with the test, so a monitor that answers late on a
+	// loaded machine costs the test time, and only the binary's -timeout ends one that never answers.
 	subscribers, err := tryNatsSubscribers(t.Context(), server, subject)
 	if err != nil {
 		t.Fatal(err)
@@ -4070,8 +4070,8 @@ func boundBy(pair *dispatchPair, durable string) []*dispatchProcess {
 // It has no span of its own (testwait.Until): both processes poll their durables every two seconds
 // (delivery.durableBindInterval) from the moment each has read the delivery settings, and the first
 // of them to take a durable's hold binds it on that poll, however late a loaded machine runs it.
-// One process exiting ends the wait (waitForPairFact's endAt is 1), since a binding the other has
-// not made will not arrive, and the row fails at its own line with both processes' output.
+// One process exiting ends the wait (waitForPairFact's endAt is 1), since this row needs both
+// processes running, and the row fails at its own line with both processes' output.
 func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) (durableBinding, *dispatchProcess) {
 	t.Helper()
 	var binding durableBinding
@@ -4379,8 +4379,9 @@ func waitForPairLines(t *testing.T, pair *dispatchPair, what string, each bool, 
 // waitForPairFact waits, with no span of its own (testwait.Until), for fact to hold: a fact either
 // process of the pair brings about, which reads what it saw and whether it holds. Each process's
 // exit is read before the fact, since an exited process makes nothing more happen, so a fact read
-// after the exits that end the wait is final. endAt is how many exits without the fact end it: 1
-// where either process alone could bring it about, 2 where it needs them both. Once the fact holds,
+// after the exits that end the wait is final. endAt is how many processes must exit without the
+// fact before the wait ends: 2 for a fact either process can bring about alone (it stays possible
+// until both have gone), 1 where the test needs both processes running. Once the fact holds,
 // or endAt processes have exited without it, or a read of it fails, the wait ends and the row fails
 // at its own line with both processes' output (buffers); the read inside the wait only notes
 // either, since a t.Fatalf there would name this helper's line instead.
@@ -4407,7 +4408,7 @@ func waitForPairFact(t *testing.T, pair *dispatchPair, what string, endAt int, f
 	case readErr != nil:
 		t.Fatalf("waiting for %s: %v.\n%s", what, readErr, pair.buffers())
 	case !held:
-		t.Fatalf("%s exited before %s: %s.\n%s", processNames(pair, gone), what, read, pair.buffers())
+		t.Fatalf("%s exited while waiting for %s: %s.\n%s", processNames(pair, gone), what, read, pair.buffers())
 	}
 }
 
