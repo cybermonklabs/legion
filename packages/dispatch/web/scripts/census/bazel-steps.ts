@@ -165,7 +165,12 @@ function readCall(
   if (macro === "web_unit_groups") {
     const script = values.get("script");
     if (typeof script !== "string") return { refused: "web_unit_groups has no string script" };
-    return { build, label: `//${pkg}:bun_test_web_*`, directory: pkg, words: ["bun", "run", script] };
+    return {
+      build,
+      label: `//${pkg}:bun_test_web_*`,
+      directory: pkg,
+      words: ["bun", "run", script],
+    };
   }
   const name = values.get("name");
   if (typeof name !== "string") return { refused: `${macro} has no string name` };

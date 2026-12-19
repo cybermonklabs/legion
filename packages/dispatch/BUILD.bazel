@@ -104,6 +104,7 @@ _WEB_READ_INPUTS = {
 }
 
 web_unit_groups(
+    srcs = [":web_unit_closure_srcs"],
     before = _SAME_TEST_SCRIPT,
     # The package's configuration, which Bun reads before any test: the scripts and their
     # preloads, the test runner's options, and the module aliases.
@@ -116,8 +117,8 @@ web_unit_groups(
         "web/tsconfig.scripts.json",
         "web/tsconfig.test.json",
     ],
-    readers = sorted(WEB_READS.keys()),
     outside = WEB_OUTSIDE,
+    readers = sorted(WEB_READS.keys()),
     reads = {
         path: " ".join([module for module, paths in _WEB_READ_INPUTS.items() if path in paths])
         for path in {read: None for reads in _WEB_READ_INPUTS.values() for read in reads}
@@ -128,7 +129,6 @@ web_unit_groups(
         "@legion/test-fixtures/row-deadline",
     ],
     script = "test:web",
-    srcs = [":web_unit_closure_srcs"],
     tests = _WEB_TESTS,
     wide = WEB_WIDE_TESTS,
     wide_before = _SAME_TEST_SCRIPT + GEN_API + "\n",
