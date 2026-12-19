@@ -32,7 +32,7 @@ func init() {
 	for _, v := range []string{"v1", "v2"} {
 		p := "/api/" + v
 		for _, mount := range []actRowMount{
-			{http.MethodDelete, p + "/artifacts/{id}", nil, true, false},
+			{http.MethodDelete, p + "/artifacts/{id}", nil, false, false},
 			{http.MethodPatch, p + "/artifacts/{id}", nil, true, false},
 			{http.MethodPost, p + "/artifacts/{id}/restores", nil, true, false},
 			{http.MethodPatch, p + "/comments/{id}", nil, true, false},
@@ -71,6 +71,7 @@ func init() {
 		{http.MethodPut, "/api/v1/asks/{id}/asked-of", nil, false, false},
 		{http.MethodPost, "/api/v1/asks/{id}/answer", []string{"?session", "actor.id"}, false, false},
 		{http.MethodPost, "/api/v1/asks/{id}/decline", []string{"?session", "actor.id"}, false, false},
+		{http.MethodPut, "/api/v1/asks/{id}/agreement", nil, false, false},
 		{http.MethodPut, "/api/v2/asks/{id}/state", []string{"?session|state:answered", "actor.id|state:answered", "?session|state:declined", "actor.id|state:declined", "actor.id|state:answered/unchanged", "actor.id|state:declined/unchanged"}, false, false},
 		{http.MethodPost, "/api/v1/comments/{id}/accept", nil, true, false},
 		{http.MethodPost, "/api/v1/comments/{id}/reject", nil, true, false},
@@ -278,6 +279,8 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			}
 		case strings.HasSuffix(pattern, "/asked-of") || strings.HasPrefix(entry.Branch, "asked_of/"):
 			body["asked_of"] = idRefPersonEmail
+		case strings.HasSuffix(pattern, "/agreement"):
+			body["answer_event_id"], body["agreed"] = actRowSeedAnswer(t, env, id), true
 		case strings.HasSuffix(pattern, "/rewrites"):
 		default:
 			body["question"] = "Which revised option should proceed?"
@@ -391,12 +394,9 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = id })
 			body["markdown"] = "Rebuilt document.\n"
 		case strings.HasSuffix(pattern, "/restores"):
-			if env.Stack.Role != "W" {
-				ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodDelete, "/api/v1/artifacts/"+id, "{}")
-				if ans.status != 204 {
-					t.Fatalf("seed deleted document: status=%d", ans.status)
-				}
-			}
+			// B and H refuse the restore of every document, a live one too, 409
+			// RESTORE_NOT_AVAILABLE, and W serves no restore, so each build answers the restore of
+			// this live document by its own rule.
 		case entry.Method == http.MethodPatch:
 			body["name"] = fmt.Sprintf("renamed-%d.md", env.Seq)
 		}

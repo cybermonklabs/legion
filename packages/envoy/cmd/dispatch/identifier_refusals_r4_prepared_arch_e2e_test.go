@@ -800,9 +800,9 @@ const r4PreparedArchTitleEngineKey = "project_key=" + r4PreparedArchTitleProject
 // r4PreparedArchTitleWindowView sets view's windows, B's observation (r4PreparedArchTitleView), as
 // H's contract expects them where only the facts predicate's input differs, from factsFound,
 // component_facts as each of B's syncs found it. H judges a change on the digest of the component
-// it stores, its title prepared (architecture/importer.go displayLineFeeds, applied at :655 at H),
-// where B digests the title as parsed (componentDigest; recordComponentFacts at :750 at B b8d58194
-// and :744 at H). So in raw-digest the engine's facts row that B's first sync left at its seed,
+// it stores, its title prepared (architecture/importer.go displayLineFeeds, applied at :681 at H),
+// where B digests the title as parsed (componentDigest; recordComponentFacts at :776 at B 9021eea7
+// and :770 at H). So in raw-digest the engine's facts row that B's first sync left at its seed,
 // because B's digest equalled the seeded one, takes H's change-time update: B's own digest, and
 // as its changed_at the moment of the sync's import transaction, which each facts row that
 // transaction made holds as made_at (the insert's now(), :847 at B and :840 at H). And in
@@ -913,7 +913,7 @@ func r4PreparedWindowImage(obs *r4Observation, answer, table, key, image string)
 }
 
 // r4PreparedStoredComponentDigest is componentDigest (architecture/importer.go:874 at W 6cece6d2,
-// :877 at B b8d58194 and :870 at H, the same function at all three) of a component as its stored
+// :903 at B 9021eea7 and :896 at H, the same function at all three) of a component as its stored
 // row holds it, the component each build digests as it stores it. The case's notes give no
 // component a parent, an external flag or a dependency, so a row that holds one is no component of
 // the case.

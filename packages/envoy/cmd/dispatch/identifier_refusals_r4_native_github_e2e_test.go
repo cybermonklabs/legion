@@ -103,7 +103,7 @@ type r4NativeGitHubStandIn struct {
 const r4NativeTokenLifetime = time.Hour
 
 // r4NativeClientTokenSlack is how long before a token's expiry the client mints a new one in place
-// of its cached one (githubapp/client.go tokenExpirySlack at W 6cece6d2, B b8d58194 and H).
+// of its cached one (githubapp/client.go tokenExpirySlack at W 6cece6d2, B 9021eea7 and H).
 const r4NativeClientTokenSlack = 5 * time.Minute
 
 func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandIn {
@@ -1920,7 +1920,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			limitWait: retryAfter,
 			// The limit answers pr-checks.yml, the last listing whose failure reaches last_error
 			// (delivery/reconcile.go runOnce): a request the client holds behind the limit fails with
-			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:177).
+			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:187).
 			// Retry-After in seconds gives the text's wait without a clock (serverwait.Read).
 			setup: func(gh *r4NativeGitHubStandIn, body string) {
 				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
@@ -2892,7 +2892,7 @@ func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 }
 
 // r4NativePerRunReadFinding is, from the product source at each revision the permanent jobs cases
-// run (W 6cece6d2, B b53a7a8d and H, the tree under test, with paths under
+// run (W 6cece6d2, B 9021eea7 and H, the tree under test, with paths under
 // packages/envoy/internal/dispatch), why none of the values their tables hold derives from a
 // reconcile window, so that those need no pass witness; their windows' passes are witnessed
 // (identifierObservePassWindow). r4NativeRequireNoPassValue checks it against the values each case

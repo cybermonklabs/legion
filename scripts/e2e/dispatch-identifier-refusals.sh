@@ -78,7 +78,11 @@ tests=(TestIdentifierRefusalsLive)
 compat_list_version="w-to-b-compatibility-list-md@v2"
 default_warning_commit="6cece6d2631cdcae657df24b08c873a9acc6e08d"
 prestage_seed_commit="02efb736c39624d5fc8333c724dfe20a36082655"
-apihost_harness_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt"
+# The API-host harness source of each package layout (prepare_apihost): main.go.txt where the people
+# and session stores and the transaction tracking are in internal/dispatch/store, and
+# main_peoplestore.go.txt where they are in internal/dispatch/store/peoplestore and poolguard.
+apihost_store_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt"
+apihost_peoplestore_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main_peoplestore.go.txt"
 # The proof's fixed shards, in the order of identifierShardRules
 # (packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go, which holds this line to it).
 identifier_shards=(r01-post r01-other r02-head r02-get r02-post r02-put r02-delete-patch r03-on r4-native main-control main-control-r02-dgh main-control-r02-pp main-control-r02-put-on)
@@ -494,7 +498,9 @@ db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "the tests create and drop isolated databases there" ||
   fail "$db_host"
 
-[ -r "$apihost_harness_src" ] || fail "API-host harness source missing: $apihost_harness_src"
+for src in "$apihost_store_src" "$apihost_peoplestore_src"; do
+  [ -r "$src" ] || fail "API-host harness source missing: $src"
+done
 
 for pair in \
   "DISPATCH_BIN:$dispatch_bin" \
@@ -771,20 +777,31 @@ apihost_version_m_revision() {
   printf 'unavailable'
 }
 
-# prepare_apihost copies the harness under a temporary package path inside TREE so it compiles
-# against that revision's own internal packages without mutating committed source.
+# prepare_apihost copies the harness source of TREE's package layout under a temporary package path
+# inside TREE so it compiles against that revision's own internal packages without mutating
+# committed source.
 prepared_apihost_src_sha=""
 prepared_apihost_rev=""
+prepared_apihost_harness_src=""
 prepare_apihost() {
   local tree=$1 commit=$2 out=$3 do_build=$4
-  local pkg_dir pkg_name ldflags rc=0
+  local pkg_dir pkg_name ldflags harness_src rc=0
+  local people_pkg="$tree/packages/envoy/internal/dispatch/store/peoplestore" guard_pkg="$tree/packages/envoy/poolguard"
   prepared_apihost_src_sha=""
   prepared_apihost_rev=""
+  prepared_apihost_harness_src=""
+  if [ -d "$people_pkg" ] && [ -d "$guard_pkg" ]; then
+    harness_src=$apihost_peoplestore_src
+  elif [ ! -d "$people_pkg" ] && [ ! -d "$guard_pkg" ]; then
+    harness_src=$apihost_store_src
+  else
+    fail "no API-host harness source matches revision $commit: it has one of internal/dispatch/store/peoplestore and poolguard but not the other, where main.go.txt needs neither and main_peoplestore.go.txt both"
+  fi
   pkg_dir=$(mktemp -d "$tree/packages/envoy/cmd/apihost-harness-XXXXXXXX") ||
     fail "creating temporary API-host harness package under $tree failed"
   apihost_tmp_dirs+=("$pkg_dir")
   pkg_name=$(basename "$pkg_dir")
-  cp "$apihost_harness_src" "$pkg_dir/main.go" || {
+  cp "$harness_src" "$pkg_dir/main.go" || {
     rm -rf "$pkg_dir"
     fail "copying API-host harness source into $pkg_dir failed"
   }
@@ -796,6 +813,7 @@ prepare_apihost() {
   rm -rf "$pkg_dir"
   [ "$rc" -eq 0 ] || fail "preparing API-host harness against revision $commit failed"
   prepared_apihost_rev=$(apihost_version_m_revision "$out")
+  prepared_apihost_harness_src=$harness_src
 }
 
 if [ -z "$issuer_bin" ]; then
@@ -814,8 +832,9 @@ w_src_dir="" b_src_dir="" h_src_dir="" prestage_src_dir="" prod_w_seed_src_dir="
 historical_base_seed_src_dir="" historical_warning_seed_src_dir=""
 w_apihost_src_sha="" b_apihost_src_sha="" h_apihost_src_sha=""
 w_apihost_rev="" b_apihost_rev="" h_apihost_rev=""
+w_apihost_harness_src="" b_apihost_harness_src="" h_apihost_harness_src=""
 prestage_tree="" prestage_archive_sha="" prestage_src_sha="" prestage_rev=""
-prod_w_seed_src_sha="" prod_w_seed_rev=""
+prod_w_seed_src_sha="" prod_w_seed_rev="" prod_w_seed_harness_src=""
 historical_base_seed_tree="" historical_base_seed_archive_sha="" historical_base_seed_src_sha="" historical_base_seed_rev=""
 historical_base_seed_listener_src_sha="" historical_base_seed_listener_rev=""
 historical_warning_seed_tree="" historical_warning_seed_archive_sha="" historical_warning_seed_src_sha="" historical_warning_seed_rev=""
@@ -849,6 +868,7 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   fi
   h_apihost_src_sha=$prepared_apihost_src_sha
   h_apihost_rev=$prepared_apihost_rev
+  h_apihost_harness_src=$prepared_apihost_harness_src
   if [ -z "$dispatch_cli" ]; then
     dispatch_cli="$h_tree/packages/envoy-client/bin/dispatch.ts"
   fi
@@ -870,6 +890,7 @@ if [ "$mode" = "complete" ]; then
     cp "$apihost_bin" "$base_apihost_bin"
     b_apihost_src_sha=$h_apihost_src_sha
     b_apihost_rev=$h_apihost_rev
+    b_apihost_harness_src=$h_apihost_harness_src
     [ -n "$base_cli" ] || base_cli=$dispatch_cli
   else
     resolve_tree "base" "$base_commit" "$work/trees/base"
@@ -899,6 +920,7 @@ if [ "$mode" = "complete" ]; then
     fi
     b_apihost_src_sha=$prepared_apihost_src_sha
     b_apihost_rev=$prepared_apihost_rev
+    b_apihost_harness_src=$prepared_apihost_harness_src
     if [ -z "$base_cli" ]; then
       base_cli="$b_tree/packages/envoy-client/bin/dispatch.ts"
     fi
@@ -935,6 +957,7 @@ if [ "$mode" = "complete" ] || [ "$mode" = "warning-only" ]; then
   fi
   w_apihost_src_sha=$prepared_apihost_src_sha
   w_apihost_rev=$prepared_apihost_rev
+  w_apihost_harness_src=$prepared_apihost_harness_src
   if [ -z "$warning_cli" ]; then
     warning_cli="$w_tree/packages/envoy-client/bin/dispatch.ts"
   fi
@@ -974,6 +997,7 @@ if [ "$mode" = "production" ]; then
   fi
   prod_w_seed_src_sha=$prepared_apihost_src_sha
   prod_w_seed_rev=$prepared_apihost_rev
+  prod_w_seed_harness_src=$prepared_apihost_harness_src
 fi
 
 if [ "$mode" = "production" ]; then
@@ -1032,6 +1056,7 @@ if [ "$mode" = "production" ]; then
   w_src_dir=$historical_warning_seed_src_dir
   w_apihost_src_sha=$prod_w_seed_src_sha
   w_apihost_rev=$prod_w_seed_rev
+  w_apihost_harness_src=$prod_w_seed_harness_src
 elif [ "$mode" = "complete" ]; then
   historical_base_seed_commit=$base_commit
   historical_base_seed_tree=$b_tree
@@ -1089,7 +1114,7 @@ python3 - "$manifest" \
   "$historical_base_seed_listener_bin" "$historical_base_seed_listener_src_sha" "$historical_base_seed_listener_rev" "$historical_base_seed_cli" \
   "$historical_warning_seed_commit" "$historical_warning_seed_archive_sha" "$historical_warning_seed_tree_id" "$historical_warning_seed_bin" "$historical_warning_seed_src_sha" "$historical_warning_seed_rev" \
   "$historical_warning_seed_listener_bin" "$historical_warning_seed_listener_src_sha" "$historical_warning_seed_listener_rev" "$historical_warning_seed_cli" \
-  "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" \
+  "$w_apihost_harness_src" "$b_apihost_harness_src" "$h_apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" \
   "$w_src_dir" "$b_src_dir" "$h_src_dir" "$prestage_src_dir" "$historical_base_seed_src_dir" "$historical_warning_seed_src_dir" <<'PY'
 import hashlib, json, os, sys
 
@@ -1110,12 +1135,10 @@ def sha(path):
  pre_c, pre_arch, pre_tree, pre_bin, pre_src, pre_rev,
  hb_c, hb_arch, hb_tree, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli,
  hw_c, hw_arch, hw_tree, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli,
- ah_harness_src, issuer, build_s, go_timeout, diff_inventory,
+ w_ah_harness, b_ah_harness, h_ah_harness, issuer, build_s, go_timeout, diff_inventory,
  w_src_dir, b_src_dir, h_src_dir, pre_src_dir, hb_src_dir, hw_src_dir) = sys.argv[1:]
 
-harness_sha = sha(ah_harness_src)
-
-def role_obj(commit, dbin, lbin, cli, arch, tree, src_dir, ah_bin, ah_src_sha, ah_rev):
+def role_obj(commit, dbin, lbin, cli, arch, tree, src_dir, ah_bin, ah_src_sha, ah_rev, ah_harness):
     if not commit or not dbin:
         return None
     return {
@@ -1132,7 +1155,7 @@ def role_obj(commit, dbin, lbin, cli, arch, tree, src_dir, ah_bin, ah_src_sha, a
         "apihost_harness": {
             "label": f"api-host harness against revision {commit} (not cmd/dispatch, not serving image)",
             "source_sha256": ah_src_sha,
-            "harness_bytes_sha256": harness_sha,
+            "harness_bytes_sha256": sha(ah_harness),
             "executable_path": ah_bin,
             "executable_sha256": sha(ah_bin),
             "go_version_m_revision": ah_rev,
@@ -1206,12 +1229,11 @@ doc = {
         "image": recovery_image or None,
         "index_digest": recovery_index or None,
     },
-    "apihost_harness_bytes_sha256": harness_sha,
     "issuer_sha256": sha(issuer),
     "roles": {
-        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_tree, w_src_dir, w_ah, w_ah_src, w_ah_rev),
-        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_tree, b_src_dir, b_ah, b_ah_src, b_ah_rev),
-        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_tree, h_src_dir, h_ah, h_ah_src, h_ah_rev),
+        "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_tree, w_src_dir, w_ah, w_ah_src, w_ah_rev, w_ah_harness),
+        "B": role_obj(b_c, b_d, b_l, b_cli, b_arch, b_tree, b_src_dir, b_ah, b_ah_src, b_ah_rev, b_ah_harness),
+        "H_or_P": role_obj(h_c, h_d, h_l, h_cli, h_arch, h_tree, h_src_dir, h_ah, h_ah_src, h_ah_rev, h_ah_harness),
     },
     "seeding_builds": {
         "pre_first_stage_dispatch": prestage_seeder_obj(),
@@ -1327,6 +1349,12 @@ for mode, m in sorted(s["modes"].items()):
           f"compared areas: cases by area={json.dumps(m['cases_by_area_compared'], sort_keys=True)}; "
           f"{m['comparisons_without_label']} comparisons without a label")
 print(f"   comparator controls (counted in no mode): {json.dumps(s['controls_by_mode'], sort_keys=True)}")
+mixed = s["mixed_build"]
+print(f"   mixed-build: {mixed['cases_compared']} cases compared, {mixed['cases_not_comparable']} not comparable "
+      f"{json.dumps(mixed['not_comparable_by_class'], sort_keys=True)}")
+for entry, counts in sorted(mixed["entries"].items()):
+    print(f"   mixed-build entry {entry}: {counts['compared']} compared, {counts['not_comparable']} not comparable")
+print(f"   mixed-build entries with no comparable form: {' '.join(mixed['entries_with_no_comparable_form']) or 'none'}")
 for g in groups[:40]:
     left, right = g["left"], g["right"]
     print(f"   difference group count={g['count']} cases={g['case_count']} area={g['area']} kind={g['kind']} location={g['location_group']} detail={g['detail']!r} "

@@ -26,7 +26,7 @@ import (
 // failed/unpinned against B kept-pin, and, on the v1 message reply, the definition writer. Each
 // branch is seeded through real API and listener admission, never SQL owners. The guard-removal
 // mutant this family kills is H without the actor.id lone-CR refusal in bearerSessionActor's
-// unbound branch (where main only warns, server.go:1990 at B and H): every branch's fresh H case
+// unbound branch (where main only warns, server.go:2066 at B and H): every branch's fresh H case
 // on the same reply path then answers 403 REPLY_FORBIDDEN and stores a key instead of 400 ACTOR_KIND.
 
 const (
@@ -999,7 +999,9 @@ func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
 	const path = "/api/v1/issues/K-1/subscribers/ar1os-1-no-person-scope-ordinary"
-	step := func(win identifierTimeWindow, change func(*identifierRequestEffectDelta)) actorReplyObs {
+	// Each side answers with the Vary its build writes: W one line per value, B and H the merged
+	// line with Prefer, which WB-2 permits W-to-B.
+	step := func(win identifierTimeWindow, vary []string, change func(*identifierRequestEffectDelta)) actorReplyObs {
 		effects := &identifierRequestEffectDelta{
 			Tables: map[string][]r4TableRow{"issues": {}}, Probes: map[string]int64{"listener_requests": 0},
 			Calls: map[string][]map[string]any{"listener": {}}, Window: win,
@@ -1009,7 +1011,7 @@ func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
 		}
 		req := identifierBuiltRequest{Method: http.MethodDelete, Path: path, Credential: credSharedAgent, inventoryEffects: effects}
 		sent := &identifierSentRequest{Method: http.MethodDelete, Pattern: "/api/v1/issues/{key}/subscribers/{session_id}", Path: path, Credential: credSharedAgent}
-		return actorObserve(req, httpAnswer{status: http.StatusNoContent, header: http.Header{}}, nil, win, nil, "", "", sent)
+		return actorObserve(req, httpAnswer{status: http.StatusNoContent, header: http.Header{"Vary": slices.Clone(vary)}}, nil, win, nil, "", "", sent)
 	}
 	row := func(d *identifierRequestEffectDelta) {
 		d.Tables["issues"] = []r4TableRow{{Key: "key=K-1", Columns: map[string]any{"operation": "changed",
@@ -1019,8 +1021,12 @@ func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
 		return actorCompareStep(mode, "own-session-subscriber-controls/v1-issues/no-person-scope/ordinary", left, right, right.req, newIdentifierIDBinder(), identifierEffectConfig{}, nil)
 	}
 	for _, mode := range []identifierComparisonMode{compareWToB, compareBToH} {
+		leftVary := wtobVaryMergedPrefer
+		if mode == compareWToB {
+			leftVary = wtobVaryLines
+		}
 		t.Run(string(mode), func(t *testing.T) {
-			res := compare(mode, step(lWin, nil), step(rWin, nil))
+			res := compare(mode, step(lWin, leftVary, nil), step(rWin, wtobVaryMergedPrefer, nil))
 			if !res.Equal {
 				t.Fatalf("the same step whose captures agree must compare equal: %v", res.Differences)
 			}
@@ -1039,7 +1045,7 @@ func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
 				}},
 			} {
 				t.Run(c.name, func(t *testing.T) {
-					res := compare(mode, step(lWin, nil), step(rWin, c.change))
+					res := compare(mode, step(lWin, leftVary, nil), step(rWin, wtobVaryMergedPrefer, c.change))
 					if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, c.at) }) {
 						t.Fatalf("an effect only the right side's capture holds must fail at %s: %v", c.at, res.Differences)
 					}
@@ -1052,7 +1058,7 @@ func TestActorFamiliesCompareEachStepsEffects(t *testing.T) {
 		obs.RequestEffects, obs.Sent = nil, nil
 		return obs
 	}
-	if res := compareIdentifierAnswers(before(step(lWin, nil)), before(step(rWin, row)), identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
+	if res := compareIdentifierAnswers(before(step(lWin, wtobVaryMergedPrefer, nil)), before(step(rWin, wtobVaryMergedPrefer, row)), identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
 		t.Fatalf("control: the observation without its capture cannot see the row, so it must compare equal: %v", res.Differences)
 	}
 }

@@ -254,10 +254,10 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 		})
 	}
 
-	// The pull request's reason is the tested main's to word: the change refuses no part of it and
-	// prepares none of it, so the row keeps the fetch error's text byte for byte, a lone carriage
-	// return in GitHub's body included.
-	t.Run("pull-request-reason-is-the-fetch-error-byte-for-byte", func(t *testing.T) {
+	// GitHub's text in a gone pull request's reason is shown as the jobs reason shows it: each lone
+	// carriage return in the body a line feed, and the rest of the error, a CR LF pair and a literal
+	// backslash-r kept as the fetch wrote them.
+	t.Run("pull-request-reason-shows-github-text-with-line-feeds", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		seedDeliverySettings(t, ctx, pool)
@@ -271,7 +271,7 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 		fake := newFakeGitHub(t)
 		fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"message":"Not` + "\r" + `Found"}`))
+			_, _ = w.Write([]byte(`{"message":"Not` + "\r" + `Found` + "\r\n" + `gone \r"}`))
 		})
 		reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 		_, fetchErr := FetchPullRequest(ctx, reconcile.clock, reconcile.github, "acme", "widgets", 71)
@@ -285,11 +285,14 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the pull request: %v", err)
 		}
+		want := strings.Replace(fetchErr.Error(), "Not\rFound", "Not\nFound", 1)
 		switch {
 		case pr.UnfetchableReason == nil:
-			t.Errorf("unfetchable_reason is null, want the fetch error's text %q", fetchErr.Error())
-		case *pr.UnfetchableReason != fetchErr.Error():
-			t.Errorf("unfetchable_reason = %q, want the fetch error's text %q", *pr.UnfetchableReason, fetchErr.Error())
+			t.Errorf("unfetchable_reason is null, want %q", want)
+		case *pr.UnfetchableReason != want:
+			t.Errorf("unfetchable_reason = %q, want %q", *pr.UnfetchableReason, want)
+		case lonecr.HoldsALoneCR(*pr.UnfetchableReason) || !strings.Contains(*pr.UnfetchableReason, "Found\r\ngone \\r"):
+			t.Errorf("unfetchable_reason = %q holds a lone carriage return or lost GitHub's CR LF or literal \\r", *pr.UnfetchableReason)
 		}
 	})
 }

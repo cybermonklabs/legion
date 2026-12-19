@@ -3288,7 +3288,7 @@ type identifierStoredWake struct {
 
 // identifierAgentWakeKind is the kind an agent wake report's payload names: each build names so its
 // report of a message sent to a session that has no record (wakeKindAgent,
-// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B b8d58194).
+// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B 9021eea7).
 const identifierAgentWakeKind = "agent_message"
 
 // identifierWakePublish is a wake report publish the stack's listener sent through its NATS proxy:
@@ -3313,10 +3313,10 @@ func (p identifierWakePublish) acked() bool { return p.Replied && p.Error == "" 
 // identifierSendOwesWake reports whether the listener's answer to one of Dispatch's sends (POST
 // /v1/messages/send) owes the target's agent wake. Both builds owe it for a target with no entry
 // within the gone horizon that no Legion daemon took (W 6cece6d2 cmd/listener/api.go:1142-1194, B
-// b8d58194 :1210-1263), and answer such a send in one of two shapes: the 404 "no live session"
-// where no known-session record stands (contracts.NoLiveSession; W :1194, B :1261), and otherwise
+// 9021eea7 :1200-1253), and answer such a send in one of two shapes: the 404 "no live session"
+// where no known-session record stands (contracts.NoLiveSession; W :1194, B :1251), and otherwise
 // the 200 that stores the message, with state stopped and recipient_state gone (W :1236,1265, B
-// :1304,1344). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
+// :1294,1334). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
 // cmd/listener/legion_handoff.go:270 at W, :277 at B), and owes none here. A 200 or 404 whose body
 // reads as neither listener shape is an error; any other status owes none.
 func identifierSendOwesWake(status int, answer []byte) (bool, error) {
@@ -4064,10 +4064,11 @@ func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, 
 }
 
 // wtobWB20Answer permits B's handoffs.check_states_serial only as the null list v2 permits at this
-// B, on handoffs of every phase but test (D071; api/handoffs.go:157-172 at B): list v2 marks the
-// serial B stores for a test-phase handoff as a gap. It takes out the harness's own process-change
-// row of a stopped B process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353
-// at B), and permits B's pull_request_heads columns in the prclose window of
+// B, on handoffs of every phase but test (D071): list v2 marks a test-phase handoff's serial as a
+// gap, though B 9021eea7 stores none on a handoff of any phase (recordHandoff,
+// api/handoffs.go:164-194 at B). It takes out the harness's own process-change row of a stopped B
+// process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353 at B), and permits
+// B's pull_request_heads columns in the prclose window of
 // r4/listener-reason/recognized-prefixes-and-opaque, which compares its windows as the case
 // r4/listener-reason/windows.
 func wtobWB20Answer(c *identifierWToBCase, out *identifierWToBRules) error {

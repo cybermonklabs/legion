@@ -741,7 +741,7 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 		Credential:           credPersonalPerson,
 		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
 		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
-		ExtraTables:          []string{"design_gates"},
+		ExtraTables:          []string{"design_gates", "design_gate_changes", "design_gate_publications"},
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: entry.Method + " " + entry.Pattern,
 		ExpectedWarningField: "artifact_id",

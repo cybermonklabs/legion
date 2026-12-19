@@ -793,9 +793,9 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		otherMain  = "8888888888888888888888888888888888888888"
 	)
 	inv := identifierInventoryFile{Entries: []identifierInventoryEntry{
-		{ID: "r01-post-api-v1-things-title", Method: "POST", Pattern: "/api/v1/things", Field: "title", Ordinary: identifierInventoryOrdinary{Status: 201}},
-		{ID: "r02-get-api-v1-things-q-session", Method: "GET", Pattern: "/api/v1/things", Field: "?session", WarningBuild: "absent", Ordinary: identifierInventoryOrdinary{Status: 200}},
-		{ID: "r02-put-api-v1-things-key-owner", Method: "PUT", Pattern: "/api/v1/things/{key}", Field: "owner", Ordinary: identifierInventoryOrdinary{Status: 200}},
+		{ID: "r01-post-api-v1-things-title", Method: "POST", Pattern: "/api/v1/things", Field: "title", Class: "refuses", Ordinary: identifierInventoryOrdinary{Status: 201}},
+		{ID: "r02-get-api-v1-things-q-session", Method: "GET", Pattern: "/api/v1/things", Field: "?session", Class: "refuses", WarningBuild: "absent", Ordinary: identifierInventoryOrdinary{Status: 200}},
+		{ID: "r02-put-api-v1-things-key-owner", Method: "PUT", Pattern: "/api/v1/things/{key}", Field: "owner", Class: "refuses", Ordinary: identifierInventoryOrdinary{Status: 200}},
 	}}
 	byID := map[string]identifierInventoryEntry{}
 	builders := map[string]registeredEntryBuilder{}

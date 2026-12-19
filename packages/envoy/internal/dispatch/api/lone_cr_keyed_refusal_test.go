@@ -365,7 +365,7 @@ func requireNoValue(t *testing.T, what string, response *httptest.ResponseRecord
 }
 
 // requireRan fails t unless response is status, names key back as every request the key layer
-// runs is answered, and is no KEY_REUSED.
+// runs is answered, is no KEY_REUSED and is no replay: the key held nothing before it.
 func requireRan(t *testing.T, what string, response *httptest.ResponseRecorder, key string, status int) {
 	t.Helper()
 	if response.Code != status || keyedAnswerOf(response).Code == contracts.IdempotencyKeyReused {
@@ -373,6 +373,9 @@ func requireRan(t *testing.T, what string, response *httptest.ResponseRecorder, 
 	}
 	if echoed := response.Header().Get(contracts.IdempotencyKeyHeader); echoed != key {
 		t.Errorf("%s named the key %q back, want %q", what, echoed, key)
+	}
+	if replayed := response.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
+		t.Errorf("%s was answered as a replay (%s %q), want it run", what, contracts.IdempotencyReplayedHeader, replayed)
 	}
 }
 
@@ -510,8 +513,12 @@ func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierEntr
 	assertUnchanged(t, "the refused "+entry.named(), before, rig.quiet(t))
 
 	made = base(t, rig, entry)
+	what := "the clean request of " + entry.named() + " under the refused request's key"
 	answered := rig.send(t, route, rig.prepared(t, entry, refusal, made, rig.cleanValueOf(entry, made)), key)
-	requireRan(t, "the clean request of "+entry.named()+" under the refused request's key", answered, key, entry.Ordinary.Status)
+	requireRan(t, what, answered, key, entry.Ordinary.Status)
+	if code := entry.Ordinary.Code; code != "" && keyedAnswerOf(answered).Code != code {
+		t.Errorf("%s answered %s, want the route's own %d %s", what, answered.Body.String(), entry.Ordinary.Status, code)
+	}
 }
 
 // prepared is made with value in entry's field and, where another entry's refusal answers that

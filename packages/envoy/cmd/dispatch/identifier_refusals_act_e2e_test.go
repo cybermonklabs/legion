@@ -1299,6 +1299,24 @@ func actRowSeedAsk(t *testing.T, env *identifierCaseEnv, issueKey, question stri
 	return out.ID
 }
 
+// actRowSeedAnswer answers the ask askID as the person in the browser and returns the id of the
+// ask.answered event that records the answer, the id an agreement with it names.
+func actRowSeedAnswer(t *testing.T, env *identifierCaseEnv, askID string) int64 {
+	t.Helper()
+	body := actRowMustJSON(t, map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil})
+	ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v1/asks/"+askID+"/answer", body)
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s seed answer of ask %s: status=%d body=%s", env.Stack.Role, askID, ans.status, string(ans.body))
+	}
+	var eventID int64
+	if err := env.Stack.Pool.QueryRow(context.Background(),
+		`SELECT id FROM events WHERE type = 'ask.answered' AND payload->>'id' = $1 ORDER BY id DESC LIMIT 1`, askID).Scan(&eventID); err != nil {
+		t.Fatalf("%s read the answer event of ask %s: %v", env.Stack.Role, askID, err)
+	}
+	env.Stack.quiesce(t, "after seed answer of ask "+askID)
+	return eventID
+}
+
 func actRowSeedPersonComment(t *testing.T, env *identifierCaseEnv, issueKey, text string) string {
 	t.Helper()
 	body := actRowMustJSON(t, map[string]any{

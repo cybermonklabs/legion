@@ -691,24 +691,26 @@ func (c *actorRowCase) buildArtifactRename(prefix string) identifierBuiltRequest
 
 func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
-	doc := c.seedIssueDoc(issue.Key, c.docName("del"))
+	// B and H remove only an untouched document, one made with no content (artifact_removal.go
+	// artifactIsUntouched), and refuse any other 409 ARTIFACT_NOT_UNTOUCHED.
+	doc := c.seedDoc("/api/v1/issues/"+issue.Key, c.docName("del"), "")
 	// artifact.removed and its notifications carry the document as the seed wrote it.
 	c.recordSeedTime("artifacts.created_at", c.seedRowTime(`SELECT created_at FROM artifacts WHERE id = $1::uuid`, doc.ID))
+	// B and H answer any credential without the person scope 403 OAUTH_SCOPE_REQUIRED, before any
+	// form could reach the body's actor, which no branch of theirs reads.
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID,
 		body:    map[string]any{"actor": c.actorMap()},
+		cred:    credPersonCookie,
 		sources: actorRowArtifactSources,
 	})
 }
 
 func (c *actorRowCase) buildArtifactRestore(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
+	// B and H refuse the restore of every document, a live one too, 409 RESTORE_NOT_AVAILABLE, and W
+	// serves no restore, so each build answers the restore of a live document by its own rule.
 	doc := c.seedIssueDoc(issue.Key, c.docName("rst"))
-	// The restores route does not exist on W (warningBuild: absent), and W deletes only an
-	// untouched document, leaving nothing to restore; delete only on builds that serve restores.
-	if c.stack.Role != "W" {
-		c.seedCall(http.MethodDelete, "/api/v1/artifacts/"+doc.ID, nil, credPersonCookie, http.StatusNoContent)
-	}
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/restores",
 		body:    map[string]any{"actor": c.actorMap()},
