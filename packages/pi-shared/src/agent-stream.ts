@@ -278,6 +278,10 @@ interface ListedCommands {
  */
 const SEQ_PER_MS = 1_000;
 
+/** How many results served on pages the publisher remembers (`#pagedResults`): pages a viewer
+ *  reads, a few hundred rows each, rarely pass it within one conversation. */
+const PAGED_RESULTS_MAX = 4_096;
+
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
   /** The frame each ring entry becomes, read with the adapter's table of kinds where it has one. */
@@ -314,6 +318,9 @@ export class AgentStreamPublisher {
    *  which sends a replacement and a backfill, sets none: a key it lacks has had no `#show` frame
    *  since it entered the ring, though a replay may have served it. */
   readonly #publishedAt = new Map<string, number>();
+  /** The keys of the results a page of the transcript served, its newest `PAGED_RESULTS_MAX`: only
+   *  a viewer that read such a page can hold a result the ring does not (`redrawResult`). */
+  readonly #pagedResults = new Set<string>();
   /** The last sequence number handed out. Seeded from the clock, so it is monotonic across the
    *  session's processes as well as within one: see `SEQ_PER_MS`. `reset` never touches it. */
   #seq: number;
@@ -544,6 +551,7 @@ export class AgentStreamPublisher {
     this.#history.clear();
     this.#settled.clear();
     this.#publishedAt.clear();
+    this.#pagedResults.clear();
     this.#order.reset();
     this.#pendingOrder = undefined;
   }
@@ -939,7 +947,7 @@ export class AgentStreamPublisher {
       return;
     }
     const history = this.#attachedHistory(subject);
-    if (history === undefined) return;
+    if (history === undefined || !this.#pagedResults.has(key)) return;
     if (!this.watched) {
       history.unwatchedThrough = ++this.#seq;
       return;
@@ -1678,11 +1686,20 @@ export class AgentStreamPublisher {
       through: this.#turnEndedThrough,
     };
     return transcript.withMessageBodies((materialize) =>
-      buildHistoryPage(history.sessionID, history.secret, selection, (entry) =>
-        "raw" in entry
-          ? this.#transcriptFrame(history, transcript, materialize, entry, settling)
-          : Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, settling))
-      )
+      buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
+        if (!("raw" in entry)) {
+          return Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, settling));
+        }
+        if (entry.key.startsWith("t:")) {
+          this.#pagedResults.delete(entry.key);
+          this.#pagedResults.add(entry.key);
+          if (this.#pagedResults.size > PAGED_RESULTS_MAX) {
+            const oldest = this.#pagedResults.values().next().value;
+            if (oldest !== undefined) this.#pagedResults.delete(oldest);
+          }
+        }
+        return this.#transcriptFrame(history, transcript, materialize, entry, settling);
+      })
     );
   }
 

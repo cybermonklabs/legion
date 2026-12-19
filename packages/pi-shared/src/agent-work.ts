@@ -59,7 +59,10 @@ export function cardCallStatus<T>(
   answered: boolean,
   childEnded: boolean
 ): AgentStreamToolStatus | undefined {
-  return answered ? (work.callStatus(toolCallId) ?? own) : settledCallStatus(own, childEnded);
+  if (!answered) return settledCallStatus(own, childEnded);
+  return own === undefined
+    ? work.callStatus(toolCallId)
+    : work.result(toolCallId, { status: own }).status;
 }
 
 /** A child the session's frame lists, with what the adapter keeps of it (`facts`). */
