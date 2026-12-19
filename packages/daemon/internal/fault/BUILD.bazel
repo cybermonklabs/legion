@@ -93,8 +93,10 @@ go_export_data(
     testonly = True,
     deps = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/internal/answer",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/notify/publishfixture",
+        "//packages/daemon/internal/registrywrite",
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testwait",
