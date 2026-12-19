@@ -1392,7 +1392,7 @@ func (r *scratchRepo) jjOn(branch string) gitRepo {
 	r.t.Helper()
 	if _, err := exec.LookPath("jj"); err != nil {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			r.t.Fatal("jj is not installed, and on GitHub Actions the jj rows must run: the job that runs this package installs it with ./.github/actions/install-jj")
+			r.t.Fatal("jj is not on PATH, and on GitHub Actions the jj rows must run: the target declares the jj tool (bazel/tools/defs.bzl), which puts it first on PATH")
 		}
 		r.t.Skip("jj is not installed; the git path is tested above")
 	}

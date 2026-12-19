@@ -131,16 +131,16 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 }
 
 // claimInTurn names a claim of the adoption's issue other than the adopting one whose turn or send
-// holds a phase task's adoption of the working copy the adoption is of (supervise's
-// Deps.IssueInTurn). An architect's live turn does not hold adoption: it can supervise the phase
-// while its worker runs. Every other role's StateWorking does hold it. Every role's send in flight
-// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
-// goes behind may be rewriting the working copy now. Without that guard two phase tasks to two
-// roles of one issue each read the other as idle and adopt together, and a turn's end wakes a held
-// claim whose own next send has already started. It counts only where that turn or send may be in
-// the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
-// their own and run at one time, while a claim whose copy its machine does not know holds every
-// copy of its issue.
+// holds a phase task's adoption of the working copy the adoption is of, or its start at the
+// issue's branch (supervise's Deps.IssueInTurn). An architect's live turn does not hold adoption:
+// it can supervise the phase while its worker runs. Every other role's StateWorking does hold it.
+// Every role's send in flight still holds it (supervise.ClaimView.SendInFlight): the prompt is on
+// its way and the adoption it goes behind may be rewriting the working copy now. Without that
+// guard two phase tasks to two roles of one issue each read the other as idle and adopt together,
+// and a turn's end wakes a held claim whose own next send has already started. It counts only
+// where that turn or send may be in the adopted copy (supervise.ClaimView.TurnIn, the one rule it
+// runs): the tasks of a plan of several each work a copy of their own and run at one time, while a
+// claim whose copy its machine does not know holds every copy of its issue.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
@@ -160,25 +160,22 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 	return "", false
 }
 
-// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption, the adopting
-// claim included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where
-// the activity route writes it. A report of running work holds from when it was read until a
-// later report of the same launch says nothing runs, whatever turns came between: a pane sends
-// nothing while its jobs are unchanged. A claim whose process cannot run (RunsNothing,
-// ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the store keeps its
-// report until its relaunch is written.
+// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption from the
+// adopting claim's own report alone (supervise.Machine.AdoptionClaim): another claim's background
+// work holds no adoption, since its jobs can run for hours while that claim's turns come and go,
+// and each of those turns holds the adoption only while it runs (claimInTurn). The report is read
+// at the launch the claim runs now (Deps.ClaimActivity), where the activity route writes it. A
+// report of running work holds from when it was read until a later report of the same launch
+// says nothing runs, whatever turns came between: a pane sends nothing while its jobs are
+// unchanged. A claim whose process cannot run (RunsNothing, ProcessGone, or DeathCharged, which a
+// restart keeps) is passed over, though the store keeps its report until its relaunch is written.
+// The adopting claim's report holds whatever copy it adopts: its jobs run in the copy its agent
+// works in, which the task's prompt would move.
 //
-// Another claim holds only where its agent may work in the adopted working copy
-// (supervise.ClaimView.MayWorkIn): the copy of the last phase task it took, which its jobs go on
-// using after that task retired, or any copy where its machine does not know which. Its report is
-// not read otherwise. The adopting claim's own report holds whatever copy it adopts: its jobs run
-// in the copy its agent works in, which the task's prompt would move, and the copy they run in
-// would then read as free to the next claim that adopts it.
-//
-// With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
-// holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
-// (RetryAt), where the waiting machine decides its adoption again (supervise's
-// TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
+// With no running report, a claim still owed its last turn's report (awaitsTurnReport) holds from
+// that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace (RetryAt), where
+// the waiting machine decides its adoption again (supervise's TimerAdoptionRetry):
+// awaitsTurnReport, read on that machine's clock, no longer holds there.
 func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise.AdoptionCopy) (supervise.AdoptionBackgroundHold, error) {
 	var awaiting supervise.AdoptionBackgroundHold
 	if adoption.Issue == "" || s.deps.ClaimActivity == nil {

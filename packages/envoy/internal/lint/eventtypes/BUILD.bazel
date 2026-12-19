@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "eventtypes",
+    srcs = [
+        "census.go",
+        "eventtypes.go",
+        "trace.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lint/eventtypes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "eventtypes_test",
+    srcs = [
+        "eventtypes_test.go",
+        "packages_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # A census test stats each module file or package directory the analyzer's data names.
+        "//packages/envoy:go_tree",  # keep
+    ],
+    embed = [":eventtypes"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

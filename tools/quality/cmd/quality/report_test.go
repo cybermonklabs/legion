@@ -184,7 +184,7 @@ func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
 }
 
 // TestReportRefusesABaseTheCloneLacksAndFetchesNothing holds the report to the history its clone
-// holds. The pr-title job's history step leaves the base in its checkout, and a fetch by the
+// holds. The quality job's history step leaves the base in its checkout, and a fetch by the
 // report would make a developer's whole clone shallow (with a depth) or hide a job whose history
 // step did not run (without one). The origin holds every commit each case names: a one-commit
 // clone of the merge lacks its first parent, the default base; a whole clone of main lacks a

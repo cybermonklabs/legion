@@ -467,6 +467,20 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 # pgxpool's 30m and 1m.
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
+# How many Postgres connections the server's pools open in all, read before the sweep below and
+# passed under the same DISPATCH_TEST_HOOKS=1: each pool is scaled down toward, never below, the
+# smallest size that still serves its callers (store.ScaledPoolSizes), so at 30 the shared pool
+# holds 7 connections in place of production's 64 and the lease pool 7 in place of 36. Postgres
+# plans a statement once for each connection it runs on, and a prepared statement again on each
+# of its first five runs there, so a server that spreads a shard's statements over more
+# connections plans them more often. Medians of five runs of shard 20 (INFRA-8839): in
+# ask-body-today at production's sizes a stack kept about 19 request connections, and its server
+# planned 44k of its 150k statements in 14.6 s; at 30 it planned 36k in 12.9 s. The shard's rows
+# took 714.5 s in place of 725.5 s, and no spec of it took more than 0.3 s longer. No colon, as
+# for DISPATCH_TEST_POOL_IDLE above: a caller that set the variable
+# keeps its value, and an empty value keeps production's pool sizes.
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+
 # How often the delivery reconcile pass runs, read before the sweep below and passed under the
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
@@ -482,6 +496,17 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
 fi
 if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
+fi
+
+# How often the server stamps its row in the registry of live processes, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five seconds
+# (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
+# (docs.Service.RunSchemaAdmission), stays three beats of it (cmd/dispatch/startup_preflight.go).
+# The concurrent-edit witness's targets set it (packages/dispatch/BUILD.bazel), since each of their
+# rows waits for one re-check to run (e2e/witness/recheck.ts).
+process_heartbeat_env=()
+if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
+  process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
 fi
 
 # Whether the server keeps a parent's status in line with its children's
@@ -674,6 +699,7 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
@@ -682,6 +708,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
+  DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
