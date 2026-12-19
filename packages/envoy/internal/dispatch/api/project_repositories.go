@@ -91,7 +91,7 @@ func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer,
 	}
 	route := routeName(ctx)
 	for _, list := range lists {
-		if slices.Contains(list.entries, ServiceSubject{Issuer: issuer, Subject: subject}) && slices.Contains(list.routes, route) {
+		if slices.ContainsFunc(list.entries, func(entry ServiceSubject) bool { return entry.Subject == subject }) && slices.Contains(list.routes, route) {
 			return true
 		}
 	}

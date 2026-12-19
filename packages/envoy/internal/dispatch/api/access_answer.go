@@ -32,6 +32,7 @@ type personAccessAnswerQuery struct {
 // accepted on while DISPATCH_PROJECT_REPOSITORY_READERS or DISPATCH_ACCESS_ACCOUNTS lists any
 // entry (serviceSubjectLists, servesServiceToken).
 var accessAnswerRoutes = []string{
+	http.MethodGet + " /api/v1/whoami",
 	http.MethodGet + " /api/v1/projects/{key}/membership",
 	http.MethodGet + " /api/v2/projects/{key}/membership",
 	http.MethodGet + " /api/v1/access/person",
@@ -47,7 +48,7 @@ func (s *server) isAccessAccount(r *http.Request) bool {
 	caller, _, err := s.optionalActor(r)
 	return err == nil && caller.Service != nil && caller.Owner == nil && caller.Credential != nil &&
 		caller.Credential.ServiceAccount &&
-		slices.Contains(s.deps.AccessAccounts, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+		slices.ContainsFunc(s.deps.AccessAccounts, func(entry ServiceSubject) bool { return entry.Subject == *caller.Service })
 }
 
 // accessAccount reports whether r's caller is an access account (isAccessAccount), and writes the
