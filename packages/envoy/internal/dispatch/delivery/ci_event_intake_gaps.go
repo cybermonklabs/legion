@@ -65,15 +65,9 @@ type ciGapFinding struct {
 	gaps      []ciGap
 }
 
-// ciOpenReading is what the intake holds open at a check (ciOpenMessages.snapshot): the handed-back
-// and held messages with their publish times. The check runs between batches, in the loop that
-// applies them, so no batch is in flight while it runs.
-type ciOpenReading struct {
-	waiting map[uint64]time.Time
-}
 
 // findCIGaps evaluates the stored oldest-uncommitted time before advancing it.
-func findCIGaps(stored ciPosition, reading ciStreamReading, _ ciOpenReading, now time.Time) ciGapFinding {
+func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGapFinding {
 	if !reading.now.IsZero() {
 		now = reading.now
 	}
@@ -130,12 +124,10 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, _ ciOpenReading, now
 // errCIDurableGone is a watch's reading of a durable the hub no longer holds.
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
-// watchCIPosition locks the stored position of durable, reads the stream and the durable (read)
-// and then what the intake holds open (open), makes findCIGaps's finding of them at now, and stores
-// the position with the gaps no row records yet, each merged with the rows it touches, in one
-// transaction. It answers the finding and the fresh gaps, which alone are counted and logged.
+// watchCIPosition locks the stored position, reads the stream and durable, then stores its
+// findings and position together. Only new gaps are returned for counting and logging.
 func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error),
-	open func() ciOpenReading, now time.Time) (ciGapFinding, []ciGap, error) {
+	now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -153,7 +145,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 		return ciGapFinding{}, nil, err
 	}
 	// The position lock also prevents a fetch from advancing while this reading is evaluated.
-	finding := findCIGaps(stored, reading, open(), now)
+	finding := findCIGaps(stored, reading, now)
 	fresh, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
 		return ciGapFinding{}, nil, err

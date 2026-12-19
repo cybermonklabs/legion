@@ -53,8 +53,8 @@
 -- ci_event_projections: the version of each kind's handler whose Rederive has run.
 -- ci_event_parked: each lane message the intake could not apply, payload kept: undecodable, no
 --   handler in this build, or poison (with the error text). no_handler rows wait for not_before.
--- ci_event_gaps: each range of stream sequences that left the stream before the intake read it,
---   with the publish times of the last message applied before it and the first message after it.
+-- ci_event_gaps: detected or operator-recorded intervals in which uncommitted copies may have left
+--   the stream; sequence bounds are a marker when the number of lost messages is unknown.
 --
 -- New tables and their indexes: nothing existing is read, locked or rewritten, and the release
 -- before this one neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md,

@@ -66,7 +66,7 @@ func TestACIDurableCreateMakesTheDeclaredDurableAndChangesNoOtherOne(t *testing.
 		t.Fatalf("the durable after its create = %+v, %v", state, err)
 	}
 	if differs := CIDurableDifferences(state.Config, want); len(differs) != 0 || state.Config.DeliverPolicy != nats.DeliverNewPolicy {
-		t.Fatalf("the created durable differs in %v, delivers %s; want the declaration, from the next message", differs, state.Config.DeliverPolicy)
+		t.Fatalf("the created durable differs in %v, delivers %v; want the declaration, from the next message", differs, state.Config.DeliverPolicy)
 	}
 	if err := client.CreateCIDurable(rowWait(t), want); err != nil {
 		t.Fatalf("the same create again: %v", err)

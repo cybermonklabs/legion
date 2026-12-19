@@ -723,7 +723,7 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		if !consumer.Exists {
 			return ciStreamReading{}, errCIDurableGone
 		}
-		quiet := consumer.NumPending == 0 && consumer.NumAckPending == 0 && len(c.open.snapshot()) == 0
+		quiet := consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet()
 		var oldest time.Time
 		var found bool
 		if !quiet {
@@ -739,8 +739,7 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		}
 		return checked, nil
 	}
-	open := func() ciOpenReading { return ciOpenReading{waiting: c.open.snapshot()} }
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, open, time.Now())
+	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err
@@ -752,6 +751,9 @@ func (c *CIIntake) watch(ctx context.Context) error {
 	if finding.recreated {
 		// The messages left open belong to the stream that is gone.
 		c.open.clear()
+	}
+	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
+		c.open.forgetLostHandbacks()
 	}
 	for _, gap := range recorded {
 		c.metrics.gapMessages.Add(int64(gap.count))

@@ -68,18 +68,18 @@ func (o *ciOpenMessages) released(seq uint64, handedBack bool) {
 	}
 }
 
-// snapshot copies the handed-back and held messages with their publish times.
-func (o *ciOpenMessages) snapshot() map[uint64]time.Time {
+// quiet reports whether every fetched message has been settled.
+func (o *ciOpenMessages) quiet() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	waiting := make(map[uint64]time.Time, len(o.handedBack)+len(o.holding))
-	for seq, at := range o.handedBack {
-		waiting[seq] = at
-	}
-	for seq, at := range o.holding {
-		waiting[seq] = at
-	}
-	return waiting
+	return len(o.inFlight) == 0 && len(o.handedBack) == 0 && len(o.holding) == 0
+}
+
+// forgetLostHandbacks drops handbacks after the watch has recorded their loss.
+func (o *ciOpenMessages) forgetLostHandbacks() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	clear(o.handedBack)
 }
 
 
