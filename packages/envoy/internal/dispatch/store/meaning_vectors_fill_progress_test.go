@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -272,31 +274,45 @@ func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *
 		set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`); err != nil {
 		t.Fatalf("start the fill: %v", err)
 	}
+	// Dedicated connections let cleanup close an open transaction even when an assertion fails.
+	connect := func(what string) *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect the %s: %v", what, err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	holderConn, migrationConn := connect("holder"), connect("migration")
 	const attempts = 5
 	for attempt := 1; ; attempt++ {
-		holder, err := db.Pool.Begin(ctx)
+		holder, err := holderConn.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := holder.Exec(ctx, `update meaning_vectors_fill set id = $1`, fmt.Sprintf("LABL-%d", attempt)); err != nil {
 			t.Fatalf("move the fill's cursor in the holder: %v", err)
 		}
-		migration, err := db.Pool.Begin(ctx)
+		migration, err := migrationConn.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var pid uint32
-		if err := migration.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-			t.Fatal(err)
-		}
+		pid := migrationConn.PgConn().PID()
 		applied := make(chan error, 1)
 		go func() {
 			_, err := migration.Exec(ctx, string(text))
 			applied <- err
 		}()
+		timedOut := false
 		testwait.Until(t, "the migration to wait for meaning_vectors_fill's lock", func() (bool, bool) {
 			if len(applied) == 1 {
-				t.Fatalf("the migration's statements returned (%v) without waiting for the holder's lock", <-applied)
+				err := <-applied
+				if isSQLState(err, "55P03") && attempt < attempts {
+					timedOut = true
+					return true, true
+				}
+				t.Fatalf("the migration's statements returned (%v) before it was seen waiting for the holder's lock", err)
 			}
 			var waiting bool
 			if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, pid).Scan(&waiting); err != nil {
@@ -304,6 +320,12 @@ func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *
 			}
 			return waiting, waiting
 		})
+		if timedOut {
+			_ = holder.Rollback(ctx)
+			_ = migration.Rollback(ctx)
+			t.Logf("attempt %d: the migration's lock_timeout ended its wait before it was seen waiting; trying again", attempt)
+			continue
+		}
 		var committed time.Time
 		if err := holder.QueryRow(ctx, `select clock_timestamp()`).Scan(&committed); err != nil {
 			t.Fatal(err)
