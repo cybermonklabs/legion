@@ -595,6 +595,63 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				}
 			})
 		}
+		// A code span holding line feeds before a hard break and a line the base writes raw after
+		// it: on one line, its fallback makes that line a setext underline or a delimiter row, which
+		// the head escapes, so the block steps on to the node's removal to fit the base's bytes.
+		long := strings.Repeat("y", 1030)
+		spanAndOpener := func(before ...*Node) *Node {
+			return roundTripParagraph(append(before, roundTripText("1. "), roundTripCode("<x>\n'\n10. b"), roundTripHardBreak(), roundTripText("==="))...)
+		}
+		callout := func(children ...*Node) *Node {
+			return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: children}
+		}
+		footnote := func(children ...*Node) []*Node {
+			return []*Node{
+				roundTripParagraph(roundTripText("x"), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}}),
+				{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}, Children: children},
+			}
+		}
+		for _, row := range []struct {
+			name string
+			tree *Node
+		}{
+			{"1., a code span <x>\\n'\\n10. b, a hard break and ===", roundTripDoc(roundTripParagraph(roundTripText("1. "), roundTripCode("<x>\n'\n10. b"), roundTripHardBreak(), roundTripText("===")))},
+			{"x, a code span <span>\\na\\n'\\n\\tb, a hard break and ===", roundTripDoc(roundTripParagraph(roundTripText("x "), roundTripCode("<span>\na\n'\n\tb"), roundTripHardBreak(), roundTripText("===")))},
+			{"a code span 1.\\n`\\nx  \\n[x]: u, a hard break and |-|", roundTripDoc(roundTripParagraph(roundTripCode("1.\n`\nx  \n[x]: u"), roundTripHardBreak(), roundTripText("|-|")))},
+			{"the same in a level-one heading", roundTripDoc(roundTripHeading(1, roundTripText("1. "), roundTripCode("<x>\n'\n10. b"), roundTripHardBreak(), roundTripText("===")))},
+			{"the same after a 1,030-byte line", roundTripDoc(roundTripParagraph(roundTripText(long+"\n1. "), roundTripCode("<x>\n'\n10. b"), roundTripHardBreak(), roundTripText("===")))},
+			{"the same in a footnote definition", roundTripDoc(footnote(spanAndOpener())...)},
+			{"the same in a typed block", roundTripDoc(callout(spanAndOpener()))},
+			{"the same in a heading written setext", roundTripDoc(roundTripHeading(1, roundTripText("h"), roundTripHardBreak(), roundTripText("1. "), roundTripCode("<x>\n'\n10. b"), roundTripHardBreak(), roundTripText("===")))},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				base, err := BaseBytes(row.tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spelling := spell(t, row.tree, len(base))
+				if !spelling.Fits || len(spelling.Markdown) > len(base) {
+					t.Fatalf("Spell() = %q, %d bytes, fits %v, want within the base's %d bytes %q", spelling.Markdown, len(spelling.Markdown), spelling.Fits, len(base), base)
+				}
+			})
+		}
+		// An HTML value that opens a construct running past it, into the text after a hard break,
+		// reads back otherwise there: it steps to its fallback, and the loss is logged.
+		for _, row := range []struct {
+			name string
+			tree *Node
+		}{
+			{"an unclosed declaration before a hard break and <x>", roundTripDoc(roundTripParagraph(roundTripText("> "), roundTripText("x "), roundTripHTML("<!x\n-|-\n``"), roundTripHardBreak(), roundTripText("<x>")))},
+			{"an unclosed declaration in a level-one heading before a hard break and <x>", roundTripDoc(roundTripHeading(1, roundTripText("a"), roundTripHardBreak(), roundTripText("*"), roundTripText("x "), roundTripHTML("<!x\nb\\\na\"b"), roundTripHardBreak(), roundTripText("<x>")))},
+			{"an unclosed declaration holding an image in a level-one heading before a hard break and <x>", roundTripDoc(roundTripHeading(1, roundTripText("x "), roundTripHTML("<!x\n![x](i.png)"), roundTripHardBreak(), roundTripText("<x>")))},
+			{"an unclosed declaration holding an image in a typed block before a hard break and <x>", roundTripDoc(callout(roundTripParagraph(roundTripText("x "), roundTripHTML("<!x\n![x](i.png)"), roundTripHardBreak(), roundTripText("<x>"))))},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if spelling := spell(t, row.tree, 0); len(spelling.Losses) == 0 {
+					t.Fatalf("Spell() = %q lost nothing, want the HTML value's loss", spelling.Markdown)
+				}
+			})
+		}
 	})
 
 	// The last rung: a block whose nodes all stand at their removal and that still reads back

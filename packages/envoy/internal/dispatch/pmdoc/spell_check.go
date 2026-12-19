@@ -740,6 +740,17 @@ func (n *ladderNode) titleAtRung(node *Node) *Node {
 	return &copied
 }
 
+// htmlValues is the value of each HTML node among inline nodes, in order.
+func htmlValues(nodes []*Node) []string {
+	var values []string
+	for _, node := range nodes {
+		if node.Type == "html" {
+			values = append(values, LineFeeds(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()))
+		}
+	}
+	return values
+}
+
 // misreadText is inline nodes' text as a comparison of a misread reads it: each text's, each hard
 // break a line feed (a pasted one a space), an HTML value's value, and any other node one U+FFFC.
 func misreadText(nodes []*Node) string {
@@ -1035,6 +1046,11 @@ func (b *blockSpeller) innocent(verdict blockVerdict) bool {
 				return false
 			}
 			continue
+		}
+		// An HTML value can run past its own text, into what stands after it, and still read as one
+		// HTML node: its value read back is what it is judged by, not its place in the text.
+		if !slices.Equal(htmlValues(written.Children), htmlValues(misread.got.Children)) {
+			return false
 		}
 		text, read := misreadText(written.Children), misreadText(misread.got.Children)
 		if text == read {
@@ -1371,26 +1387,33 @@ func boolInt(value bool) int {
 
 // fit brings the rendering within room, as the document byte bound takes it: from the document's
 // end, the nodes take each its own fallback, as many at a time as their savings (upper) can cover
-// what is over; each block that took one and is longer than main's bytes for it steps its nodes,
-// from its end, down to their removal and, between two texts, one space, keeping its shortest
-// rung; and each block that changed is read back again. It reports whether the rendering fits.
+// what is over, and where every node stands at its fallback already (a misread took it there),
+// the next byte rung after it (pastFallback); each block that took one and is longer than main's
+// bytes for it steps its nodes, from its end, down to their removal and, between two texts, one
+// space, keeping its shortest rung; and each block that changed is read back again. It reports
+// whether the rendering fits.
 func (s *documentSpeller) fit(room int) (bool, error) {
 	var main map[int]int
 	for s.r.b.Len() > room {
 		excess := s.r.b.Len() - room
 		touched := map[int]bool{}
-		saved := 0
-		for index := len(s.blocks) - 1; index >= 0 && saved < excess; index-- {
-			b := s.blocks[index]
-			if b == nil {
-				continue
-			}
-			for at := len(b.nodes) - 1; at >= 0 && saved < excess; at-- {
-				if n := b.nodes[at]; n.toFallback() {
-					n.bound = true
-					saved += n.upper
-					touched[index] = true
+		for _, take := range []func(*ladderNode) bool{(*ladderNode).toFallback, (*ladderNode).pastFallback} {
+			saved := 0
+			for index := len(s.blocks) - 1; index >= 0 && saved < excess; index-- {
+				b := s.blocks[index]
+				if b == nil {
+					continue
 				}
+				for at := len(b.nodes) - 1; at >= 0 && saved < excess; at-- {
+					if n := b.nodes[at]; take(n) {
+						n.bound = true
+						saved += max(n.upper, 1)
+						touched[index] = true
+					}
+				}
+			}
+			if len(touched) > 0 {
+				break
 			}
 		}
 		if len(touched) == 0 {
@@ -1421,6 +1444,20 @@ func (s *documentSpeller) fit(room int) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// pastFallback takes a node that stands at its fallback or its removal, below its last rung, one
+// byte rung on, and reports whether that moved it.
+func (n *ladderNode) pastFallback() bool {
+	fallback := slices.Index(n.ladder, rungFallback)
+	if fallback < 0 {
+		fallback = slices.Index(n.ladder, rungRemoval)
+	}
+	if fallback < 0 || n.at < fallback || n.at >= len(n.ladder)-1 {
+		return false
+	}
+	n.at++
+	return true
 }
 
 // blockBytes is how many bytes the index-th block takes in the last render.
