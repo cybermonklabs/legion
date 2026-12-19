@@ -1,11 +1,17 @@
 package docs
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,14 +173,15 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		if sampled == nil {
 			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
 		}
+		rig.requireServerEnded(t, sampled)
 		// requireEndedByTheServer takes a failure with no SQLSTATE, as a client reads a session the
 		// server closed, so the time tells the bound: the idle bound ends the session about its
 		// 500 ms after the publish parks, and the transaction bound no sooner than 4 s after the
 		// transaction's start (the row with no idle bound), which the five-second rule admits too.
-		if lasted := sampled.ended.Sub(sampled.xactStart); lasted >= taskProgressTransactionTimeout-taskProgressIdleTimeout {
+		if lasted := sampled.end().Sub(sampled.xactStart); lasted >= taskProgressTransactionTimeout-taskProgressIdleTimeout {
 			t.Errorf("the parked publish's transaction ended %s after its start, as late as the transaction bound of %s ends one, not the idle bound of %s", lasted, taskProgressTransactionTimeout, taskProgressIdleTimeout)
 		}
-		t.Logf("the parked publish ended with %v, %s after its transaction's start", parked.err, sampled.ended.Sub(sampled.xactStart).Round(time.Millisecond))
+		t.Logf("the parked publish ended with %v, %s after its transaction's start", parked.err, sampled.end().Sub(sampled.xactStart).Round(time.Millisecond))
 	})
 	t.Run("an earlier build's row lock is skipped beside an earlier build in the fleet, with no wait", func(t *testing.T) {
 		t.Parallel()
@@ -275,8 +282,9 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		if sampled == nil {
 			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
 		}
+		rig.requireServerEnded(t, sampled)
 		// With no idle bound, nothing ends the session before the transaction bound does.
-		if lasted := sampled.ended.Sub(sampled.xactStart); lasted < taskProgressTransactionTimeout-100*time.Millisecond {
+		if lasted := sampled.end().Sub(sampled.xactStart); lasted < taskProgressTransactionTimeout-100*time.Millisecond {
 			t.Errorf("the parked publish's transaction ended %s after its start, before the transaction bound of %s", lasted, taskProgressTransactionTimeout)
 		}
 		rig.facts.record(t, "the publish parked %s, and ended with %v", time.Since(parkedAt).Round(time.Millisecond), parked.err)
@@ -446,6 +454,7 @@ type lifetimeRig struct {
 	service *Service
 	test    *taskProgressTest
 	logs    *storetest.LockedLog
+	server  *serverLog
 
 	mu      sync.Mutex
 	records []*taskProgressTransaction
@@ -457,7 +466,7 @@ type lifetimeRig struct {
 // A row sets the rest of test - its bounds and its parks - before it starts a pass.
 func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 	t.Helper()
-	rig := &lifetimeRig{facts: requirePostgres18(t, database)}
+	rig := &lifetimeRig{facts: requirePostgres18(t, database), server: openServerLog(t)}
 	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{})
 	rig.test = &taskProgressTest{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()
@@ -471,16 +480,18 @@ func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 
 // requireEndedInTime stops the sampler and fails unless every transaction the worker's batches
 // opened ended within taskTransactionBound of its start: by the worker's own records, from just
-// before its begin to just after its end, and by pg_stat_activity, from its xact_start to the
-// first look of the sampler's loop that no longer found it, on the server's clock. The publish
-// that the row parked on backend parked is judged by the sampler alone: its own record counts the
-// park, which the test ends only once it has seen the server end the session, so a pause of this
-// process lengthens it while the server's record stays where the server put it. It records the
-// server's facts with what it read, and answers the worker's records; the sampled transactions
-// stay for the row to read (sampledOf, the lock waits).
+// before its begin to just after its end, and on the server's clock, from its xact_start to its
+// end (workerTransaction.end). The publish that the row parked on backend parked is judged by the
+// server's clock alone: its own record counts the park, which the test ends only once it has seen
+// the server end the session, so a pause of this process lengthens it while the server's record
+// stays where the server put it. It records the server's facts with what it read, and answers the
+// worker's records; the sampled transactions stay for the row to read (sampledOf, the lock waits).
 func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string, parked ...uint32) []*taskProgressTransaction {
 	t.Helper()
 	sampled := r.stop()
+	if r.server != nil {
+		r.server.endSessions(t, sampled)
+	}
 	r.mu.Lock()
 	records := slices.Clone(r.records)
 	r.sampled = sampled
@@ -505,15 +516,15 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string, parked ...ui
 			t.Errorf("%s: the worker's transaction on backend %d from %s was still open when the sampler stopped", what, transaction.pid, transaction.xactStart)
 			continue
 		}
-		lasted := transaction.ended.Sub(transaction.xactStart)
+		lasted := transaction.end().Sub(transaction.xactStart)
 		sampledLongest = max(sampledLongest, lasted)
 		if lasted >= taskTransactionBound {
-			t.Errorf("%s: pg_stat_activity showed the worker's transaction on backend %d from %s for %s, want under %s",
-				what, transaction.pid, transaction.xactStart, lasted, taskTransactionBound)
+			t.Errorf("%s: the worker's transaction on backend %d from %s lasted %s on the server's clock, want under %s; %s",
+				what, transaction.pid, transaction.xactStart, lasted, taskTransactionBound, transaction.endsRead())
 		}
 	}
-	r.facts.record(t, "%s: %d transactions by the worker's own clock, the longest %s; %d seen in pg_stat_activity, the longest %s",
-		what, len(records), ownLongest.Round(time.Millisecond), len(sampled), sampledLongest.Round(time.Millisecond))
+	r.facts.record(t, "%s: %d transactions by the worker's own clock, the longest %s; %d seen in pg_stat_activity, the longest %s on the server's clock%s",
+		what, len(records), ownLongest.Round(time.Millisecond), len(sampled), sampledLongest.Round(time.Millisecond), r.server.named())
 	return records
 }
 
@@ -524,21 +535,140 @@ func (r *lifetimeRig) sampledOf(pid uint32) *workerTransaction {
 	defer r.mu.Unlock()
 	var longest *workerTransaction
 	for _, transaction := range r.sampled {
-		if transaction.pid == int64(pid) && (longest == nil || transaction.ended.Sub(transaction.xactStart) > longest.ended.Sub(longest.xactStart)) {
+		if transaction.pid == int64(pid) && (longest == nil || transaction.end().Sub(transaction.xactStart) > longest.end().Sub(longest.xactStart)) {
 			longest = transaction
 		}
 	}
 	return longest
 }
 
+// requireServerEnded fails where the row reads the server's log and that log names no end of the
+// parked publish's transaction: the bound the row tests ends that session in the server, whose
+// backend writes the line as it ends it.
+func (r *lifetimeRig) requireServerEnded(t *testing.T, parked *workerTransaction) {
+	t.Helper()
+	if r.server != nil && parked.serverEnded.IsZero() {
+		t.Errorf("the server's log %s names no end of the parked publish's transaction on backend %d from %s; %s",
+			r.server.path, parked.pid, parked.xactStart, parked.endsRead())
+	}
+}
+
 // workerTransaction is one transaction of the worker's as the sampler saw it: its backend, its
-// xact_start, the server's clock at the first look that no longer found it open (zero while none
-// has), and each wait event a look found its backend in, as type/event.
+// xact_start, the server's clock at the last look that found it open and at the first look that no
+// longer did (zero while none has), each wait event a look found its backend in, as type/event,
+// and, where the server's log names it, the moment the server ended its session.
 type workerTransaction struct {
-	pid       int64
-	xactStart time.Time
-	ended     time.Time
-	waits     map[string]bool
+	pid         int64
+	xactStart   time.Time
+	lastSeen    time.Time
+	ended       time.Time
+	serverEnded time.Time
+	waits       map[string]bool
+}
+
+// end is when the transaction ended on the server's clock: the moment the server's log names, which
+// the backend that ended it wrote, or else the first look of the sampler that no longer found it.
+// A stall of the sampler moves that look, and so lengthens the second reading by the stall.
+func (w *workerTransaction) end() time.Time {
+	if !w.serverEnded.IsZero() {
+		return w.serverEnded
+	}
+	return w.ended
+}
+
+// endsRead names, for a failure message, the times the end was read from.
+func (w *workerTransaction) endsRead() string {
+	read := fmt.Sprintf("the sampler last saw it open %s after its start, and first missed it %s after", w.lastSeen.Sub(w.xactStart), w.ended.Sub(w.xactStart))
+	if !w.serverEnded.IsZero() {
+		read = fmt.Sprintf("the server's log ended it %s after its start; %s", w.serverEnded.Sub(w.xactStart), read)
+	}
+	return read
+}
+
+// serverLog is the log of the row's PostgreSQL server, the file DISPATCH_TEST_POSTGRES_LOG names; a
+// relative name is a file of $TEST_UNDECLARED_OUTPUTS_DIR, where //bazel/postgres:server writes its
+// log (bazel/go/services.bzl, bazel/postgres/pg_server.sh). Each line starts with the server's
+// default prefix, `%m [%p] `: the moment its backend wrote it, in UTC, and that backend's pid. from
+// is the file's length when the row began, so the row reads only the lines written since.
+type serverLog struct {
+	path string
+	from int64
+}
+
+// openServerLog answers the server's log, nil where DISPATCH_TEST_POSTGRES_LOG names none, as on a
+// developer's server: the rows then read each end from the sampler alone.
+func openServerLog(t *testing.T) *serverLog {
+	t.Helper()
+	path := os.Getenv("DISPATCH_TEST_POSTGRES_LOG")
+	if path == "" {
+		return nil
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("read the server's log that DISPATCH_TEST_POSTGRES_LOG names: %v", err)
+	}
+	return &serverLog{path: path, from: info.Size()}
+}
+
+// named is the server's log, for the facts a row records; nothing where the row reads none.
+func (l *serverLog) named() string {
+	if l == nil {
+		return ""
+	}
+	return ", each session the server ended read from its log"
+}
+
+// serverEndLine is the line a backend writes as its transaction or idle bound ends its session.
+var serverEndLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} UTC) \[(\d+)\] FATAL:  terminating connection due to (?:transaction|idle-in-transaction) timeout$`)
+
+// endSessions sets serverEnded on each sampled transaction whose session the server ended since
+// the row began: the line of its backend that falls between the sampler's last look that found the
+// transaction open and its first look that did not. A pooled backend runs several transactions,
+// and only the one open at the line is the one the server ended. The line's time has whole
+// milliseconds, so it may read up to a millisecond before that last look.
+func (l *serverLog) endSessions(t *testing.T, sampled []*workerTransaction) {
+	t.Helper()
+	file, err := os.Open(l.path)
+	if err != nil {
+		t.Fatalf("read the server's log: %v", err)
+	}
+	defer file.Close()
+	if _, err := file.Seek(l.from, io.SeekStart); err != nil {
+		t.Fatalf("read the server's log from where the row began: %v", err)
+	}
+	ends := map[int64][]time.Time{}
+	lines := bufio.NewScanner(file)
+	lines.Buffer(make([]byte, 64*1024), 1<<20)
+	for lines.Scan() {
+		match := serverEndLine.FindStringSubmatch(lines.Text())
+		if match == nil {
+			continue
+		}
+		at, err := time.Parse("2006-01-02 15:04:05.000 MST", match[1])
+		if err != nil {
+			t.Fatalf("read the server's log: the time of %q: %v", lines.Text(), err)
+		}
+		pid, err := strconv.ParseInt(match[2], 10, 64)
+		if err != nil {
+			t.Fatalf("read the server's log: the backend of %q: %v", lines.Text(), err)
+		}
+		ends[pid] = append(ends[pid], at)
+	}
+	if err := lines.Err(); err != nil {
+		t.Fatalf("read the server's log: %v", err)
+	}
+	for _, transaction := range sampled {
+		for _, at := range ends[transaction.pid] {
+			if at.Before(transaction.lastSeen.Truncate(time.Millisecond)) || (!transaction.ended.IsZero() && at.After(transaction.ended)) {
+				continue
+			}
+			transaction.serverEnded = at
+			break
+		}
+	}
 }
 
 // The advisory lock keys of the sampler's loop (workerSamplerFunction), in the row's own database:
@@ -552,13 +682,13 @@ const (
 // workerSamplerFunction is the sampler's loop, a function of the sampler's own session (pg_temp).
 // It takes the started lock, so the test knows that it runs, then every millisecond reads
 // pg_stat_activity afresh and keeps, for each transaction of a backend named app, its backend, its
-// xact_start, the wait events a look found it in, and the server's clock at the first look that no
-// longer found it. Once it takes the stop lock, which the test holds until it stops the sampler,
-// it looks once more and answers what it kept, in the order first seen. It also answers at
-// give_up, so a row that never stops it leaves no loop running.
+// xact_start, the wait events a look found it in, and the server's clock at the last look that
+// found it open and at the first look that no longer did. Once it takes the stop lock, which the
+// test holds until it stops the sampler, it looks once more and answers what it kept, in the order
+// first seen. It also answers at give_up, so a row that never stops it leaves no loop running.
 const workerSamplerFunction = `
 create function pg_temp.sample_worker_transactions(app text, class int, started int, stop int, give_up timestamptz)
-returns table(backend int, began timestamptz, ended_at timestamptz, wait_events text[])
+returns table(backend int, began timestamptz, last_seen_at timestamptz, ended_at timestamptz, wait_events text[])
 language plpgsql as $$
 declare
 	looked timestamptz;
@@ -567,19 +697,19 @@ declare
 begin
 	perform pg_advisory_lock(class, started);
 	create temp table worker_transactions (
-		pid int, xact_start timestamptz, first_look bigint, ended timestamptz, waits text[] not null default '{}',
-		primary key (pid, xact_start)) on commit drop;
+		pid int, xact_start timestamptz, first_look bigint, last_seen timestamptz, ended timestamptz,
+		waits text[] not null default '{}', primary key (pid, xact_start)) on commit drop;
 	loop
 		perform pg_stat_clear_snapshot();
 		looked := clock_timestamp();
 		looks := looks + 1;
-		insert into worker_transactions as w (pid, xact_start, first_look, waits)
-		select a.pid, a.xact_start, looks,
+		insert into worker_transactions as w (pid, xact_start, first_look, last_seen, waits)
+		select a.pid, a.xact_start, looks, looked,
 		       case when a.wait_event_type is null then '{}'::text[] else array[a.wait_event_type || '/' || a.wait_event] end
 		from pg_stat_activity a
 		where a.datname = current_database() and a.application_name = app and a.xact_start is not null
-		on conflict (pid, xact_start) do update set waits = w.waits || excluded.waits
-		where not excluded.waits <@ w.waits;
+		on conflict (pid, xact_start) do update set last_seen = excluded.last_seen,
+			waits = case when excluded.waits <@ w.waits then w.waits else w.waits || excluded.waits end;
 		update worker_transactions w set ended = looked
 		where w.ended is null and not exists (
 			select 1 from pg_stat_activity a where a.pid = w.pid and a.xact_start = w.xact_start);
@@ -587,7 +717,7 @@ begin
 		stopping := pg_try_advisory_lock(class, stop);
 		perform pg_sleep(0.001);
 	end loop;
-	return query select w.pid, w.xact_start, w.ended, w.waits from worker_transactions w order by w.first_look, w.pid;
+	return query select w.pid, w.xact_start, w.last_seen, w.ended, w.waits from worker_transactions w order by w.first_look, w.pid;
 end $$`
 
 // sampleWorkerTransactions starts the sampler's loop (workerSamplerFunction) as one statement on a
@@ -637,7 +767,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rows, err := sampler.Query(ctx, `select backend, began, ended_at, wait_events from pg_temp.sample_worker_transactions($1, $2, $3, $4, $5)`,
+		rows, err := sampler.Query(ctx, `select backend, began, last_seen_at, ended_at, wait_events from pg_temp.sample_worker_transactions($1, $2, $3, $4, $5)`,
 			workerApplication, samplerLockClass, samplerStarted, samplerStop, giveUp)
 		if err != nil {
 			failure = err
@@ -648,7 +778,7 @@ func sampleWorkerTransactions(t *testing.T, database *store.Store) (stop func() 
 			transaction := &workerTransaction{waits: map[string]bool{}}
 			var ended *time.Time
 			var waits []string
-			if err := rows.Scan(&transaction.pid, &transaction.xactStart, &ended, &waits); err != nil {
+			if err := rows.Scan(&transaction.pid, &transaction.xactStart, &transaction.lastSeen, &ended, &waits); err != nil {
 				failure = err
 				return
 			}
