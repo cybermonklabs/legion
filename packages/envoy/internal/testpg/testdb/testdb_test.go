@@ -26,9 +26,12 @@ const plantedPart = "plantedfirstpart"
 
 const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/postgres"
 
+// fatalRecorder is a testing.TB whose Fatal, Fatalf and Skip record their words and end the
+// goroutine, as the real ones do, so a row can read what a helper did to its test.
 type fatalRecorder struct {
 	testing.TB
 	messages []string
+	skipped  string
 }
 
 func (r *fatalRecorder) Helper() {}
@@ -40,6 +43,11 @@ func (r *fatalRecorder) Fatal(args ...any) {
 
 func (r *fatalRecorder) Fatalf(format string, args ...any) {
 	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+	runtime.Goexit()
+}
+
+func (r *fatalRecorder) Skip(args ...any) {
+	r.skipped = fmt.Sprint(args...)
 	runtime.Goexit()
 }
 
