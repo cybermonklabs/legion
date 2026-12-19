@@ -24,7 +24,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,19 +241,14 @@ type Fixture struct {
 	// Checked is the keys of the issues of Spec.CheckedTree's tree that ran its plan, which are
 	// the ones of that tree that carry Legion phase work.
 	Checked []string
-	// Phases is the keys the written observations put in each phase, by the daemon's own phase
-	// name. A caller reads it to state which of legion.PhaseColumns the history reaches.
-	Phases map[string][]string
 	// SlotHours is how long each issue that held an admission slot of its own held it, from the
 	// slot observations Write wrote as a history of taking one and giving it up.
 	SlotHours map[string]float64
 	// From and To are the two ends of the window the history falls in. To is the Spec's own Now.
 	From, To time.Time
-	// FirstObserved is the moment of the oldest observation the history holds, which is where
-	// the project's observed history begins; zero for a history with none. FirstFinished is the
-	// earliest close of an issue with Legion phase work, the first day a Legion measure has
-	// input.
-	FirstObserved, FirstFinished time.Time
+	// FirstFinished is the earliest close of an issue with Legion phase work, the first day a
+	// Legion measure has input.
+	FirstFinished time.Time
 	// Observations is how many observations Write wrote, and Sampled how many the sampler
 	// recorded before Spec.Coalesce kept the last value of each field per batch. Without
 	// Coalesce the two are equal.
@@ -310,7 +304,6 @@ func build(spec Spec) *seeding {
 		phaseWork: map[string]bool{},
 		fixture: Fixture{
 			Project:   spec.Project,
-			Phases:    map[string][]string{},
 			SlotHours: map[string]float64{},
 			From:      spec.Now.Add(-(treeSpan + time.Duration(spec.Trees)*spec.spacing())),
 			To:        spec.Now,
@@ -1260,9 +1253,9 @@ func (s *seeding) coalesce() {
 
 // readObservations sets the Fixture's fields that come from the observations off the rows write
 // writes, so they answer the history the database holds whether or not coalesce dropped rows:
-// how many observations it holds, the oldest of them, the keys each phase observation names and
-// the hours each issue held a slot. An issue holds a slot from an observation of a slot number to
-// the next `null` of its slot, and a number observed while it holds one keeps the stretch going.
+// how many observations it holds and the hours each issue held a slot. An issue holds a slot from
+// an observation of a slot number to the next `null` of its slot, and a number observed while it
+// holds one keeps the stretch going.
 // Every stretch ends: each issue's slot observations are recorded in time order, which coalesce
 // keeps, and the last of them is the `null` of its last slot stretch, which coalesce keeps as the
 // last value of that field in its batch.
@@ -1272,14 +1265,7 @@ func (s *seeding) readObservations() {
 	taken := map[string]time.Time{}
 	for row, at := range r.observeAt {
 		issue, value := r.observeIssues[row], r.observeValues[row]
-		if s.fixture.FirstObserved.IsZero() || at.Before(s.fixture.FirstObserved) {
-			s.fixture.FirstObserved = at
-		}
 		switch r.observeFields[row] {
-		case legion.FieldPhase:
-			// phases writes each phase with %q, which Unquote reverses.
-			phase, _ := strconv.Unquote(value)
-			s.fixture.Phases[phase] = append(s.fixture.Phases[phase], issue)
 		case legion.FieldSlot:
 			since, holds := taken[issue]
 			switch {
