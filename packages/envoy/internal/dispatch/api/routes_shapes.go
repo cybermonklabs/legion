@@ -13,9 +13,9 @@ import (
 	"sort"
 )
 
-// routeAnswer is one answer a route can give: a status and a zero value of the Go type its body
+// StatusBody is one answer a route can give: a status and a zero value of the Go type its body
 // carries, nil for a body-less answer.
-type routeAnswer struct {
+type StatusBody struct {
 	Status int
 	Body   any
 	// Advice and OtherAdvice are the advice shapes this answer carries beside Body, as

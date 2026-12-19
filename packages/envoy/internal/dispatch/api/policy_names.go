@@ -28,6 +28,7 @@ type (
 	dataCheck         = DataCheck
 
 	routeIndexPosition = RouteIndexPosition
+	routeAnswer        = StatusBody
 )
 
 // The constants of the policy types keep the names the route files and this package's tests write,

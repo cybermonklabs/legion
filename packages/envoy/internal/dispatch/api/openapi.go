@@ -16,6 +16,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -833,7 +834,8 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	operation := &openapi31.Operation{}
 	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
-	operation.WithMapOfAnything(Extensions(mountedPolicy(route), routeFactsOf(route, hook)))
+	facts := routeFactsOf(route, hook)
+	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
 
 	parameters, err := e.parameters(route, shape)
 	if err != nil {
@@ -856,7 +858,7 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 		operation.RequestBody = &openapi31.RequestBodyOrReference{RequestBody: body}
 	}
 
-	responses, err := e.responses(route, shape)
+	responses, err := e.responses(route, shape, facts)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -896,6 +898,12 @@ type RouteFacts struct {
 	ActsAsPerson bool
 	// Keyed is a write that takes an Idempotency-Key.
 	Keyed bool
+	// Tagged is a GET the conditional-read layer serves, which answers 304 to the ETag of its
+	// answer (apiRoute.tagsItsAnswers).
+	Tagged bool
+	// ReportsRecipients is a route whose successes name who its write reaches
+	// (reportsWriteRecipients).
+	ReportsRecipients bool
 }
 
 // Extensions are the members an operation of the route carries beside OpenAPI's own: who may call
@@ -1155,6 +1163,7 @@ func routeFactsOf(route apiRoute, hook bool) RouteFacts {
 		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
 		AddressesSessions: addressesOneSession(route) || addressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(route.OAuthScopes, model.ScopePerson), Keyed: keyedMethod(route),
+		Tagged: route.tagsItsAnswers(), ReportsRecipients: reportsWriteRecipients(route),
 	}
 	if query, err := compileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")
@@ -1654,191 +1663,270 @@ func itemUnionTypes() []reflect.Type {
 	return types
 }
 
-// openAPIAnswer is one status of one operation while it is being built: every schema the route
-// answers at that status, and the content types its bytes are served as. anyOf marks a status
-// whose shapes may overlap, a refusal's richer body beside errorBody, which the status answers as
-// one of them or more rather than as exactly one.
-type openAPIAnswer struct {
-	schemas     []map[string]any
-	description string
-	opaque      []string
-	anyOf       bool
+// AnswerSet is every answer one operation gives beside its default refusal: its success at Status
+// with the zero value of the Go type it carries (Response, nil for no body), the headers it sets,
+// whether it may be the JSON null and the advice it carries beside its payload; its other answers
+// (Also) and its refusals richer than errorBody (Refusals); for a success whose bytes Dispatch does
+// not model, why (Opaque) and the media types they are served as; and the conditional-read layer's
+// reasons (NoETag, TaggedAtV1). routeShape says what each holds.
+type AnswerSet struct {
+	Status             int
+	Response           any
+	Headers            map[string]string
+	Nullable           bool
+	Advice             any
+	OtherAdvice        []any
+	Also, Refusals     []StatusBody
+	Opaque             string
+	OpaqueContentTypes []string
+	NoETag, TaggedAtV1 string
 }
 
-// responses are every answer the row gives: its success with the shapes that ride it, each of the
-// row's other answers, each refusal richer than errorBody, and the default answer every other
-// refusal writes. The operation of a route the decoder reads, at /api/v2 or at a both-version
-// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, one more refusal
-// richer than errorBody. A status a row gives a richer refusal at (routeShape.Refusals, and that
-// 400) answers errorBody beside it in both documents, since its handler writes plain refusals at
-// that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
-// of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
-// refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
-// named the richer body alone would refuse every errorBody answered at it. A GET that the
-// conditional-read layer serves (apiRoute.tagsItsAnswers) - a /api/v2 one, or a /api/v1 one whose
-// row names TaggedAtV1 - and whose success is JSON at 200 answers a 304 with no body too, in the
-// document of its version, whether the layer tags its answer or its handler sets an ETag of its
-// own (conditional_reads.go).
-func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
-	answers := map[int]*openAPIAnswer{}
+// answerSetOf is the answer half of shape.
+func answerSetOf(shape routeShape) AnswerSet {
+	return AnswerSet{
+		Status: shape.Status, Response: shape.Response, Headers: shape.Headers, Nullable: shape.Nullable,
+		Advice: shape.Advice, OtherAdvice: shape.OtherAdvice, Also: shape.Also, Refusals: shape.Refusals,
+		Opaque: shape.Opaque, OpaqueContentTypes: shape.OpaqueContentTypes,
+		NoETag: shape.NoETag, TaggedAtV1: shape.TaggedAtV1,
+	}
+}
+
+// ResponseEntry is one status an operation answers, as a builder writes it: the bodies it
+// carries, in order, each with its advice. Plain is a status where errorBody joins them, after the
+// first PlainAt of them; the status then answers one of its shapes or more (anyOf), since a
+// refusal's richer body carries code and error too, and otherwise exactly one (oneOf). Nullable is
+// a first body, the success, that may be the JSON null, and Recipients a status each of whose
+// bodies names who its write reaches beside it. Description replaces the status's own text where
+// it is set, ContentTypes are the media types of a success whose bytes Dispatch does not model,
+// and Headers are the headers the success sets.
+type ResponseEntry struct {
+	Status       int
+	Bodies       []StatusBody
+	Plain        bool
+	PlainAt      int
+	Nullable     bool
+	Recipients   bool
+	Description  string
+	ContentTypes []string
+	Headers      map[string]string
+}
+
+// DefaultRefusalDescription describes the default answer of every operation, errorBody.
+const DefaultRefusalDescription = "A refusal: its code and its message, which every refusal this route does " +
+	"not give a richer body writes (writeError)."
+
+// ResponseSet is every status an operation answers but its default refusal, which each builder
+// writes as errorBody under DefaultRefusalDescription, sorted by status: its success with the
+// shapes that ride it, each of its other answers, and each refusal richer than errorBody. An
+// operation the decoder reads, at /api/v2 or at a both-version row's /api/v1 path, also answers
+// its refusal of an undeclared query key at 400, one more refusal richer than errorBody. A status
+// a row gives a richer refusal at (the set's Refusals, and that 400) answers errorBody beside it
+// in both documents, since its handler writes plain refusals at that status too (an issue PATCH's
+// 409 ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN; at 400, a body it cannot decode). Each
+// refusal status of a /api/v2 row's operation answers errorBody beside the richer bodies it
+// declares, since other refusals share that status: the v2 document's schemas are closed
+// (closeObject), so a status that named the richer body alone would refuse every errorBody
+// answered at it. A GET that the conditional-read layer serves (RouteFacts.Tagged) and whose
+// success is JSON at 200 answers a 304 with no body too, in the document of its version, whether
+// the layer tags its answer or its handler sets an ETag of its own (conditional_reads.go). A
+// success, and each other answer at a 2xx status, of a route that reports write recipients names
+// them beside its body.
+func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
+	entries := map[int]*ResponseEntry{}
 	var order []int
-	answer := func(status int) *openAPIAnswer {
-		if answers[status] == nil {
-			answers[status] = &openAPIAnswer{}
+	at := func(status int) *ResponseEntry {
+		if entries[status] == nil {
+			entries[status] = &ResponseEntry{Status: status,
+				Recipients: facts.ReportsRecipients && (status == set.Status || status >= 200 && status < 300)}
 			order = append(order, status)
 		}
-		return answers[status]
+		return entries[status]
 	}
-	add := func(status int, body any) error {
-		at := answer(status)
-		if body == nil {
-			return nil
+	add := func(answer StatusBody) *ResponseEntry {
+		entry := at(answer.Status)
+		if answer.Body != nil {
+			entry.Bodies = append(entry.Bodies, answer)
 		}
-		schema, err := e.schema(body)
-		if err != nil {
-			return err
-		}
-		if reportsWriteRecipients(route) && status >= 200 && status < 300 {
-			schema, err = e.recipientAnswer(schema)
-			if err != nil {
-				return err
-			}
-		}
-		return at.hold(schema)
+		return entry
 	}
 
-	success := answer(shape.Status)
-	if shape.Response != nil {
-		schema, err := e.advisedAnswer(shape.Response, shape.Advice, shape.OtherAdvice)
-		if err != nil {
-			return nil, err
-		}
-		if shape.Nullable {
-			schema = openAPINullable(schema)
-		}
-		if reportsWriteRecipients(route) {
-			schema, err = e.recipientAnswer(schema)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err := success.hold(schema); err != nil {
-			return nil, err
-		}
+	success := add(StatusBody{Status: set.Status, Body: set.Response, Advice: set.Advice, OtherAdvice: set.OtherAdvice})
+	success.Nullable = set.Nullable && set.Response != nil
+	success.Headers = set.Headers
+	if set.Opaque != "" {
+		success.Description = set.Opaque
+		success.ContentTypes = set.OpaqueContentTypes
 	}
-	if shape.Opaque != "" {
-		if len(shape.OpaqueContentTypes) == 0 {
-			return nil, fmt.Errorf("%s %s answers bytes Dispatch does not model and names no "+
-				"content type for them (routeShape.OpaqueContentTypes)", route.Method, route.Pattern)
-		}
-		success.description = shape.Opaque
-		success.opaque = append(success.opaque, shape.OpaqueContentTypes...)
+	for _, also := range set.Also {
+		add(also)
 	}
-	for _, also := range shape.Also {
-		if also.Advice == nil {
-			if err := add(also.Status, also.Body); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		schema, err := e.advisedAnswer(also.Body, also.Advice, also.OtherAdvice)
-		if err != nil {
-			return nil, err
-		}
-		if reportsWriteRecipients(route) && also.Status >= 200 && also.Status < 300 {
-			schema, err = e.recipientAnswer(schema)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err := answer(also.Status).hold(schema); err != nil {
-			return nil, err
-		}
-	}
-	if route.tagsItsAnswers() && shape.Status == http.StatusOK &&
-		(shape.Response != nil || slices.Contains(shape.OpaqueContentTypes, "application/json")) {
-		answer(http.StatusNotModified).description = "The answer the caller holds under the ETag it sent in " +
+	if facts.Tagged && set.Status == http.StatusOK &&
+		(set.Response != nil || slices.Contains(set.OpaqueContentTypes, "application/json")) {
+		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	// A status that answers a richer refusal answers writeError's plain body as well: the default
-	// answer below covers only the statuses the document does not name, and a route's handler
-	// writes plain refusals at the same status as its rich one (an issue PATCH's 409
-	// ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN, a create's 409 PARENT_INPUT beside its 409
-	// POSSIBLE_DUPLICATE). So each such status holds errorBody beside its rich bodies. The zero
-	// value names the type alone: only writeVersionedError builds an errorBody
+	// The decoder's refusal of an undeclared query key is appended to a clipped copy, so that the
+	// set's own slice is never written.
+	refusals := set.Refusals
+	if facts.Decoded {
+		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
+	}
+	for _, refusal := range refusals {
+		if entry := add(refusal); !entry.Plain {
+			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
+		}
+	}
+	sort.Ints(order)
+	sorted := make([]ResponseEntry, 0, len(order))
+	for _, status := range order {
+		entry := entries[status]
+		if facts.V2 && facts.Decoded && status >= http.StatusBadRequest && !entry.Plain {
+			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
+		}
+		sorted = append(sorted, *entry)
+	}
+	return sorted
+}
+
+// responses are every answer the row gives (ResponseSet), each body reflected into its schema,
+// and the default answer every other refusal writes.
+func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts RouteFacts) (*openapi31.Responses, error) {
+	if shape.Opaque != "" && len(shape.OpaqueContentTypes) == 0 {
+		return nil, fmt.Errorf("%s %s answers bytes Dispatch does not model and names no "+
+			"content type for them (routeShape.OpaqueContentTypes)", route.Method, route.Pattern)
+	}
+	// The zero value names the type alone: only writeVersionedError builds an errorBody
 	// (TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {
 		return nil, err
 	}
-	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
-	// appended to a clipped copy so that the shape's own slice is never written.
-	refusals := shape.Refusals
-	if route.decoded() {
-		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
-	}
-	for _, refusal := range refusals {
-		if err := add(refusal.Status, refusal.Body); err != nil {
-			return nil, err
-		}
-		at := answer(refusal.Status)
-		at.anyOf = true
-		if err := at.hold(plain); err != nil {
-			return nil, err
-		}
-	}
 	responses := &openapi31.Responses{}
-	sort.Ints(order)
-	for _, status := range order {
-		at := answers[status]
-		if route.v2Bound() && status >= http.StatusBadRequest {
-			if err := at.hold(plain); err != nil {
-				return nil, err
-			}
-			at.anyOf = true
-		}
-		response, err := at.response(status)
+	for _, entry := range ResponseSet(answerSetOf(shape), facts) {
+		response, err := e.response(entry, plain)
 		if err != nil {
 			return nil, err
 		}
-		if status == shape.Status && len(shape.Headers) != 0 {
-			// Add standard Header Objects while retaining all modeled response fields.
-			encoded, err := json.Marshal(response)
-			if err != nil {
-				return nil, err
-			}
-			var fields map[string]any
-			if err := json.Unmarshal(encoded, &fields); err != nil {
-				return nil, err
-			}
-			headers := map[string]any{}
-			for name, description := range shape.Headers {
-				headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
-			}
-			fields["headers"] = headers
-			encoded, err = json.Marshal(fields)
-			if err != nil {
-				return nil, err
-			}
-			if err := json.Unmarshal(encoded, response); err != nil {
-				return nil, err
-			}
-		}
 		responses.WithMapOfResponseOrReferenceValuesItem(
-			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})
+			fmt.Sprintf("%d", entry.Status), openapi31.ResponseOrReference{Response: response})
 	}
 	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
 		Content: map[string]openapi31.MediaType{"application/json": {Schema: plain}},
-	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
-		"not give a richer body writes (writeError).")})
+	}).WithDescription(DefaultRefusalDescription)})
 	return responses, nil
 }
 
+// response renders one status: the shape it answers, or one of the shapes it answers, beside
+// every content type its bytes are served as, with the headers its success sets. A status answers
+// each shape once, since two of its bodies can name one shape (two rows of Also, a refusal beside
+// errorBody), and plain is errorBody's schema.
+func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*openapi31.Response, error) {
+	var schemas []map[string]any
+	hold := func(schema map[string]any) error {
+		held, err := json.Marshal(schema)
+		if err != nil {
+			return fmt.Errorf("compare the schemas of one status: %w", err)
+		}
+		for _, existing := range schemas {
+			encoded, err := json.Marshal(existing)
+			if err != nil {
+				return fmt.Errorf("compare the schemas of one status: %w", err)
+			}
+			if string(encoded) == string(held) {
+				return nil
+			}
+		}
+		schemas = append(schemas, schema)
+		return nil
+	}
+	for index, body := range entry.Bodies {
+		if entry.Plain && index == entry.PlainAt {
+			if err := hold(plain); err != nil {
+				return nil, err
+			}
+		}
+		schema, err := e.advisedAnswer(body.Body, body.Advice, body.OtherAdvice)
+		if err != nil {
+			return nil, err
+		}
+		if entry.Nullable && index == 0 {
+			schema = openAPINullable(schema)
+		}
+		if entry.Recipients {
+			if schema, err = e.recipientAnswer(schema); err != nil {
+				return nil, err
+			}
+		}
+		if err := hold(schema); err != nil {
+			return nil, err
+		}
+	}
+	if entry.Plain && entry.PlainAt >= len(entry.Bodies) {
+		if err := hold(plain); err != nil {
+			return nil, err
+		}
+	}
+
+	response := &openapi31.Response{Description: http.StatusText(entry.Status)}
+	if entry.Description != "" {
+		response.Description = entry.Description
+	}
+	content := map[string]openapi31.MediaType{}
+	switch {
+	case len(schemas) == 1:
+		content["application/json"] = openapi31.MediaType{Schema: schemas[0]}
+	case len(schemas) > 1:
+		shapes := make([]any, 0, len(schemas))
+		for _, schema := range schemas {
+			shapes = append(shapes, schema)
+		}
+		combinator := "oneOf"
+		if entry.Plain {
+			combinator = "anyOf"
+		}
+		content["application/json"] = openapi31.MediaType{Schema: map[string]any{combinator: shapes}}
+	}
+	for _, contentType := range entry.ContentTypes {
+		if _, modelled := content[contentType]; modelled {
+			return nil, fmt.Errorf("%d answers %s both as a schema and as bytes", entry.Status, contentType)
+		}
+		content[contentType] = openapi31.MediaType{}
+	}
+	if len(content) > 0 {
+		response.Content = content
+	}
+	if len(entry.Headers) != 0 {
+		// Add standard Header Objects while retaining all modeled response fields.
+		encoded, err := json.Marshal(response)
+		if err != nil {
+			return nil, err
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			return nil, err
+		}
+		headers := map[string]any{}
+		for name, description := range entry.Headers {
+			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+		}
+		fields["headers"] = headers
+		encoded, err = json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(encoded, response); err != nil {
+			return nil, err
+		}
+	}
+	return response, nil
+}
+
 // advisedAnswer is the schema of an answer that carries body, and where it carries advice beside
-// it (routeShape.Advice, routeAnswer.Advice), that advice: one of its shapes, the first and each
-// of the others. /api/v1 writes it as openAPIAdvised's allOf, /api/v2 as a schema of its own
-// (advisedSchema).
+// it (routeShape.Advice, StatusBody.Advice), that advice: one of its shapes, the first and each of
+// the others (AdviceSchema). /api/v1 writes it as AdvisedV1's allOf, /api/v2 as a schema of its
+// own (advisedSchema).
 func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map[string]any, error) {
 	schema, err := e.schema(body)
 	if err != nil || advice == nil {
@@ -1852,81 +1940,30 @@ func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map
 		}
 		advices = append(advices, reflected)
 	}
-	carried := advices[0]
-	if len(advices) > 1 {
-		arms := make([]any, 0, len(advices))
-		for _, arm := range advices {
-			arms = append(arms, arm)
-		}
-		carried = map[string]any{"anyOf": arms}
-	}
 	if e.version == apiV2 {
-		return e.advisedSchema(body, schema, advices, carried)
+		return e.advisedSchema(body, schema, advices, AdviceSchema(advices))
 	}
-	return openAPIAdvised(schema, carried), nil
+	return AdvisedV1(schema, AdviceSchema(advices)), nil
 }
 
-// hold adds one schema to a status, leaving a repeat of a schema the status already answers out:
-// two rows of Also can name one shape, and a status answers each shape once.
-func (a *openAPIAnswer) hold(schema map[string]any) error {
-	held, err := json.Marshal(schema)
-	if err != nil {
-		return fmt.Errorf("compare the schemas of one status: %w", err)
+// AdviceSchema is the schema of the advice an answer carries: its one advice shape, or any of
+// them where it carries several.
+func AdviceSchema(advices []map[string]any) map[string]any {
+	if len(advices) == 1 {
+		return advices[0]
 	}
-	for _, existing := range a.schemas {
-		encoded, err := json.Marshal(existing)
-		if err != nil {
-			return fmt.Errorf("compare the schemas of one status: %w", err)
-		}
-		if string(encoded) == string(held) {
-			return nil
-		}
+	arms := make([]any, 0, len(advices))
+	for _, arm := range advices {
+		arms = append(arms, arm)
 	}
-	a.schemas = append(a.schemas, schema)
-	return nil
+	return map[string]any{"anyOf": arms}
 }
 
-// response renders one status: the shape it answers, or one of the shapes it answers, beside every
-// content type its bytes are served as.
-func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
-	response := &openapi31.Response{Description: http.StatusText(status)}
-	if a.description != "" {
-		response.Description = a.description
-	}
-	content := map[string]openapi31.MediaType{}
-	switch {
-	case len(a.schemas) == 1:
-		content["application/json"] = openapi31.MediaType{Schema: a.schemas[0]}
-	case len(a.schemas) > 1:
-		shapes := make([]any, 0, len(a.schemas))
-		for _, schema := range a.schemas {
-			shapes = append(shapes, schema)
-		}
-		// A refusal status's rich body carries code and error too, so it also reads as errorBody:
-		// the shapes overlap, and the body matches at least one of them, not exactly one.
-		combinator := "oneOf"
-		if a.anyOf {
-			combinator = "anyOf"
-		}
-		content["application/json"] = openapi31.MediaType{Schema: map[string]any{combinator: shapes}}
-	}
-	for _, contentType := range a.opaque {
-		if _, modelled := content[contentType]; modelled {
-			return nil, fmt.Errorf("%d answers %s both as a schema and as bytes", status, contentType)
-		}
-		content[contentType] = openapi31.MediaType{}
-	}
-	if len(content) > 0 {
-		response.Content = content
-	}
-	return response, nil
-}
-
-// openAPIAdvised is the success shape of a route that carries write advice: the payload with an
+// AdvisedV1 is the success shape of a route that carries write advice: the payload with an
 // `advice` sibling, since advisedResponse writes the payload's own fields and `advice` beside them
 // rather than nesting the payload (write_advice.go). An allOf of the two renders as a TypeScript
 // intersection.
-func openAPIAdvised(payload, advice map[string]any) map[string]any {
+func AdvisedV1(payload, advice map[string]any) map[string]any {
 	return map[string]any{"allOf": []any{
 		payload,
 		map[string]any{
@@ -1937,46 +1974,74 @@ func openAPIAdvised(payload, advice map[string]any) map[string]any {
 }
 
 // advisedSchema is, in the /api/v2 document, the success shape of a route that carries write
-// advice: a schema of its own, <Payload>With<Advice>, and Or<Advice> for each other advice shape
-// the route answers (routeShape.OtherAdvice), declaring the payload's members and `advice` beside
-// them, adviceSchema. openAPIAdvised's allOf cannot serve there: the payload's schema is closed
-// (closeObject), so it would refuse the `advice` member its sibling declares.
+// advice: a reference to a schema of its own (AdvisedName, AdvisedV2), which it declares the first
+// time a route answers it.
 func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any, advices []map[string]any, adviceSchema map[string]any) (map[string]any, error) {
 	payloadReference, _ := payloadSchema["$ref"].(string)
 	payloadName, named := strings.CutPrefix(payloadReference, openAPISchemaPrefix)
 	if !named {
 		return nil, fmt.Errorf("%T is advised and no named struct: an advised answer's payload is a schema of its own", payload)
 	}
-	name := payloadName
-	for index, advice := range advices {
+	adviceNames := make([]string, 0, len(advices))
+	for _, advice := range advices {
 		adviceReference, _ := advice["$ref"].(string)
 		adviceName, named := strings.CutPrefix(adviceReference, openAPISchemaPrefix)
 		if !named {
 			return nil, fmt.Errorf("%T's advice %v is no named struct: each advice shape is a schema of its own", payload, advice)
 		}
-		name += map[bool]string{true: "With", false: "Or"}[index == 0] + adviceName
+		adviceNames = append(adviceNames, adviceName)
 	}
+	name := AdvisedName(payloadName, adviceNames)
 	if owner, taken := e.schemaOwners[name]; taken {
 		return nil, fmt.Errorf("the advised answer %s is a name %s already takes", name, GoTypeName(owner))
 	}
 	components := e.reflector.SpecEns().ComponentsEns()
 	if _, declared := components.Schemas[name]; !declared {
-		encoded, err := json.Marshal(components.Schemas[payloadName])
+		advised, err := AdvisedV2(components.Schemas[payloadName], adviceSchema)
 		if err != nil {
-			return nil, fmt.Errorf("copy the schema %s: %w", payloadName, err)
+			return nil, fmt.Errorf("%s: %w", payloadName, err)
 		}
-		var advised map[string]any
-		if err := json.Unmarshal(encoded, &advised); err != nil {
-			return nil, fmt.Errorf("copy the schema %s: %w", payloadName, err)
-		}
-		properties, isObject := advised["properties"].(map[string]any)
-		if _, clash := properties["advice"]; !isObject || clash {
-			return nil, fmt.Errorf("%s is no object with room for an advice member beside its own", payloadName)
-		}
-		properties["advice"] = adviceSchema
 		components.WithSchemasItem(name, advised)
 	}
 	return map[string]any{"$ref": openAPISchemaPrefix + name}, nil
+}
+
+// AdvisedName is the name of the /api/v2 schema of an advised answer: the payload's schema name,
+// `With` and its first advice shape's name, and `Or` and each other advice shape's name
+// (routeShape.OtherAdvice).
+func AdvisedName(payload string, advice []string) string {
+	var name strings.Builder
+	name.WriteString(payload)
+	for index, each := range advice {
+		if index == 0 {
+			name.WriteString("With")
+		} else {
+			name.WriteString("Or")
+		}
+		name.WriteString(each)
+	}
+	return name.String()
+}
+
+// AdvisedV2 is the /api/v2 schema of an advised answer, a schema of its own: a copy of the
+// payload's schema with an `advice` member beside the payload's own members. AdvisedV1's allOf
+// cannot serve there: the payload's schema is closed (closeObject), so it would refuse the
+// `advice` member its sibling declares.
+func AdvisedV2(payload, advice map[string]any) (map[string]any, error) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("copy the payload's schema: %w", err)
+	}
+	var advised map[string]any
+	if err := json.Unmarshal(encoded, &advised); err != nil {
+		return nil, fmt.Errorf("copy the payload's schema: %w", err)
+	}
+	properties, isObject := advised["properties"].(map[string]any)
+	if _, clash := properties["advice"]; !isObject || clash {
+		return nil, errors.New("the payload's schema is no object with room for an advice member beside its own")
+	}
+	properties["advice"] = advice
+	return advised, nil
 }
 
 // openAPINullable is a shape a route answers, or a field holds, as the shape or the JSON literal
