@@ -53,6 +53,10 @@ export function isClaudeSubagentTool(name: string | undefined): boolean {
   return name !== undefined && Object.hasOwn(KINDS, name) && KINDS[name] === "subagent"
 }
 
+/** The tool whose call starts a watch that runs on in the background: Claude Code answers it at
+ *  once with the watch's task (`toolUseResult.taskId`) and ends it with a task notification. */
+export const CLAUDE_MONITOR_TOOL = "Monitor"
+
 export function claudeToolKind(name: string | undefined): AgentStreamToolKind {
   return name !== undefined && Object.hasOwn(KINDS, name) ? (KINDS[name] ?? "other") : "other"
 }

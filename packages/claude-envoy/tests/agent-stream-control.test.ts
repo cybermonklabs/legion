@@ -4894,3 +4894,123 @@ test("a command still running in the background when the session's events end re
     live.mod.close()
   }
 })
+
+/** A `Monitor` call Claude Code answered at once with its watch's task `task`, after the row
+ *  `parent`: the mod's report of its result's row, and the transcript's rows of the call and of that
+ *  result, whose record names the task (`MonitorOutput.taskId`). */
+function monitorCall(call: string, task: string, parent: string) {
+  const started = [
+    {
+      content: `Monitor started (task ${task}, expires in 30m unless the source ends first).`,
+      tool_use_id: call,
+      type: "tool_result",
+    },
+  ]
+  const report: Extract<ModEvent, { kind: "append" }> = {
+    at: 60_000,
+    door: "tool-result",
+    kind: "append",
+    message: { content: started, role: "user", type: "user" },
+    origin: { kind: "tool", tool: "Monitor" },
+    uuid: `${call}-started`,
+  }
+  const lines =
+    journalLine(SESSION, `${call}-call`, 1_000, {
+      message: {
+        content: [
+          {
+            id: call,
+            input: { command: "make watch", description: "Watch the build", timeout_ms: 1_800_000 },
+            name: "Monitor",
+            type: "tool_use",
+          },
+        ],
+        id: `msg_${call}`,
+        model: "claude-haiku-4-5",
+        role: "assistant",
+      },
+      parentUuid: parent,
+      type: "assistant",
+    }) +
+    journalLine(SESSION, `${call}-started`, 1_000, {
+      message: { content: started, role: "user" },
+      parentUuid: `${call}-call`,
+      toolUseResult: { persistent: false, taskId: task, timeoutMs: 1_800_000 },
+      type: "user",
+    })
+  return { lines, report }
+}
+
+/** The row of a notice of the watch `task` Claude Code hands the model, with no status: `event`
+ *  is what the watch reported, or Claude Code's own words where it ended the watch. */
+function watchNotice(task: string, event: string): Record<string, unknown> {
+  return taskNotificationRow(
+    [
+      "<task-notification>",
+      `<task-id>${task}</task-id>`,
+      '<summary>Monitor event: "Watch the build"</summary>',
+      `<event>${event}</event>`,
+      "</task-notification>",
+    ].join("\n"),
+  )
+}
+
+// A `Monitor` call answers at once with its watch's task (`toolUseResult.taskId`), and the watch
+// runs on: an event it reports is no end, and Claude Code's notice at the watch's deadline, which
+// holds no status, ends it. Its result reads in progress until then, and then completed at that
+// notice's time.
+test("a Monitor's watch reads in progress through the events it reports until the notice at its deadline ends it", async () => {
+  const { options, path } = await followedSession()
+  const live = running(undefined, SESSION, options)
+  const call = "toolu_watch"
+  const { lines, report } = monitorCall(call, "bw1", "ready")
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(report)
+    await appendFile(path, lines)
+    await waitFor(
+      async () => resultFrames(live.frames(SESSION), call).length > 0,
+      "the watch's result",
+    )
+    expect(resultFrames(live.frames(SESSION), call)).toEqual([
+      expect.objectContaining({ status: "in_progress" }),
+    ])
+
+    await appendFile(
+      path,
+      journalLine(SESSION, "reported", 3_000, watchNotice("bw1", "step 1 passed")),
+    )
+    await waitFor(
+      async () =>
+        live
+          .frames(SESSION)
+          .some((frame) => frame.kind === "message" && frame.message.id === "e:reported"),
+      "the watch's event",
+    )
+    await appendFile(
+      path,
+      journalLine(
+        SESSION,
+        "expired",
+        5_000,
+        watchNotice(
+          "bw1",
+          "[Monitor expired after 30m with 1 event delivered. Re-arm it if you still need the watch.]",
+        ),
+      ),
+    )
+    await waitFor(
+      async () => resultFrames(live.frames(SESSION), call).at(-1)?.status === "completed",
+      "the result the watch's deadline ends",
+    )
+    expect(
+      resultFrames(live.frames(SESSION), call).map(({ endedAt, status }) => [status, endedAt]),
+    ).toEqual([
+      ["in_progress", undefined],
+      ["completed", 5_000],
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})

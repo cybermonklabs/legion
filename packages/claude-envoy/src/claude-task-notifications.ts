@@ -1,9 +1,10 @@
-// Claude Code's task notifications: the words it hands a session when a task it ran in the
-// background ends - a command run with `run_in_background`, or a subagent it runs on - in each
-// shape they reach the session's transcript and the mod. One rule reads them for the row the live
-// view draws of one (`taskNotificationEvent`), for the end of the task one names
-// (`taskNotificationField`, `./claude-session-records`) and for one the mod delivers
-// (`deliveredTaskNotification`, `./agent-stream-claude`).
+// Claude Code's task notifications: the words it hands a session, or a subagent, when a task it
+// ran in the background ends or reports - a command run with `run_in_background`, a `Monitor`'s
+// watch, or a subagent it runs on - in each shape they reach the session's transcript, a
+// subagent's own rows and the mod. One rule reads them for the row the live view draws of one
+// (`taskNotificationEvent`), for the end of the task one names (`taskNotificationField`,
+// `taskNotificationWatchEnd`, `taskNotificationWaits`, `./claude-session-records`) and for one the
+// mod delivers (`deliveredTaskNotification`, `./agent-stream-claude`).
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream"
 import type { ModAppendDoor, ModContentBlock } from "../hooks/mod-protocol"
@@ -22,6 +23,17 @@ const TASK_NOTIFICATION_CLOSE = "</task-notification>"
 const SUMMARY_OPEN = "<summary>"
 const SUMMARY_CLOSE = "</summary>"
 const TASK_NOTIFICATION_FIELD = /<(?:task-id|tool-use-id|output-file|status)>/
+
+/** The words a subagent's notification's summary ends with where the subagent stopped with
+ *  background work of its own still running, where it reads `Agent "<description>" finished` once
+ *  the subagent stopped with none; its `<status>` reads `completed` either way (2.1.310). */
+const WAITING_SUMMARY_END = " is waiting on its own background work"
+
+/** The start of the `<event>` words of the notice Claude Code writes where it ends a `Monitor`'s
+ *  watch itself, at the watch's deadline or for too much output, with no `<status>` and no notice
+ *  after it (2.1.310). */
+const WATCH_DEADLINE = /^\[Monitor (?:expired|timed out)\b/
+const WATCH_STOPPED = "[Monitor stopped"
 
 /** Whether the character at `at` ends a line: `\n`, `\r`, U+2028 or U+2029, the characters a
  *  pattern's `^` and `$` take for a line's end under its `m` flag. */
@@ -86,13 +98,31 @@ export function taskNotificationIn(text: string): "bare" | "wrapped" | undefined
 }
 
 /** The value the task notification `text` holds between `<tag>` and `</tag>` inside its wrapper,
- *  trimmed: `task-id`, `tool-use-id` or `status`. */
+ *  trimmed: `task-id`, `tool-use-id`, `status` or `event`. */
 export function taskNotificationField(text: string, tag: string): string | undefined {
   const inside = insideWrapper(text)
   const open = `<${tag}>`
   const from = inside.indexOf(open)
   const to = from === -1 ? -1 : inside.indexOf(`</${tag}>`, from + open.length)
   return to === -1 ? undefined : inside.slice(from + open.length, to).trim()
+}
+
+/** Whether the subagent's notification `text` says it stopped with background work of its own
+ *  still running, and runs again once that work ends: no field of the notification says so, only
+ *  its summary's words (`WAITING_SUMMARY_END`). */
+export function taskNotificationWaits(text: string): boolean {
+  return taskSummary(text)?.endsWith(WAITING_SUMMARY_END) === true
+}
+
+/** How the notice `text`, which holds no `<status>`, says Claude Code ended a `Monitor`'s watch
+ *  itself: `completed` at the watch's deadline, `failed` where it stopped the watch for too much
+ *  output. Undefined for any other such notice, an event of a watch that runs on: only the
+ *  notice's words tell the two apart (`WATCH_DEADLINE`, `WATCH_STOPPED`). */
+export function taskNotificationWatchEnd(text: string): "completed" | "failed" | undefined {
+  const event = taskNotificationField(text, "event")
+  if (event === undefined) return undefined
+  if (WATCH_DEADLINE.test(event)) return "completed"
+  return event.startsWith(WATCH_STOPPED) ? "failed" : undefined
 }
 
 /** The event of row `id`, a task notification Claude Code delivered with the words `text`, live
@@ -155,6 +185,18 @@ export function transcriptTaskNotification(row: Record<string, unknown>): string
     return undefined
   }
   return promptText(attachment["prompt"]) ?? claudeRenderedText(row["rendered"]) ?? ""
+}
+
+/** The words of the task notification a row of a subagent's own file holds: the row Claude Code
+ *  writes of a notice it hands the subagent as the input of its next run, a user row under the
+ *  task-notification origin with none of the prompt-source fields a session's row of one carries
+ *  (2.1.310). Undefined for any other row. */
+export function subagentTaskNotification(row: Record<string, unknown>): string | undefined {
+  if (row["type"] !== "user" || fieldsOf(row["origin"])?.["kind"] !== TASK_NOTIFICATION_ORIGIN) {
+    return undefined
+  }
+  const text = promptText(fieldsOf(row["message"])?.["content"])
+  return text === undefined || taskNotificationIn(text) === undefined ? undefined : text
 }
 
 /**
