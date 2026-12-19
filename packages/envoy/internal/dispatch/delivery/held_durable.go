@@ -616,15 +616,17 @@ const durableLost = "dispatch delivery: the NATS consumer this intake had bound 
 //
 // A durable that still delivers here gives check its ack floor (bus.AckFloor, takeOverStart's
 // floor rule), and the sequence after it is where the durable is created again if it is lost
-// (resumeAt). A durable that has been delivered nothing (deliveredNothing) teaches nothing beyond
-// the start it was created at, which resumeAt already holds. A durable that is gone was lost
-// outside a take-over, by a delete or a stream's loss: check says so at ERROR, in the one line it
-// writes for the loss, and records resumeAt as the start in the hold's token (recordLoss), so the
-// next take-over, this intake's or the next holder's, creates it there (takeOver, createStart),
-// moved back to the stream's first message if the stream's end now lies below it. Created at the
-// stream's next message instead, as a durable with no start recorded is, it would skip every
-// message unacknowledged at the loss and every one published before the new create, and no
-// reconcile pass writes the head rows those messages carry (intake.go's package comment).
+// (resumeAt), which the hold's renewals carry into its row as its mark (duty.Hold.SetMark), for the
+// next holder to read even when this one can no longer write its token. A durable that has been
+// delivered nothing (deliveredNothing) teaches nothing beyond the start it was created at, which
+// resumeAt already holds. A durable that is gone was lost outside a take-over, by a delete or a
+// stream's loss: check says so at ERROR, in the one line it writes for the loss, and records
+// resumeAt as the start in the hold's token (recordLoss), so the next take-over, this intake's or
+// the next holder's, creates it there (takeOver, createStart), moved back to the stream's first
+// message if the stream's end now lies below it. Created at the stream's next message instead, as
+// a durable with no start recorded is, it would skip every message unacknowledged at the loss and
+// every one published before the new create, and no reconcile pass writes the head rows those
+// messages carry (intake.go's package comment).
 func (d *heldDurable) check(ctx context.Context) {
 	if d.subject == "" {
 		return
@@ -637,7 +639,7 @@ func (d *heldDurable) check(ctx context.Context) {
 		return
 	case info.Config.DeliverSubject == d.subject:
 		if !deliveredNothing(info) {
-			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
+			d.resumeFrom(bus.AckFloor(consumerPosition(info)) + 1)
 		}
 		return
 	default:
@@ -649,26 +651,55 @@ func (d *heldDurable) check(ctx context.Context) {
 	d.subject = ""
 }
 
+// resumeFrom takes start as where the durable is created again if it is lost (resumeAt), and as
+// the mark the hold's next renewal carries into its row (duty.Hold.SetMark).
+func (d *heldDurable) resumeFrom(start uint64) {
+	d.resumeAt = start
+	if d.hold != nil {
+		d.hold.SetMark(int64(start))
+	}
+}
+
 // recordLoss says at ERROR that the durable this intake had bound is gone, and records resumeAt as
-// the start in the hold's token, where the next take-over reads it (check). A token write that
-// fails is logged and leaves the start in this intake's own record, so its own next take-over under
-// the same hold creates the durable there all the same; a take-over under a later hold, this
-// intake's or another holder's, reads the token and would not.
+// the start in the hold's token, where the next take-over reads it (check). The write is tried
+// again until it lands or the hold is lost (retryHeld, untilLost): the intake takes the start as
+// recorded only once it has landed, so no take-over of this intake creates the durable at a start
+// the hold's row does not say, and a hold lost first leaves the next holder the mark its renewals
+// carried (resumeFrom).
 func (d *heldDurable) recordLoss(ctx context.Context) {
 	d.tuning.log.Error(durableLost, "name", d.name, "start_seq", d.resumeAt)
 	pending := intakeHoldToken{subject: d.recorded.subject, start: d.resumeAt}
-	if err := d.hold.SetToken(ctx, pending.String()); err != nil {
-		d.tuning.log.Error("dispatch delivery: record the lost NATS consumer's start", "name", d.name, "start_seq", d.resumeAt, "error", err)
+	finish, stop := d.untilLost(ctx)
+	defer stop()
+	if d.retryHeld(finish, "record the lost NATS consumer's start", func(call context.Context) error {
+		return d.hold.SetToken(call, pending.String())
+	}, "start_seq", d.resumeAt) == nil {
+		d.recorded = pending
 	}
-	d.recorded = pending
 }
 
-// stop is the end of run: it stops delivering under ctx, the run's stop deadline, and releases the
+// untilLost is ctx, ended also once this intake's hold is lost (duty.Hold.Lost), so a step tried
+// again until it lands (retryHeld) stops waiting between its tries when the hold goes.
+func (d *heldDurable) untilLost(ctx context.Context) (context.Context, context.CancelFunc) {
+	finish, stop := context.WithCancel(ctx)
+	lost := d.hold.Lost()
+	go func() {
+		select {
+		case <-lost:
+			stop()
+		case <-finish.Done():
+		}
+	}()
+	return finish, stop
+}
+
+// stop is the end of run: it stops delivering under ctx, the run's stop deadline, and frees the
 // hold once every hand-back reached the server (handBacksReached), so a standby takes the durable
-// over without waiting for the hold to lapse and is redelivered whatever this intake handed back.
-// A hold whose token still records a take-over's start (intakeHoldToken) is lapsed instead, which
-// frees it as Release does and keeps the row, so the next holder reads that start.
-// The release runs on a context of its own: it is one statement, and it must reach the database
+// over without waiting for the hold to run out and is redelivered whatever this intake handed back.
+// The hold is lapsed (duty.Hold.Lapse), which frees it as Release does and keeps the row: the next
+// holder reads a take-over's start the token still records, and the mark the renewals carried
+// (resumeFrom), which a durable lost after this stop, with no holder at all, is created again at.
+// The lapse runs on a context of its own: it is one statement, and it must reach the database
 // even when the stop's budget has run out.
 //
 // A hand-back still pending when the stop's context ends does not keep Run past that context, and
@@ -690,14 +721,14 @@ func (d *heldDurable) stop(ctx context.Context) {
 	if d.hold == nil {
 		return
 	}
-	hold, lapse := d.hold, d.recorded.start != 0
+	hold := d.hold
 	d.hold, d.settled, d.subject = nil, nil, ""
 	d.mu.Lock()
 	delivery := d.delivering
 	d.mu.Unlock()
 	if d.handBacksReached(ctx, delivery, hold) {
 		delivery.markSettled()
-		d.releaseHold(hold, lapse)
+		d.releaseHold(hold)
 		return
 	}
 	select {
@@ -709,7 +740,7 @@ func (d *heldDurable) stop(ctx context.Context) {
 		d.finalizers.Add(1)
 		go func() {
 			defer d.finalizers.Done()
-			d.finalizeHandBacks(delivery, hold, lapse)
+			d.finalizeHandBacks(delivery, hold)
 		}()
 	}
 }
@@ -733,7 +764,7 @@ const intakeHoldFinalizing = "dispatch delivery: the stop has not confirmed that
 // hold, and the hand-back must not reach the durable that holder takes over.
 //
 // A stop whose delivery handed nothing back comes here too when handBacksReached is false.
-func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hold, lapse bool) {
+func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hold) {
 	select {
 	case <-delivery.handBacksLanded():
 	case <-hold.Lost():
@@ -760,7 +791,7 @@ func (d *heldDurable) finalizeHandBacks(delivery *intakeDelivery, hold *duty.Hol
 	case <-hold.Lost():
 	default:
 		delivery.markSettled()
-		d.releaseHold(hold, lapse)
+		d.releaseHold(hold)
 	}
 }
 
@@ -905,16 +936,12 @@ func (d *heldDurable) confirmHandBacks(delivery *intakeDelivery) <-chan bool {
 // still-open database pool before its caller closes it (StartIntakes).
 func (d *heldDurable) waitFinalizers() { d.finalizers.Wait() }
 
-// releaseHold releases hold, or lapses it when the next holder must read a take-over's token,
-// within intakeHoldRenew on the hold's clock (holdClock).
-func (d *heldDurable) releaseHold(hold *duty.Hold, lapse bool) {
-	release := hold.Release
-	if lapse {
-		release = hold.Lapse
-	}
+// releaseHold frees hold by lapsing it (duty.Hold.Lapse), which keeps the row and its token and
+// mark for the next holder, within intakeHoldRenew on the hold's clock (holdClock).
+func (d *heldDurable) releaseHold(hold *duty.Hold) {
 	releasing, cancel := d.holdClock.WithTimeout(context.Background(), intakeHoldRenew)
 	defer cancel()
-	if err := release(releasing); err != nil {
+	if err := hold.Lapse(releasing); err != nil {
 		d.tuning.log.Error("dispatch delivery: release the intake's hold", "name", d.name, "error", err)
 	}
 }

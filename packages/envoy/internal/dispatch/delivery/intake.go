@@ -712,6 +712,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		envelope = &decoded
 	}
+	if meta, err := msg.Metadata(); err == nil {
+		ctx = withStreamSeq(ctx, meta.Sequence.Stream)
+	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
 	switch {
 	case errors.Is(err, errMalformedPayload):

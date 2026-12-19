@@ -180,6 +180,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261219060036_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
+		// Adding the nullable mark takes duty_holds' ACCESS EXCLUSIVE for the catalog write alone,
+		// as token_write's does. The stream_seq migration's table, merge_group_cancel_events, is
+		// created by a migration the older release does not hold, so it locks no existing relation.
+		"20261219063911_duty_holds_mark": {
+			"duty_holds": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

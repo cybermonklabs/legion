@@ -1115,6 +1115,9 @@ The cancel needs the listener build that publishes `reason` on a `destroyed` pay
 
 The intake records each merge group event of a listed repository in `merge_group_cancel_events`, once for each workflow the list names for it, before it acknowledges the envelope (`cancel.RecordEvent`).
 It records only `checks_requested` and `destroyed` of a group whose `head_ref` is a `gh-readonly-queue/` branch, keyed by the envelope's dedupe key and the workflow, so a repeated delivery of one webhook adds no second event; a repeated delivery opens again an event decided `failed` or `handed_off`, and leaves any other as it stands.
+A stream replay is not a repeated delivery: a durable created again at a stream sequence it had passed (Running more than one process, below) hands the intake messages it has handled before, under the stream sequences they had, while a GitHub redelivery reaches the stream as a new message, under a higher one.
+So each event keeps the greatest stream sequence of a message that carried it (`stream_seq`), and a message at or below it leaves the event as it stands; a message that names none, which no intake sends, opens it as before.
+Migration `20261219063912_merge_group_cancel_event_stream_seq` adds that nullable column; the release before it neither reads nor writes it, and the migration's comment holds its by-hand rollback.
 A record that fails hands the envelope back 10 seconds on (`headWriteRedeliverAfter`), up to 30 deliveries (`headWriteMaxDeliveries`), after which the envelope is acknowledged with an error line and that group's runs are left to CI.
 Each force-cancel is a row of `merge_group_cancel_calls`, one a repository and run.
 Migration `20261206044103_merge_group_cancel` creates both tables.
@@ -2385,7 +2388,7 @@ What the two processes share, and what each keeps to itself:
 - The two delivery durables keep their shape, and each delivers to one process at a time:
   the process that holds that durable's hold (`duty.Hold`, migration `20261101143201_duty_holds`, a row with an [intake lease](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) on the database's clock, renewed at the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
   The other processes stand by and try for the hold at the [durable bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), and also when a hold their read found live is due to lapse (`heldDurable.run`).
-  A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
+  A process that stops hands back every message it was delivered and did not handle and lapses the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
   a process that dies is replaced within the [hold's lifetime](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and one [bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
   A Postgres stall can delay the take-over past that bound, since the take-over runs statements on Postgres (`delivery/held_durable.go`, `heldDurable.attempt`; `delivery/held_durable_takeover.go`, `heldDurable.takeOver`).
   A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
@@ -2395,8 +2398,10 @@ What the two processes share, and what each keeps to itself:
   Created again at its floor, a durable delivers again to the new holder every message it delivered past that floor, at most 4 stream sequences' worth where it is created again because it delivered no more than that past the floor;
   kept, it delivers again at most its own `MaxAckPending` of the messages it had not had acknowledged, 4 for the events durable (`delivery.intakeMaxAckPending`) and 64 for the jobs durable (`delivery.jobMaxAckPending`).
   A take-over that deletes the durable first records the start it creates it again at as the hold's token, and a holder that stops before that create lapses its hold with the start still recorded, so the next holder creates the durable there (`delivery/held_durable.go`, `intakeHoldToken`).
+  A holder that finds its durable gone records the sequence after the last ack floor it read as that start, trying the write again until it lands or the hold is lost, and creates nothing there until it has landed.
+  Each renewal of the hold also carries that sequence into the hold's row as its mark (`duty.Hold.SetMark`), so a durable lost while its holder could not write the token, or lost while no process held it, is created again at the mark by the next holder that finds no start recorded, and redelivers what was acknowledged in the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and the check before it, rather than skipping everything published since the loss.
   A standby takes the hold only while its row still records the token the standby read just before the take (`duty.HoldOptions.CompareToken`): a start another process recorded between that read and the take is kept, and the standby reads it at its next try, rather than replacing it with the older token and creating the durable after the stream's last message, which would never deliver the messages from that start on.
-  A row that is gone is taken whatever the standby read, since only a release deletes one, and a holder whose start the next must read lapses rather than releases.
+  A row that is gone is taken whatever the standby read; a delivery intake never deletes its row, since its stop lapses the hold.
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
   The delivery intake's holder also runs the CI record watch under that hold, and each of its take-overs first marks the check states of every issue that holds an open pull request owed (Background loops, below).
@@ -4874,8 +4879,12 @@ Migration `20261101143201_duty_holds` creates `duty_holds (name, holder, token, 
 the events outbox's publisher holds `dispatch-outbox` there, and each delivery intake holds one name per durable (Running more than one process, above).
 `expires_at` is always the database's `now()` plus the hold's TTL, so a lapse is judged on the database's clock and never on two hosts' wall clocks.
 `token` is free text the holder records: the outbox's host and process id, and an intake's deliver subject, or `<subject> start=<seq>` while a take-over is pending, from just before the take-over deletes the durable until it has created it again at stream sequence `<seq>` (`delivery/held_durable.go`, `intakeHoldToken`).
-A release deletes the row and notifies `dispatch_duty_holds` with the name in one statement, which wakes a standby at once.
+A release deletes the row and notifies `dispatch_duty_holds` with the name in one statement, which wakes a standby at once; a delivery intake lapses its hold instead (`duty.Hold.Lapse`), which frees it and notifies the same way and keeps the row for the next holder.
 It creates a table and touches no row, and the release before it neither reads nor writes it.
+
+Migration `20261219063911_duty_holds_mark` adds the nullable `mark`, a number a holder records with its hold for the next one to read (`duty.Hold.SetMark`, `duty.HoldMark`): each renewal carries the holder's latest, and the row keeps it through a lapse and the next take.
+A delivery intake marks the stream sequence after its durable's last ack floor (`heldDurable.resumeFrom`), so a holder that finds the durable gone with no start in the token creates it again there rather than after the stream's last message, and redelivers what was acknowledged since that mark.
+The release before it names its columns in every statement on the table and neither reads nor writes `mark`; the migration's comment holds its by-hand rollback.
 Its identifier is the UTC moment it was created, as every migration added since the numbered series closed is (Database migrations, above).
 
 Migration `20261219060036_duty_holds_token_write` adds the nullable `token_write`, the id of the write that last set a hold's token: the take's, or a `SetToken`'s (`duty.Hold.SetToken`).

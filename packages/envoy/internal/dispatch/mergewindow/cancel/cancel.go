@@ -142,6 +142,10 @@ type Delivery struct {
 	Reason string
 	// IssuedAt is when the listener made the envelope.
 	IssuedAt time.Time
+	// StreamSeq is the stream sequence of the NATS message that carried the delivery, 0 where the
+	// caller knows none. A stream replay hands the intake a message it has handled before, under the
+	// sequence it had; a GitHub redelivery reaches the stream as a new message, under a higher one.
+	StreamSeq uint64
 }
 
 // Recorded is what RecordEvent did with a delivery.

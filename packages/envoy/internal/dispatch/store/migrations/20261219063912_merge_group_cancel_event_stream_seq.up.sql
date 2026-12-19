@@ -1,0 +1,21 @@
+-- stream_seq is the greatest stream sequence of a NATS message that carried a merge-group event's
+-- delivery to the intake (cancel.RecordEvent, cancel.Delivery.StreamSeq). A stream replay hands the
+-- intake a message it has handled before, under the sequence it had, and a GitHub redelivery
+-- reaches the stream as a new message, under a higher one: a delivery at or below stream_seq leaves
+-- an event decided failed or handed off as it stands, and one above it opens the event again, as
+-- every repeated delivery did before. Null is a sequence no delivery named, as every row written
+-- before this column has; a delivery that names none reopens as before.
+--
+-- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
+-- merge_group_cancel_events only for the catalog write. The release before this one names its
+-- columns in every statement on the table, so it neither reads nor writes stream_seq, which is what
+-- a rolling update requires of a migration (cmd/dispatch/README.md, "Database migrations").
+--
+-- Rolling Dispatch back past it is an image rollback alone. By hand, with no process of a release
+-- that carries it serving, the column goes with
+--   alter table merge_group_cancel_events drop column stream_seq;
+--   delete from schema_migrations where version = 20261219063912;
+-- after which a replayed merge-group message opens a decided failed or handed-off event again, as
+-- before. With the version row deleted, the next boot of a release that carries this migration adds
+-- the column again, empty.
+alter table merge_group_cancel_events add column stream_seq bigint;

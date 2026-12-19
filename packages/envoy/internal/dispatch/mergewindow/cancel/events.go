@@ -83,44 +83,55 @@ func deref[T any](p *T) T {
 const (
 	insertEvent = `
 		insert into merge_group_cancel_events (delivery_key, source_guid, repo, workflow, action,
-			head_ref, head_sha, base_ref, base_sha, reason, issued_at, received_at, next_due_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12)
+			head_ref, head_sha, base_ref, base_sha, reason, issued_at, received_at, next_due_at, stream_seq)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12, nullif($13, 0))
 		on conflict (delivery_key, workflow) do nothing`
 	// reopenEvent opens again an event a pass decided failed or handed off, due at the repeated
-	// delivery's receipt, with no reads and no decision. The table holds a decided event with no
+	// delivery's receipt, with no reads and no decision, unless the delivery's stream sequence ($5,
+	// 0 for none) is at or below the greatest one the event has recorded: that message is a stream
+	// replay of one the event has seen, not a redelivery. The table holds a decided event with no
 	// owner, so the event it opens is held by no pass.
 	reopenEvent = `
 		update merge_group_cancel_events
 		set issued_at = $3, received_at = $4, next_due_at = $4,
 			first_snapshot_at = null, first_branch_sha = null, first_base_sha = null,
 			second_snapshot_at = null, second_branch_sha = null, second_base_sha = null,
-			decided_at = null, outcome = null
-		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')`
+			decided_at = null, outcome = null, stream_seq = coalesce(nullif($5, 0), stream_seq)
+		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')
+			and ($5 = 0 or stream_seq is null or stream_seq < $5)`
+	// seenEvent raises the greatest stream sequence an event has recorded to the delivery's ($3), for
+	// a repeated delivery that left the event as it stands.
+	seenEvent = `
+		update merge_group_cancel_events set stream_seq = greatest(stream_seq, $3)
+		where delivery_key = $1 and workflow = $2 and $3 > 0`
 )
 
 // RecordEvent records d, received at receivedAt, in one transaction with a notification on
 // Channel naming its repository, and answers what it did. A delivery is one event for each
 // workflow, keyed by its dedupe key (Delivery.Key) and its workflow, so a repeated delivery of the
 // same webhook adds no second event. It opens again an event decided OutcomeFailed or
-// OutcomeHandedOff (EventReopened), due at receivedAt with no reads and no decision, and leaves an
-// open event, and one decided OutcomeCancelled or OutcomeKept, as it stands (EventUnchanged), with
-// no notification. The event it inserts is due at receivedAt.
+// OutcomeHandedOff (EventReopened), due at receivedAt with no reads and no decision, unless its
+// stream sequence (Delivery.StreamSeq) is at or below the greatest the event has recorded, a
+// stream replay of a message the event has seen. It leaves that event, an open event, and one
+// decided OutcomeCancelled or OutcomeKept as it stands (EventUnchanged), with no notification, and
+// records the greater sequence. The event it inserts is due at receivedAt.
 func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (Recorded, error) {
 	var recorded Recorded
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, insertEvent, d.Key, d.GUID, d.Repo, d.Workflow, d.Action,
-			d.HeadRef, d.HeadSHA, d.BaseRef, d.BaseSHA, d.Reason, d.IssuedAt, receivedAt)
+			d.HeadRef, d.HeadSHA, d.BaseRef, d.BaseSHA, d.Reason, d.IssuedAt, receivedAt, int64(d.StreamSeq))
 		if err != nil {
 			return err
 		}
 		recorded = EventInserted
 		if tag.RowsAffected() == 0 {
-			if tag, err = tx.Exec(ctx, reopenEvent, d.Key, d.Workflow, d.IssuedAt, receivedAt); err != nil {
+			if tag, err = tx.Exec(ctx, reopenEvent, d.Key, d.Workflow, d.IssuedAt, receivedAt, int64(d.StreamSeq)); err != nil {
 				return err
 			}
 			if tag.RowsAffected() == 0 {
 				recorded = EventUnchanged
-				return nil
+				_, err = tx.Exec(ctx, seenEvent, d.Key, d.Workflow, int64(d.StreamSeq))
+				return err
 			}
 			recorded = EventReopened
 		}
