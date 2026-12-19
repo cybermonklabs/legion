@@ -8,10 +8,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // StoreNewerVersion stages a later build's version and live tree without using this build's
 // document write routes. The fixture's callers use fresh documents with uncompacted histories.
+// The version records the schema version that reads its tree (pmdoc.DocumentSince), as that
+// build's own version write records it.
 func StoreNewerVersion(t *testing.T, database interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }, id, markdown string) int {
@@ -60,17 +63,25 @@ func StoreNewerVersion(t *testing.T, database interface {
 	}); err != nil {
 		t.Fatalf("encode the later build's update: %v", err)
 	}
-	var number int
-	if err := tx.QueryRow(ctx, `
-		with updated as (
+	statement, args, err := versions.Insert(versions.InsertParams{
+		With: `with updated as (
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, (select coalesce(max(version), 0) + 1 from doc_updates where artifact_id = $1), $2, true)
 			returning version
-		)
-		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
-		select $1, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1), $3, '[]', version from updated
-		returning number
-	`, id, crdt.EncodeStateAsUpdateV1(doc, before), markdown).Scan(&number); err != nil {
+		)`,
+		Columns:       `artifact_id, number, authors, doc_update_version`,
+		Values:        `$1, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1), '[]', version`,
+		From:          `updated`,
+		Returning:     `number`,
+		Args:          []any{id, crdt.EncodeStateAsUpdateV1(doc, before)},
+		Markdown:      markdown,
+		SchemaVersion: pmdoc.DocumentSince(tree),
+	})
+	if err != nil {
+		t.Fatalf("write the later build's version insert: %v", err)
+	}
+	var number int
+	if err := tx.QueryRow(ctx, statement, args...).Scan(&number); err != nil {
 		t.Fatalf("store the later build's version: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -63,6 +63,38 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
+// A declared counter writes its sample line at 0 from its declaration on, a labelled series as
+// well as a bare one, where a counter nothing declared writes its HELP and TYPE lines and no
+// sample until its first increment, which Add(0) is not. A later increment counts from that 0,
+// and a second declaration resets nothing. A nil counter takes a declaration as it takes an add.
+func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
+	var unset *Counter
+	unset.Declare()
+	r := New()
+	declared := r.NewCounter("envoy_test_declared_total", "Writes the test counts")
+	declared.Declare()
+	labelled := r.NewCounter("envoy_test_labelled_total", "Writes the test counts by kind")
+	labelled.Declare([2]string{"kind", "repair"})
+	r.NewCounter("envoy_test_undeclared_total", "Writes the test never declares").Add(0)
+	const help = "# HELP envoy_test_declared_total Writes the test counts\n" +
+		"# TYPE envoy_test_declared_total counter\n"
+	const labelledHelp = "# HELP envoy_test_labelled_total Writes the test counts by kind\n" +
+		"# TYPE envoy_test_labelled_total counter\n"
+	const undeclared = "# HELP envoy_test_undeclared_total Writes the test never declares\n" +
+		"# TYPE envoy_test_undeclared_total counter\n"
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 0\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 0`+"\n"+undeclared; body != want {
+		t.Fatalf("before any increment the scrape reads\n%s\nwant\n%s", body, want)
+	}
+	declared.Inc()
+	declared.Declare()
+	labelled.Inc([2]string{"kind", "repair"})
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
+		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
 // A gauge set writes, at each scrape, one sample for each series its function answers then, in
 // the order of their label text whatever order the function answered them in, and nothing for a
 // series it has stopped answering: a series leaves the scrape with no call to delete it. An empty

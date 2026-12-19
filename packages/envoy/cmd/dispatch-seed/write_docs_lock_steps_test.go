@@ -20,10 +20,12 @@ import (
 // real Postgres. The seed takes no owner row and appends no event: it writes the document's node
 // through graphstore.Write, which appends the base attributes that node carries right after it,
 // and then the document's row, which names the node by its ref_key, as the server's upload writes
-// the two (api's storeArtifact). Then it writes the document's version rows, whose insert writes
-// the document's revision fence row (the trigger document_block_versions_owe, migration 0122), and
-// indexes the latest version (refs.IndexBlocks): the fence row again, the blocks' nodes in
-// ascending (kind, id) in one statement, and their document_blocks rows, which name those nodes.
+// the two (api's storeArtifact). Then it writes the document's version rows, copied into a
+// temporary table and then inserted with their form rows in one statement
+// (versions.Form.CopyVersions), whose insert of the version rows writes the document's revision
+// fence row (the trigger document_block_versions_owe, migration 0122), and indexes the latest
+// version (refs.IndexBlocks): the fence row again, the blocks' nodes in ascending (kind, id) in
+// one statement, and their document_blocks rows, which name those nodes.
 // Only then does it append what the index stated, under the sentinel, since no event recorded the
 // version (graphstore.Caused). It takes a subset of the order's steps, in the order: no owner row,
 // then the document's node and its tuples, the row that names it, the fence, the block nodes, the
@@ -84,7 +86,11 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		// insert into graph_tuples comes after them (graphstore's queueAppend).
 		{"the document's tuples", "graph_tuples", "with written as (", holdTable("graph_tuples")},
 		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},
-		{"the revision fence", "document_block_versions", `copy "artifact_versions"`, holdTable("document_block_versions")},
+		// The version rows' write: the one statement that moves the rows copied into a temporary
+		// table into artifact_versions with their form rows (versions.Form.CopyVersions).
+		{"the revision fence", "document_block_versions",
+			"with copied as ( delete from pg_temp.artifact_versions_copied returning * ), written as ( insert into artifact_versions (",
+			holdTable("document_block_versions")},
 		{"the block nodes", "graph_nodes", "insert into graph_nodes (", f.holdBlockNode},
 		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
 		{"the tuple append", "graph_tuples", "with written as (", f.holdIndexTuple},

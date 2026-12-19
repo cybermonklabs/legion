@@ -9,10 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// blockIndexBacklogQueries is what the block-index reconciliation still owes documents, one text
-// for each state of the schema the sizing can find (backlogSchema): how many documents are owed an
+// blockIndexBacklogQuery is what the block-index reconciliation still owes documents, over the
+// version form and schema state the sizing finds: how many documents are owed an
 // index, and when the oldest of those debts was incurred. It is the read for somebody holding the
 // database and not the server's log, and the sizing can take it on a database whose migrations the
 // running build has not applied yet. The mark's rule (store_owed_rule, migration 20261120122600)
@@ -39,12 +40,10 @@ import (
 //
 // Nothing dates a debt, so the rows are dated by the write that owed them, which is what
 // refs.OwedBlockIndexDebtsOver derives; the tick's own read of the same backlog derives it from
-// that one function too, so the two figures cannot drift.
-var blockIndexBacklogQueries = map[backlogSchema]string{
-	{markRule: true, retirements: true}:   backlogQueryOf(refs.OwedBlockIndexDebtsOver(true, true)),
-	{markRule: true, retirements: false}:  backlogQueryOf(refs.OwedBlockIndexDebtsOver(true, false)),
-	{markRule: false, retirements: true}:  backlogQueryOf(refs.OwedBlockIndexDebtsOver(false, true)),
-	{markRule: false, retirements: false}: backlogQueryOf(refs.OwedBlockIndexDebtsOver(false, false)),
+// that one function too, so the two figures cannot drift. form is the version form read from
+// the catalogue, since the sizing also runs before this build's migrations.
+func blockIndexBacklogQuery(schema backlogSchema, form versions.Form) string {
+	return backlogQueryOf(refs.OwedBlockIndexDebtsOver(schema.markRule, schema.retirements, form))
 }
 
 // backlogSchema is what a database holds of the two objects that pick the backlog's text
@@ -95,11 +94,10 @@ func (b BlockIndexBacklog) Age() time.Duration {
 }
 
 // readBlockIndexBacklog reads what the block-index reconciliation owes documents, through the text
-// of the schema state the database holds (blockIndexBacklogQueries), and the clock its age is
-// measured against. It refuses nothing: a backlog is a fact for the reader of the report and for
-// the driver that watches it grow, and what counts as too large depends on the rate the database
-// is written at, which the lines above this one carry.
-func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx) (BlockIndexBacklog, error) {
+// of the schema state and version form the database holds, and the clock its age is measured
+// against. It refuses nothing: a backlog is a fact for the reader of the report and for the driver
+// that watches it grow, and what counts as too large depends on the database's write rate.
+func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx, form versions.Form) (BlockIndexBacklog, error) {
 	var backlog BlockIndexBacklog
 	var oldest *time.Time
 	var schema backlogSchema
@@ -110,7 +108,7 @@ func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx) (BlockIndexBacklog, e
 	if schema.markRule {
 		args = []any{refs.BlockIndexMarkingRule}
 	}
-	if err := tx.QueryRow(ctx, blockIndexBacklogQueries[schema], args...).Scan(&backlog.Documents, &oldest); err != nil {
+	if err := tx.QueryRow(ctx, blockIndexBacklogQuery(schema, form), args...).Scan(&backlog.Documents, &oldest); err != nil {
 		return BlockIndexBacklog{}, fmt.Errorf("read the documents owed a block index: %w", err)
 	}
 	if oldest != nil {
@@ -128,6 +126,6 @@ func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx) (BlockIndexBacklog, e
 
 // backlogDatedBy says on the line itself what dates a document's debt, because no column of
 // the schema does and a reader of this report would otherwise have to read the source to know
-// what the age is measured from (blockIndexBacklogQueries).
+// what the age is measured from (blockIndexBacklogQuery).
 const backlogDatedBy = "the created_at of the latest markdown version each owed document holds," +
 	" the write that owed it the index, or the document's own created_at where it holds no version"

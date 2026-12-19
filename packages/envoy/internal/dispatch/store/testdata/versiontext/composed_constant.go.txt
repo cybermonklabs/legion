@@ -1,0 +1,27 @@
+package composedconstant
+
+import (
+	"context"
+
+	"versiontext.example/model"
+)
+
+// versionColumns is the column list a version read selects over artifact_versions aliased v. It
+// names no relation either.
+const versionColumns = `v.number, v.named, v.created_at, ` + model.VersionSize + `, v.sha256`
+
+// artifactVersionsStatement composes model's fragment with the relation: it is the site.
+const artifactVersionsStatement = `
+	select ` + versionColumns + `, v.artifact_id::text
+	from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
+`
+
+// loadVersions sends the statement by its name, which brings no text of its own.
+func loadVersions(ctx context.Context, q querier, ids []string) error {
+	rows, err := q.Query(ctx, artifactVersionsStatement, ids)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return nil
+}

@@ -1,0 +1,6 @@
+package tablequalified
+
+// latestText names the column through the table's own name.
+const latestText = `
+	select artifact_versions.markdown from artifact_versions
+	where artifact_versions.artifact_id = $1 order by artifact_versions.number desc limit 1`
