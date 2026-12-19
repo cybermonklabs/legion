@@ -88,7 +88,13 @@ export function InboxThreadRowReads({
   );
 }
 
-/** The cold Inbox's bands and initial column pick use the mounted list's selectors. */
+/** A cold Done keeps no row's place: the reader has changed no answer from it yet (`Inbox.tsx`'s
+ *  `keptAt` starts empty). */
+const NOTHING_KEPT: ReadonlyMap<string, string> = new Map();
+
+/** The cold Inbox's bands and initial column pick use the mounted list's selectors. Done's
+ *  answered asks come from the answers read, which the landing does not carry, so their rows read
+ *  what they name as they mount, and this reads nothing for them. */
 export function InboxPageReads(): ReactNode {
   const [route] = useInboxRoute();
   const inbox = useQuery(inboxQuery());
@@ -96,6 +102,7 @@ export function InboxPageReads(): ReactNode {
   const list = useRef<HTMLElement | null>(null);
   const threads = useInboxThreadRows({
     asksOnly: inboxAsksOnly(route),
+    keptAt: NOTHING_KEPT,
     listRef: list,
     show: route.show ?? "inbox",
   });
@@ -134,9 +141,9 @@ export function InboxPageReads(): ReactNode {
         <Fragment key={rowId(row)}>
           {row.kind === "ask" ? (
             <InboxAskRowReads ask={row.ask} phone={phone} />
-          ) : (
+          ) : row.kind === "thread" ? (
             <InboxThreadRowReads thread={row.thread} phone={phone} />
-          )}
+          ) : null}
         </Fragment>
       ))}
       {selected?.kind === "ask" ? (

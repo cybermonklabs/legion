@@ -500,8 +500,9 @@ type landingQuery struct {
 	// Section, needs-you, narrows the Inbox to the asks whose turn is a person's and that the
 	// caller has not snoozed, and lists no thread.
 	Section string `query:"section" enum:"needs-you"`
-	// Show is the list the Inbox shows: inbox, or dismissed, the caller's dismissed threads.
-	Show string `query:"show" enum:"inbox,dismissed"`
+	// Show is the list the Inbox shows: inbox, or done, Done, whose dismissed threads the landing
+	// carries the first page of.
+	Show string `query:"show" enum:"inbox,done"`
 	// Word is one word of the Inbox's search, lowercased, repeated: a row is listed when its
 	// text holds every word.
 	Word []string `query:"word"`

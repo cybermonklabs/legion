@@ -1463,13 +1463,13 @@ function expectReads(
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
-    // Cold landings replace only the reads of the page actually mounted.
+    // Cold landings replace only the reads of the page actually mounted. Done is the Inbox's own
+    // view (`?show=done`), so its landing is the Inbox's, of Done.
     if (sent.pathname === LANDING_PATH) {
-      return surface === "Inbox drawer" || done
-        ? sent.searchParams.get("page") === "shell"
-        : inbox
-          ? sent.searchParams.get("page") === "inbox"
-          : isIssueLanding(sent, data.key);
+      const page = sent.searchParams.get("page");
+      if (surface === "Inbox drawer") return page === "shell";
+      if (done) return page === "inbox" && sent.searchParams.get("show") === "done";
+      return inbox ? page === "inbox" : isIssueLanding(sent, data.key);
     }
     if (inbox && sent.pathname === `${api}/inbox`) return true;
     if (

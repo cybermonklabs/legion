@@ -16,6 +16,7 @@ import { PostPreviewNames } from "../refs/PostBody";
 import { postDeletion } from "../refs/post-marks";
 import { useEarlyRoleRecords } from "../refs/reference-target";
 import { isSessionActor } from "../refs/SessionName";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { Conversation, ConversationInput } from "./conversation-model";
 import { FIRST_CARDS } from "./near-cards";
@@ -109,6 +110,7 @@ function messageReader(post: MessageWithTrees): ReactNode {
       key={post.id}
       markdown={post.body}
       source={textSourceOf("message", post.id, post.issue_key)}
+      taskComments={WHOLE_TEXT}
       tree={post.body_tree}
       wholeText
     />

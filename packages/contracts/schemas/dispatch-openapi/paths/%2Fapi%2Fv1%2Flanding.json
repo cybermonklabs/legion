@@ -90,7 +90,7 @@
         "schema": {
           "enum": [
             "inbox",
-            "dismissed"
+            "done"
           ],
           "type": "string"
         }

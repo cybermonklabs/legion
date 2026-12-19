@@ -729,14 +729,15 @@ test("no read of a cold landing's first two waves waits on a lazy chunk", async 
 });
 
 /**
- * A thread root that opens with a blank line is cut after it (`refs.FirstLine`), so its subject is
- * a piece of the root that starts with the root's U+FEFF. On the wire it is the same subject as
- * that of a root that starts with the mark, a whole text whose mark a reader drops, and no answer
- * says which cut it came from: the row's early reader (`InboxThreadRowReads`) and its title
- * (`ThreadTitle`) read both whole and name the key after the mark. So the landing's cited part,
- * read here from the server's own answer, must carry that key's summary too, or the page reads
- * it from its route after the landing has answered. The Inbox is loaded free and with every lazy
- * chunk held (`freeLoad`, `heldLoad`), and each summary read is printed with its wave.
+ * A thread's subject is the first line of its root. A root that starts with U+FEFF and a key is
+ * read whole, its mark a byte order mark, so its key names the issue; a root that starts with a
+ * blank line is cut after it, and the replies read says so beside the subject's tree
+ * (`subject_piece`, #9400), so its U+FEFF is a character and the key after it names nothing. The
+ * row's early reader (`InboxThreadRowReads`) and its title (`ThreadTitle`) read each subject by
+ * the extent its row names, and the landing's cited part, read here from the server's own answer,
+ * cites each the same way (dispatch://INFRA-6276/comment/200d3b6c, Part 2): the whole subject's
+ * key and not the piece's. The Inbox is loaded free and with every lazy chunk held (`freeLoad`,
+ * `heldLoad`), and each summary read is printed with its wave.
  */
 // SLOW(>=2s): a seed, then two cold loads of the Inbox, each in a context of its own and each on
 // the screen until its network has been quiet for `QUIET_MS`.
@@ -871,9 +872,13 @@ test("an Inbox subject cut after a blank line reads no issue name its landing le
   }
   expect(faults.join("\n"), report).toBe("");
   for (const answered of [freeAnswers, heldAnswers]) {
+    const cited = answered[0]?.page.inbox?.cited?.issues?.map(({ key }) => key) ?? [];
+    expect(cited, `the landing's cited part names the whole subject's key\n${report}`).toContain(
+      whole.key
+    );
     expect(
-      answered[0]?.page.inbox?.cited?.issues?.map(({ key }) => key),
-      `the landing's cited part names each subject's key\n${report}`
-    ).toEqual(expect.arrayContaining(threads.map(({ target }) => target.key)));
+      cited,
+      `the landing's cited part leaves out the key the piece subject draws as text\n${report}`
+    ).not.toContain(piece.key);
   }
 });

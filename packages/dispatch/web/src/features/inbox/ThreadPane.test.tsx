@@ -13,6 +13,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { InboxThreadRowReads } from "./InboxPageReads";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
@@ -229,3 +230,44 @@ for (const reader of subjectReaders) {
     });
   }
 }
+
+// The cold Inbox's early reader of a thread row (`InboxThreadRowReads`), which reads what the row
+// names before the list's code arrives, reads a subject by the extent its row names, as the
+// mounted readers above draw it. The landing cites a piece subject as a piece
+// (`landing_names.go`, `replyRows`), so an early read of the key after its U+FEFF would be a read
+// the landing seeded nothing for (dispatch://INFRA-6276/comment/200d3b6c, Part 2).
+test("the early thread row reader reads a subject's references by the extent its row names", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    ...core1,
+    key,
+  }));
+  const asked = () => getIssueSummary.mock.calls.map(([key]) => key);
+  // A row whose subject starts its root's text, read whole, citing CORE-2.
+  const wholeCore2: MyReplyThreadRow = {
+    ...subjectThread(false),
+    subject: "\ufeffCORE-2 ships Monday.",
+    subject_tree: displayTree("CORE-2 ships Monday."),
+    thread_id: "comment-9",
+  };
+  const piece = renderThread(
+    <>
+      <InboxThreadRowReads phone={false} thread={subjectThread(true)} />
+      <InboxThreadRowReads phone={false} thread={wholeCore2} />
+    </>
+  );
+  try {
+    // The whole row beside it is read, so the reader has read the subjects it was handed.
+    await waitFor(() => expect(asked()).toContain("CORE-2"));
+    expect(asked()).not.toContain("CORE-1");
+  } finally {
+    piece.view.unmount();
+  }
+  // The same subject read whole is read, so the reader is not blind to CORE-1.
+  const whole = renderThread(<InboxThreadRowReads phone={false} thread={subjectThread(false)} />);
+  try {
+    await waitFor(() => expect(asked()).toContain("CORE-1"));
+  } finally {
+    whole.view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});

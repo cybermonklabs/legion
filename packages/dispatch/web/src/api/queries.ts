@@ -334,21 +334,29 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
       owner === undefined || "issue" in owner
         ? ["comments", owner?.issue]
         : ["artifact", owner.artifact, "comments"],
-    queryFn: async ({ client, queryKey }) => {
-      if (owner === undefined) throw new Error("A comments read needs its issue or document.");
-      const later = takeLaterComments(client, queryKey);
-      if (later !== undefined) {
-        try {
-          return (await later()) as CommentWithTrees[];
-        } catch {
-          // The list did not come whole from the landing's body: the route answers it.
-        }
-      }
-      return "issue" in owner
-        ? api.listComments(owner.issue)
-        : api.listArtifactComments(owner.artifact);
-    },
+    queryFn: readOwnerComments(owner),
   });
+
+/** The read of `owner`'s whole comment list (`ownerCommentsQuery`): the list an Inbox landing
+ *  wrote after the rest of its answer where its entry still holds it (`takeLaterComments`), and
+ *  else the owner's route. Typed by the cache's general key, so the entry `deferComments` builds
+ *  before the list's first read carries this read too. */
+function readOwnerComments(owner: ListOwner | undefined) {
+  return async ({ client, queryKey }: QueryFunctionContext) => {
+    if (owner === undefined) throw new Error("A comments read needs its issue or document.");
+    const later = takeLaterComments(client, queryKey);
+    if (later !== undefined) {
+      try {
+        return (await later()) as CommentWithTrees[];
+      } catch {
+        // The list did not come whole from the landing's body: the route answers it.
+      }
+    }
+    return "issue" in owner
+      ? api.listComments(owner.issue)
+      : api.listArtifactComments(owner.artifact);
+  };
+}
 
 /** The comment lists an Inbox landing wrote after the rest of its answer
  *  (`landingOpenedComments`), each held for the entry of its key until that entry's first read
@@ -357,9 +365,14 @@ const laterComments = new WeakMap<CacheEntry, () => Promise<unknown>>();
 
 /** Holds `read` for the first read of `owner`'s comments. The entry is made now, so an event that
  *  invalidates the key before that read marks it, and the read then reads the route rather than a
- *  list older than the event. */
+ *  list older than the event. It is built with the list's own read, so a refresh of the entry
+ *  before that first read reads the route. */
 function deferComments(client: QueryClient, owner: ListOwner, read: () => Promise<unknown>) {
-  laterComments.set(client.getQueryCache().build(client, ownerCommentsQuery(owner)), read);
+  const entry = client.getQueryCache().build<unknown, Error, unknown, QueryKey>(client, {
+    queryFn: readOwnerComments(owner),
+    queryKey: ownerCommentsQuery(owner).queryKey,
+  });
+  laterComments.set(entry, read);
 }
 
 function takeLaterComments(
