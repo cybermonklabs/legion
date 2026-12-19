@@ -17,6 +17,9 @@ type headEpoch struct {
 	hash            string
 	restored        bool
 	restoredThrough uint64
+	// origin is the bucket stream's identity read with the epoch, the bucket's logical generation,
+	// which a commit written on this read names as its identity's origin.
+	origin string
 }
 
 // sourceConsumerHash reproduces nats-server's source index hash so records can be tied to the
@@ -40,7 +43,7 @@ func (s *Service) currentHeadEpoch(ctx context.Context) (headEpoch, error) {
 		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", contextRecordsStream, err)
 	}
 	epoch := uint64(1)
-	current := headEpoch{}
+	current := headEpoch{origin: status.ID}
 	if restore, ok := chain.Restore(); ok {
 		epoch = restore.Epoch
 		current.restored = true

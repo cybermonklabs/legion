@@ -823,7 +823,7 @@ test("the largest case of each change codec fits its maximum, and one past it is
   ).toThrow();
 });
 
-// ENVOY_NOTIFICATIONS's source limit admits a sourced head of 82,589 bytes under its 4,608-byte
+// ENVOY_NOTIFICATIONS's source limit admits a sourced head of 83,154 bytes under its 4,608-byte
 // header block; its subject, a 4,032-byte subject at most, counts toward no size. Every budget that
 // takes a source limit takes it, to its committed budgets.
 test("the exported source limit admits the largest sourced head, and every budget takes it", () => {
@@ -835,7 +835,7 @@ test("the exported source limit admits the largest sourced head, and every budge
       NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES >= sourced_head_bytes + header_block_bytes,
     subjectFits: subject_bytes <= SUBJECT_MAX_BYTES,
   }).toEqual({ exported: source_limit_min_bytes, admitsTheSourcedHead: true, subjectFits: true });
-  expect(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES).toBeGreaterThanOrEqual(87_197);
+  expect(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES).toBeGreaterThanOrEqual(87_762);
   const stages = budgets.stages.filter(
     (stage) => stage.source_limit === NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES
   );

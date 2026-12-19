@@ -200,6 +200,49 @@ func TestEveryCatchupWireTypeRoundTripsItsCommittedVector(t *testing.T) {
 	}
 }
 
+// Every context value carries version 2, and each decoder refuses another: for each wire type of
+// kind context_value in the generated table, each committed valid value, written with its v at 1
+// or at 3 in place of 2, is refused.
+func TestEveryCatchupContextValueRefusesAnotherVersion(t *testing.T) {
+	t.Parallel()
+	if len(listenerwire.AllCatchupContextValueTypes) == 0 {
+		t.Fatal("UNKNOWN: AllCatchupContextValueTypes names no type")
+	}
+	for _, name := range listenerwire.AllCatchupContextValueTypes {
+		t.Run(name, func(t *testing.T) {
+			roundTrip, ok := catchupCodecs[name]
+			if !ok {
+				t.Fatalf("%s has no round trip in catchupCodecs", name)
+			}
+			vectors, err := readCatchupVectors(t, name)
+			if err != nil || len(vectors.Valid) == 0 {
+				t.Fatalf("%s has no committed valid value: %v", name, err)
+			}
+			for _, row := range vectors.Valid {
+				rest, ok := strings.CutPrefix(row.canonical(), `{"v":2,`)
+				if !ok {
+					t.Fatalf("valid %q encodes to %s, which does not open with v 2", row.Name, row.canonical())
+				}
+				for _, version := range []string{"1", "3"} {
+					if encoded, err := roundTrip([]byte(`{"v":` + version + "," + rest)); err == nil {
+						t.Errorf("valid %q at v %s decodes, and encodes to %s", row.Name, version, encoded)
+					}
+				}
+			}
+		})
+	}
+}
+
+// ENVOY_NOTIFICATIONS's least source limit admits the largest head the bucket's source stores
+// there: the 4,608-byte header block of a sourced head over a head of CatchupContextHeadMaxBytes.
+func TestTheSourceLimitFloorAdmitsTheLargestContextHead(t *testing.T) {
+	t.Parallel()
+	const sourcedHeaderBlockBytes = 4608
+	if want := listenerwire.CatchupContextHeadMaxBytes + sourcedHeaderBlockBytes; native.NotificationsSourceLimitMinBytes < want {
+		t.Errorf("NotificationsSourceLimitMinBytes = %d, below CatchupContextHeadMaxBytes + %d = %d", native.NotificationsSourceLimitMinBytes, sourcedHeaderBlockBytes, want)
+	}
+}
+
 // The verbs are one closed list, each once, and each verb's request and answer are wire types no
 // other verb names. Each verb's subject is the session service subject of that verb, which
 // envoy.catchup.v1.<verb>.session.<sid>.<ctx> reads back, and no verb is the operator's replay.
@@ -628,12 +671,17 @@ func deref(s *string) string {
 // Each container carries a native piece by that piece's own codec: every progress report, request
 // and answer of the native contracts' inherited-read vectors is the tail request's progress, the
 // inherited read's request and the inherited answer's result byte for byte, and each piece those
-// vectors refuse is refused inside the container.
+// vectors refuse is refused inside the container, a row's splice put in place of the first of its
+// text's at as raw bytes that are not UTF-8.
 func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 	t.Parallel()
 	type row struct {
 		Name    string `json:"name"`
 		Encoded string `json:"encoded"`
+		Splice  *struct {
+			At    string `json:"at"`
+			Bytes []int  `json:"bytes"`
+		} `json:"splice"`
 	}
 	var fixture struct {
 		ProgressReports         []row `json:"progress_reports"`
@@ -674,7 +722,19 @@ func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 			}
 		}
 		for _, r := range c.refused {
-			if encoded, err := c.roundTrip([]byte(c.contain(r.Encoded))); err == nil {
+			body := []byte(c.contain(r.Encoded))
+			if r.Splice != nil {
+				at := bytes.Index(body, []byte(r.Splice.At))
+				if at < 0 {
+					t.Fatalf("container %d, %s: the text holds no %s", i, r.Name, r.Splice.At)
+				}
+				raw := make([]byte, len(r.Splice.Bytes))
+				for j, b := range r.Splice.Bytes {
+					raw[j] = byte(b)
+				}
+				body = slices.Concat(body[:at], raw, body[at+len(r.Splice.At):])
+			}
+			if encoded, err := c.roundTrip(body); err == nil {
 				t.Errorf("container %d, %s: the refused piece decodes, and encodes to %s", i, r.Name, encoded)
 			}
 		}
@@ -836,15 +896,10 @@ func TestEveryCatchupAuthorityPartsVectorDecodesAndEncodes(t *testing.T) {
 	}
 }
 
-// The largest legal value of each of a context's records encodes within its stated bytes, each
-// the encoding with every field at its longest and numbers of 20 digits: a head, the collection
-// record of an abandoned creation and an owner's retirement request below theirs, since the
-// codecs write numbers of at most native.JSONSequenceMax, 16 digits, and a creation record and a
-// sync record, whose every field is fixed, to exactly 21 bytes and CatchupContextSyncMaxBytes. A
-// head one list item past its bound is refused, one padded to exactly CatchupContextHeadMaxBytes
-// decodes and one byte more does not. A topic text is at most CatchupTopicMaxBytes, and an
-// authority past one part spans parts of CatchupAuthorityPartMaxBytes, the last one shorter, and
-// one part one byte past that is refused.
+// Each context record's largest legal value encodes within its stated maximum: 83,108 bytes for a
+// head (46 below CatchupContextHeadMaxBytes because its 11 numeric fields cap at 16-digit
+// native.JSONSequenceMax and retirement requires change.kind "retirement"), 21 bytes for a bare
+// creation record, and CatchupContextSyncMaxBytes for a sync record.
 func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T) {
 	t.Parallel()
 	digests := func(n int) []string {
@@ -859,6 +914,7 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	for i, digest := range digests(len(touched)) {
 		touched[i] = listenerwire.CatchupHeadTouch{T: digest}
 	}
+	identity := listenerwire.CatchupHeadIdentity{Origin: maximalStreamID, Revision: &maximalSeq}
 	head := listenerwire.CatchupContextHead{
 		Status:       listenerwire.CatchupStatusRegistered,
 		StatusBefore: listenerwire.CatchupStatusRegistered,
@@ -866,13 +922,15 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 			Seq:       &maximalSeq,
 			Stream:    strings.Repeat("f", 64),
 			ID:        maximalRequestID,
+			Identity:  identity,
+			Witness:   &listenerwire.CatchupHeadWitness{Identity: identity, Stream: strings.Repeat("f", 64), Seq: maximalSeq},
 			Accepted:  digests(listenerwire.CatchupTopicsMax),
-			Watermark: listenerwire.CatchupHeadWatermark{Seq: maximalSeq, At: maximalTime},
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: maximalStreamID, Seq: maximalSeq, At: maximalTime},
 			Transfer:  &listenerwire.CatchupHeadTransfer{ID: maximalRequestID, Start: maximalSeq},
 		},
 		Follows: digests(listenerwire.CatchupTopicsMax),
 		// An owner's retirement member comes only with a retirement change.
-		Change:     listenerwire.CatchupHeadChange{ID: maximalRequestID, Kind: listenerwire.CatchupChangeRetirement, Topics: touched},
+		Change:     listenerwire.CatchupHeadChange{ID: maximalRequestID, Identity: identity, Kind: listenerwire.CatchupChangeRetirement, Topics: touched},
 		Parts:      maximalSeq,
 		Retirement: &listenerwire.CatchupHeadRetirement{Term: maximalSeq, Revision: maximalSeq},
 		Collect:    &listenerwire.CatchupHeadCollect{Keys: maximalSeq},
@@ -909,8 +967,8 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	}
 
 	creation, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
-	if err != nil || string(creation) != `{"v":1,"create":true}` {
-		t.Errorf("a creation record encodes to %s, %v; want the 21 bytes {\"v\":1,\"create\":true}", creation, err)
+	if err != nil || string(creation) != `{"v":2,"create":true}` {
+		t.Errorf("a creation record encodes to %s, %v; want the 21 bytes {\"v\":2,\"create\":true}", creation, err)
 	}
 	abandoned := encodedSize(t, listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{Keys: maximalSeq}})
 	sync := encodedSize(t, listenerwire.CatchupContextSync{Nonce: maximalRequestID})

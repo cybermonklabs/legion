@@ -582,14 +582,14 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
  * sourced head, fits it. nats-server compares a message's header block and payload with
  * `max_msg_size`, never its subject (v2.15.3, `server/stream.go`, line 7721), so the head subject,
  * at most SUBJECT_MAX_BYTES, counts toward no size. A sourced head is a head value of at most
- * 82,589 bytes, the size with every field at its longest, whose encoding the catch-up service's
+ * 83,154 bytes, the size with every field at its longest, whose encoding the catch-up service's
  * contracts declare, under a header block of at most 4,608 bytes: the 256 bytes of headers any
  * context record carries and the source's `Nats-Stream-Source` header, whose fields are the bucket
  * stream's name, the revision, the source's two filters and two transforms, the origin subject, as
- * long as the head subject, and the bucket's identity. So the limit is 82,589 + 4,608 = 87,197
+ * long as the head subject, and the bucket's identity. So the limit is 83,154 + 4,608 = 87,762
  * bytes. A deployment may set a higher one, and each budget below takes it.
  */
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
+export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_154 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {

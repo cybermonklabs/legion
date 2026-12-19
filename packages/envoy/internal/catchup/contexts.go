@@ -372,7 +372,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 			return listenerwire.CatchupRegisterResult{}, err
 		}
-		g, err := s.bucketLast(ctx)
+		g, origin, err := s.bucketGeneration(ctx)
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
@@ -388,7 +388,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 				return listenerwire.CatchupRegisterResult{}, contextRule(native.ContextRefusalTooManyContexts)
 			}
 		}
-		value := registrationHead(h, request.Change, accepted, parts, pair, activated)
+		value := registrationHead(h, request.Change, origin, accepted, parts, pair, activated)
 		s.hooks.recordWrites(ctx, subject)
 		revision, err := s.appendRegistration(ctx, h, value, g)
 		if errors.Is(err, errHeadMoved) {
@@ -555,8 +555,9 @@ func (s *Service) countPreparedHeads(ctx context.Context, sid, cid string, g uin
 // registrationHead is the commit of the registration change of h's context accepting the topics
 // whose digests are accepted, with parts authority parts and the pair it captured: registered, with
 // no position yet, following its accepted set, touching each topic of that set and each the context
-// followed before that the set leaves out, and with no lost member.
-func registrationHead(h head, change string, accepted []string, parts uint64, pair capture, activated *activation) listenerwire.CatchupContextHead {
+// followed before that the set leaves out, and with no lost member. Both its identities name the
+// new commit, under origin, the bucket's logical generation, and no witness.
+func registrationHead(h head, change, origin string, accepted []string, parts uint64, pair capture, activated *activation) listenerwire.CatchupContextHead {
 	before := []string{}
 	statusBefore := listenerwire.CatchupStatusUnknown
 	if h.value != nil {
@@ -569,16 +570,18 @@ func registrationHead(h head, change string, accepted []string, parts uint64, pa
 		}
 	}
 	slices.Sort(named)
+	identity := listenerwire.CatchupHeadIdentity{Origin: origin}
 	value := listenerwire.CatchupContextHead{
 		Status:       listenerwire.CatchupStatusRegistered,
 		StatusBefore: statusBefore,
 		Registration: listenerwire.CatchupHeadRegistration{
 			ID:        change,
+			Identity:  identity,
 			Accepted:  accepted,
-			Watermark: listenerwire.CatchupHeadWatermark{Seq: pair.tail, At: pair.at},
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: pair.identity, Seq: pair.tail, At: pair.at},
 		},
 		Follows: accepted,
-		Change:  listenerwire.CatchupHeadChange{ID: change, Kind: listenerwire.CatchupChangeRegistration, Topics: touches(before, accepted, named)},
+		Change:  listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches(before, accepted, named)},
 		Parts:   parts,
 	}
 	if activated != nil {
@@ -670,7 +673,7 @@ func (s *Service) registrationResult(ctx context.Context, sid, change string, re
 
 // savedWatermarkIdentity is the ENVOY_MAILBOXES identity reg's watermark pair counts in, the one
 // read of a saved watermark's identity: the identity this request captured the pair under, where it
-// did (fresh). A head keeps no identity beside its pair, so a saved pair counts in the stream's
+// did (fresh). It reads no identity from reg's watermark, so a saved pair counts in the stream's
 // identity now only where that identity already held when the pair was captured: the stream holds
 // no recovery record, and it was created more than the clock-skew bound before the pair's time, as
 // a stream recreated with no restore changes its identity and writes none. Any other saved pair is
@@ -827,7 +830,7 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		}
 		value := *h.value
 		value.StatusBefore, value.Follows = value.Status, after
-		value.Change = listenerwire.CatchupHeadChange{ID: change, Kind: kind, Topics: touches(before, after, digests)}
+		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: landed.origin}, Kind: kind, Topics: touches(before, after, digests)}
 		value.Retirement, value.Collect = nil, nil
 		if commit, done, err := s.commitChange(ctx, h, value, softlimit.Ordinary); err != nil || done {
 			return commit, err
@@ -960,7 +963,7 @@ func (s *Service) retire(ctx context.Context, sid, cid, change string) (native.C
 		}
 		value := *h.value
 		value.Status, value.StatusBefore = listenerwire.CatchupStatusRetired, value.Status
-		value.Change = listenerwire.CatchupHeadChange{ID: change, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: landed.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 		value.Retirement, value.Collect = nil, nil
 		if commit, done, err := s.commitChange(ctx, h, value, softlimit.Settling); err != nil || done {
 			return commit, err

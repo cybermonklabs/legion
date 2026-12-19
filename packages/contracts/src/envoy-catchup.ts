@@ -212,7 +212,7 @@ export const CATCHUP_RECORD_PROTOCOL = 1;
 
 /** The version `v` every value of a context's records carries first: a head, a creation record, a
  *  sync record and an owner's retirement request. A decoder refuses any other. */
-export const CATCHUP_CONTEXT_VALUE_VERSION = 1;
+export const CATCHUP_CONTEXT_VALUE_VERSION = 2;
 
 /** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
  *  identity and two sequences at the native JSON integer maximum. */
@@ -223,24 +223,25 @@ export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
   2 * String(JSON_SEQUENCE_MAX).length;
 
 /**
- * The encoded maxima of the values of a context's records, each the encoding with every field
- * present at its longest, digests of 64 lowercase hexadecimal characters, ids of 32, sequences,
- * revisions and counts of 20 decimal digits and times in RFC 3339 with nanoseconds. A decoder
- * refuses a longer encoding; the codecs write numbers of at most JSON_SEQUENCE_MAX, 16 digits, so
- * the largest legal value encodes below each but the sync record, whose fields are all fixed.
- * `TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes` in
- * packages/envoy/listenerwire/catchup_live_test.go builds each largest one.
+ * The encoded maxima of the values of a context's records, each an upper bound summing every field
+ * at its individual maximum (64-character digests, 32-character ids, STREAM_ID_MAX_BYTES stream
+ * identities, 20-digit numbers and RFC 3339 nanosecond times). A decoder refuses a longer encoding;
+ * the codecs write numbers up to JSON_SEQUENCE_MAX (16 digits), so the largest legal value encodes
+ * below each bound except the sync record, whose fields are fixed.
  *
- * - A head: 256 accepted digests, 256 followed digests and 512 touched topics, `status` and
- *   `status_before` of `registered`, a change kind of `registration` and a loss mark of `stale`.
- * - A creation record: 21 bytes, `{"v":1,"create":true}`, and 61 as the collection record of an
- *   abandoned creation, with `collect`.
- * - A sync record: `{"v":1,"nonce":…}` with a 32-character nonce.
- * - An owner's retirement request: a session id of 3,931 bytes, each written as JSON's longest
- *   escape of 6 bytes, which the session ids of the native path, at most
- *   ENVOY_NATIVE_SESSION_ID_MAX_BYTES of an alphabet JSON writes as it is, never reach.
+ * - A head (83,154): 256 accepted digests, 256 followed digests, 512 touched topics, `status` and
+ *   `status_before` of `registered`, `lost` of `stale`, both identities with a revision, `witness`,
+ *   `watermark.mailbox_stream_id`, `retirement`, `collect`, and `change.kind` of `registration`
+ *   counted independently. Because `retirement` is only valid with `change.kind` of `retirement`
+ *   (-2 bytes) and the 11 numeric fields are at most 16 digits (-44 bytes), the largest legal head
+ *   encodes to 83,108 bytes.
+ * - A creation record (61): 21 bytes for `{"v":2,"create":true}`, and up to 61 with `collect`.
+ * - A sync record (50): `{"v":2,"nonce":…}` with a 32-character nonce.
+ * - An owner's retirement request (23,735): bounded for a 3,931-byte session id at 6 bytes per
+ *   JSON escape, which native session ids (at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, unescaped)
+ *   never reach.
  */
-export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 82589;
+export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 83154;
 export const CATCHUP_CONTEXT_CREATION_MAX_BYTES = 61;
 export const CATCHUP_CONTEXT_SYNC_MAX_BYTES = 50;
 export const CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES = 23735;

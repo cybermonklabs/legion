@@ -52,6 +52,8 @@ import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   sessionServiceSubject,
 } from "./envoy-native-subjects";
+import { wireText } from "./envoy-native-text";
+import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
 // The committed vectors of every catch-up wire type, packages/envoy/listenerwire/testdata/catchup/,
 // which the Go codec runs too (listenerwire/catchup_live_test.go). A valid value decodes, encodes
@@ -117,6 +119,29 @@ for (const type of CATCHUP_WIRE_TYPES) {
     }
   });
 }
+
+// Every context value carries version 2, and each decoder refuses another: each committed valid
+// value of every shape of kind context_value, written with its v at 1 or at 3, is refused.
+test("every context value refuses a version other than 2", () => {
+  const values = Object.entries(CATCHUP_SHAPES as Record<string, CatchupShape>)
+    .filter(([, shape]) => shape.kind === "context_value")
+    .map(([name]) => name);
+  expect(values.length).toBeGreaterThan(0);
+  for (const type of values) {
+    expect(CATCHUP_WIRE_TYPES as readonly string[]).toContain(type);
+    for (const row of vectors(type).valid) {
+      const canonical = row.encoded ?? row.value;
+      expect(canonical.startsWith('{"v":2,'), `${type} ${row.name}`).toBe(true);
+      for (const version of ["1", "3"]) {
+        const other = `{"v":${version},${canonical.slice('{"v":2,'.length)}`;
+        expect(
+          () => decodeCatchup(type as CatchupWireTypeName, other),
+          `${type} ${row.name} at v ${version}`
+        ).toThrow();
+      }
+    }
+  }
+});
 
 test("each object a field names is a shape, and each shape is reached from a wire type", () => {
   const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
@@ -204,6 +229,7 @@ interface RestoredThroughRow {
 interface EncodedRow {
   name: string;
   encoded: string;
+  splice?: VectorSplice;
 }
 
 function nativeFixture<T>(name: string): T {
@@ -286,8 +312,11 @@ test("each container carries the native pieces' own bytes", () => {
         text,
       });
     }
-    for (const { name, encoded } of refused) {
-      expect(() => decodeCatchup(type, contain(encoded)), `${type} ${name}`).toThrow();
+    for (const { name, encoded, splice } of refused) {
+      expect(
+        () => decodeCatchup(type, wireText(vectorBody(contain(encoded), splice), type)),
+        `${type} ${name}`
+      ).toThrow();
     }
   }
 });
@@ -389,13 +418,15 @@ test("every committed authority's parts decode to it and it encodes to them, and
   }
 });
 
-// Spec v51's sizes are the encodings with every field at its longest and each number at 20
-// digits. The codecs take numbers up to JSON_SEQUENCE_MAX, 16 digits, so the largest legal value
-// of each encodes within its size: the sync record, whose every field is fixed, to exactly it.
-test("the largest legal context values encode within v51's sizes, and one past a bound is refused", () => {
+// The stated bounds sum each field's independent maximum with 20-digit numbers. Legal values cap
+// numbers at JSON_SEQUENCE_MAX (16 digits) and pair `retirement` with kind `retirement`, so the
+// largest legal head encodes to 83,108 bytes (46 below the 83,154-byte bound).
+test("the largest legal context values encode within v62's sizes, and one past a bound is refused", () => {
   const digests = (n: number) =>
     Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
   const id = "f".repeat(32);
+  const streamId = "s".repeat(STREAM_ID_MAX_BYTES);
+  const identity = { origin: streamId, revision: JSON_SEQUENCE_MAX };
   const head: CatchupContextHead = {
     status: "registered",
     status_before: "registered",
@@ -403,13 +434,20 @@ test("the largest legal context values encode within v51's sizes, and one past a
       seq: JSON_SEQUENCE_MAX,
       stream: "f".repeat(64),
       id,
+      identity,
+      witness: { identity, stream: "f".repeat(64), seq: JSON_SEQUENCE_MAX },
       accepted: digests(CATCHUP_LIMITS.topics),
-      watermark: { seq: JSON_SEQUENCE_MAX, at: "2999-12-31T23:59:59.123456789Z" },
+      watermark: {
+        mailbox_stream_id: streamId,
+        seq: JSON_SEQUENCE_MAX,
+        at: "2999-12-31T23:59:59.123456789Z",
+      },
       transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
     },
     follows: digests(CATCHUP_LIMITS.topics),
     change: {
       id,
+      identity,
       kind: "retirement",
       topics: digests(2 * CATCHUP_LIMITS.topics).map((t) => ({ t, f: false, b: false })),
     },
@@ -444,7 +482,7 @@ test("the largest legal context values encode within v51's sizes, and one past a
   };
   expect(() => encodeCatchup("CatchupContextHead", pastTouched)).toThrow();
 
-  expect(encodeCatchup("CatchupContextCreation", { create: true })).toHaveLength(21);
+  expect(encodeCatchup("CatchupContextCreation", { create: true })).toBe('{"v":2,"create":true}');
   const abandoned = encodeCatchup("CatchupContextCreation", {
     create: true,
     collect: { keys: JSON_SEQUENCE_MAX },

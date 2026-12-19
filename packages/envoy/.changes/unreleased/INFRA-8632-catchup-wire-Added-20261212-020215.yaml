@@ -11,6 +11,13 @@ body: |-
   encodes to 12,139 bytes. Registration and the test writer compute `registration_stream` with
   `native.RegistrationStream`; a registration whose stream identity the builder refuses answers
   unavailable and stores no record.
+  Context heads, creation records, sync records and owner retirement requests use version 2, and
+  their decoders refuse every other version. New logical commits take their identity's origin
+  from the context bucket's stream metadata, with a null revision. A registration writes the same
+  identity in its descriptor and keeps the captured mailbox stream identity with its watermark.
+  Other writes preserve the identities they read; the registration witness remains null until a
+  reader writes it. A head admits 83,154 bytes, and the notifications source-limit floor is 87,762
+  bytes, including a 4,608-byte header allowance.
 time: 2026-12-12T02:02:15Z
 custom:
     Issue: INFRA-8632

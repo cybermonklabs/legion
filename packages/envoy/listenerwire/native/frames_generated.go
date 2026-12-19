@@ -146,7 +146,7 @@ var (
 // (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
-// 82,589 bytes under its 4,608-byte header block, its subject not counted.
+// 83,154 bytes under its 4,608-byte header block, its subject not counted.
 const (
 	SubjectMaxBytes                    = 4032
 	NatsMaxControlLineBytes            = 4096
@@ -166,7 +166,7 @@ const (
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
-	NotificationsSourceLimitMinBytes   = 87197
+	NotificationsSourceLimitMinBytes   = 87762
 )
 
 // The words of a role receipt answer (receipt.go).

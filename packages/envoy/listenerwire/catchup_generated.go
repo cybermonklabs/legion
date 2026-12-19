@@ -175,7 +175,7 @@ const (
 // CATCHUP_BUDGET_RECORD_VERSION and CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
 const (
 	CatchupRecordProtocol          = 1
-	CatchupContextValueVersion     = 1
+	CatchupContextValueVersion     = 2
 	CatchupBudgetRecordVersion     = 1
 	CatchupUnavailableRetryAfterMs = 1000
 )
@@ -242,7 +242,7 @@ const CatchupPredecessorProgressMaxBytes = 161
 // CATCHUP_AUTHORITY_PART_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
 // builds the largest legal value of each. A topic text is at most CatchupTopicMaxBytes.
 const (
-	CatchupContextHeadMaxBytes            = 82589
+	CatchupContextHeadMaxBytes            = 83154
 	CatchupContextCreationMaxBytes        = 61
 	CatchupContextSyncMaxBytes            = 50
 	CatchupOwnerRetirementRequestMaxBytes = 23735
@@ -928,9 +928,9 @@ type CatchupContextHead struct {
 }
 
 // CatchupHeadRegistration is the registration in force that a head names: its commit's position in
-// ENVOY_NOTIFICATIONS, its change id, the digest of each topic of its accepted set, its watermark
-// pair and the transfer it activated. Compatibility: that of the record, context value or budget
-// record that holds it, which refuses a field it does not know.
+// ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its
+// accepted set, its watermark triple and the transfer it activated. Compatibility: that of the
+// record, context value or budget record that holds it, which refuses a field it does not know.
 type CatchupHeadRegistration struct {
 	// The registration's registration_seq: the sequence at which its commit's sourced record landed in
 	// ENVOY_NOTIFICATIONS, its cut. Null in the commit, which its confirmation follows with the
@@ -941,6 +941,11 @@ type CatchupHeadRegistration struct {
 	Stream string `json:"stream"`
 	// The registration's change id.
 	ID string `json:"id"`
+	// The registration's own accepted identity, which every later head repeats while the registration
+	// is in force.
+	Identity CatchupHeadIdentity `json:"identity"`
+	// The registration's witness, null until a reader writes it, which Go holds as nil.
+	Witness *CatchupHeadWitness `json:"witness"`
 	// The digest of each topic of the registration's accepted set, each once, at most
 	// CatchupTopicsMax.
 	Accepted []string `json:"accepted"`
@@ -950,10 +955,12 @@ type CatchupHeadRegistration struct {
 	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
 }
 
-// CatchupHeadWatermark is a registration's watermark pair: the mailbox stream's tail and the
-// service's clock just before it. Compatibility: that of the record, context value or budget record
-// that holds it, which refuses a field it does not know.
+// CatchupHeadWatermark is a registration's watermark triple: the identity of the mailbox stream,
+// its tail and the service's clock just before it. Compatibility: that of the record, context value
+// or budget record that holds it, which refuses a field it does not know.
 type CatchupHeadWatermark struct {
+	// The identity of ENVOY_MAILBOXES under which the service captured seq and at.
+	MailboxStreamID string `json:"mailbox_stream_id"`
 	// The mailbox stream's last sequence, captured before the registration's record.
 	Seq uint64 `json:"seq"`
 	// The service's clock, read just before it captured seq.
@@ -974,18 +981,46 @@ type CatchupHeadTransfer struct {
 	FloorUnknown bool `json:"floor_unknown"`
 }
 
-// CatchupHeadChange is a context's change: its id, its kind and each topic it touched.
-// Compatibility: that of the record, context value or budget record that holds it, which refuses a
-// field it does not know.
+// CatchupHeadChange is a context's change: its id, its identity, its kind and each topic it
+// touched. Compatibility: that of the record, context value or budget record that holds it, which
+// refuses a field it does not know.
 type CatchupHeadChange struct {
 	// The change id: 128 random bits the library draws and keeps for every retry of the change.
 	ID string `json:"id"`
+	// The identity of the newest logical commit, which on a registration names the registration as its
+	// own identity does.
+	Identity CatchupHeadIdentity `json:"identity"`
 	// The change's kind.
 	Kind CatchupContextChangeKind `json:"kind"`
 	// Each topic the change touched, each once, at most twice CatchupTopicsMax: a registration touches
 	// each topic of its accepted set and each topic the context followed before that the set leaves
 	// out.
 	Topics []CatchupHeadTouch `json:"topics"`
+}
+
+// CatchupHeadIdentity is the identity of an accepted logical commit: the logical generation of the
+// context bucket that wrote it and the revision of its first record. Compatibility: that of the
+// record, context value or budget record that holds it, which refuses a field it does not know.
+type CatchupHeadIdentity struct {
+	// The context bucket's logical generation: the stream identity in the metadata of
+	// KV_envoy_context_records, which the commit's writer read at the bucket's leader.
+	Origin string `json:"origin"`
+	// Null in the first record of the logical commit, where it means that record's own revision, and
+	// that positive revision in every later rewrite of it.
+	Revision *uint64 `json:"revision"`
+}
+
+// CatchupHeadWitness is a registration's witness: the registration identity it is for and one pair,
+// the position at which the registration's commit applies in a selected history. Compatibility:
+// that of the record, context value or budget record that holds it, which refuses a field it does
+// not know.
+type CatchupHeadWitness struct {
+	// The identity of the registration the witness is for.
+	Identity CatchupHeadIdentity `json:"identity"`
+	// The SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored seq.
+	Stream string `json:"stream"`
+	// The sequence of the registration's own record in ENVOY_NOTIFICATIONS.
+	Seq uint64 `json:"seq"`
 }
 
 // CatchupHeadTouch is one topic a change touched. Compatibility: that of the record, context value
@@ -1017,7 +1052,7 @@ type CatchupHeadCollect struct {
 	Keys uint64 `json:"keys"`
 }
 
-// CatchupContextCreation is the creation record, {"v":1,"create":true}, which step 2 of a change
+// CatchupContextCreation is the creation record, {"v":2,"create":true}, which step 2 of a change
 // stores in a head key that holds no value before it starts again, so no commit is conditional on
 // revision 0; with collect, the collection record of an abandoned creation. It never takes effect.
 // Its encoding is at most CatchupContextCreationMaxBytes. Compatibility: it carries v,
@@ -1216,6 +1251,10 @@ type CatchupPredecessorProgress struct {
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
 var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress"}
+
+// AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
+// v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
+var AllCatchupContextValueTypes = []string{"CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest"}
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
@@ -1459,7 +1498,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "term", goName: "Term", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "named_seq", goName: "NamedSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 	}},
-	"CatchupContextHead": {kind: catchupContextValue, maxBytes: 82589, fields: []catchupField{
+	"CatchupContextHead": {kind: catchupContextValue, maxBytes: 83154, fields: []catchupField{
 		{json: "status", goName: "Status", kind: catchupEnum, list: "context_status"},
 		{json: "status_before", goName: "StatusBefore", kind: catchupEnum, list: "context_status"},
 		{json: "registration", goName: "Registration", kind: catchupObject, shape: "CatchupHeadRegistration"},
@@ -1474,11 +1513,14 @@ var catchupShapes = map[string]catchupShape{
 		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991, nullable: true},
 		{json: "stream", goName: "Stream", kind: catchupDigest, nullable: true},
 		{json: "id", goName: "ID", kind: catchupRandomID},
+		{json: "identity", goName: "Identity", kind: catchupObject, shape: "CatchupHeadIdentity"},
+		{json: "witness", goName: "Witness", kind: catchupObject, shape: "CatchupHeadWitness", nullable: true},
 		{json: "accepted", goName: "Accepted", kind: catchupList, item: &catchupField{kind: catchupDigest}, minItems: 0, maxItems: 256, unique: true},
 		{json: "watermark", goName: "Watermark", kind: catchupObject, shape: "CatchupHeadWatermark"},
 		{json: "transfer", goName: "Transfer", kind: catchupObject, shape: "CatchupHeadTransfer", optional: true},
 	}},
 	"CatchupHeadWatermark": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "seq", goName: "Seq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "at", goName: "At", kind: catchupTime},
 	}},
@@ -1489,8 +1531,18 @@ var catchupShapes = map[string]catchupShape{
 	}},
 	"CatchupHeadChange": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "id", goName: "ID", kind: catchupRandomID},
+		{json: "identity", goName: "Identity", kind: catchupObject, shape: "CatchupHeadIdentity"},
 		{json: "kind", goName: "Kind", kind: catchupEnum, list: "context_change_kind"},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupHeadTouch"}, minItems: 0, maxItems: 512, unique: true, by: "t"},
+	}},
+	"CatchupHeadIdentity": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "origin", goName: "Origin", kind: catchupStreamID},
+		{json: "revision", goName: "Revision", kind: catchupCount, min: 1, max: 9007199254740991, nullable: true},
+	}},
+	"CatchupHeadWitness": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "identity", goName: "Identity", kind: catchupObject, shape: "CatchupHeadIdentity"},
+		{json: "stream", goName: "Stream", kind: catchupDigest},
+		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991},
 	}},
 	"CatchupHeadTouch": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "t", goName: "T", kind: catchupDigest},

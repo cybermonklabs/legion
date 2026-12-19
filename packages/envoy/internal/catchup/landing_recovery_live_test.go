@@ -357,10 +357,11 @@ func unconfirmedRegistration(t *testing.T, r *rig, c *contextClient) (listenerwi
 		}
 		r.writer.WriteKey(key, part, 0)
 	}
+	identity := listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}
 	value := listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-		Registration: listenerwire.CatchupHeadRegistration{ID: request.Change, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{Seq: r.writer.MailboxTail(), At: time.Now()}},
-		Follows:      []string{}, Change: listenerwire.CatchupHeadChange{ID: request.Change, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}}, Parts: uint64(len(parts)),
+		Registration: listenerwire.CatchupHeadRegistration{ID: request.Change, Identity: identity, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), Seq: r.writer.MailboxTail(), At: time.Now()}},
+		Follows:      []string{}, Change: listenerwire.CatchupHeadChange{ID: request.Change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}}, Parts: uint64(len(parts)),
 	}
 	revision := r.writer.WriteHead(c.sid, c.ctx, value, creation)
 	return request, revision, r.writer.Landed(c.sid, c.ctx, revision)
@@ -600,7 +601,7 @@ func restoredHeadHistory(t *testing.T, lossMark bool) (*rig, *contextClient, uin
 		t.Fatal(err)
 	}
 	lost := *snapshotHead.Value
-	lost.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
+	lost.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
 	lostRevision := snapshotHead.Revision
 	for range 5 {
 		lostRevision = r.writer.WriteHead(c.sid, c.ctx, lost, lostRevision)

@@ -362,6 +362,7 @@ export interface CatchupBudgetRecord {
 }
 
 export interface CatchupHeadWatermark {
+  readonly mailbox_stream_id: string;
   readonly seq: number;
   readonly at: string;
 }
@@ -372,12 +373,27 @@ export interface CatchupHeadTransfer {
   readonly floor_unknown: boolean;
 }
 
+export interface CatchupHeadIdentity {
+  readonly origin: string;
+  /** Null in the first record of its logical commit. */
+  readonly revision: number | null;
+}
+
+export interface CatchupHeadWitness {
+  readonly identity: CatchupHeadIdentity;
+  readonly stream: string;
+  readonly seq: number;
+}
+
 export interface CatchupHeadRegistration {
   /** registration_seq, null in the commit and null together with stream. */
   readonly seq: number | null;
   /** registration_stream, null together with seq. */
   readonly stream: string | null;
   readonly id: string;
+  readonly identity: CatchupHeadIdentity;
+  /** Null until a reader writes it. */
+  readonly witness: CatchupHeadWitness | null;
   readonly accepted: readonly string[];
   readonly watermark: CatchupHeadWatermark;
   readonly transfer?: CatchupHeadTransfer;
@@ -391,6 +407,7 @@ export interface CatchupHeadTouch {
 
 export interface CatchupHeadChange {
   readonly id: string;
+  readonly identity: CatchupHeadIdentity;
   readonly kind: CatchupContextChangeKind;
   readonly topics: readonly CatchupHeadTouch[];
 }

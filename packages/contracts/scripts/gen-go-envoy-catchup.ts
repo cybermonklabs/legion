@@ -567,6 +567,14 @@ ${Object.entries(shapes)
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
 var AllCatchupWireTypes = ${goStrings(CATCHUP_WIRE_TYPES)}
 
+// AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
+// v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
+var AllCatchupContextValueTypes = ${goStrings(
+    Object.entries(shapes)
+      .filter(([, shape]) => shape.kind === "context_value")
+      .map(([name]) => name)
+  )}
+
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
 \t${CATCHUP_WIRE_TYPES.join(" | ")}

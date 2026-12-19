@@ -32,10 +32,13 @@ var errHeadMoved = errors.New("another write of the head key came first")
 
 // landing is where a head value's record landed: its sequence in ENVOY_NOTIFICATIONS, 0 for a value
 // that landed and whose record the stream no longer holds; or stale, a later value of the key has
-// landed, so the caller reads the key again.
+// landed, so the caller reads the key again. origin is the bucket stream's identity the wait read,
+// which a change committed on that value names as its identity's origin; a key with no message
+// reads none.
 type landing struct {
-	seq   uint64
-	stale bool
+	seq    uint64
+	stale  bool
+	origin string
 }
 
 // awaitLanding waits until h's value has landed in ENVOY_NOTIFICATIONS, at most landing_wait. It
@@ -76,11 +79,11 @@ func (s *Service) awaitLanding(ctx context.Context, h head) (landing, error) {
 		current := held && epoch.current(last)
 		switch {
 		case current && !last.marker && last.revision == h.revision:
-			return landing{seq: last.seq}, nil
+			return landing{seq: last.seq, origin: epoch.origin}, nil
 		case current && last.revision > h.revision:
 			return landing{stale: true}, nil
 		case epoch.restoredValue(h, last, held):
-			return landing{}, nil
+			return landing{origin: epoch.origin}, nil
 		}
 		if synced != 0 {
 			passed, err := s.syncLanded(wait, epoch, synced)
@@ -124,11 +127,11 @@ func (s *Service) landedAfterSync(ctx context.Context, epoch headEpoch, subject 
 	held = held && epoch.current(last)
 	switch {
 	case held && !last.marker && last.revision == h.revision:
-		return landing{seq: last.seq}, nil
+		return landing{seq: last.seq, origin: epoch.origin}, nil
 	case held && last.revision > h.revision:
 		return landing{stale: true}, nil
 	}
-	return landing{}, nil
+	return landing{origin: epoch.origin}, nil
 }
 
 // sync puts a nonce to h.sync, an ordinary write, and answers the revision it stored. A put whose

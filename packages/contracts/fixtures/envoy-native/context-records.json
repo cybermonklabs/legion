@@ -1447,9 +1447,9 @@
     }
   ],
   "source_limit": {
-    "sourced_head_bytes": 82589,
+    "sourced_head_bytes": 83154,
     "header_block_bytes": 4608,
     "subject_bytes": 4032,
-    "source_limit_min_bytes": 87197
+    "source_limit_min_bytes": 87762
   }
 }

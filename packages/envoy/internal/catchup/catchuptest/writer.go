@@ -359,9 +359,10 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 
 // ContextRecord commits in envoy_context_records the change r describes, in the form the catch-up
 // service commits it, and returns the position of its record in ENVOY_NOTIFICATIONS: a registration
-// as Register commits it, with r's scope, topics, pair and registration_stream, its authority parts
-// stored only where r's context id is their hash; a follow, an unfollow or a retirement as a commit
-// on the head in force, following r's whole topic set; and an owner's retirement as the partition
+// as Register commits it, with r's scope, topics, watermark triple and registration_stream, its
+// authority parts stored only where r's context id is their hash; a follow, an unfollow or a
+// retirement as a commit on the head in force, following r's whole topic set, its change's identity
+// under the bucket's identity now with no revision; and an owner's retirement as the partition
 // owner's request takes effect, a retirement with its term on the head's revision when r names the
 // head in force's record, else no write and 0, as a request a later write voided.
 func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
@@ -369,7 +370,7 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	if r.Kind == listenerwire.CatchupContextRegistration {
 		return w.Register(Registration{
 			SessionID: r.SessionID, ContextID: r.ContextID, Scope: r.Scope, ReadOnly: r.ReadOnly, Projects: r.Projects,
-			Topics: r.Topics, Watermark: listenerwire.CatchupHeadWatermark{Seq: r.TailSeq, At: r.TailAt}, Transfer: r.Transfer,
+			Topics: r.Topics, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.MailboxStreamID, Seq: r.TailSeq, At: r.TailAt}, Transfer: r.Transfer,
 			RegistrationStream: r.RegistrationStream,
 		})
 	}
@@ -381,7 +382,7 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	value := *head.Value
 	value.StatusBefore = value.Status
 	value.Collect = nil
-	change := listenerwire.CatchupHeadChange{ID: cmp.Or(r.Change, id.New())}
+	change := listenerwire.CatchupHeadChange{ID: cmp.Or(r.Change, id.New()), Identity: listenerwire.CatchupHeadIdentity{Origin: w.ContextRecordsIdentity()}}
 	switch r.Kind {
 	case listenerwire.CatchupContextFollow, listenerwire.CatchupContextUnfollow:
 		for _, topic := range r.Topics {
@@ -494,6 +495,25 @@ func (w *Writer) NotificationsIdentity() string {
 	identity := w.notifications().Config.Metadata[bus.StreamIDMetadataKey]
 	if identity == "" {
 		w.t.Fatalf("%s names no identity", bus.Stream)
+	}
+	return identity
+}
+
+// ContextRecordsIdentity is KV_envoy_context_records' identity now, from its stream metadata: the
+// bucket's logical generation, which a commit's identity names as its origin.
+func (w *Writer) ContextRecordsIdentity() string {
+	w.t.Helper()
+	stream, err := w.js.Stream(testnats.Context(w.t), ContextRecordsStream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", ContextRecordsStream, err)
+	}
+	info, err := stream.Info(testnats.Context(w.t))
+	if err != nil {
+		w.t.Fatalf("read %s's information: %v", ContextRecordsStream, err)
+	}
+	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", ContextRecordsStream)
 	}
 	return identity
 }

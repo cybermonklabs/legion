@@ -319,11 +319,18 @@ func (s *Service) sessionHeads(ctx context.Context, sid string, last uint64) ([]
 
 // bucketLast is the last sequence of the bucket's stream, read at its leader.
 func (s *Service) bucketLast(ctx context.Context) (uint64, error) {
+	last, _, err := s.bucketGeneration(ctx)
+	return last, err
+}
+
+// bucketGeneration is the last sequence of the bucket's stream and the stream's identity, the
+// bucket's logical generation, read together at its leader.
+func (s *Service) bucketGeneration(ctx context.Context) (last uint64, origin string, err error) {
 	status, err := s.store.StreamStatus(ctx, contextRecordsStream, "")
 	if err != nil {
-		return 0, fmt.Errorf("read the last sequence of %s: %w", contextRecordsStream, err)
+		return 0, "", fmt.Errorf("read the last sequence of %s: %w", contextRecordsStream, err)
 	}
-	return status.LastSequence, nil
+	return status.LastSequence, status.ID, nil
 }
 
 // topicDigests is the digest of each of topics, in bytewise order of the digests, each once.

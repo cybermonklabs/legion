@@ -991,7 +991,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupHeadRegistration: {
     kind: "record_part",
-    doc: "The registration in force that a head names: its commit's position in ENVOY_NOTIFICATIONS, its change id, the digest of each topic of its accepted set, its watermark pair and the transfer it activated.",
+    doc: "The registration in force that a head names: its commit's position in ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its accepted set, its watermark triple and the transfer it activated.",
     fields: [
       {
         name: "seq",
@@ -1012,6 +1012,19 @@ export const CATCHUP_SHAPES = {
         go: "ID",
         type: { of: "random_id" },
         doc: "The registration's change id.",
+      },
+      {
+        name: "identity",
+        go: "Identity",
+        type: { of: "object", shape: "CatchupHeadIdentity" },
+        doc: "The registration's own accepted identity, which every later head repeats while the registration is in force.",
+      },
+      {
+        name: "witness",
+        go: "Witness",
+        type: { of: "object", shape: "CatchupHeadWitness" },
+        nullable: true,
+        doc: "The registration's witness, null until a reader writes it, which Go holds as nil.",
       },
       {
         name: "accepted",
@@ -1042,8 +1055,14 @@ export const CATCHUP_SHAPES = {
   },
   CatchupHeadWatermark: {
     kind: "record_part",
-    doc: "A registration's watermark pair: the mailbox stream's tail and the service's clock just before it.",
+    doc: "A registration's watermark triple: the identity of the mailbox stream, its tail and the service's clock just before it.",
     fields: [
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_MAILBOXES under which the service captured seq and at.",
+      },
       {
         name: "seq",
         go: "Seq",
@@ -1074,13 +1093,19 @@ export const CATCHUP_SHAPES = {
   },
   CatchupHeadChange: {
     kind: "record_part",
-    doc: "A context's change: its id, its kind and each topic it touched.",
+    doc: "A context's change: its id, its identity, its kind and each topic it touched.",
     fields: [
       {
         name: "id",
         go: "ID",
         type: { of: "random_id" },
         doc: "The change id: 128 random bits the library draws and keeps for every retry of the change.",
+      },
+      {
+        name: "identity",
+        go: "Identity",
+        type: { of: "object", shape: "CatchupHeadIdentity" },
+        doc: "The identity of the newest logical commit, which on a registration names the registration as its own identity does.",
       },
       {
         name: "kind",
@@ -1100,6 +1125,49 @@ export const CATCHUP_SHAPES = {
           by: "t",
         },
         doc: "Each topic the change touched, each once, at most twice CatchupTopicsMax: a registration touches each topic of its accepted set and each topic the context followed before that the set leaves out.",
+      },
+    ],
+  },
+  CatchupHeadIdentity: {
+    kind: "record_part",
+    doc: "The identity of an accepted logical commit: the logical generation of the context bucket that wrote it and the revision of its first record.",
+    fields: [
+      {
+        name: "origin",
+        go: "Origin",
+        type: { of: "stream_id" },
+        doc: "The context bucket's logical generation: the stream identity in the metadata of KV_envoy_context_records, which the commit's writer read at the bucket's leader.",
+      },
+      {
+        name: "revision",
+        go: "Revision",
+        type: seq(1),
+        nullable: true,
+        doc: "Null in the first record of the logical commit, where it means that record's own revision, and that positive revision in every later rewrite of it.",
+      },
+    ],
+  },
+  CatchupHeadWitness: {
+    kind: "record_part",
+    doc: "A registration's witness: the registration identity it is for and one pair, the position at which the registration's commit applies in a selected history.",
+    fields: [
+      {
+        name: "identity",
+        go: "Identity",
+        type: { of: "object", shape: "CatchupHeadIdentity" },
+        doc: "The identity of the registration the witness is for.",
+      },
+      {
+        name: "stream",
+        go: "Stream",
+        type: { of: "digest" },
+        doc: "The SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored seq.",
+      },
+      {
+        name: "seq",
+        go: "Seq",
+        type: seq(1),
+        doc: "The sequence of the registration's own record in ENVOY_NOTIFICATIONS.",
       },
     ],
   },
@@ -1150,7 +1218,7 @@ export const CATCHUP_SHAPES = {
   CatchupContextCreation: {
     kind: "context_value",
     maxBytes: CATCHUP_CONTEXT_CREATION_MAX_BYTES,
-    doc: 'The creation record, {"v":1,"create":true}, which step 2 of a change stores in a head key that holds no value before it starts again, so no commit is conditional on revision 0; with collect, the collection record of an abandoned creation. It never takes effect. Its encoding is at most CatchupContextCreationMaxBytes.',
+    doc: 'The creation record, {"v":2,"create":true}, which step 2 of a change stores in a head key that holds no value before it starts again, so no commit is conditional on revision 0; with collect, the collection record of an abandoned creation. It never takes effect. Its encoding is at most CatchupContextCreationMaxBytes.',
     fields: [
       { name: "create", go: "Create", type: { of: "bool" }, doc: "Always true." },
       {
