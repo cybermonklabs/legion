@@ -3718,7 +3718,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 			arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 		}
-		if waited {
+		if waited && false {
 			// countBM25 bounded the page statement to what the bound left when the count ended; the
 			// wait since spent part of it, so the page statement takes only what is left, and the read,
 			// the wait and the page statement together stay within the one bound.
