@@ -75,17 +75,14 @@ type minutesAttributeTestCases struct {
 	Valid   []minutesAttributeTestRow `json:"valid"`
 	Held    []minutesAttributeTestRow `json:"held"`
 	Stored  []minutesAttributeTestRow `json:"stored"`
-	Units   []minutesAttributeTestRow `json:"units"`
 	Invalid []string                  `json:"invalid"`
 }
 
 // minutesTestCorpus is the written `minutes` values the kind reads and a write may set (Valid),
 // the plain counts outside 1..contracts.MinutesAttributeMax a document may hold, which a read takes
-// and a write keeps but never sets (Held), the counts written with one `m`, which every read takes
-// and a write where the build creates the attribute takes too (Stored), the hours and minutes of
-// legion-envoy-v37.0.0's grammar, which only a write where the build creates the attribute takes
-// (Units), and those refused everywhere (Invalid), from the corpus the editor's
-// block-schema.test.ts and manifest-schema.test.ts read too.
+// and a write keeps but never sets (Held), the counts written with one `m` that only the read of a
+// stored document takes (Stored), and those refused everywhere (Invalid), from the corpus the
+// editor's block-schema.test.ts and manifest-schema.test.ts read too.
 func minutesTestCorpus(t testing.TB) minutesAttributeTestCases {
 	t.Helper()
 	raw, err := os.ReadFile("../../../../contracts/fixtures/minutes-attribute-values.json")
@@ -363,14 +360,11 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 // compares (RenderingOf, readsAsRendering, FragmentReadsAs), which renders the plain count. An edit
 // of another part of the document keeps the count, renders it as the plain count and reads back,
 // and so does a write of the plain count over the document that holds it, or of the same count
-// under its attribute. Every write's parse of an attribute the build creates reads the `m` form as
-// its count too (parseWrittenMinutesAttribute), and so do the hours and minutes of
-// legion-envoy-v37.0.0's write grammar (`1h30m`), which no read of a stored document takes: a whole
-// document's (ParseForWrite, ParseWritten, ParseWrittenAsReplacement), one written over a document
-// that holds the count, and a fragment's (ParseFragment, ParseFragmentHolding, ParseFragmentInto)
-// each keep the count where the document holds it and set it where it is within the bound. A
-// write that sets a count outside the bound, in any spelling, or changes one to another such count,
-// is refused in the words the parse refuses any other value with. Every value the corpus refuses is
+// under its attribute. Every write's parse refuses the `m` form, in the words it refuses any other
+// value with: a whole document's (ParseForWrite, ParseWritten, ParseWrittenAsReplacement), one
+// written over a document that holds the count, and a fragment's (ParseFragment,
+// ParseFragmentHolding, ParseFragmentInto). A write that sets a count outside the bound, or changes
+// one to another such count, is refused in the same words. Every value the corpus refuses is
 // refused by the stored read and by a write too.
 func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(nil))
@@ -491,42 +485,30 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 
 			if strings.HasSuffix(row.Written, "m") {
 				if _, err := parseTypedAttributeValue("timed", "duration", attr, row.Written); err == nil || err.Error() != refusal {
-					t.Errorf("the plain count's read of %q = %v; want the refusal %q", row.Written, err, refusal)
+					t.Errorf("the write's read of %q = %v; want the refusal %q", row.Written, err, refusal)
 				}
-				if value, err := parseWrittenMinutesAttribute("timed", "duration", attr, row.Written); err != nil || value != row.Minutes {
-					t.Errorf("the write's read of %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
-				}
-				_, inBound := minutesAttributeValue(row.Minutes)
-				for name, write := range map[string]func() (*Node, error){
-					"ParseForWrite over the document holding the count": func() (*Node, error) { return ParseForWrite(markdown, live) },
-					"ParseWrittenAsReplacement": func() (*Node, error) {
-						tree, _, err := ParseWrittenAsReplacement(markdown)
-						return tree, err
+				for name, write := range map[string]func() error{
+					"ParseForWrite": func() error { _, err := ParseForWrite(markdown, nil); return err },
+					"ParseForWrite over the document holding the count": func() error {
+						_, err := ParseForWrite(markdown, live)
+						return err
 					},
-					"ParseFragmentHolding": func() (*Node, error) {
-						return ParseFragmentHolding(markdown, false, NewWriteBudget(), live)
+					"ParseWritten": func() error { _, _, err := ParseWritten(markdown, nil); return err },
+					"ParseWrittenAsReplacement": func() error {
+						_, _, err := ParseWrittenAsReplacement(markdown)
+						return err
 					},
-					"ParseFragmentInto": func() (*Node, error) {
-						return ParseFragmentInto(markdown, "callout", NewWriteBudget(), live)
+					"ParseFragment": func() error { _, err := ParseFragment(markdown, true, NewWriteBudget()); return err },
+					"ParseFragmentHolding": func() error {
+						_, err := ParseFragmentHolding(markdown, false, NewWriteBudget(), live)
+						return err
+					},
+					"ParseFragmentInto": func() error {
+						_, err := ParseFragmentInto(markdown, "callout", NewWriteBudget(), live)
+						return err
 					},
 				} {
-					tree, err := write()
-					holds(name+" of "+markdown, tree, err)
-				}
-				for name, write := range map[string]func() (*Node, error){
-					"ParseForWrite": func() (*Node, error) { return ParseForWrite(markdown, nil) },
-					"ParseWritten": func() (*Node, error) {
-						tree, _, err := ParseWritten(markdown, nil)
-						return tree, err
-					},
-					"ParseFragment": func() (*Node, error) { return ParseFragment(markdown, true, NewWriteBudget()) },
-				} {
-					tree, err := write()
-					if inBound {
-						holds(name+" of "+markdown, tree, err)
-					} else {
-						refused(t, name+" of "+markdown, err)
-					}
+					refused(t, name+" of "+markdown, write())
 				}
 			}
 			if _, inBound := minutesAttributeValue(row.Minutes); inBound {
@@ -552,37 +534,9 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			refused(t, fmt.Sprintf("changing duration %s to %.0f", count, changed), err)
 		})
 	}
-	for _, row := range corpus.Units {
-		markdown := block(row.Written, "Body.")
-		if _, err := parseStoredTypedAttributeValue("timed", "duration", attr, row.Written); err == nil || err.Error() != refusal {
-			t.Errorf("the stored read of %q = %v; want the refusal %q", row.Written, err, refusal)
-		}
-		if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
-			t.Errorf("Parse of %q = %v; want ErrSchema, since no build stores hours", markdown, err)
-		}
-		if value, err := parseWrittenMinutesAttribute("timed", "duration", attr, row.Written); err != nil || value != row.Minutes {
-			t.Errorf("the write's read of %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
-		}
-		written, err := ParseForWrite(markdown, nil)
-		if _, inBound := minutesAttributeValue(row.Minutes); !inBound {
-			refused(t, "the write of "+markdown+" over no document", err)
-		} else if err != nil || written.Children[0].Attrs.Block["duration"] != row.Minutes {
-			t.Errorf("the write of %q over no document = %v; want it taken as %v minutes", markdown, err, row.Minutes)
-		}
-		holding, err := Parse(block(fmt.Sprintf("%.0f", row.Minutes), "Body."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if kept, err := ParseForWrite(markdown, holding); err != nil || kept.Children[0].Attrs.Block["duration"] != row.Minutes {
-			t.Errorf("the write of %q over a document holding its count = %v; want it kept", markdown, err)
-		}
-	}
 	for _, raw := range corpus.Invalid {
 		if _, err := parseStoredTypedAttributeValue("timed", "duration", attr, raw); err == nil || err.Error() != refusal {
 			t.Errorf("the stored read of %q = %v; want the refusal %q", raw, err, refusal)
-		}
-		if _, err := parseWrittenMinutesAttribute("timed", "duration", attr, raw); err == nil || err.Error() != refusal {
-			t.Errorf("the write's read of %q = %v; want the refusal %q", raw, err, refusal)
 		}
 		_, err := ParseForWrite(block(escapeDirectiveAttribute(raw), "Body."), nil)
 		refused(t, fmt.Sprintf("the write of duration %q", raw), err)

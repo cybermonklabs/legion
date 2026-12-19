@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // A typed block that an earlier build wrote before one of its attributes existed does not hold
@@ -1232,23 +1231,17 @@ func TestPlanTaskSizeIsReadAt16AndCreatedAt19(t *testing.T) {
 // of the release before, legion-envoy-v37.0.0 and the build that bridges to it store, the total
 // minutes followed by one `m` (size="90m"), as that many minutes; those builds stored any whole
 // count, so a count outside 1..10,000 (`0m`, `12000m`, and the plain `12000`) reads as that count.
-// Every other spelling is refused in a read, the hours of legion-envoy-v37.0.0's write grammar
-// (`1h30m`, `2h`) among them, since no build stores one. This build, at planTaskSizeCreatableSince,
-// creates size: a write takes the plain count and every form of legion-envoy-v37.0.0's write
-// grammar (`90m`, `1h30m`, `2h`), sets a count from 1 to 10,000 in any of them, refuses a count
-// outside that bound that it sets, and writes the plain integer back. The round trips through
-// JSON, Yjs and Markdown write the size. A build before the raise writes a size as that release
-// does (TestAStoredPlanTaskSizeIsKeptBeforeTheRaise and
-// TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt hold its writes).
+// Every other spelling is refused in a read, the hours and minutes of legion-envoy-v37.0.0's write
+// grammar (`1h30m`, `2h`) among them, since no build stores one. This build, at
+// planTaskSizeCreatableSince, creates size: a write takes the plain count alone, refuses the `m`
+// form, hours and every other spelling, refuses a count outside 1..10,000 that it sets, and writes
+// the plain integer back. The round trips through JSON, Yjs and Markdown write the size. A build
+// before the raise writes a size as that release does (TestAStoredPlanTaskSizeIsKeptBeforeTheRaise
+// and TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt hold its writes).
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	t.Parallel()
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
 	corpus := minutesTestCorpus(t)
-	for _, row := range corpus.Units {
-		if _, err := Parse(":::plan_task{#task size=\"" + row.Written + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) {
-			t.Errorf("reading the stored size=%q = %v, want ErrSchema: no build stores hours", row.Written, err)
-		}
-	}
 	for name, values := range map[string][]string{
 		"size":   corpus.Invalid,
 		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
@@ -1359,24 +1352,16 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range slices.Concat(corpus.Stored, corpus.Units, corpus.Held) {
+	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
 		markdown := ":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n"
-		tree, err := ParseForWrite(markdown, nil)
-		if row.Minutes < 1 || row.Minutes > contracts.MinutesAttributeMax {
-			if !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
-				t.Errorf("this build writing size=%q into no document = %v, want the refusal saying the size %s", row.Written, err, minutesAttributeRule)
-			}
-			continue
+		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
+			t.Errorf("this build writing size=%q into no document = %v, want the refusal saying the size %s", row.Written, err, minutesAttributeRule)
 		}
-		if err != nil {
-			t.Errorf("this build writing size=%q into no document = %v, want it taken as %v minutes", row.Written, err, row.Minutes)
-			continue
-		}
-		if got := tree.Children[0].Attrs.Block["size"]; got != row.Minutes {
-			t.Errorf("this build writes size=%q as %v (%T), want the number %v", row.Written, got, got, row.Minutes)
-		}
-		if rendered, err := Render(tree); err != nil || !strings.Contains(rendered, fmt.Sprintf(" size=\"%.0f\" ", row.Minutes)) {
-			t.Errorf("this build writes size=%q back as %q, %v; want the plain count %.0f", row.Written, rendered, err, row.Minutes)
+	}
+	for _, written := range corpus.Invalid {
+		markdown := ":::plan_task{#task size=\"" + escapeDirectiveAttribute(written) + "\"" + lists + "}\nBody.\n:::\n"
+		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
+			t.Errorf("this build writing size=%q into no document = %v, want the refusal saying the size %s", written, err, minutesAttributeRule)
 		}
 	}
 }
@@ -1424,39 +1409,79 @@ func TestThisBuildReadsAStoredSizeInBothForms(t *testing.T) {
 	}
 }
 
-// This build, which creates plan_task's size, takes a write of a size in each form a write of
-// legion-envoy-v37.0.0 takes, and in the plain count: 90, 90m, 1h30m and 2h each set the count
-// they spell, into no document and into a document whose task holds none, and the document holds
-// the plain count. A build before the raise takes the same writes and stores each count followed
-// by one `m` (TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt).
-func TestThisBuildWritesASizeInEachFormLegionEnvoyV37Takes(t *testing.T) {
+// sizeWritesRefused is each size a write of the build that creates plan_task's size refuses: a
+// unit (90m, 1h30m, 2d), a fraction, a sign, zero and more than 10,000. A build before the raise
+// takes 90m, 1h30m and 0 (TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt).
+var sizeWritesRefused = []string{"90m", "1h30m", "2d", "1.5", "+5", "-5", "0", "10001"}
+
+// This build creates plan_task's size, so a write that sets or changes one takes it only as a
+// base-10 integer from 1 to 10,000, and parses no duration. Each of sizeWritesRefused is refused,
+// naming size, wherever a write sets or changes it: markdown into no document, the whole document
+// over one whose task holds no size, the whole document over one whose task holds 45, and a
+// fragment put into that document. An attribute edit giving the task each of those values, the
+// strings as JSON strings and the counts as JSON numbers, is refused naming size too. 10,000 is
+// taken by each, held as the number 10,000 and written back as the plain count.
+func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 	t.Parallel()
-	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
+	if version := SchemaVersion(); version < planTaskSizeCreatableSince {
+		t.Fatalf("this build's manifest is at version %d, below %d, which creates size", version, planTaskSizeCreatableSince)
+	}
+	task := func(attributes string) string { return ":::plan_task{#task" + attributes + "}\nBody.\n:::\n" }
+	sized := func(written string) string { return ` size="` + written + `"` }
+	unsized, err := Parse(task(""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct {
-		written string
-		minutes float64
-	}{
-		{"90", 90}, {"90m", 90}, {"1h30m", 90}, {"2h", 120},
-	} {
-		t.Run(row.written, func(t *testing.T) {
-			t.Parallel()
-			markdown := ":::plan_task{#task size=\"" + row.written + "\"}\nBody.\n:::\n"
-			for _, held := range []*Node{nil, plain} {
-				tree, readBack, err := ParseWritten(markdown, held)
-				if err != nil {
-					t.Fatalf("this build writing size=%q over %v = %v, want it taken", row.written, held != nil, err)
-				}
-				if got := tree.Children[0].Attrs.Block["size"]; got != row.minutes {
-					t.Errorf("this build writes size=%q as %v (%T), want the number %v", row.written, got, got, row.minutes)
-				}
-				if want := fmt.Sprintf("{#task size=\"%.0f\"}", row.minutes); !strings.Contains(readBack.Markdown, want) {
-					t.Errorf("this build stores size=%q as %q, want the plain count, %s", row.written, readBack.Markdown, want)
-				}
+	held45, err := Parse(task(sized("45")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := func(written string) map[string]func() (*Node, error) {
+		return map[string]func() (*Node, error){
+			"a write into no document": func() (*Node, error) { return ParseForWrite(task(sized(written)), nil) },
+			"the whole document over one whose task holds no size": func() (*Node, error) {
+				tree, _, err := ParseWritten(task(sized(written)), unsized)
+				return tree, err
+			},
+			"the whole document over one whose task holds 45": func() (*Node, error) {
+				tree, _, err := ParseWritten(task(sized(written)), held45)
+				return tree, err
+			},
+			"a fragment put into a document whose task holds 45": func() (*Node, error) {
+				return ParseFragmentHolding(":::plan_task{#task"+sized(written)+"}\nNew.\n:::\n", false, NewWriteBudget(), held45)
+			},
+		}
+	}
+	sizeRefusal := `typed block "plan_task" attribute "size": attribute "size" ` + minutesAttributeRule
+	for _, written := range sizeWritesRefused {
+		for what, write := range writes(written) {
+			if _, err := write(); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
+				t.Errorf("%s with size=%q = %v, want ErrSchema ending %q", what, written, err, sizeRefusal)
 			}
-		})
+		}
+		// A value that is a JSON number (0, 10001, 1.5, -5) is given as that number, and every other
+		// (90m, 1h30m, 2d, +5) as a JSON string.
+		var value any = written
+		var count float64
+		if json.Unmarshal([]byte(written), &count) == nil {
+			value = count
+		}
+		if _, err := SetBlockAttributes(held45, "task", map[string]any{"size": value}); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `attribute "size" must be`) {
+			t.Errorf("an attribute edit giving the task size %#v = %v, want ErrSchema naming size", value, err)
+		}
+	}
+	for what, write := range writes("10000") {
+		tree, err := write()
+		if err != nil || tree.Children[0].Attrs.Block["size"] != float64(10000) {
+			t.Errorf("%s with size=\"10000\" = %v, want it taken, holding the number 10000", what, err)
+			continue
+		}
+		if rendered, err := Render(tree); err != nil || !strings.Contains(rendered, `{#task size="10000"}`) {
+			t.Errorf("%s with size=\"10000\" renders %q, %v; want the plain count", what, rendered, err)
+		}
+	}
+	if edited, err := SetBlockAttributes(held45, "task", map[string]any{"size": float64(10000)}); err != nil || edited.Children[0].Attrs.Block["size"] != float64(10000) {
+		t.Errorf("an attribute edit giving the task size 10000 = %v, want it taken", err)
 	}
 }
 
@@ -1501,8 +1526,8 @@ func TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds
 // change one). Every `minutes` attribute that build cannot create is plan_task's size, the one
 // whose stored values that build wrote. Where the process creates what the manifest stages, as the
 // build that creates size does, the size is written as the plain integer, and a write giving the
-// count it holds in the `m` form is taken (TestPlanTaskSizeIsWholeMinutes holds the grammar of that
-// build's writes).
+// count it holds in the `m` form is refused (TestPlanTaskSizeIsWholeMinutes holds the grammar of
+// that build's writes).
 func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest of the build before the raise, and it
 	// makes the process create what the manifest stages (CreateStagedForTest).
@@ -1571,8 +1596,8 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 		if rendered, err := Render(live); err != nil || !strings.Contains(rendered, `{#task size="`+count+`"}`) {
 			t.Errorf("a build that creates size renders size=%q as %q, %v; want the plain integer", row.Written, rendered, err)
 		}
-		if written, read, err := ParseWritten(plan(` size="`+count+`m"`, ""), live); err != nil || written.Children[0].Attrs.Block["size"] != row.Minutes || !strings.Contains(read.Markdown, `{#task size="`+count+`"}`) {
-			t.Errorf("a build that creates size writing the held size=%sm = %v; want it kept and written as the plain integer", count, err)
+		if _, err := ParseForWrite(plan(` size="`+count+`m"`, ""), live); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), `attribute "size" `+minutesAttributeRule) {
+			t.Errorf("a build that creates size writing size=%sm = %v, want the refusal saying the size %s", count, err, minutesAttributeRule)
 		}
 		restore()
 	}

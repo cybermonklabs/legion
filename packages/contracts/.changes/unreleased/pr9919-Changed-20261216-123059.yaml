@@ -11,8 +11,8 @@ body: |-
   is refused with `400 INVALID_CHECK_BRANCHES` for an empty list or an invalid entry, in place of
   the wording that made the refusal conditional on the block schema.
   Those three helps also name a `plan_task`'s `size`, a whole number of minutes from 1 to 10000
-  written as the count (`size="90"`), which a markdown write also takes as `90m`, `2h` or `1h30m` and
-  stores as the count, and its `issue`, one issue written as `dispatch://<KEY>`.
+  written as the count (`size="90"`), which a write refuses with a unit such as `90m` or `1h30m`,
+  and its `issue`, one issue written as `dispatch://<KEY>`.
   They say how a plan defines a role: `:::plan_role{#<name> type="<type>" model="<model>"}`, then
   the role's prompt in markdown, then `:::`; the id is the role's name, `type` and `model` are its
   type and model, and a `plan_task`'s `steps` may name it.

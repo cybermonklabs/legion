@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -263,6 +264,51 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 				t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
 			}
 		})
+	}
+}
+
+// rendererOfTheSizeStoredForm is the renderer version that the shipped builds of block schema 16
+// to 18 stamp, such as legion-envoy-v37.0.0, each of which writes a plan task's size in its stored
+// form, its minutes and one `m` (size="90m"). A build of 19 creates size and writes the plain
+// integer (size="90").
+const rendererOfTheSizeStoredForm = 10
+
+// A plan a build of 16 to 18 last versioned holds its task's size as size="90m", stamped with that
+// build's renderer version. This build writes the same task as size="90", which is a change to what
+// the renderer writes, so its renderer version is another: the read does not serve the stored
+// "90m" text, which a write of this build refuses, and answers this build's rendering of the room,
+// whose size a write built on the read gives again as this build creates it.
+func TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger(t *testing.T) {
+	// Not parallel: it records every document render the process makes in the package variable
+	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
+	// the tests beside it.
+	const written = ":::plan_task{#a size=\"90\"}\nDraft the plan.\n:::\n"
+	const stored = ":::plan_task{#a size=\"90m\"}\nDraft the plan.\n:::\n"
+	if pmdoc.RendererVersion == rendererOfTheSizeStoredForm {
+		t.Errorf("RendererVersion is %d, the version builds that write size=\"90m\" stamp, while this build writes size=\"90\"", pmdoc.RendererVersion)
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedSettledDocument(t, service, artifactID, written)
+	respellLatestVersion(t, service.store, artifactID, stored, rendererOfTheSizeStoredForm)
+
+	renders := countRenders(t)
+	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	counted := len(renders())
+	if err != nil {
+		t.Fatalf("read the document's text: %v", err)
+	}
+	if markdown != written {
+		t.Fatalf("the read answered %q, want this build's rendering %q rather than the stored %q", markdown, written, stored)
+	}
+	if token == "" {
+		t.Fatal("the read answered no document token")
+	}
+	if counted != storedTextReadRendersUnserved {
+		t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+	}
+	if _, err := joinedReplaceText(service, artifactID, strings.Replace(markdown, "Draft the plan.", "Draft the whole plan.", 1), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Errorf("the upload built on the read = %v, want it taken", err)
 	}
 }
 

@@ -307,12 +307,9 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     expect(blockOfType(plain, "plan_task").attrs[name]).toBeNull();
     expect(Object.keys(element.getAttributes())).not.toContain(name);
   }
-  // A load refuses every invalid value, and every spelling in hours, whatever its count: no build
-  // stores a size in hours, so pmdoc's parseStoredTypedAttributeValue reads none.
-  for (const size of [
-    ...minutesAttributeValues.invalid,
-    ...minutesAttributeValues.units.map(({ written }) => written),
-  ]) {
+  // A load refuses every invalid value, hours among them: no build stores a size in hours, so
+  // pmdoc's parseStoredTypedAttributeValue reads none.
+  for (const size of minutesAttributeValues.invalid) {
     expect(() =>
       reader.parseMarkdown(
         `:::plan_task{#task size="${size.replaceAll("\n", "&#xA;")}"}\nBody.\n:::`
@@ -467,20 +464,15 @@ function taskSizes(doc: ProseMirrorNode): Record<string, unknown> {
   return sizes;
 }
 
-test("this manifest's editor pastes a size only as a whole number of minutes from 1 to the bound, in any spelling a write reads", async () => {
+test("this manifest's editor pastes a size only as a base-10 integer from 1 to the bound", async () => {
   // A paste brings a new block, so it sets every size it carries, and reads it as pmdoc's write
-  // parse reads a value it sets: the plain count, the `<n>m` form and hours and minutes, each
-  // refused outside the bound, where a load would keep it.
-  const spelled = [
-    ...minutesAttributeValues.valid,
-    ...minutesAttributeValues.held,
-    ...minutesAttributeValues.stored,
-    ...minutesAttributeValues.units,
-  ];
-  const set = spelled.filter(({ minutes }) => minutes >= 1 && minutes <= MINUTES_ATTRIBUTE_MAX);
+  // parse reads a value it sets: the plain count alone, so the stored `<n>m` form, hours and a
+  // held count outside the bound are refused, where a load keeps the stored form and the count.
+  const set = minutesAttributeValues.valid;
   // A value that holds white space or none is left out: it would change the paste around it.
   const refused = [
-    ...spelled.filter((row) => !set.includes(row)).map(({ written }) => written),
+    ...minutesAttributeValues.stored.map(({ written }) => written),
+    ...minutesAttributeValues.held.map(({ written }) => written),
     ...minutesAttributeValues.invalid.filter((written) => /^\S+$/.test(written)),
   ];
   const pasted: Record<string, Record<string, unknown>> = {};
@@ -522,41 +514,6 @@ test("this manifest's editor pastes a size only as a whole number of minutes fro
   expect(pasted).toEqual(want);
   expect(kept).toEqual(Object.keys(want));
 });
-
-test.each([
-  ["90", 90],
-  ["90m", 90],
-  ["1h30m", 90],
-  ["2h", 120],
-] as const)(
-  "this manifest's editor sets a pasted size=%p as %p minutes and writes the plain count",
-  async (written, minutes) => {
-    await withMarksEditor(
-      "Before",
-      ({ handle, view }) => {
-        const plain = `size="${minutes}"`;
-        withHTMLElementGlobal(() =>
-          pastePlainText(view, `:::plan_task{size="${written}"}\ntext\n:::`)
-        );
-        expect(taskSizes(view.state.doc)).toEqual({ text: minutes });
-        expect(handle.getMarkdown()).toContain(plain);
-        handle.setMarkdown("Before");
-        withHTMLElementGlobal(() =>
-          pasteHtml(
-            view,
-            `<section data-proof-block-type="plan_task" data-proof-block-attr-size="${written}"><p>html</p></section>`
-          )
-        );
-        expect(taskSizes(view.state.doc)).toEqual({ html: minutes });
-        expect(handle.getMarkdown()).toContain(plain);
-        if (written !== String(minutes)) {
-          expect(handle.getMarkdown()).not.toContain(`size="${written}"`);
-        }
-      },
-      { blockSchema: manifest }
-    );
-  }
-);
 
 test("this manifest's editor loads a stored size in the plain count and the `<n>m` form, and refuses one in hours", async () => {
   const reader = await createHeadlessProof({ blockSchema: manifest });

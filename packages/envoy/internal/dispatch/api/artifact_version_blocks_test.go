@@ -689,23 +689,26 @@ func sizedPlanText(size string) string {
 // minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
 // /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
 // version and document reads with include=blocks. This build reads size from version 16 and
-// creates it (pmdoc/schema/blocks.json), so it takes the upload of a task sized in the plain count
-// and of one sized in the hours and minutes legion-envoy-v37.0.0 writes, each read as its count,
-// and refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax.
-// The build before the one that creates size takes an upload of a size as the version-16 build of
-// the release before does, 1h30m among them, and writes it as that build does (size="90m").
+// creates it (pmdoc/schema/blocks.json), so it takes the upload of a task sized as a base-10
+// integer from 1 to contracts.MinutesAttributeMax, 90 and the most among them, each read as its
+// count, and refuses, naming size, every other size: a unit (90m, 1h30m, 2d), a fraction, a sign,
+// zero and more than the most. The build before the one that creates size takes an upload of a
+// size as the version-16 build of the release before does, 1h30m among them, and writes it as that
+// build does (size="90m").
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	// Not parallel: the build before the raise installs a process-wide manifest.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	handler, stop := versionBlocksProcess(t, database)
 	issue := createArtifactIssue(t, handler)
-	for _, size := range []string{"30s", "1.5", "-1", "+5", "0", "0m", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
+	for _, size := range []string{"90m", "1h30m", "2d", "1.5", "+5", "-5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1), "30s", "-1", "0m"} {
 		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
-		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
+		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf(`attribute "size" must be a whole number of minutes from 1 to %d`, contracts.MinutesAttributeMax))
 	}
-	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
-	for name, size := range map[string]string{"plan.md": "90", "units.md": "1h30m"} {
+	sized := func(size string) map[string]string {
+		return map[string]string{"size": size, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	}
+	for name, size := range map[string]string{"plan.md": "90", "most.md": fmt.Sprint(contracts.MinutesAttributeMax)} {
 		plan := createIssueDocument(t, handler, issue.Key, name, sizedPlanText(size))
 		for _, target := range []string{
 			"/api/v1/artifacts/" + plan.ID + "/blocks",
@@ -713,11 +716,12 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 			"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
 			"/api/v2/artifacts/" + plan.ID + "?include=blocks",
 		} {
-			if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			if got, want := servedTaskAttributes(t, handler, target), sized(size); !maps.Equal(got, want) {
 				t.Errorf("GET %s of the plan written with size=%q lists the task's attributes %v, want %v", target, size, got, want)
 			}
 		}
 	}
+	want := sized("90")
 	stop()
 
 	before := theBuildBefore(t, database, pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"})
@@ -735,18 +739,20 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	}
 }
 
-// A plan a build of block schema version 16 of an earlier release stored, at renderer version 9,
+// A plan a build of block schema version 16 to 18 stored, at that build's renderer version, 10,
 // holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
 // (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
 // number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
 // The text read is no part of this: it answers the document's live room where one is open, which
-// this test's write left holding the size it wrote, so what it spells depends on the room's life.
+// this test's write left holding the size it wrote, so what it spells depends on the room's life
+// (docs' TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger holds the text read).
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
-	stamp := pmdoc.RendererVersion
+	// The renderer version the shipped builds of block schema 16 to 18 stamp.
+	stamp := 10
 	for _, count := range []string{"90", "0", "12000"} {
 		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
 		written := versionText(t, database, plan.ID, 1)

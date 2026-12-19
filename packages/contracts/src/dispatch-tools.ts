@@ -841,7 +841,7 @@ const PLAN_ROLE_WRITE_RULE =
  *  for the three tools that write a document. */
 const PLAN_TASK_WRITE_RULES =
   "A plan_task's size is the task's estimate, a whole number of minutes from 1 to 10000, written as the count (size=\"90\"); " +
-  "a markdown write also takes 90m, 2h or 1h30m and stores the count. " +
+  "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
   "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
   PLAN_ROLE_WRITE_RULE;
 

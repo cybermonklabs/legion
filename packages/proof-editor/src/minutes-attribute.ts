@@ -47,8 +47,8 @@ export function minutesText(typeName: string, name: string, value: unknown): str
  * The written value `raw` of a `minutes` attribute as the minutes it holds, any count a document
  * may hold: a base-10 integer, digits alone, as pmdoc reads it with strconv.ParseUint, or digits
  * followed by exactly one `m`, so a sign, any other unit, a fraction or a space is refused. A stored
- * document may hold `<digits>m`, as pmdoc's parseStoredTypedAttributeValue says, and never hours.
- * The editor writes the plain count (`minutesText`), never that form. A paste reads a value through
+ * document may hold `<digits>m`, as pmdoc's parseStoredTypedAttributeValue says. The editor writes
+ * the plain count (`minutesText`), never that form. A paste reads a value through
  * `parseWrittenMinutesAttribute` instead.
  */
 export function parseMinutesAttribute(typeName: string, name: string, raw: string): number {
@@ -57,22 +57,12 @@ export function parseMinutesAttribute(typeName: string, name: string, raw: strin
 }
 
 /**
- * Whole hours, whole minutes or both, in that order (`45m`, `2h`, `1h30m`): the grammar
- * legion-envoy-v37.0.0 takes in a write, whose writers and pages send it.
- */
-const WRITTEN_UNITS = /^(?:([0-9]+)h)?(?:([0-9]+)m)?$/;
-
-/**
- * The written value `raw` of a `minutes` attribute as a write may set it: digits alone, or a
- * non-empty value in `WRITTEN_UNITS`, as hours times 60 plus minutes, as pmdoc's
- * parseWrittenMinutesAttribute reads a value of an attribute it creates, and a count from 1 to
- * `MINUTES_ATTRIBUTE_MAX` (`minutesValue`), as its refuseSetMinutes holds a value a write sets. A
- * paste brings a new block, so it sets every value it carries: a count outside the bound, which a
- * stored document may hold, is refused here in whichever spelling gives it.
+ * The written value `raw` of a `minutes` attribute as a write may set it: digits alone, as pmdoc's
+ * write parse reads a value of an attribute it creates (parseTypedAttributeValue), and a count from
+ * 1 to `MINUTES_ATTRIBUTE_MAX` (`minutesValue`), as its refuseSetMinutes holds a value a write sets.
+ * A paste brings a new block, so it sets every value it carries: the `<digits>m` form and a count
+ * outside the bound, which a stored document may hold, are refused here.
  */
 export function parseWrittenMinutesAttribute(typeName: string, name: string, raw: string): number {
-  if (/^[0-9]+$/.test(raw)) return minutesValue(typeName, name, Number(raw));
-  const units = raw === "" ? null : WRITTEN_UNITS.exec(raw);
-  const minutes = units === null ? Number.NaN : Number(units[1] ?? 0) * 60 + Number(units[2] ?? 0);
-  return minutesValue(typeName, name, minutes);
+  return minutesValue(typeName, name, /^[0-9]+$/.test(raw) ? Number(raw) : Number.NaN);
 }

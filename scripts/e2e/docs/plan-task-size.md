@@ -110,8 +110,8 @@ Then the driver opens a comment on `stored-anchored.md` through `POST /api/v1/is
 An upload over an open anchor writes its target into a copy of the document first, where it marks the anchor again (docs' `ReplaceText`).
 Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
 Each is taken; its version, the live text and `/api/v2`'s read hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
-The update of a typed block's attribute by the head's own browser editor is not the driver's: the editor refuses it itself, which two tests of `packages/proof-editor/tests/manifest-schema.test.ts` hold.
-In "task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", its editor at this manifest throws on `setBlockAttributes("task", { size: 90 })` for a task that holds no size; in "an editor of this manifest refuses a change of a size a task holds as a build of 16 stored it, and keeps that size", it throws on `setBlockAttributes("task", { size: 45 })` for a task that holds the stored `size="90m"`, which keeps 90.
+The update of a typed block's attribute by the ordinary build's browser editor is not the driver's: the editor of block schema 18 refuses it itself, which two tests of `packages/proof-editor/tests/manifest-schema.test.ts` hold.
+In "task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", the editor of the version before this manifest throws on `setBlockAttributes("task", { size: 90 })` for a task that holds no size; in "a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", it throws on `setBlockAttributes("task", { size: 45 })` for a task that holds the stored `size="90m"`, which keeps 90.
 
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
 Each version is read as the live text with its token and version (`GET /api/v1/artifacts/{id}/text?blocks=true`), as `/api/v2`'s document read with `include=text,blocks`, as `GET /api/v1/artifacts/{id}/blocks`, as the stored version (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`), as the stored version rows, and as the daemon client's typed plan read.
@@ -121,14 +121,12 @@ It records the command, its exit status and its whole stdout and stderr, and req
 Where no command is named, it logs one line saying that read was not run and stays a person's record, and goes on.
 The driver then attempts each refused value on the candidate in a replacement upload of the document's text, in an edit and in the creation of another document:
 
-- `0`, `-1`, `+5`, `10001`, `1.5` and `30s`.
+- `1h30m`, `90m`, `2d`, `0`, `-1`, `-5`, `+5`, `10001`, `1.5` and `30s`.
 
 Each attempt must be refused 400 with a code, naming `size`.
 A replacement and a creation, and an edit giving `0` or `10001`, counts a document can hold, must say the size must be a whole number of minutes from 1 to 10000.
 An edit giving any other, a JSON string or a negative or fractional JSON number, gives a value no document can hold, which the check of each tree the edit writes refuses first: that refusal must say the size must be a non-negative safe whole number of minutes.
 Refused replacements and edits must leave the live text, its token and version, the stored version rows and every read's attributes unchanged; refused creations must leave no document.
-The candidate takes the spellings of `legion-envoy-v37.0.0`'s write grammar, `90m`, `1h30m` and `2h`, in a write's text: the creation of a document holding each is taken, its version holds the plain count, 90, 90 and 120, and every read gives that number.
-An edit gives a size as a JSON value, and each of those spellings as a JSON string is a value no document can hold: the edit must be refused with the non-negative safe whole number words and leave `size-values.md` unchanged.
 The ordinary build then reads every version the candidate stored, at its own version over the raised store.
 It cannot create `size`, so each version read writes a size the candidate stored as `size="<n>"` in the stored form `size="<n>m"`, and the version read, `/api/v2`'s version read and the daemon's plan read give the same number `<n>`.
 
@@ -150,8 +148,8 @@ Each names the first assertion that must fail.
 There are fourteen: thirteen of `c-size-document` and, last, the one of `c-size-plan`.
 The other control `c-size-document` names, which restores `main`'s two sentences on an estimate at the head of #6231, runs at that pull request's head.
 
-- Refuse `legion-envoy-v37.0.0`'s grammar in a write where this build creates the attribute: in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go`, make `parseWrittenMinutesAttribute` refuse every value but the plain count.
-  The candidate's creation of a document holding `size="90m"` must fail, refused 400 `INVALID_MARKDOWN`.
+- Accept the unit form in a write: in `packages/envoy/internal/dispatch/pmdoc/refusals.go`, `typedDirectiveRefusal`, make the reader a write uses where this build creates the attribute (`read = parseTypedAttributeValue`) take `1h30m` and `90m` as 90.
+  The candidate's refusal of the replacement upload holding `1h30m` must fail, and that of `90m` after it.
 
 - Read every unit spelling, as `6cece6d2631c`'s reader does: let `parseStoredTypedAttributeValue` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, before it trims a `minutes` value's one `m`, read the grammar `^(?:([0-9]+)h)?(?:([0-9]+)m)?$` that `6cece6d2631c`'s `parseMinutesAttributeValue` reads.
   The ordinary build's refused parse of a document holding `size="1h30m"` must fail, and that of `2h` after it.

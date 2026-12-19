@@ -56,11 +56,10 @@ var blockReader = markdownReader{md: goldmark.New(
 // writtenReader is blockReader marked as the reader of markdown a caller writes
 // (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
 // ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
-// in `minutes` values alone: a write reads one in the plain count or the hours and minutes of the
-// version-16 build that stored the `m` form (writtenMinutes), where this build creates the
-// attribute (parseWrittenMinutesAttribute) and where it does not create it yet
-// (parseUncreatedMinutesAttribute), and a stored document's parse reads the plain count and the
-// count followed by one `m` alone (parseStoredTypedAttributeValue) (typedDirectiveRefusal).
+// in `minutes` values alone: where this build creates the attribute a write takes the plain count,
+// and refuses digits followed by one `m` (parseStoredTypedAttributeValue), which a stored
+// document's parse reads; where it does not create it yet, a write takes the grammar of the
+// version-16 build that stored that form (parseUncreatedMinutesAttribute) (typedDirectiveRefusal).
 var writtenReader = markdownReader{md: blockReader.md, written: true}
 
 func blockParsers() []util.PrioritizedValue {

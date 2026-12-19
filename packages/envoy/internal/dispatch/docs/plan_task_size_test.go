@@ -147,14 +147,13 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	}
 }
 
-// This build creates size, so a write of the whole document takes a size in every form a write of
-// legion-envoy-v37.0.0 takes, and in the plain count, and the document holds the plain count. A
-// task that holds 90 minutes, a number in the live tree (a version-16 document's stored "90m" reads
-// as one, and a page's Yjs update brings one), reads back as size="90", so an upload of that text
-// that changes only another paragraph is taken; uploads of old text that spell the same 90 minutes
-// as size="90m" and as size="1h30m" are taken and keep 90; an upload of size="2h" sets 120; and an
-// upload that sets size="0m", a count no write sets, is refused and leaves the document as it was.
-func TestABuildThatCreatesSizeTakesEachFormAWriteOfLegionEnvoyV37Takes(t *testing.T) {
+// This build creates size (block schema 19), so a write refuses a size spelled with a unit only in
+// text the writer brings. A task that holds 90 minutes, a number in the live tree (a version-16
+// document's stored "90m" reads as one, and a page's Yjs update brings one), reads back as
+// size="90", so an upload of that text that changes only another paragraph is taken; an upload of
+// old text that spells the same 90 minutes as size="90m" or as size="1h30m" is refused, naming
+// size, and leaves the document as it was.
+func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, ":::plan_task{#a}\nDraft the plan.\n:::\n\nNotes.\n")
@@ -164,34 +163,24 @@ func TestABuildThatCreatesSizeTakesEachFormAWriteOfLegionEnvoyV37Takes(t *testin
 	if err != nil || !strings.Contains(current, `{#a size="90"}`) {
 		t.Fatalf("the document reads %q (%v), want task a holding size=\"90\"", current, err)
 	}
-	for index, row := range []struct{ written, holds string }{
-		{`size="90"`, `size="90"`}, {`size="90m"`, `size="90"`}, {`size="1h30m"`, `size="90"`}, {`size="2h"`, `size="120"`},
-	} {
-		current, err := service.Text(context.Background(), artifactID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		opener := current[strings.Index(current, `size="`):strings.Index(current, "}")]
-		upload := strings.Replace(current, opener, row.written, 1) + fmt.Sprintf("\nMore notes %d.\n", index)
-		if _, err := joinedReplaceText(service, artifactID, upload, alice); err != nil {
-			t.Errorf("the upload giving task a %s = %v, want it taken", row.written, err)
-			continue
-		}
-		after, err := service.Text(context.Background(), artifactID)
-		if err != nil || !strings.Contains(after, `{#a `+row.holds+`}`) {
-			t.Errorf("after the upload giving task a %s the document reads %q (%v), want task a holding %s", row.written, after, err, row.holds)
-		}
+	if _, err := joinedReplaceText(service, artifactID, strings.Replace(current, "Notes.", "More notes.", 1), alice); err != nil {
+		t.Errorf("the upload changing only another paragraph = %v, want it taken", err)
 	}
 	before, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused := strings.Replace(before, `size="120"`, `size="0m"`, 1)
-	if _, err := joinedReplaceText(service, artifactID, refused, alice); err == nil {
-		t.Errorf("the upload setting size=\"0m\" was taken, want it refused")
-	}
-	if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
-		t.Errorf("after the refused upload the document reads %q (%v), want %q", after, err, before)
+	for _, spelled := range []string{`size="90m"`, `size="1h30m"`} {
+		old := strings.Replace(before, `{#a size="90"}`, `{#a `+spelled+`}`, 1)
+		if old == before {
+			t.Fatalf("the document reads %q, want task a holding size=\"90\"", before)
+		}
+		if _, err := joinedReplaceText(service, artifactID, old, alice); err == nil || !strings.Contains(err.Error(), `attribute "size" must be a whole number of minutes from 1 to 10000`) {
+			t.Errorf("the upload of old text spelling the same size as %s = %v, want it refused naming size", spelled, err)
+		}
+		if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
+			t.Errorf("after the refused upload spelling %s the document reads %q (%v), want %q", spelled, after, err, before)
+		}
 	}
 }
 

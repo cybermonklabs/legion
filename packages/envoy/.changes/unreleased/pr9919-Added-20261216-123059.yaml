@@ -16,11 +16,16 @@ body: |-
   Deploy this release only once production serves `legion-envoy-v40.3.0` or a later release, so
   a rollback reaches a build that reads the plain count this release writes:
   `legion-envoy-v37.0.0` reads a size only as hours and minutes.
-  A markdown write gives a task's `size` as the plain count (`size="90"`), or as `90m`, `2h` or `1h30m`,
-  and the document holds the count, which every rendering writes as the plain integer.
+  A write gives a task's `size` only as the plain count, a base-10 integer (`size="90"`), and
+  refuses a unit (`90m`, `1h30m`, `2d`), a fraction or a sign, also in a size the write leaves
+  unchanged; every rendering writes the plain integer, and a stored `size="90m"` still reads as 90.
+  While the release rolls, a write that spells a size with a unit, which a build of 18 takes, is
+  refused whenever it reaches a process of this release.
   A count a write sets or changes must be a whole number of minutes from 1 to 10000, and a count
-  a document already holds outside that range is kept where the write gives it again, in any
-  spelling the write reads, or removed.
+  a document already holds outside that range is kept where the write gives it again, or removed.
+  Dispatch's renderer version moves from 10 to 12: a text read renders again a version a build of
+  16 to 18 stored with `size="90m"`, and answers `size="90"`, which a write built on the read
+  gives again.
 
   Migration `20261216095308_graph_supertags_version_19` requires
   `20261211221433_graph_supertags_check_branches` and

@@ -1,11 +1,5 @@
 import type { Schema } from "@milkdown/prose/model";
-import {
-  type BlockSchema,
-  creatable,
-  typedBlockRefusal,
-  validateBlockSchema,
-} from "./block-schema.js";
-import { parseWrittenMinutesAttribute } from "./minutes-attribute.js";
+import { type BlockSchema, typedBlockRefusal, validateBlockSchema } from "./block-schema.js";
 import { type MdastNode, remarkDecideTypedBlocks } from "./typed-block-drawing.js";
 
 /**
@@ -41,38 +35,6 @@ function dropServerAttributes(nodes: MdastNode[], blockSchema: BlockSchema): voi
   for (const node of nodes) {
     if (node.type === "containerDirective") node.attributes = clientAttributes(blockSchema, node);
     if (node.children !== undefined) dropServerAttributes(node.children, blockSchema);
-  }
-}
-
-/**
- * Writes, at any depth, each `minutes` value of an attribute the editor creates on a container
- * directive `remarkDecideTypedBlocks` kept a typed block as the plain count a write sets it to
- * (`parseWrittenMinutesAttribute`). A write's parse takes legion-envoy-v37.0.0's hours and minutes
- * (`1h30m`), which the parse's own read of the block, a load's (`directiveAttrs` in
- * ./block-schema), refuses, since no stored document holds them. It runs after the decision,
- * which draws as its lines a block holding a value no write may set, so each value read here is
- * one a write sets.
- */
-function writtenMinutesAsCounts(nodes: MdastNode[], blockSchema: BlockSchema): void {
-  for (const node of nodes) {
-    const type =
-      node.type === "containerDirective"
-        ? blockSchema.types.find((candidate) => candidate.name === node.name)
-        : undefined;
-    const attributes = type === undefined ? undefined : node.attributes;
-    for (const [name, value] of Object.entries(attributes ?? {})) {
-      const attribute = type?.attributes[name];
-      if (
-        type !== undefined &&
-        attributes !== undefined &&
-        attribute?.kind === "minutes" &&
-        attribute.markdown !== false &&
-        creatable(blockSchema.version, attribute)
-      ) {
-        attributes[name] = String(parseWrittenMinutesAttribute(type.name, name, value));
-      }
-    }
-    if (node.children !== undefined) writtenMinutesAsCounts(node.children, blockSchema);
   }
 }
 
@@ -130,10 +92,9 @@ export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, s
  * node when the fit check reads it.
  *
  * `written` marks the parse of a write, the shared parser's (a paste, a suggestion's accept): it
- * draws as its lines a typed block holding a value no write may set, such as a `minutes` value
- * outside the bound or in a spelling no write reads (`typedBlockRefusal`), and gives each `minutes`
- * value it keeps as the plain count (`writtenMinutesAsCounts`). `setMarkdown`'s load is no write,
- * so it reads every value a stored document may hold, and no other.
+ * draws as its lines a typed block holding a value no write may set, such as a `minutes` value in
+ * the stored `<n>m` form or outside the bound (`typedBlockRefusal`). `setMarkdown`'s load is no
+ * write, so it reads every value a stored document may hold.
  */
 export function remarkLiveTypedBlocks(
   blockSchema: BlockSchema,
@@ -145,8 +106,5 @@ export function remarkLiveTypedBlocks(
   return (tree: MdastNode, file: { toString(): string }): void => {
     decide ??= remarkDecideTypedBlocks(getSchema(), acceptedTypedBlock(blockSchema, written));
     decide(tree, file);
-    if (written && tree.children !== undefined) {
-      writtenMinutesAsCounts(tree.children, blockSchema);
-    }
   };
 }
