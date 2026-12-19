@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -48,6 +50,31 @@ func TestEveryEffectKindHasOneDescriptor(t *testing.T) {
 	}
 }
 
+// The four kinds that spend the implement App's GitHub budgets are deferred behind a rate limit
+// another row met on either budget, and no other kind is; the record lane's two kinds, the role
+// holders' publication and the project controller's wait on a Dispatch router's 404 for their
+// write, and no other kind does. Both sets are written out here rather than read from the
+// descriptors, so a descriptor that drops or gains one fails naming its kind.
+func TestEachKindsBudgetsAndRouteWaitAreTheOutboxsRules(t *testing.T) {
+	t.Parallel()
+	spends := map[record.OutboxKind]bool{record.OutboxKindIssueBranch: true, record.OutboxKindTaskBranch: true,
+		record.OutboxKindTaskPullRequestsClose: true, record.OutboxKindMergeRead: true}
+	waits := map[record.OutboxKind]bool{record.OutboxKindStepRecord: true, record.OutboxKindPlanRecord: true,
+		record.OutboxKindRoleHoldersPublish: true, record.OutboxKindProjectControllerPublish: true}
+	for _, kind := range outboxKinds() {
+		var want []githubrest.Budget
+		if spends[kind] {
+			want = []githubrest.Budget{githubrest.BudgetCore, githubrest.BudgetSecondary}
+		}
+		if got := testEffects().Budgets(kind); !slices.Equal(got, want) {
+			t.Errorf("Budgets(%s) = %v, want %v", kind, got, want)
+		}
+		if got := testEffects().RouteWait(kind); got != waits[kind] {
+			t.Errorf("RouteWait(%s) = %t, want %t", kind, got, waits[kind])
+		}
+	}
+}
+
 // testEffects is the registry of the outbox's descriptors, whose retry rules do not depend on the
 // outbox the descriptors are built on.
 var testEffects = sync.OnceValue(func() *outboxkit.Registry { return (&outbox{}).effects() })
@@ -58,12 +85,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	return testEffects().Classify(row, err) == outboxkit.Permanent
 }
 
-// notice runs the notice descriptor's validator and executor on payload, as execute runs a notice
-// row whose payload it is, for a test that hands the run the row and its payload apart.
-func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
-	read, verdict, err := r.validateNotice(ctx, row, payload)
-	if err != nil || verdict.Drop != "" {
-		return err
-	}
-	return r.noticeEffect(ctx, row, payload, read)
+// notice runs a notice row as the outbox runs it (execute), through the notice's registered
+// descriptor; the row carries the payload its callers also hold.
+func (r *outbox) notice(ctx context.Context, row record.OutboxRow, _ record.Notice) error {
+	return r.execute(ctx, row)
 }

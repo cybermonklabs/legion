@@ -99,9 +99,6 @@ type outbox struct {
 	// first use.
 	effectsOnce sync.Once
 	registry    *outboxkit.Registry
-	// beforeExecute, when set, is called with each row whose executor is about to run, after its
-	// validator found it still owed: a test reads from it which rows acted. Nil in production.
-	beforeExecute func(record.OutboxRow)
 	// pool is the daemon's guarded pool (store.Pool): each lane opens its transactions on it
 	// under a hold mark of the lane's own (runLane), so a row's work that asks for a second
 	// connection while its transaction holds one is refused at that call
@@ -285,6 +282,9 @@ type outbox struct {
 	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
 	// outbox a test builds by hand, which runs nothing.
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	// beforeExecute, when set, is called with each row whose executor is about to run, after its
+	// validator found it still owed: a test reads from it which rows acted. Nil in production.
+	beforeExecute func(record.OutboxRow)
 	// beforeStatusWrite is told of each Dispatch status row this outbox executes, before it reads
 	// or writes anything of Dispatch for it: the fact that queued the row has committed, so the
 	// daemon records the move while Dispatch may not show it yet. A test's seam alone
@@ -3851,7 +3851,7 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 // and decided before it: the row's issue and claim, whether the row was held to its generation,
 // its step and its role's entry, and, for a stop, the claim it stops and whether a newer start
 // superseded it.
-func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseRead) error {
+func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) error {
 	// A pause's stop is fenced on its pause alone (pauseStop): it stops every live role of the
 	// project whatever the issue's generation, phase or tree, as the pause asked it to.
 	if payload.Op == "pause_stop" {
@@ -3895,9 +3895,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// fence of a first phase reads its move from the same run (firstPhaseStart). A start the fence
 	// does not read it for, and an architect's start, keep the zero run.
 	roleRun := read.run
-	machine, found := r.supervisor.Machine(token)
+	var machine *supervise.Machine
+	var found bool
 	if read.stop != nil {
 		machine, found = read.stop.machine, read.stop.found
+	} else {
+		machine, found = r.supervisor.Machine(token)
 	}
 	switch {
 	case payload.CheckLook > 0:

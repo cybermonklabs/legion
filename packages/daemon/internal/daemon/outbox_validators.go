@@ -18,10 +18,9 @@ import (
 // A validator reads what decides whether a row is still owed, before its executor runs, and drops
 // a stale row: the row finishes without acting, with the line its check writes and the runner's
 // "outbox row dropped by its validator" (execute). What it read is handed to the executor, so the
-// check and the act read the issue and the claim once, as they did when the executor checked
-// them itself. A drop does what the executor's own end did after such a check: a supervise row
-// settles the decisions it named (settleKept), and a notice settles what its catch-up told
-// (settleTold).
+// check and the act read the issue and the claim once. A drop does what the executor's own end did
+// after such a check: a supervise row settles the decisions it named (settleKept), and a notice
+// settles what its catch-up told (settleTold).
 
 // validateGeneration is the validator of a kind whose row serves one generation of its issue
 // (generation reads it from the payload): a row of a generation the issue has left finishes
@@ -261,8 +260,9 @@ func (r *outbox) validateControllerNotice(ctx context.Context, row record.Outbox
 	return struct{}{}, outboxkit.Verdict{}, nil
 }
 
-// superviseRead is what a supervise row's validator read and decided, which its executor acts on.
-type superviseRead struct {
+// superviseValidation is what a supervise row's validator read and decided, which its executor
+// acts on.
+type superviseValidation struct {
 	issue record.Issue
 	// token and agent are the row's claim and agent (claim.ResolveSlot), resolved before anything
 	// acts, so a claim of another project is refused before a tree close reserves the tree's
@@ -283,27 +283,24 @@ type superviseRead struct {
 }
 
 // claimStop is the machine of the claim a stop row stops, whether the daemon supervises one, and,
-// for a suspend or a step stop, the claim as claimToStop answers it and whether it has anything to
-// stop.
+// for a suspend or a step stop, whether the claim as claimToStop answers it has anything to stop.
 type claimStop struct {
 	machine   *supervise.Machine
 	found     bool
-	held      supervise.Claim
 	stoppable bool
 }
 
-// validateSupervise holds a supervise row to the fences that decide whether it is still owed, in
-// the order its executor read them before it acted: the issue's generation, the step a start
-// serves and its role's entry (superviseFences), then a stop's supersession by a newer start
-// (workflow.StopActs). It acts as the executor did ahead of those fences — a merger start waits
-// for a marked merger start to finish its launch (waitForMarkedMergerStart), and a start retires
-// the claims of a left issue that no start ran against (retireUnstartedOfLeftIssue) before any
-// fence finishes it — and leaves the rows the executor fences elsewhere unfenced: a pause's stop
-// (pauseStop), a tree close, which reserves its tree's cleanup first (reservedTreeClose), a stop
-// of a tree the issue left (stopInLeftTree), a look's retirement (retireLookTask), and a start
-// fenced on its check or its retro.
-func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (superviseRead, outboxkit.Verdict, error) {
-	var read superviseRead
+// validateSupervise holds a supervise row to the fences that decide whether it is still owed: the
+// issue's generation, the step a start serves and its role's entry (superviseFences), then a
+// stop's supersession by a newer start (workflow.StopActs). It acts ahead of those fences — a
+// merger start waits for a marked merger start to finish its launch (waitForMarkedMergerStart),
+// and a start retires the claims of a left issue that no start ran against
+// (retireUnstartedOfLeftIssue) before any fence finishes it — and leaves the rows the executor
+// fences elsewhere unfenced: a pause's stop (pauseStop), a tree close, which reserves its tree's
+// cleanup first (reservedTreeClose), a stop of a tree the issue left (stopInLeftTree), a look's
+// retirement (retireLookTask), and a start fenced on its check or its retro.
+func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (superviseValidation, outboxkit.Verdict, error) {
+	var read superviseValidation
 	if r.supervisor == nil {
 		return read, outboxkit.Verdict{}, errors.New("supervise executor has no claim supervisor")
 	}
@@ -318,7 +315,7 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 	if err != nil {
 		return read, outboxkit.Verdict{}, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
-	read = superviseRead{issue: issue, token: token, agent: agent}
+	read = superviseValidation{issue: issue, token: token, agent: agent}
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
@@ -344,7 +341,7 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 		return read, outboxkit.Verdict{}, err
 	}
 	if stale != "" {
-		return r.dropSupervise(ctx, row, payload, read, stale)
+		return r.dropSupervise(ctx, row, payload, stale)
 	}
 	read.fenced, read.run = true, run
 	if payload.Tree != issue.Tree || (payload.Op != "suspend" && payload.Op != "step_stop" && payload.Op != "issue_close") {
@@ -360,14 +357,15 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 		// A child's close is fenced as a suspend is, not as a tree close: no linger is involved,
 		// and a newer start means a person set the child todo again, whose run the close must not
 		// end.
-		if last := stop.machine.View().LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
+		if last := stop.machine.Published().LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
 			r.log.Info("outbox issue close superseded by a newer start; finished without acting",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "start-row", last)
-			return r.dropSupervise(ctx, row, payload, read, "a newer start superseded it")
+			return r.dropSupervise(ctx, row, payload, "a newer start superseded it")
 		}
 		return read, outboxkit.Verdict{}, nil
 	}
-	if stop.held, stop.stoppable = claimToStop(stop.machine); !stop.stoppable {
+	held, stoppable := claimToStop(stop.machine)
+	if stop.stoppable = stoppable; !stoppable {
 		return read, outboxkit.Verdict{}, nil
 	}
 	// Whether the suspend still acts is workflow.StopActs's rule, which promotion reads too, on the
@@ -375,27 +373,26 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 	// published view: the start rows that write it (supervise.Machine.StartedBy) run on this row's
 	// lane one row at a time, so none is in flight while this row runs. A left pod's close's
 	// suspend is also held by the turn fence its executor reads.
-	if last := stop.held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
+	if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
 		r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
 			"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
-		return r.dropSupervise(ctx, row, payload, read, "a newer start superseded it")
+		return r.dropSupervise(ctx, row, payload, "a newer start superseded it")
 	}
 	return read, outboxkit.Verdict{}, nil
 }
 
 // dropSupervise finishes a stale supervise row: it settles the decisions the row named
 // (settleKept), as the row's executor does after every run, and drops the row for why.
-func (r *outbox) dropSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseRead, why string) (superviseRead, outboxkit.Verdict, error) {
+func (r *outbox) dropSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, why string) (superviseValidation, outboxkit.Verdict, error) {
 	if err := r.settleKept(ctx, row, payload, false); err != nil {
-		return read, outboxkit.Verdict{}, err
+		return superviseValidation{}, outboxkit.Verdict{}, err
 	}
-	return read, outboxkit.Verdict{Drop: why}, nil
+	return superviseValidation{}, outboxkit.Verdict{Drop: why}, nil
 }
 
 // superviseFences holds a supervise row to its issue's generation, to the step its start serves
 // and to its role's entry, and says why the row is stale, or nothing when it still serves them.
-// run is the run the entry fence read. A task's retirement is held to the generation alone: it
-// names the phase that was stopped, which the issue has left by design (retireStoppedTask).
+// run is the run the entry fence read.
 func (r *outbox) superviseFences(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) (string, record.Run, error) {
 	var run record.Run
 	// A start of a tree root's architect runs on the tree's generation, which a next change of

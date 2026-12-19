@@ -25,7 +25,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	none := outboxkit.Retry{}
 	// A Dispatch status write, message post or claim release ends on a refusal Dispatch makes the
 	// same way every time (dispatchWriteRefused).
-	dispatchWrite := outboxkit.Retry{Permanent: dispatchWriteRefused}
+	dispatchWriteRetry := outboxkit.Retry{Permanent: dispatchWriteRefused}
 	// The GitHub budgets a row spends as the implement App: an issue branch's create; a task
 	// branch's create, merges, comparisons and pull request; the read, comment and close of a
 	// task's pull request; and an older issue's merge read, which counts its attempts in its own
@@ -36,14 +36,14 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	// Retry-After, a rate limit of readBaseRules among them. A next change's branch move is
 	// GraphQL (ghbranch.Reset): a limit fails its row, whose retry waits for Retry-After. A close
 	// read's merge snapshots and ancestry comparisons use its own failed-read retry.
-	github := outboxkit.Retry{Budgets: []githubrest.Budget{githubrest.BudgetCore, githubrest.BudgetSecondary}}
-	issueBranch := outboxkit.Retry{Permanent: issueBranchRefused, Budgets: github.Budgets}
+	githubRetry := outboxkit.Retry{Budgets: []githubrest.Budget{githubrest.BudgetCore, githubrest.BudgetSecondary}}
+	issueBranchRetry := outboxkit.Retry{Permanent: issueBranchRefused, Budgets: githubRetry.Budgets}
 	// The step record and the plan record, the record lane's two kinds, and the role holders' and
 	// the project controller's publications wait on a Dispatch router's 404 for their write
 	// (Retry.RouteWait): a Dispatch older than the route answers it, and so does the older build
 	// while a release rolls out, so the daemon and Dispatch deploy in either order.
-	stepRecords := outboxkit.Retry{Permanent: recordRefused, RouteWait: true}
-	stateEvents := outboxkit.Retry{Permanent: stateEventRefused}
+	stepRecordRetry := outboxkit.Retry{Permanent: recordRefused, RouteWait: true}
+	stateEventRetry := outboxkit.Retry{Permanent: stateEventRefused}
 	return []outboxkit.Entry{
 		// record.LaneLifecycle
 		validated(r, r.validateSupervise, r.superviseEffect, none),
@@ -56,12 +56,12 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, r.seedPendingBasis, none),
 		effect(r, r.seedReparent, none),
 		validated(r, validateGeneration(r, "outbox issue branch serves an earlier generation; finished without acting",
-			func(p record.IssueBranch) uint64 { return p.Generation }), r.issueBranch, issueBranch),
+			func(p record.IssueBranch) uint64 { return p.Generation }), r.issueBranch, issueBranchRetry),
 		validated(r, validateGeneration(r, "outbox task branch serves an earlier generation; finished without acting",
 			func(p record.TaskBranch) uint64 { return p.Generation }, func(p record.TaskBranch) []any { return []any{"task", p.Task} }),
-			r.taskBranch, github),
+			r.taskBranch, githubRetry),
 		validated(r, validateGeneration(r, "outbox close of task pull requests serves an earlier generation; finished without acting",
-			func(p record.TaskPullRequestsClose) uint64 { return p.Generation }), r.closeTaskPullRequests, github),
+			func(p record.TaskPullRequestsClose) uint64 { return p.Generation }), r.closeTaskPullRequests, githubRetry),
 		effect(r, r.removeTaskCopy, none),
 		effect(r, r.checkWake, none),
 		effect(r, r.checkLook, none),
@@ -69,8 +69,8 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, r.retroBound, none),
 		effect(r, r.waitDue, none),
 		// record.LaneBoard
-		effect(r, r.status, dispatchWrite),
-		effect(r, r.message, dispatchWrite),
+		effect(r, r.status, dispatchWriteRetry),
+		effect(r, r.message, dispatchWriteRetry),
 		validated(r, r.validateNotice, r.noticeEffect, none),
 		validated(r, r.validateControllerNotice, func(ctx context.Context, row record.OutboxRow, p record.ControllerNotice, _ struct{}) error {
 			return r.controllerNotice(ctx, row, p)
@@ -102,7 +102,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, r.pullRequestBranchRead, none),
 		effect(r, agentMessageUnrun, none),
 		// record.LaneClaim
-		effect(r, r.releaseClaim, dispatchWrite),
+		effect(r, r.releaseClaim, dispatchWriteRetry),
 		// record.LaneDocuments
 		effect(r, func(ctx context.Context, row record.OutboxRow, _ record.DesignNewsReconcile) error {
 			return r.designChanges(ctx, row)
@@ -110,21 +110,21 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, func(ctx context.Context, row record.OutboxRow, _ record.CloseRead) error {
 			return r.closeRead(ctx, row)
 		}, none),
-		validated(r, r.validateMergeRead, r.mergeRead, github),
+		validated(r, r.validateMergeRead, r.mergeRead, githubRetry),
 		effect(r, r.forwardMergeRead, none),
 		// record.LaneRecord
-		effect(r, r.stepRecord, stepRecords),
-		effect(r, r.publishPlanRecord, stepRecords),
+		effect(r, r.stepRecord, stepRecordRetry),
+		effect(r, r.publishPlanRecord, stepRecordRetry),
 		// record.LaneState
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.StateChange) error {
 			return r.stateEvents(ctx, row, p)
-		}, stateEvents),
+		}, stateEventRetry),
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.StateAdmission) error {
 			return r.stateEvents(ctx, row, p)
-		}, stateEvents),
+		}, stateEventRetry),
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.StateBoot) error {
 			return r.stateEvents(ctx, row, p)
-		}, stateEvents),
+		}, stateEventRetry),
 	}
 }
 
@@ -188,9 +188,7 @@ func validated[P record.OutboxPayload, R any](r *outbox, validate func(context.C
 // as waits of its own before this is read (claimHeldWait, claimContendedWait), and each wraps no
 // *dispatch.Error on purpose, because a refusal the kind names wins over a wait that wraps it
 // (outboxkit.Registry.Classify), so a wait that let the refusal through would be finished rather
-// than retried. A 404, and every other coded 4xx, stay permanent and end the row; the router's 404
-// of a Dispatch that has no route for a kind that waits for its route never reaches this, since
-// execute makes it a wait that wraps nothing of it.
+// than retried. A 404, and every other coded 4xx, stay permanent and end the row.
 func dispatchWriteRefused(err error) bool {
 	_, permanent := dispatch.PermanentRefusal(err)
 	return permanent
@@ -222,11 +220,11 @@ func designGatesRefused(err error) bool {
 // issue lives. A 400 with no code is from whatever stands in front of Dispatch, and it is retried
 // as an outage.
 func roleHoldersRefused(err error) bool {
-	var refusal *dispatch.Error
-	if !errors.As(err, &refusal) || refusal.Code == "" {
-		return false
+	if designGatesRefused(err) {
+		return true
 	}
-	return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
+	var refusal *dispatch.Error
+	return errors.As(err, &refusal) && refusal.Code != "" && refusal.Status == http.StatusBadRequest
 }
 
 // stateEventRefused is the listener answering a state event the same way however often it is
@@ -306,8 +304,7 @@ func (r *outbox) waitDue(ctx context.Context, row record.OutboxRow, value record
 }
 
 // agentMessageUnrun is the executor of an agent_message row (record.AgentMessage): no code of this
-// build queues one or delivers one, so a row of the kind fails at every attempt and stays queued,
-// as it did before the outbox had a descriptor for each kind, with the same error.
+// build queues one or delivers one, so a row of the kind fails at every attempt and stays queued.
 func agentMessageUnrun(_ context.Context, row record.OutboxRow, payload record.AgentMessage) error {
 	return fmt.Errorf("outbox row %d: no executor for %T", row.ID, payload)
 }
@@ -316,7 +313,7 @@ func agentMessageUnrun(_ context.Context, row record.OutboxRow, payload record.A
 // delivered, an earlier generation, a phase left, a lingering tree — the decisions it named are
 // settled after it (settleKept), reading from the claim what became of the task: the run itself
 // is over, and what it did is on the claim. A row its validator drops settles them there.
-func (r *outbox) superviseEffect(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseRead) error {
+func (r *outbox) superviseEffect(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) error {
 	if err := r.supervise(ctx, row, payload, read); err != nil {
 		return err
 	}

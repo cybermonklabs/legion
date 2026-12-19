@@ -100,9 +100,10 @@ func (r *Registry) permanent(kind record.OutboxKind, err error) bool {
 	return permanent != nil && permanent(err)
 }
 
-// Budgets are the GitHub budgets a row of kind spends (Retry.Budgets).
+// Budgets are the GitHub budgets a row of kind spends (Retry.Budgets). The slice is the
+// descriptor's own, not a copy: the caller reads it and never writes to it.
 func (r *Registry) Budgets(kind record.OutboxKind) []githubrest.Budget {
-	return slices.Clone(r.entries[kind].retry.Budgets)
+	return r.entries[kind].retry.Budgets
 }
 
 // RouteWait says whether a Dispatch router's 404 for a row of kind is a wait (Retry.RouteWait).
