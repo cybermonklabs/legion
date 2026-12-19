@@ -4,9 +4,9 @@
 # does not hold the versions the workspace resolves, and when a used module that commits a go.sum
 # is not tidy with no workspace: go mod tidy would change its go.mod or go.sum.
 #
-# Why the checksums: the worker image's go mod download (the go-modules stage of
-# packages/daemon/docker/worker.Dockerfile) once died after 864 s on `stream error INTERNAL_ERROR`
-# asking sum.golang.org for two modules.
+# Why the checksums: the worker image's download of its warm module cache
+# (//packages/daemon/image/go:worker_module_cache) asks sum.golang.org for every hash no committed
+# file holds, and such a download once died after 864 s on `stream error INTERNAL_ERROR` there.
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
 # This part does not cover downloads that do not read the root go.work.sum: a tool's build from its
@@ -28,7 +28,7 @@
 # workspace (MODULE.bazel's go_deps reads go.work), but the builds that ship resolve from one
 # module's go.mod: the envoy server image (packages/envoy/docker/Dockerfile), the GOWORK=off
 # builds of build-envoy-command.sh, the heldport wrapper image's build of packages/envoy/infra,
-# and the worker image's go-modules stage, which drops packages/envoy/infra from its go.work. A
+# and the worker image's warm module cache, whose drop_use drops packages/envoy/infra from go.work. A
 # `go get` in one module raises that module's go.mod alone, and a new import can take
 # a package from a module that only another module's go.mod requires: Bazel would then test
 # versions that no shipped build links. go work sync writes into each module's go.mod the version

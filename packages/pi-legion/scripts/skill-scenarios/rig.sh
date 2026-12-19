@@ -339,7 +339,7 @@
 #                                 mise: the label's installers (omp_mise), the superpowers probe,
 #                                 launch and launch_rpc, each through rig_omp; its sha256 must be
 #                                 that of bin/omp in the release archive the label's .omp-pin
-#                                 names, the archive held to its checkout's ARG OMP_SHA256 (rig_omp,
+#                                 names, the archive held to its checkout's Oh My Pi entry (rig_omp,
 #                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is
 #   SKILL_SCENARIOS_OMP_RELEASES  the base address of Oh My Pi's release archives (default
 #                                 https://github.com): pinned_omp_sha256 fetches the pin's from
@@ -756,8 +756,8 @@ label_dir() {
 
 # The label's checkout, pin, pin's archive digest and profile name, recorded by `profile`, as the
 # globals P (the label's directory), co, pin, pin_sha256 and profile that every command and helper
-# below reads. pin_sha256 is ARG OMP_SHA256 of the checkout's
-# packages/daemon/docker/worker.Dockerfile, the sha256 of the release archive pin names, which
+# below reads. pin_sha256 is the digest of the no_second_source entry of the checkout's
+# .github/ci-tools.yaml whose pin is .omp-pin, the sha256 of the release archive pin names, which
 # rig_omp holds SKILL_SCENARIOS_OMP to; a label built before `profile` recorded it is refused.
 # RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is
 # SKILL_SCENARIOS_TEXTS_BIN where it is set, which every label shares, else one under the work
@@ -991,8 +991,37 @@ checkout_commit() {
   printf '%s parents=%s%s\n' "$head" "${parents// /,}" "${status:+ dirty}"
 }
 
-worker_omp_digest() {
-  sed -n 's/^ARG OMP_SHA256=//p' "$1"
+# omp_entry_digest MANIFEST prints the digest of the no_second_source entry of MANIFEST (a
+# checkout's .github/ci-tools.yaml) whose pin is .omp-pin: the sha256 of the release archive the
+# pin names, which .github/actions/install-omp and MODULE.bazel's @omp_linux_amd64 hold the same
+# archive to. The manifest writes each entry as `  - ` and flat `    <field>: <value>` lines, as
+# bazel/ci_tools.bzl reads them; a line indented further is a folded value's text. It reads the
+# file with bash alone, since the judge's PATH holds no awk. It answers 1 when no entry names
+# .omp-pin.
+omp_entry_digest() {
+  local line inside='' found='' digest=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line == no_second_source:* ]]; then
+      inside=1
+      continue
+    fi
+    [ -n "$inside" ] || continue
+    if [[ $line =~ ^[^\ \#] ]]; then
+      break
+    fi
+    if [[ $line == '  - '* ]]; then
+      [ -z "$found" ] || break
+      digest=''
+      line="    ${line#  - }"
+    fi
+    if [[ $line =~ ^\ {4}digest:\ +([^ ]+) ]]; then
+      digest=${BASH_REMATCH[1]}
+    elif [[ $line =~ ^\ {4}pin:\ +\.omp-pin\ *$ ]]; then
+      found=1
+    fi
+  done < "$1"
+  [ -n "$found" ] || return 1
+  printf '%s\n' "$digest"
 }
 
 cmd_profile() {
@@ -1032,7 +1061,7 @@ cmd_profile() {
   # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
   # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
   # digest is the same in every locale.
-  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
+  local commit installer_path=$PATH digest manifest=$co/.github/ci-tools.yaml
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
   {
     printf 'checkout %s\n' "$co"
@@ -1047,11 +1076,11 @@ cmd_profile() {
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
-  # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
-  # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
-  # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
-  digest=$(worker_omp_digest "$dockerfile") ||
-    fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
+  # The sha256 of the release archive the checkout's .omp-pin names: the digest of its manifest's
+  # entry for that pin, which .github/actions/install-omp reads too. rig_omp holds
+  # SKILL_SCENARIOS_OMP to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
+  digest=$(omp_entry_digest "$manifest") ||
+    fail "cannot read $manifest, whose entry for .omp-pin holds the digest of the archive $co/.omp-pin names"
   # The label's installers run the Oh My Pi mise installed for its pin, or the one
   # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
@@ -1096,8 +1125,8 @@ pinned_omp() {
 
 # pinned_omp_sha256 PIN DIGEST prints the sha256 of bin/omp in the linux-x64 release archive PIN
 # names, once that archive's own sha256 is DIGEST. The repository holds one digest of the pinned
-# build, the archive's: ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, which
-# .github/actions/install-omp and the worker image's tools stage hold the same archive to. No file
+# build, the archive's: the digest of the no_second_source entry of .github/ci-tools.yaml whose pin
+# is .omp-pin, which .github/actions/install-omp and the worker image hold the same archive to. No file
 # holds the binary's own sha256, so it is read from the archive. PIN must be
 # github:<owner>/<repo>@<version> of [A-Za-z0-9._-] parts without `..` (install-omp's rule), so no
 # part can be a path of its own or climb out of the one it stands in, and DIGEST 64 lowercase hex.
@@ -1118,7 +1147,7 @@ pinned_omp_sha256() {
   fi
   owner=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]} version=${BASH_REMATCH[3]}
   [[ $digest =~ ^[0-9a-f]{64}$ ]] ||
-    fail "the label's checkout holds '$digest' as ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, the sha256 of the archive $pin names, which is not 64 lowercase hex"
+    fail "the label's checkout holds '$digest' as the digest of .github/ci-tools.yaml's entry for .omp-pin, the sha256 of the archive $pin names, which is not 64 lowercase hex"
   if [ -f "$dir/$digest" ]; then
     cat -- "$dir/$digest"
     return
@@ -1141,7 +1170,7 @@ pinned_omp_sha256() {
   got=${got%% *}
   if [ "$got" != "$digest" ]; then
     rm -rf -- "$fetch"
-    fail "the archive of $pin from $url has sha256 $got, and the label's ARG OMP_SHA256 pins $digest, so it is refused"
+    fail "the archive of $pin from $url has sha256 $got, and the label's entry for .omp-pin pins $digest, so it is refused"
   fi
   # One `<sha256>  -` line for each regular member the pattern matches, none of them written out.
   sums=$(tar -xzf "$archive" -C "$fetch" --wildcards '*/bin/omp' --to-command=sha256sum) || sums=
@@ -1161,7 +1190,7 @@ pinned_omp_sha256() {
 # rig_omp PIN DIGEST prints the Oh My Pi a run starts. Where SKILL_SCENARIOS_OMP is set, that is the
 # binary it names, held to the build PIN names: it must be <dir>/bin/omp, an install's own layout,
 # which omp_mise serves to the label's installers as the pin's install, and its sha256 must be that
-# of bin/omp in the archive PIN names whose own sha256 is DIGEST, the label's ARG OMP_SHA256
+# of bin/omp in the archive PIN names whose own sha256 is DIGEST, the label's entry for .omp-pin
 # (pinned_omp_sha256). `omp --version` cannot hold it: .omp-pin names
 # github:<owner>/oh-my-pi@<release>-<build>, and every build of a release prints omp/<release>.
 # Where SKILL_SCENARIOS_OMP is unset, it is the one mise installed for PIN (pinned_omp), which mise
@@ -2846,8 +2875,8 @@ cmd_judge_omp() {
     if [ -n "${SKILL_SCENARIOS_OMP:-}" ]; then
       [ "$pin" = "$(<"$root/.omp-pin")" ] ||
         fail "judge-omp: $work/judge-profiles/pin does not match $root/.omp-pin. Remove the judge profiles to rebuild them for SKILL_SCENARIOS_OMP."
-      digest=$(worker_omp_digest "$root/packages/daemon/docker/worker.Dockerfile") ||
-        fail "judge-omp: cannot read the pin's ARG OMP_SHA256 from packages/daemon/docker/worker.Dockerfile"
+      digest=$(omp_entry_digest "$root/.github/ci-tools.yaml") ||
+        fail "judge-omp: cannot read the pin's digest from .github/ci-tools.yaml's entry for .omp-pin"
     fi
     omp=$(rig_omp "$pin" "$digest") || exit 1
   fi

@@ -8,7 +8,7 @@ import (
 
 // ReadsProvenCheckTag and ReadsProvenCheckSHA256 are the shared check the read rule
 // (writesNothing, which Target.WritesNothing answers) was proven against: its tag, which is the
-// tag the worker image pins (`ARG LEAK_CHECK_TAG` in packages/daemon/docker/worker.Dockerfile,
+// tag the worker image pins (LEAK_CHECK_TAG of packages/daemon/image/constants.bzl,
 // which TestGhReadsAreProvenAgainstThePinnedCheck holds to this one), and the sha256 of that
 // tag's leak-check/public_leak_check.py. A caller's guard lets the shared check alone read a call
 // that writes nothing only where the public_leak_check.py beside the check it resolved hashes to

@@ -21,3 +21,26 @@ constraint_value(
 )
 
 all_files()
+
+# The scalars of the image that tests of other packages read as their pins.
+exports_files(
+    ["constants.bzl"],
+    visibility = [
+        "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/podsafety:__pkg__",
+    ],
+)
+
+# The downloads and the notices rows, which tar-pin-verdict.test.ts and tools/notices-lock read.
+exports_files(
+    ["image.MODULE.bazel"],
+    visibility = [
+        "//scripts/e2e/lib:__pkg__",
+        "//tools/notices-lock:__pkg__",
+    ],
+)
+
+exports_files(
+    ["notices.MODULE.bazel"],
+    visibility = ["//tools/notices-lock:__pkg__"],
+)

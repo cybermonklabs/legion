@@ -95,6 +95,7 @@ Dockerfile     quality-class=dockerfile
 .omp-pin       quality-class=config
 .claude-code-pin quality-class=config
 .codex-pin      quality-class=config
+agent-browser-pin quality-class=config
 .rebuild       quality-class=config
 .env.test      quality-class=config
 .sqlfluff      quality-class=config

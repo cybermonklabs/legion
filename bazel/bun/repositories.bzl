@@ -30,8 +30,6 @@ def _bun_toolchain_impl(rctx):
     row = ci_tools_row(rctx.read(rctx.attr.ci_tools), name)
     if not row or not row.get("digest") or not row.get("npm_package") or not row.get("npm_member"):
         fail("bun_toolchain: .github/ci-tools.yaml has no row %s with a digest, an npm_package and an npm_member" % name)
-    if row.get("version") != version:
-        fail("bun_toolchain: the row %s of .github/ci-tools.yaml is Bun %s, and .bun-version pins %s" % (name, row.get("version"), version))
     digest = row["digest"]
 
     # The binary is kept in the repository cache under its own digest, so a fetch whose cache

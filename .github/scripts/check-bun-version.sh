@@ -2,10 +2,10 @@
 # Bun is a toolchain, and CI must run the one this repository locks. The pin lives in
 # `.bun-version`. A Dockerfile that declares `ARG BUN_VERSION` must give it the pinned version
 # as its default (nothing passes `--build-arg`, so the default is what every image build
-# resolves), and this check fails until the two agree. One file declares it today:
-# packages/daemon/docker/worker.Dockerfile, whose notices stage fetches Bun's licence at
-# `bun-v${BUN_VERSION}`. A Dockerfile that reads the variable nowhere declares no ARG for it:
-# that default would decide nothing, and a bump would carry an edit that changes no build.
+# resolves), and this check fails until the two agree. A Dockerfile that reads the variable
+# nowhere declares no ARG for it: that default would decide nothing, and a bump would carry an
+# edit that changes no build. The worker image's notices read Bun's licence at the tag
+# .bun-version gives (tools/notices-lock), so no image holds a copy of the version for them.
 #
 # What this gate is for is accidental drift: an unpinned setup-bun step, a floating Docker tag, a
 # Bun install that never reads `.bun-version`. It does not try to stop someone who is deliberately

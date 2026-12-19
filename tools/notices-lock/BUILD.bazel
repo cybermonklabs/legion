@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
+
+go_library(
+    name = "notices-lock_lib",
+    srcs = [
+        "main.go",
+        "pins.go",
+        "resolve.go",
+        "rows.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/notices-lock",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@com_github_bazelbuild_buildtools//build",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_binary(
+    name = "notices-lock",
+    embed = [":notices-lock_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "notices-lock_test",
+    srcs = [
+        "checkout_test.go",
+        "fixtures_test.go",
+        "pins_test.go",
+        "resolve_test.go",
+        "rows_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":notices-lock_lib"],
+    deps = ["@com_github_bazelbuild_buildtools//build"],
+)
+
+# The check of packages/daemon/image/notices.MODULE.bazel against each tool's home in this
+# checkout: the tests of the //go:build checkout file, over the homes the pins are read from and
+# the rows (.bazelversion among the homes through the //:bazel_pins every go_test holds). It reads
+# no network, so it runs on every change to a home.
+# keep
+go_tagged_test(
+    name = "notices_lock_check_test",
+    of = "notices-lock_test",
+    data = [
+        "//:.bun-version",
+        "//:.github/ci-tools.yaml",
+        "//:.omp-pin",
+        "//:go.work",
+        "//packages/daemon:docker/codegraph/package.json",
+        "//packages/daemon/image:image.MODULE.bazel",
+        "//packages/daemon/image:notices.MODULE.bazel",
+        "//tools:pinned_gopls",
+    ],
+    tag = "checkout",
+)

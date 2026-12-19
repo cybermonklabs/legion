@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/sjawhar/jj.git refs/tags/v0.46.0-sami.20261209-063922 'refs/tags/v0.46.0-sami.20261209-063922^{}'
+c3e850bd1a43e06b73f9117ab4041de5d3b81b46	refs/tags/v0.46.0-sami.20261209-063922

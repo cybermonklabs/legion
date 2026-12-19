@@ -18,7 +18,10 @@
 # both arms share before either reads the archive and no failure of either leaves anything at
 # the destination it was given, a row whose primary carries a `primary_digest` is held to it
 # before its `primary_member` is taken out, and
-# ci_tools_fetch_primary leaves the archive the primary served rather than that member. It also
+# ci_tools_fetch_primary leaves the archive the primary served rather than that member. A row
+# whose version another file pins takes the version from that file and fills each `{version}` of
+# its fields with it, and a pin moved without the row's digest is refused as every row's other
+# bytes are; ci_tools_entry finds a `no_second_source` entry by its pin. It also
 # runs the repository's own .github/ci-tools.yaml through the helper, so a row this file cannot
 # parse fails here rather than in a job.
 #
@@ -1162,6 +1165,105 @@ check "no release asset was asked for" "$(is "$(asked_for "$log" "/github/")" fa
 check "and the blob the digest names was" \
   "$(is "$(asked_for "$log" "/ghcr/v2/$REGISTRY_PATH/blobs/sha256:$TARRED")" true)"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+# versioned_manifest <dir> <version>: a repository root holding .github/ci-tools.yaml with one row,
+# `versioned`, whose version is the file VERSION_PIN at that root and whose addresses carry it only
+# as `{version}` (the bazel rows' shape), and VERSION_PIN holding <version>. The row's digest is
+# the tarred fixture's, which its primary serves at v1.0.0.
+versioned_manifest() {
+  mkdir -p "$1/.github"
+  printf '%s\n' "$2" > "$1/VERSION_PIN"
+  cat > "$1/.github/ci-tools.yaml" <<YAML
+registry: $REGISTRY
+
+tools:
+  - name: versioned
+    version_file: VERSION_PIN
+    digest: $TARRED
+    digest_of: the fixture's release tarball at {version}, whole
+    primary_source: github-release
+    primary: https://github.com/example/tarred/releases/download/v{version}/tarred.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/tarred/releases/download/v{version}/tarred.tar.gz
+    mirror_member: ""
+
+no_second_source:
+  - url: https://github.com/\${owner}/\${repo}/releases/download/\${tag}/solo-\${tag}.tar.gz
+    digest: $JJLIKE
+    pin: .solo-pin
+    why: The one publisher of these bytes is the release, and the entry holds its address once.
+YAML
+}
+
+echo "case: a row whose version another file pins"
+# The bazel rows' and the bun rows' shape: every reader takes the version from the file the row
+# names, and each {version} of the row is filled with it, so the row holds no copy of it.
+origin versioned
+fixture_manifest=$manifest
+manifest="$work/versioned/.github/ci-tools.yaml"
+versioned_manifest "$work/versioned" 1.0.0
+run ci_tools_field versioned version
+check "the version is the file's" "$(is "$out" "1.0.0")"
+run ci_tools_field versioned primary
+check "and each {version} of an address is filled with it" \
+  "$(is "$out" "https://github.com/example/tarred/releases/download/v1.0.0/tarred.tar.gz")"
+run ci_tools_field versioned digest_of
+check "and of the prose" "$(is "$out" "the fixture's release tarball at 1.0.0, whole")"
+dest="$work/dest/versioned"
+run ci_tools_fetch versioned "$dest"
+check "the fetch exits 0" "$(is "$status" 0)"
+check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "read at the address the file's version fills" "$(is "$(asked_for "$log" "/$ASSET_PATH")" true)"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: that file moved to a release whose bytes the row's digest does not pin"
+# A raise that moves the pin file and leaves the row's digest is a row whose digest is not its
+# asset's, and it is refused by the source that served the bytes, as every row's is.
+origin versioned-moved
+mkdir -p "$root/github/example/tarred/releases/download/v2.0.0"
+cp "$work/payloads/tarred.changed" "$root/github/example/tarred/releases/download/v2.0.0/tarred.tar.gz"
+versioned_manifest "$work/versioned-moved" 2.0.0
+manifest="$work/versioned-moved/.github/ci-tools.yaml"
+dest="$work/dest/versioned-moved"
+run ci_tools_fetch versioned "$dest"
+check "fails" "$(is "$status" 1)"
+check "names the source and both digests" \
+  "$(contains "$out" "^::error::ci-tools: versioned: the bytes from github-release are not the pinned ones (pinned sha256 $TARRED, read sha256 $TARRED_CHANGED) — refusing$")"
+check "read the moved release's address" \
+  "$(is "$(asked_for "$log" "/github/example/tarred/releases/download/v2.0.0/tarred.tar.gz")" true)"
+check "the second source was not read" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+check "and nothing is at the destination" "$(nothing_at "$dest")"
+
+echo "case: a row whose version file is missing"
+base="http://127.0.0.1:1"
+versioned_manifest "$work/versioned-unpinned" 1.0.0
+rm -- "$work/versioned-unpinned/VERSION_PIN"
+manifest="$work/versioned-unpinned/.github/ci-tools.yaml"
+run ci_tools_digest versioned
+check "fails" "$(is "$status" 1)"
+check "naming the row and the file" \
+  "$(contains "$out" "^::error::ci-tools: versioned: this row takes its version from VERSION_PIN, which this run cannot read")"
+
+echo "case: ci_tools_entry"
+# An entry that names its pin file is found by that pin, and holds its url and digest once.
+manifest="$work/versioned/.github/ci-tools.yaml"
+run ci_tools_entry .solo-pin digest
+check "prints the entry's digest" "$(is "$out" "$JJLIKE")"
+run ci_tools_entry .solo-pin url
+check "and its url as written, its placeholders left for the install to fill" \
+  "$(is "$out" 'https://github.com/${owner}/${repo}/releases/download/${tag}/solo-${tag}.tar.gz')"
+run ci_tools_entry .other-pin digest
+check "a pin no entry names fails" "$(is "$status" 1)"
+check "naming the pin" \
+  "$(contains "$out" "^::error::ci-tools: .other-pin: .* holds 0 no_second_source entries whose pin is .other-pin")"
+run ci_tools_entry .solo-pin pinned_in
+check "a field the entry does not carry fails" "$(is "$status" 1)"
+check "naming the field" "$(contains "$out" "carries no field 'pinned_in'")"
+manifest=$fixture_manifest
 
 echo "case: ci_tools_source_name"
 # The one reader of a source word: .github/actions/setup-bun takes both of its words from here, so

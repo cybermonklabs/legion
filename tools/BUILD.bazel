@@ -69,6 +69,7 @@ filegroup(
     visibility = [
         "//packages/daemon:__pkg__",
         "//packages/daemon/image/go:__pkg__",
+        "//tools/notices-lock:__pkg__",
     ],
 )
 

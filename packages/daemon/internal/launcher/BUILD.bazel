@@ -136,7 +136,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":launcher_go_srcs",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep

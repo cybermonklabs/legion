@@ -14,8 +14,8 @@
 #   read as one space. A file that holds no such line, or more than one, is refused.
 #
 # It reports every difference, each in an ::error line that ends with the command that writes the
-# lock again: the compile command, run in packages/daemon/docker/azure-cli with the uv the worker
-# image pins (ARG UV_VERSION). It reads those two files and nothing else, so it resolves nothing
+# lock again: the compile command, run in packages/daemon/docker/azure-cli with the uv the `uv` row
+# of .github/ci-tools.yaml pins. It reads those two files and nothing else, so it resolves nothing
 # and starts no other program.
 # why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
 #
@@ -146,7 +146,7 @@ if problems:
     rewrite = source_command or lock_command
     if rewrite:
         again = (f"To write the lock again, run in {DIRECTORY}, with the uv "
-                 f"packages/daemon/docker/worker.Dockerfile pins (ARG UV_VERSION): {rewrite}")
+                 f"the `uv` row of .github/ci-tools.yaml pins: {rewrite}")
     else:
         again = (f"Neither file gives the command that writes the lock again. Write it in "
                  f"{SOURCE}'s comment, then run it in {DIRECTORY}")

@@ -12,7 +12,7 @@ go_test(
     name = "podsafety_test",
     srcs = ["podsafety_test.go"],
     data = [
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "//packages/daemon/image:constants.bzl",  # keep
     ],
     deadline = 900,  # keep
     embed = [":podsafety"],

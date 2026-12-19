@@ -665,15 +665,16 @@ func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 	}
 }
 
-// The worker image installs its gh extensions at GhExtensionsDir, the one directory the shim
-// links from, so a move of either is a move of both.
+// The worker image installs its gh extensions under GH_EXTENSIONS_DIR of
+// packages/daemon/image/constants.bzl, the directory its gh-extensions layer is packed at, and the
+// shim links from GhExtensionsDir, so a move of either is a move of both.
 func TestTheWorkerImageShipsItsGhExtensionsWhereTheShimLinksFrom(t *testing.T) {
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
+	constants, err := os.ReadFile(filepath.Join("..", "..", "image", "constants.bzl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "COPY --from=tools /opt/tools/gh-extensions " + GhExtensionsDir + "\n"
-	if got := strings.Count(string(dockerfile), want); got != 1 {
-		t.Errorf("worker.Dockerfile holds %q %d times, want once", strings.TrimSpace(want), got)
+	want := "GH_EXTENSIONS_DIR = \"" + GhExtensionsDir + "\"\n"
+	if got := strings.Count(string(constants), want); got != 1 {
+		t.Errorf("constants.bzl holds %q %d times, want once", strings.TrimSpace(want), got)
 	}
 }

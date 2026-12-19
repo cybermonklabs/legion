@@ -12,7 +12,8 @@ def github_targets():
     # judges real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so
     # Bazel runs it alone. Its real Runner.Worker case passes over under Bazel, whose server is no
     # child of the step: ci-leg.sh prepare runs that case on its step's shell in the leg that holds
-    # this target. Its real-gh cases run the declared gh (2.107.0; Ubuntu's gh 2.45 fails them).
+    # this target. Its real-gh cases run the declared gh (the gh row of .github/ci-tools.yaml;
+    # Ubuntu's gh 2.45 fails them).
     tool_harness_test(
         name = "gh_read_test",
         src = "gh-read.test.sh",

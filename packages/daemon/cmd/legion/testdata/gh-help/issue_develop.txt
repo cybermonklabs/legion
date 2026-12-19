@@ -9,14 +9,15 @@ USAGE
   gh issue develop {<number> | <url>} [flags]
 
 FLAGS
-  -b, --base string          Name of the remote branch you want to make your new branch from
-      --branch-repo string   Name or URL of the repository where you want to create your new branch
-  -c, --checkout             Checkout the branch after creating it
-  -l, --list                 List linked branches for the issue
-  -n, --name string          Name of the branch to create
+  -b, --base string             Name of the remote branch you want to make your new branch from
+      --branch-repo string      Name or URL of the repository where you want to create your new branch
+  -c, --checkout[=true|false]   Checkout the branch after creating it
+  -l, --list[=true|false]       List linked branches for the issue
+  -n, --name string             Name of the branch to create
+      --worktree path           Check out the branch into a worktree at the given path
 
 INHERITED FLAGS
-      --help                     Show help for command
+      --help[=true|false]        Show help for command
   -R, --repo [HOST/]OWNER/REPO   Select another repository using the [HOST/]OWNER/REPO format
 
 EXAMPLES
@@ -31,6 +32,9 @@ EXAMPLES
   
   # Create a branch for issue 123 and check it out
   $ gh issue develop 123 --checkout
+  
+  # Create a branch for issue 123 and check it out in a worktree
+  $ gh issue develop 123 --checkout --worktree /path/to/wt-feature
   
   # Create a branch in repo monalisa/cli for issue 123 in repo cli/cli
   $ gh issue develop 123 --repo cli/cli --branch-repo monalisa/cli

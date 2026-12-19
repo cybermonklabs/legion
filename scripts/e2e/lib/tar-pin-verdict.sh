@@ -48,7 +48,7 @@ tar_pin_inputs() {
     ubuntu-imports.txt ubuntu-kernel.txt ubuntu-enosys.txt debian-kernel.txt debian-enosys.txt
 }
 
-# tar_pin_version_ok VERSION answers 0 for a version the tar stage of worker.Dockerfile takes, by
+# tar_pin_version_ok VERSION answers 0 for a version the worker image's GNU tar build takes, by
 # the stage's own test: <upstream>-<revision>, starting with a digit, of [A-Za-z0-9.+~-] alone,
 # so with no epoch.
 tar_pin_version_ok() {
@@ -56,48 +56,86 @@ tar_pin_version_ok() {
   case $1 in *[!A-Za-z0-9.+~-]* | *-) return 1 ;; esac
 }
 
-# tar_pin_parse FILE reads the pin from FILE's text: its three lines that start with
-# `ARG TAR_VERSION=`, `ARG TAR_ORIG_SHA256=` and `ARG TAR_DEBIAN_SHA256=`. It is the one reader of
-# that shape: tar-pin.sh reads worker.Dockerfile with it, and the test reads back the three lines
-# a newer version makes the verdict print. It prints `<version> <orig sha256> <debian sha256>` and
-# answers 0 when FILE holds each line once, the version is one tar_pin_version_ok takes, and each
-# SHA-256 is 64 lowercase hex characters. Otherwise it prints one line naming FILE and each
-# problem, and answers 1.
+# tar_pin_parse FILE reads the pin from FILE's text: its two http_file rows named tar_source_orig
+# and tar_source_debian, each written as packages/daemon/image/image.MODULE.bazel writes them, one
+# attribute a line, its downloaded_file_path `<version>/<file>`. It is the one reader of that
+# shape: tar-pin.sh reads image.MODULE.bazel with it, and the test reads back the two rows a newer
+# version makes the verdict print. It prints `<version> <orig sha256> <debian sha256>` and answers
+# 0 when FILE holds each row once, both rows name one version, that version is one
+# tar_pin_version_ok takes, and each sha256 is 64 lowercase hex characters. Otherwise it prints
+# one line naming FILE and each problem, and answers 1.
 tar_pin_parse() {
-  local file=$1 line i problems=''
-  local names=(TAR_VERSION TAR_ORIG_SHA256 TAR_DEBIAN_SHA256) counts=(0 0 0) values=('' '' '')
+  local file=$1 line i block='' name='' path='' sum='' problems='' version=''
+  local rows=(tar_source_orig tar_source_debian) counts=(0 0) paths=('' '') sums=('' '')
+  local versions=('' '')
   if [ ! -r "$file" ]; then
     echo "$file: it cannot be read"
     return 1
   fi
   while IFS= read -r line || [ -n "$line" ]; do
-    for i in 0 1 2; do
-      if [[ $line == "ARG ${names[i]}="* ]]; then
-        counts[i]=$((counts[i] + 1))
-        values[i]=${line#"ARG ${names[i]}="}
-      fi
-    done
+    if [ "$line" = "http_file(" ]; then
+      block=1 name='' path='' sum=''
+    elif [ "$line" = ")" ] && [ -n "$block" ]; then
+      for i in 0 1; do
+        if [ "$name" = "${rows[i]}" ]; then
+          counts[i]=$((counts[i] + 1))
+          paths[i]=$path
+          sums[i]=$sum
+        fi
+      done
+      block=''
+    elif [ -n "$block" ] && [[ $line =~ ^\ +(name|downloaded_file_path|sha256)\ =\ \"([^\"]*)\",$ ]]; then
+      case ${BASH_REMATCH[1]} in
+        name) name=${BASH_REMATCH[2]} ;;
+        downloaded_file_path) path=${BASH_REMATCH[2]} ;;
+        sha256) sum=${BASH_REMATCH[2]} ;;
+      esac
+    fi
   done < "$file"
-  for i in 0 1 2; do
+  for i in 0 1; do
     if [ "${counts[i]}" -ne 1 ]; then
-      problems+="; it holds ${counts[i]} ARG ${names[i]}= lines, where a pin holds one"
-    elif [ "$i" -eq 0 ] && ! tar_pin_version_ok "${values[i]}"; then
-      problems+="; ARG TAR_VERSION is '${values[i]}', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch"
-    elif [ "$i" -gt 0 ] && ! [[ ${values[i]} =~ ^[0-9a-f]{64}$ ]]; then
-      problems+="; ARG ${names[i]} is '${values[i]}', which is no SHA-256 of 64 lowercase hex characters"
+      problems+="; it holds ${counts[i]} http_file rows named ${rows[i]}, where a pin holds one"
+      continue
+    fi
+    if [[ ${paths[i]} == ?*/?* ]]; then
+      versions[i]=${paths[i]%%/*}
+    else
+      problems+="; the ${rows[i]} row's downloaded_file_path is '${paths[i]}', which is no <version>/<file>"
+    fi
+    if ! [[ ${sums[i]} =~ ^[0-9a-f]{64}$ ]]; then
+      problems+="; the ${rows[i]} row's sha256 is '${sums[i]}', which is no SHA-256 of 64 lowercase hex characters"
     fi
   done
+  if [ -n "${versions[0]}" ] && [ -n "${versions[1]}" ] && [ "${versions[0]}" != "${versions[1]}" ]; then
+    problems+="; the tar_source_orig row is of tar '${versions[0]}' and the tar_source_debian row of tar '${versions[1]}', where a pin is of one version"
+  fi
+  version=${versions[0]:-${versions[1]}}
+  if [ -n "$version" ] && ! tar_pin_version_ok "$version"; then
+    problems+="; the rows' version is '$version', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch"
+  fi
   if [ -n "$problems" ]; then
     echo "$file: ${problems#; }"
     return 1
   fi
-  printf '%s %s %s\n' "${values[@]}"
+  printf '%s %s %s\n' "$version" "${sums[0]}" "${sums[1]}"
 }
 
-# tar_pin_lines VERSION ORIG DEBIAN prints the three ARG lines of that pin, as worker.Dockerfile
-# holds them.
+# tar_pin_row NAME VERSION FILE SHA256 prints the http_file row NAME of that file of tar VERSION's
+# source package, as image.MODULE.bazel holds it. Its snapshot.ubuntu.com address names the time
+# YYYYMMDDTHHMMSSZ, which the commit that pastes the row replaces with its own UTC time.
+tar_pin_row() {
+  printf 'http_file(\n    name = "%s",\n    downloaded_file_path = "%s/%s",\n    sha256 = "%s",\n    urls = [\n' "$1" "$2" "$3" "$4"
+  printf '        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/%s/%s",\n' "$2" "$3"
+  printf '        "https://snapshot.ubuntu.com/ubuntu/YYYYMMDDTHHMMSSZ/pool/main/t/tar/%s",\n' "$3"
+  printf '        "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/%s",\n    ],\n)\n' "$3"
+}
+
+# tar_pin_lines VERSION ORIG DEBIAN prints the two rows of that pin, as image.MODULE.bazel holds
+# them, a blank line between them.
 tar_pin_lines() {
-  printf 'ARG TAR_VERSION=%s\nARG TAR_ORIG_SHA256=%s\nARG TAR_DEBIAN_SHA256=%s\n' "$1" "$2" "$3"
+  tar_pin_row tar_source_orig "$1" "tar_${1%-*}.orig.tar.xz" "$2"
+  echo
+  tar_pin_row tar_source_debian "$1" "tar_$1.debian.tar.xz" "$3"
 }
 
 # tar_pin_index_file INDEXTARGETS SUITE COMPONENT prints the file of the one line
@@ -364,7 +402,7 @@ tar_pin_pocket() {
       tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version, and the tar stage takes no version of that form (<upstream>-<revision> of [A-Za-z0-9.+~-] without an epoch): read its stanza (sources-tar.txt)"
       return 1
     fi
-    tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version. Move the pin to it: paste these three lines over the ARG TAR_ lines of packages/daemon/docker/worker.Dockerfile, and set its ARG UBUNTU_SNAPSHOT to the UTC time of that commit in the form YYYYMMDDTHHMMSSZ, in one commit:
+    tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version. Move the pin to it: paste these two rows over the tar_source_orig and tar_source_debian rows of packages/daemon/image/image.MODULE.bazel, with YYYYMMDDTHHMMSSZ in their snapshot.ubuntu.com addresses replaced by the UTC time of that commit, in one commit:
 $(tar_pin_lines "$newest" "$orig_index" "$debian_index")"
     return 1
   fi
@@ -438,7 +476,7 @@ tar_pin_ubuntu() {
 }
 
 # tar_pin_verdict PIN_FILE DIR is the report's verdict: the pin that PIN_FILE's text holds
-# (tar_pin_parse; tar-pin.sh gives it worker.Dockerfile) against the resolute-security stanzas of
+# (tar_pin_parse; tar-pin.sh gives it image.MODULE.bazel) against the resolute-security stanzas of
 # the evidence directory DIR (tar_pin_pocket), and the two controls of DIR (tar_pin_debian and
 # tar_pin_ubuntu). It judges every part, so a run prints each failure it holds, and answers 0 only
 # when every part holds.

@@ -64,11 +64,11 @@
 #      reads the whole string, not the eight characters alone.
 #   3. a version this repository pins elsewhere that no row carries: no `oven/bun` row at the
 #      version `.bun-version` locks, with or without the `-slim` suffix, or no `library/golang`
-#      row at `packages/daemon/docker/worker.Dockerfile#ARG GO_VERSION`. A row for another
+#      row at the version of go.work's `go` line. A row for another
 #      version is admitted, so raising Bun or Go is two commits: the new version's row first,
 #      which the ci-images job of image-publish.yaml copies, then the pin and every FROM. One commit holding
 #      both would let a consumer job pull the new digest while that same run's copy is still
-#      landing it. Rule 7 below is what keeps a Go FROM on the row the ARG names. This rule and
+#      landing it. Rule 7 below is what keeps a Go FROM on the row go.work names. This rule and
 #      rule 7 read a row's repository with Docker Hub's implicit `library/` written out, so
 #      `docker.io/golang:1.27.1-alpine` and `docker.io/library/golang:1.27.1-alpine` are one
 #      repository to both of them.
@@ -99,11 +99,12 @@
 #      still serves copies whose rows are gone. A bump keeps the row its FROMs leave for this
 #      reason, and a kept row may go once no pin or FROM names it,
 #   7. a FROM of a Dockerfile in CI's reach whose row copies library/golang at a version other
-#      than ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
+#      than go.work's `go` line. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
-#      other row: that stage would build with the other Go, and the worker's toolchain stage
-#      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
-#      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
+#      other row: that stage would build with the other Go, and every Go build of this
+#      repository and the worker image's /opt/go take the SDK go.work selects. A bump's second
+#      commit moves go.work's go line and every FROM together, so it
+#      passes, and it keeps the row go.work left, so a FROM left behind on that row still fails
 #      here. A reference outside a Dockerfile builds no stage, so this rule passes it on any
 #      digest of the package (rule 5), a kept golang row's among them.
 #      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
@@ -426,7 +427,7 @@ PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # puts crane on PATH in MIRROR_JOB, which runs the copy, and in the test leg that runs this mode.
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
-WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
+GO_WORK = Path("go.work")
 # MODULE.bazel's oci.pull calls fetch the images requires-docker tests load, each for the
 # oci_load of LOADERS that has the pull's name, and IMAGE_TAGS_FILE's IMAGE_TAGS gives each loader
 # the tag it loads its image under. Rule 11 holds the two to each other and to the rows. A pull
@@ -437,7 +438,7 @@ IMAGE_TAGS_FILE = Path("bazel/images/tags.bzl")
 LOADERS = "//bazel/images"
 BASE_PREFIX = "base_"
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
-# pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
+# pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to go.work's go line. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
 # out.
 BUN_REPOSITORY = "oven/bun"
@@ -590,7 +591,7 @@ VARIABLE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 STEP_EXPRESSION = re.compile(r"\s*\$\{\{\s*([^{}]+?)\s*\}\}\s*")
 ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S*)")
 STRING = re.compile(r"\"([^\"\n\\]*)\"|'([^'\n\\]*)'|`([^`\n\\]*)`")
-GO_VERSION_ARG = re.compile(r"^ARG\s+GO_VERSION=(\S+)\s*$")
+GO_DIRECTIVE = re.compile(r"^go\s+(\S+)\s*$")
 FETCH_VERBS = {"pull", "run", "create"}
 
 problems: list[str] = []
@@ -1093,19 +1094,20 @@ for row in readable:
 if not BUN_PIN.is_file():
     fatal(f"{BUN_PIN} is missing: the oven/bun rows of {CI_IMAGES} carry the version it pins")
 bun_pin = BUN_PIN.read_text().strip()
-worker_text = read_text(WORKER_DOCKERFILE)
-if worker_text is None:
+go_work_text = read_text(GO_WORK)
+if go_work_text is None:
     fatal(
-        f"{WORKER_DOCKERFILE} is missing or is not readable as text: the library/golang row of "
-        f"{CI_IMAGES} carries the version its ARG GO_VERSION pins"
+        f"{GO_WORK} is missing or is not readable as text: the library/golang row of "
+        f"{CI_IMAGES} carries the version its go line pins"
     )
 go_pin = ""
-for text in worker_text.splitlines():
-    found = GO_VERSION_ARG.match(text)
+for text in go_work_text.splitlines():
+    found = GO_DIRECTIVE.match(text)
     if found:
         go_pin = found.group(1)
+        break
 if not go_pin:
-    fatal(f"{WORKER_DOCKERFILE} declares no ARG GO_VERSION=<version>, which a golang row copies")
+    fatal(f"{GO_WORK} holds no `go <version>` line, which a golang row copies")
 
 carried_by: dict[str, list[str]] = {BUN_REPOSITORY: [], GOLANG_REPOSITORY: []}
 for _, kind, source, _, _ in readable:
@@ -1126,9 +1128,9 @@ if not any(carried in {bun_pin, f"{bun_pin}-slim"} for carried in carried_by[BUN
 if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_REPOSITORY]):
     problems.append(
         f"{CI_IMAGES}:{key_line(document, 'images')}: no row copies library/golang at the "
-        f"version {WORKER_DOCKERFILE} pins ARG GO_VERSION={go_pin}. Add the row "
+        f"version {GO_WORK} pins, go {go_pin}. Add the row "
         f"golang:{go_pin}-alpine and name its digest, and {MIRROR_JOB} publishes it. Raising Go "
-        f"is two commits: this row first, then the ARG and every FROM."
+        f"is two commits: this row first, then {GO_WORK}'s go line and every FROM."
     )
 
 # ---------------------------------------------------------------- the files git tracks
@@ -1297,10 +1299,10 @@ def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
         version = one_line(carried) if carried else "no version this check can read"
         problems.append(
             f"{path}:{line}: {how} names the row for {one_line(row.source)} on line {row.line} of "
-            f"{CI_IMAGES}, which copies Go {version}, and {WORKER_DOCKERFILE} pins "
-            f"ARG GO_VERSION={go_pin}. A stage that builds with another Go is not the Go the "
-            f"worker's toolchain stage downloads, so name the row at {go_pin} here. Raising Go "
-            f"is two commits: that row first, then the ARG and every FROM together."
+            f"{CI_IMAGES}, which copies Go {version}, and {GO_WORK} pins "
+            f"go {go_pin}. A stage that builds with another Go is not the Go every Go build "
+            f"of this repository takes, so name the row at {go_pin} here. Raising Go "
+            f"is two commits: that row first, then {GO_WORK}'s go line and every FROM together."
         )
 
 

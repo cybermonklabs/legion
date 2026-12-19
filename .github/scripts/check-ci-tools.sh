@@ -19,8 +19,9 @@
 # THE RULES. Each fails naming the file, the line and the remedy.
 #
 #   1. Shape.
-#      Every row carries `name`, `version`, `digest`, `digest_of`, `primary_source`, `primary`,
-#      `primary_digest`, `primary_digest_of`, `primary_member`, `second_source` and `max_time`,
+#      Every row carries `name`, `version` or `version_file`, `digest`, `digest_of`,
+#      `primary_source`, `primary`, `primary_digest`, `primary_digest_of`, `primary_member`,
+#      `second_source` and `max_time`,
 #      and two more the word in its `second_source` decides: `mirror_from` and `mirror_member`
 #      for `ghcr-mirror`, `npm_package` and `npm_member` for `npm`, and `second_url` and
 #      `second_member` for `github-release`, `pypi`, `pulumi-releases`, `helm-releases` and
@@ -36,6 +37,12 @@
 #      `pypi`, `pulumi-releases`, `helm-releases` or `nodejs-dist` — because a copy this
 #      repository fills and the npm package Bun publishes beside its own release are no origin of
 #      the bytes, and that refusal names the side the word was written on, as the helper's does.
+#      A row whose version another file pins names that file, from the repository's root, in
+#      `version_file`, and carries no `version`: that file is readable and pins a version, which
+#      is the row's, and each `{version}` of the row is it, as .github/scripts/ci-tools.sh fills
+#      it for every reader. Such a row's URLs write `{version}` and never the version itself,
+#      since a copy of it is what a raise of the file would leave behind, and a row with no
+#      `version_file` holds no `{version}`, which nothing would fill.
 #      A row's `primary`, where it is not empty, holds the row's `version`, and so do its
 #      `mirror_from` and its `second_url`: a row whose version and URL disagree installs one
 #      version and pins another, and no URL of this manifest escapes that rule.
@@ -67,15 +74,12 @@
 #      be checked against a binary and called equal.
 #
 #   2. Each row agrees with the pin that decides which version a job installs.
-#      Every `bun-*` row's `version` is the content of .bun-version.
-#      The `jj` row's `version` is the part of `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` after the `@`, and its
-#      `primary_digest` is that file's `ARG JJ_SHA256`: the image's tools stage holds the release
-#      tarball to that ARG, and .github/actions/install-jj and bazel/ci_tools.bzl hold the same
-#      tarball to this row's `primary_digest` before they take `primary_member` out of it.
-#      The `uv` row's `version` is that file's `ARG UV_VERSION` and its `primary_digest` is that
-#      file's `ARG UV_SHA256`, the same pair the jj row answers to, and for the same reason:
-#      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
-#      install one tool and check one archive.
+#      Every `bun-*` row takes its version from .bun-version, its `version_file`, and holds none
+#      of its own, since every job installs the Bun that file pins.
+#      The jj, mise, uv and bazelisk rows are their own pins: .github/actions/install-jj,
+#      install-uv and setup-bazel install them on a runner, and the worker image takes each from
+#      its row (bazel/ci_tools.bzl's ci_tools_archive), so no other file holds their versions or
+#      digests.
 #      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
 #      pin the plugin at.
 #      The `helm` row's `version` is the version of the last
@@ -86,21 +90,14 @@
 #      .github/scripts/fetch-ci-tool.sh and refuses it at another version, so a row at another
 #      version breaks both. That file is read only where a helm row exists, and then a file that
 #      is missing, is not readable as text, or holds no such line is refused too.
-#      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
-#      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
-#      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
-#      any download to that row's digest, so another version's download fails rather than runs.
-#      A .bazelversion with no bazel row, or a bazel row with no readable, nonempty .bazelversion,
-#      is refused too. The `bazel-aarch64` row answers to it through the -aarch64 clause below.
-#      The `bazelisk` row's `version` is the worker image's `ARG BAZELISK_VERSION` and its
-#      `digest` is that image's `ARG BAZELISK_SHA256`; the `bazel` row's `version` is that image's
-#      `ARG BAZEL_VERSION` and its `digest` is that file's `ARG BAZEL_SHA256`. The image's bazel
-#      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
-#      installs these rows on a runner, so the row and the image install one tool and check one
-#      binary.
-#      The lean rows answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain,
-#      which bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it
-#      fetches them, not this gate.
+#      The `bazel` and `bazel-aarch64` rows take their version from .bazelversion, their
+#      `version_file`, and hold none of its own: .github/actions/setup-bazel places the row's
+#      binary in bazelisk's cache under the version that file pins, and BAZELISK_VERIFY_SHA256
+#      holds any download to that row's digest, so another version's download fails rather than
+#      runs. A .bazelversion with no bazel row is refused too.
+#      The lean rows answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain and
+#      the agent-browser row to packages/daemon/image/agent-browser-pin, which
+#      bazel/ci_tools.bzl's ci_tools_archive holds each to when it fetches it, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      Every other row is its own pin, but for the -aarch64 rows below.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
@@ -109,8 +106,8 @@
 #      release of one tool. Such a row with no row of its base name is refused too, since it then
 #      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
 #      holds all three of them, aarch64 one included, to one pin.
-#      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
-#      name which of the two to move.
+#      Each refusal names both values and both files, and the pulumi-docker and helm ones name
+#      which of the two to move.
 #
 #   3. No file under .github/ fetches a tool asset no row of this manifest names and no
 #      no_second_source entry of it declines.
@@ -174,11 +171,13 @@
 #      written is a row.
 #
 #      A `no_second_source` entry records a URL that has no second source anywhere, and allows
-#      that one URL. It carries `url`, `digest`, `pinned_in` and `why`, and the gate holds it to
-#      the rules below, each refused in its own words:
-#        * its `url` occurs verbatim in some file under .github/ that this rule reads, the
-#          manifest itself not counted, so an entry whose install was deleted is refused and the
-#          list prunes itself;
+#      that one URL. It carries `url`, `digest` and `why`, and one of `pinned_in`, the file whose
+#      install writes that url and checks that digest itself, and `pin`, the pin file whose
+#      release it is, by which installs that read the url and the digest from the entry find it.
+#      The gate holds it to the rules below, each refused in its own words:
+#        * an entry that names `pinned_in`: its `url` occurs verbatim in some file under .github/
+#          that this rule reads, the manifest itself not counted, so an entry whose install was
+#          deleted is refused and the list prunes itself;
 #        * its `pinned_in` is neither this manifest nor a file whose name holds `.test.`: the
 #          entry's own `digest:` line is in the manifest and a fixture's digests are fed to a
 #          gate, so either would satisfy the rule below while nothing a job runs checked the
@@ -186,6 +185,11 @@
 #        * its `digest` is 64 lower-case bare hex, the file `pinned_in` names can be read as
 #          text, and that digest occurs in it, each refused in its own words, so one source
 #          never means no checksum;
+#        * an entry that names `pin` instead, the one place its url and its digest are written,
+#          is held to none of the three rules above, since no file writes its url: its `digest` is 64
+#          lower-case bare hex, and its `pin` is neither this manifest nor a test's fixture and is
+#          a readable file that pins something, since each install fills the url from it; an
+#          entry that carries both ways is refused;
 #        * where its `pinned_in` is a Dockerfile (a file named `<x>.Dockerfile`, `Dockerfile.<x>`
 #          or plain `Dockerfile`), it carries `pinned_as: ARG <NAME>`, and its `digest` is the value
 #          of the last `ARG <NAME>=` line of that file, exactly. A Dockerfile checks a digest it
@@ -269,9 +273,12 @@ MODEL_TOOLS = Path(".github/actions/install-model-tools")
 CI_IMAGES = Path(".github/ci-images.yaml")
 BUN_PIN = Path(".bun-version")
 # The Bazel bazelisk runs: .github/actions/setup-bazel places the bazel row's binary where
-# bazelisk looks for the version this file names.
+# bazelisk looks for the version this file names, and the two bazel rows take theirs from it.
 BAZEL_PIN = Path(".bazelversion")
-WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
+BAZEL_ROWS = ("bazel", "bazel-aarch64")
+# The one placeholder of a row whose version another file pins: each `{version}` of its fields is
+# that file's version, read by every reader of the row.
+VERSION_PLACEHOLDER = "{version}"
 # The file the docker provider plugin's version is pinned in: the live programs read this
 # constant, so the row that fetches the plugin carries what it holds.
 PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
@@ -359,9 +366,12 @@ def one_of(words: tuple[str, ...]) -> str:
 # in the tree with the URL a job reads when no seam is set.
 NPM_BASE = "https://registry.npmjs.org"
 
-# A `no_second_source` entry: the one way a URL with no second source anywhere is allowed.
+# A `no_second_source` entry: the one way a URL with no second source anywhere is allowed. It
+# names its pin one of two ways: `pinned_in`, the file whose install writes its url and checks its
+# digest, or `pin`, the pin file whose release its installs read the url and the digest of here.
 NO_SECOND_SOURCE = "no_second_source"
-ENTRY_FIELDS = ("url", "digest", "pinned_in", "why")
+PIN_WAYS = ("pinned_in", "pin")
+ENTRY_FIELDS = ("url", "digest", "pinned_in or pin", "why")
 # The repository the bun rows cover although no row of them writes its URL: `oven-sh/setup-bun`
 # fetches that release asset, so every bun row's `primary` is empty and its second source is
 # npm. A row contributes the repository of the URLs it writes, and these rows write none, so
@@ -429,17 +439,9 @@ class Found(NamedTuple):
     built_remedy: str
 
 
-ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
-ARG_JJ_SHA256 = re.compile(r"^ARG\s+JJ_SHA256=(\S+)\s*$")
-ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
-ARG_UV_SHA256 = re.compile(r"^ARG\s+UV_SHA256=(\S+)\s*$")
-ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
-ARG_BAZELISK_SHA256 = re.compile(r"^ARG\s+BAZELISK_SHA256=(\S+)\s*$")
-ARG_BAZEL_VERSION = re.compile(r"^ARG\s+BAZEL_VERSION=(\S+)\s*$")
-ARG_BAZEL_SHA256 = re.compile(r"^ARG\s+BAZEL_SHA256=(\S+)\s*$")
 # Any `ARG <name>=<value>` line, for the line of a Dockerfile that holds a declined URL's digest.
 ARG_LINE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$")
-# The Go constant the live programs pin the docker provider plugin at, read as the Dockerfile's
+# The Go constant the live programs pin the docker provider plugin at, read as a Dockerfile's
 # ARGs are: one line, one value, and the last one the file declares.
 DOCKER_PLUGIN_VERSION = re.compile(r'^const\s+DockerPluginVersion\s*=\s*"([^"]*)"\s*$')
 # The helm command and version render-nats.sh runs, read the same way: the value of the last
@@ -641,13 +643,25 @@ for entry in entries:
             f"{', '.join(ENTRY_FIELDS)}"
         )
         continue
-    missing = [field for field in ENTRY_FIELDS if not str(entry.get(field) or "").strip()]
+    ways = [way for way in PIN_WAYS if str(entry.get(way) or "").strip()]
+    missing = [
+        field
+        for field in ENTRY_FIELDS
+        if field not in ENTRY_FIELDS[2:3] and not str(entry.get(field) or "").strip()
+    ] + ([] if ways else [ENTRY_FIELDS[2]])
     if missing:
         problems.append(
             f"{CI_TOOLS}:{line}: this {NO_SECOND_SOURCE} entry carries no "
             f"{', '.join(missing)}, and an entry carries {', '.join(ENTRY_FIELDS)}: the URL it "
-            f"declines, the digest its bytes are pinned at, the file that pins them, and why "
-            f"there is no second source."
+            f"declines, the digest its bytes are pinned at, the file that pins them or the pin "
+            f"file whose release they are, and why there is no second source."
+        )
+        continue
+    if len(ways) > 1:
+        problems.append(
+            f"{CI_TOOLS}:{key_line(entry, 'pin')}: this {NO_SECOND_SOURCE} entry carries both "
+            f"pinned_in and pin. An entry whose installs read its url and digest here names its "
+            f"pin file in `pin` and no file that writes them; keep the one way its installs read it."
         )
         continue
     url = str(entry["url"]).strip()
@@ -715,17 +729,25 @@ for row in rows:
         )
         continue
     wanted = COMMON_FIELDS + SECOND_FIELDS[second]
-    missing = [field for field in wanted if field not in row]
+    # A row whose version another file pins carries `version_file` in place of `version`.
+    takes_version = "version_file" in row
+    shown = ["version or version_file" if field == "version" else field for field in wanted]
+    missing = [
+        field for field in wanted if field not in row and not (field == "version" and takes_version)
+    ]
     if missing:
         problems.append(
             f"{CI_TOOLS}:{line}: the {name} row carries no {', '.join(missing)}, and a "
-            f"{second} row carries {', '.join(wanted)}."
+            f"{second} row carries {', '.join(shown)}."
         )
         continue
+    required = (*wanted, "version_file") if takes_version else wanted
     empty = [
         field
-        for field in wanted
-        if field not in MAY_BE_EMPTY and not str(row.get(field) or "").strip()
+        for field in required
+        if field not in MAY_BE_EMPTY
+        and not (field == "version" and takes_version)
+        and not str(row.get(field) or "").strip()
     ]
     if empty:
         problems.append(
@@ -772,7 +794,48 @@ for row in rows:
         )
         continue
 
-    version = str(row["version"]).strip()
+    if takes_version:
+        version_file = str(row["version_file"]).strip()
+        if "version" in row:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row carries a version and "
+                f"takes its version from {version_file} too. A row whose version another file "
+                f"pins holds no copy of it, so a raise moves that file alone: delete this line."
+            )
+            continue
+        pinned = read_text(Path(version_file))
+        if pinned is None or not pinned.strip():
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'version_file')}: the {name} row takes its version "
+                f"from {version_file}, which is missing, is not readable as text or pins no "
+                f"version, so no reader of this row can fill its {VERSION_PLACEHOLDER}."
+            )
+            continue
+        version = pinned.strip()
+        # The file is the one place the version is written: an address that writes it out is a
+        # copy a raise of the file leaves behind.
+        for field in ("primary", "mirror_from", "second_url"):
+            url = str(row.get(field) or "").strip()
+            if version in url:
+                problems.append(
+                    f"{CI_TOOLS}:{key_line(row, field)}: the {name} row's {field} is "
+                    f"{one_line(url)}, which writes {version}, the version {version_file} pins. "
+                    f"Write {VERSION_PLACEHOLDER} there, so a raise of that file moves this "
+                    f"address with it."
+                )
+        for field, value in list(row.items()):
+            if isinstance(value, str):
+                row[field] = value.replace(VERSION_PLACEHOLDER, version)
+        row["version"] = version
+    else:
+        for field, value in row.items():
+            if isinstance(value, str) and VERSION_PLACEHOLDER in value:
+                problems.append(
+                    f"{CI_TOOLS}:{key_line(row, field)}: the {name} row's {field} holds "
+                    f"{VERSION_PLACEHOLDER}, and this row names no version_file whose version fills "
+                    f"it, so every reader would read that text as written."
+                )
+        version = str(row["version"]).strip()
     for field in ("primary", "mirror_from", "second_url"):
         url = str(row.get(field) or "").strip()
         if url and version not in url:
@@ -803,21 +866,6 @@ for row in rows:
     readable.append(row)
 
 # ---------------------------------------------------------------- rule 2: the pins
-bun_pin = ""
-if BUN_PIN.is_file():
-    bun_pin = BUN_PIN.read_text().strip()
-else:
-    problems.append(
-        f"{BUN_PIN}:1: this file is missing, and every bun row of {CI_TOOLS} carries the version "
-        f"it pins"
-    )
-worker_text = read_text(WORKER_DOCKERFILE)
-if worker_text is None:
-    problems.append(
-        f"{WORKER_DOCKERFILE}:1: this file is missing or is not readable as text, and the jj, "
-        f"uv, bazelisk and bazel rows of {CI_TOOLS} carry the versions its ARG JJ_TOOL, "
-        f"ARG UV_VERSION, ARG BAZELISK_VERSION and ARG BAZEL_VERSION pin"
-    )
 pulumitest_text = read_text(PULUMITEST)
 if pulumitest_text is None:
     problems.append(
@@ -847,33 +895,7 @@ def is_dockerfile(path: Path) -> bool:
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
 
-jj_tool = jj_sha256 = uv_version = uv_sha256 = ""
-bazelisk_version = bazelisk_sha256 = bazel_version = bazel_sha256 = ""
-if worker_text is not None:
-    jj_tool = last_arg(ARG_JJ_TOOL, worker_text)
-    jj_sha256 = last_arg(ARG_JJ_SHA256, worker_text)
-    uv_version = last_arg(ARG_UV_VERSION, worker_text)
-    uv_sha256 = last_arg(ARG_UV_SHA256, worker_text)
-    bazelisk_version = last_arg(ARG_BAZELISK_VERSION, worker_text)
-    bazelisk_sha256 = last_arg(ARG_BAZELISK_SHA256, worker_text)
-    bazel_version = last_arg(ARG_BAZEL_VERSION, worker_text)
-    bazel_sha256 = last_arg(ARG_BAZEL_SHA256, worker_text)
-    for declared, name in (
-        (jj_tool, "ARG JJ_TOOL"),
-        (uv_version, "ARG UV_VERSION"),
-        (uv_sha256, "ARG UV_SHA256"),
-        (bazelisk_version, "ARG BAZELISK_VERSION"),
-        (bazelisk_sha256, "ARG BAZELISK_SHA256"),
-        (bazel_version, "ARG BAZEL_VERSION"),
-        (bazel_sha256, "ARG BAZEL_SHA256"),
-    ):
-        if not declared:
-            problems.append(
-                f"{WORKER_DOCKERFILE}:1: this file declares no {name}=<value>, and a row of "
-                f"{CI_TOOLS} carries what it pins"
-            )
-
-# The Go constant is read the way those ARGs are: the last line of the file that declares it.
+# The Go constant is read as a Dockerfile's ARGs are: the last line of the file that declares it.
 docker_plugin_version = ""
 if pulumitest_text is not None:
     docker_plugin_version = last_arg(DOCKER_PLUGIN_VERSION, pulumitest_text)
@@ -924,83 +946,35 @@ if "helm" in rows_by_name:
                 f"{CI_TOOLS} carries what it pins"
             )
 
-# .bazelversion is read where a bazel row exists or the file does: setup-bazel needs both pins
-# and refuses a mismatch before installing anything.
-bazel_pin = ""
-if "bazel" in rows_by_name or BAZEL_PIN.exists():
-    bazel_text = read_text(BAZEL_PIN)
-    if bazel_text is None:
-        problems.append(
-            f"{BAZEL_PIN}:1: this file is missing or is not readable as text, and the bazel row "
-            f"of {CI_TOOLS} carries the version it pins"
-        )
-    elif not bazel_text.strip():
-        problems.append(
-            f"{BAZEL_PIN}:1: this file pins no Bazel version, and the bazel row of {CI_TOOLS} "
-            f"carries the version it pins"
-        )
-    elif "bazel" not in rows_by_name:
-        problems.append(
-            f"{BAZEL_PIN}:1: this file pins Bazel {one_line(bazel_text)} and {CI_TOOLS} holds no "
-            f"bazel row, so .github/actions/setup-bazel cannot install it: add the bazel row "
-            f"and its bazel-aarch64 row at that version"
-        )
-    else:
-        bazel_pin = bazel_text.strip()
+# .bazelversion is read where it exists: setup-bazel installs the Bazel it pins from the bazel
+# row, so a tree that pins Bazel holds that row. The bazel rows read the file themselves, through
+# their `version_file`, and a row that cannot read it is refused by rule 1.
+if BAZEL_PIN.exists() and "bazel" not in names:
+    problems.append(
+        f"{BAZEL_PIN}:1: this file pins Bazel {one_line(read_text(BAZEL_PIN) or '')} and "
+        f"{CI_TOOLS} holds no bazel row, so .github/actions/setup-bazel cannot install it: add the "
+        f"bazel row and its bazel-aarch64 row, each taking its version from {BAZEL_PIN}"
+    )
 
 for row in readable:
     name = str(row["name"]).strip()
     version = str(row["version"]).strip()
-    digest = str(row["digest"]).strip()
-    if name.startswith("bun-") and bun_pin and version != bun_pin:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
-            f"{BUN_PIN} pins {bun_pin}. Every job installs the version that file pins, so this "
-            f"row pins the digest of a Bun no job runs. Raising Bun takes two commits, unlike "
-            f"raising any other tool here: the new oven/bun row of {CI_IMAGES} first, then "
-            f"{BUN_PIN}, the ARG BUN_VERSION default of {WORKER_DOCKERFILE} and every FROM on "
-            f"the row it leaves, and the three bun-* rows of this file move in that second "
-            f"commit, with {BUN_PIN}. No call site moves, because a call site names a row "
-            f"rather than a version; that is also why a second row of this tool would have no "
-            f"name one could use."
+    # The two pins a row takes its version from rather than holds it: every job installs the Bun
+    # .bun-version pins and the Bazel .bazelversion pins, so a row of either holds no copy of the
+    # version, which a raise of the file would leave behind.
+    pin_file = BUN_PIN if name.startswith("bun-") else BAZEL_PIN if name in BAZEL_ROWS else None
+    if pin_file is not None and str(row.get("version_file") or "").strip() != str(pin_file):
+        held = (
+            f"takes its version from {str(row['version_file']).strip()}"
+            if str(row.get("version_file") or "").strip()
+            else f"holds the version {version} itself"
         )
-    if name == "jj" and jj_tool:
-        wanted = jj_tool.rpartition("@")[2]
-        if version != wanted:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the jj row's version is {version} and "
-                f"{WORKER_DOCKERFILE} pins ARG JJ_TOOL={jj_tool}, whose version is {wanted}. "
-                f".github/actions/install-jj installs this row and the worker image installs the "
-                f"ARG's, and they are one tool."
-            )
-    if name == "jj" and jj_sha256:
-        primary_digest = str(row.get("primary_digest") or "").strip()
-        if primary_digest != jj_sha256:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the jj row's primary_digest is "
-                f"{one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
-                f"ARG JJ_SHA256={jj_sha256}. Both are the digest of the release tarball the jj "
-                f"binary is taken out of, so one of the two admits bytes the other refuses: move "
-                f"this row's primary_digest to the ARG's value, or the ARG to the row's."
-            )
-    if name == "uv" and uv_version and version != uv_version:
         problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'version')}: the uv row's version is {version} and "
-            f"{WORKER_DOCKERFILE} pins ARG UV_VERSION={uv_version}. The image's own toolchain "
-            f"stage builds uv from that ARG and .github/actions/install-uv installs this row, "
-            f"and they are one tool: move this row to the ARG's version, or the ARG to the "
-            f"row's."
+            f"{CI_TOOLS}:{key_line(row, 'version_file' if 'version_file' in row else 'version')}: "
+            f"the {name} row {held}, and every job installs the version {pin_file} pins: write "
+            f"`version_file: {pin_file}` in its place, so a raise moves that file and this row's "
+            f"digest and leaves no copy of the version behind."
         )
-    if name == "uv" and uv_sha256:
-        primary_digest = str(row.get("primary_digest") or "").strip()
-        if primary_digest != uv_sha256:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the uv row's primary_digest is "
-                f"{one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
-                f"ARG UV_SHA256={uv_sha256}. Both are the digest of the tarball that release "
-                f"serves, so one of the two admits bytes the other refuses: move this row's "
-                f"primary_digest to the ARG's value, or the ARG to the row's."
-            )
     if name == "pulumi-docker" and docker_plugin_version and version != docker_plugin_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the pulumi-docker row's version is "
@@ -1019,33 +993,6 @@ for row in readable:
             f"row of another version: move this row to the HELM= line's version, or that line to "
             f"the row's."
         )
-    if name == "bazel" and bazel_pin and version != bazel_pin:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'version')}: the bazel row's version is {version} and "
-            f"{BAZEL_PIN} pins {bazel_pin}. .github/actions/setup-bazel refuses that mismatch "
-            f"before installing anything: move this row and the bazel-aarch64 row to {bazel_pin}, "
-            f"or the file to the row's version."
-        )
-    for tool, arg_version, arg_sha256, version_arg, sha256_arg in (
-        ("bazelisk", bazelisk_version, bazelisk_sha256, "BAZELISK_VERSION", "BAZELISK_SHA256"),
-        ("bazel", bazel_version, bazel_sha256, "BAZEL_VERSION", "BAZEL_SHA256"),
-    ):
-        if name != tool:
-            continue
-        if arg_version and version != arg_version:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the {tool} row's version is {version} and "
-                f"{WORKER_DOCKERFILE} pins ARG {version_arg}={arg_version}. The image's bazel stage "
-                f"installs the ARG's release and .github/actions/setup-bazel this row's, and they "
-                f"are one tool: move this row to the ARG's version, or the ARG to the row's."
-            )
-        if arg_sha256 and digest != arg_sha256:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'digest')}: the {tool} row's digest is {digest} and "
-                f"{WORKER_DOCKERFILE} pins ARG {sha256_arg}={arg_sha256}. Both check the same "
-                f"release binary, so one of the two admits bytes the other refuses: move this "
-                f"row's digest to the ARG's value, or the ARG to the row's."
-            )
     if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
         base_name = name[: -len(ARM64_SUFFIX)]
         base = rows_by_name.get(base_name)
@@ -1177,7 +1124,11 @@ written: set[str] = set()
 # The files the entries name as their pin. The pass keeps the text of any of them it reads, so
 # an entry's digest rule does not open .github/workflows/ci.yaml a second time; a file outside
 # .github/ is read where it is used.
-pinned_paths = {Path(str(entry["pinned_in"]).strip()) for entry, _ in declines}
+pinned_paths = {
+    Path(str(entry["pinned_in"]).strip())
+    for entry, _ in declines
+    if str(entry.get("pinned_in") or "").strip()
+}
 pin_texts: dict[Path, str] = {}
 named = 0
 read_files = 0
@@ -1299,8 +1250,13 @@ for file in sorted(GITHUB.rglob("*")):
 # ------------------------------------------- the rules a no_second_source entry is held to
 for entry, repository in declines:
     url = str(entry["url"]).strip()
+    digest = str(entry["digest"]).strip()
+    # An entry whose installs read its url and digest here, finding it by its pin file: no file
+    # writes that url and no other file holds that digest, so the rules that look for either
+    # elsewhere are the pinned_in way's alone.
+    pin = Path(str(entry["pin"]).strip()) if str(entry.get("pin") or "").strip() else None
 
-    if url not in written:
+    if pin is None and url not in written:
         problems.append(
             f"{CI_TOOLS}:{key_line(entry, 'url')}: no file under {GITHUB} writes "
             f"{one_line(url)}, so this entry declines a second source for an install that is no "
@@ -1308,77 +1264,86 @@ for entry, repository in declines:
             f"fetches those bytes writes."
         )
 
-    digest = str(entry["digest"]).strip()
-    pinned_in = Path(str(entry["pinned_in"]).strip())
-    pin_text = pin_texts.get(pinned_in)
-    if pin_text is None and pinned_in.is_file():
-        pin_text = read_text(pinned_in)
     if not DIGEST.fullmatch(digest):
         problems.append(
             f"{CI_TOOLS}:{key_line(entry, 'digest')}: this entry's digest is {one_line(digest)}, "
             f"which is not 64 lower-case hex characters. Write it bare, exactly as the file that "
             f"pins those bytes writes it."
         )
-    elif pinned_in == CI_TOOLS or TEST_FILE in pinned_in.name:
-        # Before the rule below reads that file, because it would find the digest there: the
-        # entry's own `digest:` line is in the manifest, and a fixture's digests are the ones a
-        # test feeds to a gate.
-        problems.append(
-            f"{CI_TOOLS}:{key_line(entry, 'pinned_in')}: this entry names {pinned_in} as the file "
-            f"that pins these bytes, and that file fetches nothing and checks nothing, so it "
-            f"cannot be what pins them. Name the file whose install of these bytes checks the "
-            f"digest — the workflow, action or Dockerfile a job runs."
-        )
-    elif pin_text is None:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(entry, 'pinned_in')}: this entry names {pinned_in} as the file "
-            f"that pins these bytes, and that file is missing or is not readable as text. A URL "
-            f"with one source is pinned by a digest some file checks, or nothing holds it to "
-            f"anything."
-        )
-    elif digest not in pin_text:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(entry, 'digest')}: this entry's digest {digest} does not occur "
-            f"in {pinned_in}, the file it names as the pin, so nothing checks the bytes this "
-            f"entry declines a second source for. One source never means no checksum."
-        )
-    elif not str(entry.get("pinned_as") or "").strip() and is_dockerfile(pinned_in):
-        holders = [
-            (number, match[1])
-            for number, line in enumerate(pin_text.splitlines(), 1)
-            if (match := ARG_LINE.match(line)) and match[2] == digest
-        ]
-        where = (
-            f"{pinned_in}:{holders[-1][0]} holds it as ARG {holders[-1][1]}: add "
-            f"`pinned_as: ARG {holders[-1][1]}` to this entry."
-            if holders
-            else f"No ARG line of {pinned_in} holds {digest}: declare the digest the install "
-            f"checks as an ARG of that file, and name it in `pinned_as`."
-        )
-        problems.append(
-            f"{CI_TOOLS}:{key_line(entry, 'pinned_in')}: this entry names {pinned_in}, a "
-            f"Dockerfile, as the file that pins these bytes, and carries no `pinned_as: ARG "
-            f"<NAME>`. A Dockerfile checks a digest it holds as a build argument, and without that "
-            f"argument's name this gate can only find the digest somewhere in the file, which a "
-            f"comment that kept it after the ARG moved also satisfies. {where}"
-        )
-    elif str(entry.get("pinned_as") or "").strip():
-        pinned_as = str(entry["pinned_as"]).strip()
-        arg = re.fullmatch(r"ARG\s+(\w+)", pinned_as)
-        value = last_arg(re.compile(rf"^ARG\s+{arg[1]}=(\S+)\s*$"), pin_text) if arg else ""
-        if not arg:
+    elif pin is not None:
+        pin_text = read_text(pin)
+        if pin == CI_TOOLS or TEST_FILE in pin.name or not (pin_text or "").strip():
             problems.append(
-                f"{CI_TOOLS}:{key_line(entry, 'pinned_as')}: this entry's pinned_as is "
-                f"{one_line(pinned_as)}, and the one form it takes is `ARG <NAME>`, the build "
-                f"argument of {pinned_in} whose value is this entry's digest."
+                f"{CI_TOOLS}:{key_line(entry, 'pin')}: this entry names {pin} as the pin file "
+                f"whose release it is, and that file is this manifest, a test's fixture, missing, "
+                f"not readable as text or empty, so no install that finds this entry by it can "
+                f"name the release whose bytes the digest pins."
             )
-        elif value != digest:
+    else:
+        pinned_in = Path(str(entry["pinned_in"]).strip())
+        pin_text = pin_texts.get(pinned_in)
+        if pin_text is None and pinned_in.is_file():
+            pin_text = read_text(pinned_in)
+        if pinned_in == CI_TOOLS or TEST_FILE in pinned_in.name:
+            # Before the rule below reads that file, because it would find the digest there: the
+            # entry's own `digest:` line is in the manifest, and a fixture's digests are the ones
+            # a test feeds to a gate.
             problems.append(
-                f"{CI_TOOLS}:{key_line(entry, 'digest')}: this entry's digest is {digest} and "
-                f"{pinned_in} pins {pinned_as}={value or '(no such ARG)'}. The install checks the "
-                f"bytes against that ARG, so one of the two admits bytes the other refuses: move "
-                f"this digest to the ARG's value, or the ARG to this digest."
+                f"{CI_TOOLS}:{key_line(entry, 'pinned_in')}: this entry names {pinned_in} as the "
+                f"file that pins these bytes, and that file fetches nothing and checks nothing, so "
+                f"it cannot be what pins them. Name the file whose install of these bytes checks "
+                f"the digest — the workflow, action or Dockerfile a job runs."
             )
+        elif pin_text is None:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(entry, 'pinned_in')}: this entry names {pinned_in} as the "
+                f"file that pins these bytes, and that file is missing or is not readable as text. "
+                f"A URL with one source is pinned by a digest some file checks, or nothing holds "
+                f"it to anything."
+            )
+        elif digest not in pin_text:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(entry, 'digest')}: this entry's digest {digest} does not "
+                f"occur in {pinned_in}, the file it names as the pin, so nothing checks the bytes "
+                f"this entry declines a second source for. One source never means no checksum."
+            )
+        elif not str(entry.get("pinned_as") or "").strip() and is_dockerfile(pinned_in):
+            holders = [
+                (number, match[1])
+                for number, line in enumerate(pin_text.splitlines(), 1)
+                if (match := ARG_LINE.match(line)) and match[2] == digest
+            ]
+            where = (
+                f"{pinned_in}:{holders[-1][0]} holds it as ARG {holders[-1][1]}: add "
+                f"`pinned_as: ARG {holders[-1][1]}` to this entry."
+                if holders
+                else f"No ARG line of {pinned_in} holds {digest}: declare the digest the install "
+                f"checks as an ARG of that file, and name it in `pinned_as`."
+            )
+            problems.append(
+                f"{CI_TOOLS}:{key_line(entry, 'pinned_in')}: this entry names {pinned_in}, a "
+                f"Dockerfile, as the file that pins these bytes, and carries no `pinned_as: ARG "
+                f"<NAME>`. A Dockerfile checks a digest it holds as a build argument, and without "
+                f"that argument's name this gate can only find the digest somewhere in the file, "
+                f"which a comment that kept it after the ARG moved also satisfies. {where}"
+            )
+        elif str(entry.get("pinned_as") or "").strip():
+            pinned_as = str(entry["pinned_as"]).strip()
+            arg = re.fullmatch(r"ARG\s+(\w+)", pinned_as)
+            value = last_arg(re.compile(rf"^ARG\s+{arg[1]}=(\S+)\s*$"), pin_text) if arg else ""
+            if not arg:
+                problems.append(
+                    f"{CI_TOOLS}:{key_line(entry, 'pinned_as')}: this entry's pinned_as is "
+                    f"{one_line(pinned_as)}, and the one form it takes is `ARG <NAME>`, the build "
+                    f"argument of {pinned_in} whose value is this entry's digest."
+                )
+            elif value != digest:
+                problems.append(
+                    f"{CI_TOOLS}:{key_line(entry, 'digest')}: this entry's digest is {digest} and "
+                    f"{pinned_in} pins {pinned_as}={value or '(no such ARG)'}. The install checks "
+                    f"the bytes against that ARG, so one of the two admits bytes the other "
+                    f"refuses: move this digest to the ARG's value, or the ARG to this digest."
+                )
 
     covered_by = row_repositories.get(repository.casefold())
     if covered_by:

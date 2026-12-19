@@ -8,15 +8,17 @@ description: >-
   other test takes it).
 
   It fetches the linux-x64 archive of that release from the address GitHub serves a release asset
-  at, which is no GitHub API call, and holds it to `packages/daemon/docker/worker.Dockerfile#ARG OMP_SHA256`, the digest the worker image's tools stage checks the
-  same archive against, before it unpacks anything. The action reads no token. Until 2026-11-21 it
+  at, which is no GitHub API call, and holds it to the digest of the `no_second_source` entry of
+  .github/ci-tools.yaml whose `pin` is .omp-pin, which holds that address and that digest once for
+  this action and the worker image alike, before it unpacks anything. The action reads no token. Until 2026-11-21 it
   ran `mise install <pin>`, whose github backend reads the release through the API with the run's
   GITHUB_TOKEN; that token's hourly budget is shared by every job of this repository's CI, and
   when it ran out (`github rate limit: 0/15000 (core)`, before 17:24:15Z that day) the install
   failed in daemon-go, plugin-pack, pi-envoy and pi-legion alike.
 
-  A refusal names its cause and installs nothing: a pin of another shape, a Dockerfile with no
-  digest, a fetch that fails, or an archive whose sha256 is not the pinned one. There is no other
+  A refusal names its cause and installs nothing: a pin of another shape, a manifest with no entry
+  for the pin or no 64-hex digest in it, a fetch that fails, or an archive whose sha256 is not the
+  pinned one. There is no other
   source. The download stops within 80 seconds.
 runs:
   using: composite
@@ -25,7 +27,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        dockerfile=packages/daemon/docker/worker.Dockerfile
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        manifest=.github/ci-tools.yaml
         pin=$(<.omp-pin)
         # Each part of the pin — owner, repository, version — is one or more of [A-Za-z0-9._-] and
         # holds no `..`, so no part can be a path of its own or climb out of the one it stands in.
@@ -37,11 +41,15 @@ runs:
         owner=${BASH_REMATCH[1]}
         repo=${BASH_REMATCH[2]}
         tag=v${BASH_REMATCH[3]}
-        digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile")
+        digest=$(ci_tools_entry .omp-pin digest)
+        url=$(ci_tools_entry .omp-pin url)
         if ! [[ $digest =~ ^[0-9a-f]{64}$ ]]; then
-          echo "::error file=$dockerfile::install-omp: $dockerfile holds no ARG OMP_SHA256=<64 hex>, the sha256 of the archive $pin names (it read '$digest')" >&2
+          echo "::error file=$manifest::install-omp: the no_second_source entry of $manifest whose pin is .omp-pin holds '$digest', which is no sha256 of 64 lower-case hex" >&2
           exit 1
         fi
+        url=${url//'${owner}'/$owner}
+        url=${url//'${repo}'/$repo}
+        url=${url//'${tag}'/$tag}
         dir="$RUNNER_TEMP/omp-$digest"
         archive="$RUNNER_TEMP/omp.tar.gz"
         rm -rf "$dir" "$archive"
@@ -50,7 +58,7 @@ runs:
         # The release host can return HTTP 500 for about 7 s at a time.
         # The retry delay lets the next attempt start after such a burst.
         if ! timeout -k 5s 75s curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 \
-          -o "$archive" "https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz"; then
+          -o "$archive" "$url"; then
           echo "::error::install-omp: the release archive of $pin did not download, so nothing is installed" >&2
           rm -f "$archive"
           exit 1
@@ -58,7 +66,7 @@ runs:
         got=$(sha256sum "$archive")
         got=${got%% *}
         if [ "$got" != "$digest" ]; then
-          echo "::error file=$dockerfile::install-omp: the archive of $pin has sha256 $got, and ARG OMP_SHA256 of $dockerfile pins $digest, so it is refused and nothing is installed" >&2
+          echo "::error file=$manifest::install-omp: the archive of $pin has sha256 $got, and the entry of $manifest whose pin is .omp-pin pins $digest, so it is refused and nothing is installed" >&2
           rm -f "$archive"
           exit 1
         fi

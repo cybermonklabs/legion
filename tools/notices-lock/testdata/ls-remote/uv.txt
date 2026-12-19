@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/astral-sh/uv.git refs/tags/0.13.5 'refs/tags/0.13.5^{}'
+46776a95d6686ac0160c10611327ce491e6b202f	refs/tags/0.13.5

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -9,12 +9,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // evidence directory and runs tar_pin_verdict on them, sourced as the script sources it. No row
 // runs docker or dpkg: the newest version of a pocket is the answer dpkg --compare-versions
 // printed in the Ubuntu container (newest-*.txt). The tests of the shared shapes read the real
-// worker.Dockerfile's pin, and read the lines a newer version prints back as a pin.
+// image.MODULE.bazel's two tar rows, and read the rows a newer version prints back as a pin.
 
 const root = join(import.meta.dir, "..", "..", "..");
 const lib = join(import.meta.dir, "tar-pin-verdict.sh");
 const testdata = join(import.meta.dir, "testdata", "tar-pin");
-const workerDockerfile = join(root, "packages", "daemon", "docker", "worker.Dockerfile");
+const imageModule = join(root, "packages", "daemon", "image", "image.MODULE.bazel");
 const scratch = temporaryDirectories("tar-pin-verdict");
 
 type Run = { code: number; stdout: string; stderr: string };
@@ -55,9 +55,17 @@ const newer: Pin = {
   debian: "f248dac2f4414d9dbaa8477e060e6ff5a36fdf63cf75b63b073c5d28edf8a481",
 };
 
-/** PIN's three ARG lines, as worker.Dockerfile holds them. */
-const argLines = (pin: Pin) =>
-  `ARG TAR_VERSION=${pin.version}\nARG TAR_ORIG_SHA256=${pin.orig}\nARG TAR_DEBIAN_SHA256=${pin.debian}\n`;
+/** The http_file row NAME of FILE of tar VERSION's source package, as image.MODULE.bazel holds it. */
+const row = (name: string, version: string, file: string, sha256: string) =>
+  `http_file(\n    name = "${name}",\n    downloaded_file_path = "${version}/${file}",\n    sha256 = "${sha256}",\n    urls = [\n` +
+  `        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${version}/${file}",\n` +
+  `        "https://snapshot.ubuntu.com/ubuntu/YYYYMMDDTHHMMSSZ/pool/main/t/tar/${file}",\n` +
+  `        "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}",\n    ],\n)\n`;
+
+/** PIN's two rows, as image.MODULE.bazel holds them. */
+const pinRows = (pin: Pin) =>
+  `${row("tar_source_orig", pin.version, `tar_${pin.version.replace(/-[^-]*$/, "")}.orig.tar.xz`, pin.orig)}\n` +
+  row("tar_source_debian", pin.version, `tar_${pin.version}.debian.tar.xz`, pin.debian);
 
 /** tar_pin_parse's answer for PIN. */
 const parsed = (pin: Pin): Run => ({
@@ -134,8 +142,8 @@ const behind: Inputs = {
 
 /** tar_pin_verdict on the evidence directory INPUTS make. */
 function verdict(inputs: Inputs): Run {
-  const pinFile = join(scratch(), "worker.Dockerfile");
-  writeFileSync(pinFile, argLines(inputs.pin));
+  const pinFile = join(scratch(), "image.MODULE.bazel");
+  writeFileSync(pinFile, pinRows(inputs.pin));
   const dir = scratch();
   const copy = (fixture: string | undefined, name: string) => {
     if (fixture !== undefined) copyFileSync(join(testdata, fixture), join(dir, name));
@@ -184,34 +192,53 @@ const debianHolds =
 const ubuntuHolds =
   "tar pin: Ubuntu's control holds: --imports refuses Ubuntu's tar, ubuntu-kernel passes every case, and ubuntu-enosys passes create and create-gzip and fails every other case, so Ubuntu 26.04's stock tar still needs the custom tar";
 const newerPin = (pin: Pin, from: Pin) =>
-  `resolute-security main holds tar ${pin.version}, newer than the pin ${from.version}. Move the pin to it: paste these three lines over the ARG TAR_ lines of packages/daemon/docker/worker.Dockerfile, and set its ARG UBUNTU_SNAPSHOT to the UTC time of that commit in the form YYYYMMDDTHHMMSSZ, in one commit:\n${argLines(pin).trimEnd()}`;
+  `resolute-security main holds tar ${pin.version}, newer than the pin ${from.version}. Move the pin to it: paste these two rows over the tar_source_orig and tar_source_debian rows of packages/daemon/image/image.MODULE.bazel, with YYYYMMDDTHHMMSSZ in their snapshot.ubuntu.com addresses replaced by the UTC time of that commit, in one commit:\n${pinRows(pin).trimEnd()}`;
 const debianCanGo =
   "Debian 13's stock tar passes every case with openat2 answering (debian-kernel) and under openat2-enosys (debian-enosys), both jail cases refused: the custom tar can go for the Debian images";
 
-describe("the pin, worker.Dockerfile's three ARG TAR_ lines", () => {
-  test("is read from the real worker.Dockerfile", () => {
-    const got = call("tar_pin_parse", workerDockerfile);
+describe("the pin, image.MODULE.bazel's two tar rows", () => {
+  test("is read from the real image.MODULE.bazel, and the rows it prints are that file's", () => {
+    const got = call("tar_pin_parse", imageModule);
     expect({ code: got.code, stderr: got.stderr }).toEqual({ code: 0, stderr: "" });
     expect(got.stdout).toMatch(
       /^[0-9][A-Za-z0-9.+~-]*-[A-Za-z0-9.+~]+ [0-9a-f]{64} [0-9a-f]{64}\n$/
     );
+    const [version, origSum, debianSum] = got.stdout.trim().split(" ");
+    const printed = call("tar_pin_lines", version, origSum, debianSum);
+    expect({ code: printed.code, stderr: printed.stderr }).toEqual({ code: 0, stderr: "" });
+    const held = readFileSync(imageModule, "utf8").replace(
+      /snapshot\.ubuntu\.com\/ubuntu\/\d{8}T\d{6}Z\//g,
+      "snapshot.ubuntu.com/ubuntu/YYYYMMDDTHHMMSSZ/"
+    );
+    expect(held).toContain(printed.stdout);
   });
 
-  test("is refused when a line is missing or twice, or a value has another form", () => {
+  test("is refused when a row is missing or twice, or a value has another form", () => {
     const file = join(scratch(), "pin");
     writeFileSync(
       file,
-      `ARG TAR_VERSION=1:1.35-1\nARG TAR_ORIG_SHA256=${orig}\nARG TAR_ORIG_SHA256=${orig}\nARG TAR_DEBIAN_SHA256=25D8\n`
+      row("tar_source_orig", "1:1.35-1", "tar_1.35.orig.tar.xz", orig) +
+        row("tar_source_orig", "1:1.35-1", "tar_1.35.orig.tar.xz", orig) +
+        row("tar_source_debian", "1:1.35-1", "tar_1:1.35-1.debian.tar.xz", "25D8")
     );
     expect(call("tar_pin_parse", file)).toEqual({
       code: 1,
-      stdout: `${file}: ARG TAR_VERSION is '1:1.35-1', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch; it holds 2 ARG TAR_ORIG_SHA256= lines, where a pin holds one; ARG TAR_DEBIAN_SHA256 is '25D8', which is no SHA-256 of 64 lowercase hex characters\n`,
+      stdout: `${file}: it holds 2 http_file rows named tar_source_orig, where a pin holds one; the tar_source_debian row's sha256 is '25D8', which is no SHA-256 of 64 lowercase hex characters; the rows' version is '1:1.35-1', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch\n`,
       stderr: "",
     });
-    writeFileSync(file, argLines(pinned).replace(/^ARG TAR_VERSION=.*\n/, ""));
+    writeFileSync(file, row("tar_source_orig", pinned.version, "tar_1.35+dfsg.orig.tar.xz", pinned.orig));
     expect(call("tar_pin_parse", file)).toEqual({
       code: 1,
-      stdout: `${file}: it holds 0 ARG TAR_VERSION= lines, where a pin holds one\n`,
+      stdout: `${file}: it holds 0 http_file rows named tar_source_debian, where a pin holds one\n`,
+      stderr: "",
+    });
+    writeFileSync(
+      file,
+      pinRows(pinned).replace(`"${pinned.version}/tar_${pinned.version}.debian.tar.xz"`, `"${older.version}/tar_${older.version}.debian.tar.xz"`)
+    );
+    expect(call("tar_pin_parse", file)).toEqual({
+      code: 1,
+      stdout: `${file}: the tar_source_orig row is of tar '${pinned.version}' and the tar_source_debian row of tar '${older.version}', where a pin is of one version\n`,
       stderr: "",
     });
   });

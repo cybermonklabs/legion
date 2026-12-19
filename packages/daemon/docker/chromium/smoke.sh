@@ -7,8 +7,8 @@
 # This is not the uid-1000 built-image acceptance proof: inside the user namespace it runs as 0.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-version=$(sed -n 's/^ARG CHROMIUM_VERSION=//p' "$here/../worker.Dockerfile")
-sha256=$(sed -n 's/^ARG CHROMIUM_SHA256=//p' "$here/../worker.Dockerfile")
+version=$(sed -n 's/^CHROMIUM_VERSION = "\(.*\)"$/\1/p' "$here/../../image/constants.bzl")
+sha256=$(sed -n 's/^CHROMIUM_SHA256 = "\(.*\)"$/\1/p' "$here/../../image/constants.bzl")
 work=$(mktemp -d "${TMPDIR:?}/legion-chromium-smoke.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM

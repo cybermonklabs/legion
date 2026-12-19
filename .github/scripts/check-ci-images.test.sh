@@ -234,10 +234,10 @@ ARG BASE
 FROM ${BASE} AS base
 YAML
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
-ARG GO_VERSION=1.25.0
 FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
+  printf 'go 1.25.0\n\nuse .\n' > "$root/go.work"
   local go_file
   for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
@@ -405,7 +405,7 @@ run_flaky() {
 }
 
 # golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
-# beside the one ARG GO_VERSION pins.
+# beside the one go.work's go line pins.
 golang_next_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - upstream: docker.io/library/golang:1.26.3-alpine
@@ -859,12 +859,17 @@ check "and the row it wants" "$(contains "$out" 'no row copies oven/bun:1.3.14')
 check "and the order of a bump" "$(contains "$out" 'Raising Bun is two commits')"
 
 root=$(fixture golang-drift)
-sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
-  "$root/packages/daemon/docker/worker.Dockerfile"
+sed -i 's|^go 1.25.0$|go 1.26.3|' "$root/go.work"
 run_check tree "$root"
 check "a tree whose golang row is not the pinned release fails" "$(is "$status" 1)"
-check "names the pin" "$(contains "$out" 'pins ARG GO_VERSION=1.26.3')"
+check "names the pin" "$(contains "$out" 'go.work pins, go 1.26.3')"
 check "and what to write" "$(contains "$out" 'golang:1.26.3-alpine')"
+
+root=$(fixture golang-no-go-line)
+printf 'use .\n' > "$root/go.work"
+run_check tree "$root"
+check "a go.work with no go line fails" "$(is "$status" 1)"
+check "naming the file and the line it lacks" "$(contains "$out" 'go.work holds no `go <version>` line')"
 
 # The first commit of a bump: the next version's row lands, and is copied, while the pin and
 # every FROM still name the version before it. An extra row is admitted for that reason.
@@ -1026,11 +1031,11 @@ check "a FROM named by a tag alone fails" "$(is "$status" 1)"
 check "names the file and the line" \
   "$(contains "$out" "merge-window.Dockerfile:3: this FROM is $REGISTRY:nats-2.10-0a1b2c3d, which names tag")"
 
-echo "case: rule 7 — a FROM on a golang row at another version than ARG GO_VERSION"
+echo "case: rule 7 — a FROM on a golang row at another version than go.work's go line"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. Its
-# second moves the ARG and every FROM, and keeps the row they leave. A FROM on either row is read
-# against the ARG: one moved before the ARG and one left behind after it both build with a Go the
-# worker's toolchain stage never downloads, and one moved with the ARG passes.
+# second moves go.work's go line and every FROM, and keeps the row they leave. A FROM on either row
+# is read against go.work: one moved before go.work and one left behind after it both build with a
+# Go no Go build of the repository takes, and one moved with go.work passes.
 for variant in moved-early left-behind moved-together; do
   root=$(fixture "golang-from-$variant")
   golang_next_row "$root"
@@ -1043,29 +1048,29 @@ for variant in moved-early left-behind moved-together; do
   if [ "$variant" = moved-together ]; then
     sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile"
   fi
-  sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=$arg|" "$root/packages/daemon/docker/worker.Dockerfile"
+  sed -i "s|^go 1.25.0$|go $arg|" "$root/go.work"
   run_check tree "$root"
   if [ -z "$copies" ]; then
-    check "$variant: the ARG and every FROM moved together passes" "$(is "$status" 0)"
+    check "$variant: go.work and every FROM moved together passes" "$(is "$status" 0)"
     continue
   fi
-  check "$variant: a FROM on the golang row the ARG does not name fails" "$(is "$status" 1)"
+  check "$variant: a FROM on the golang row go.work does not name fails" "$(is "$status" 1)"
   check "$variant: names the row and the Go it copies" \
     "$(contains "$out" "the row for docker.io/library/golang:$copies-alpine on line .*, which copies Go $copies-alpine")"
-  check "$variant: and the ARG it disagrees with" "$(contains "$out" "pins ARG GO_VERSION=$arg")"
+  check "$variant: and the go line it disagrees with" "$(contains "$out" "go.work pins go $arg")"
   check "$variant: and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
 done
 
 # Rule 7 reads a FROM alone: a stage builds with its row's Go. A job's container outside a
-# Dockerfile builds nothing, so a bump's second commit, which moves the ARG and every FROM and keeps
-# the row they leave, leaves such a container on the kept row passing; and the FROM left behind on
-# that same row, the control, still fails.
+# Dockerfile builds nothing, so a bump's second commit, which moves go.work and every FROM and
+# keeps the row they leave, leaves such a container on the kept row passing; and the FROM left
+# behind on that same row, the control, still fails.
 for variant in container-on-kept-row from-on-kept-row; do
   root=$(fixture "golang-$variant")
   golang_next_row "$root"
   sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile" \
     "$root/packages/envoy/docker/merge-window.Dockerfile"
-  sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|" "$root/packages/daemon/docker/worker.Dockerfile"
+  sed -i "s|^go 1.25.0$|go 1.26.3|" "$root/go.work"
   if [ "$variant" = container-on-kept-row ]; then
     browser_job "$root" "$GOLANG"
   else
@@ -1074,13 +1079,13 @@ for variant in container-on-kept-row from-on-kept-row; do
   run_check tree "$root"
   case "$variant" in
     container-on-kept-row)
-      check "a container on the golang row the ARG left passes" "$(is "$status" 0)"
+      check "a container on the golang row go.work left passes" "$(is "$status" 0)"
       check "and rule 7 names nothing" "$(is "$(contains "$out" 'which copies Go')" false)"
       ;;
     from-on-kept-row)
-      check "a FROM on the golang row the ARG left fails" "$(is "$status" 1)"
-      check "naming the row and the ARG" \
-        "$(contains "$out" "packages/envoy/docker/Dockerfile:1: .*which copies Go 1.25.0-alpine, and .* pins ARG GO_VERSION=1.26.3")"
+      check "a FROM on the golang row go.work left fails" "$(is "$status" 1)"
+      check "naming the row and the go line" \
+        "$(contains "$out" "packages/envoy/docker/Dockerfile:1: .*which copies Go 1.25.0-alpine, and go.work pins go 1.26.3")"
       ;;
   esac
 done

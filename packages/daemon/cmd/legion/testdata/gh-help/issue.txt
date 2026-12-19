@@ -9,6 +9,7 @@ GENERAL COMMANDS
   status:        Show status of relevant issues
 
 TARGETED COMMANDS
+  artifact:      Work with issue artifacts (preview)
   close:         Close issue
   comment:       Add a comment to an issue
   delete:        Delete issue
@@ -26,7 +27,7 @@ FLAGS
   -R, --repo [HOST/]OWNER/REPO   Select another repository using the [HOST/]OWNER/REPO format
 
 INHERITED FLAGS
-  --help   Show help for command
+  --help[=true|false]   Show help for command
 
 ARGUMENTS
   An issue can be supplied as argument in any of the following formats:

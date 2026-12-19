@@ -47,11 +47,11 @@
 # same on every day. No read of a tag could say as much.
 #
 # THE BUN SIDE. An oven/bun image declares its version in no part of its config, so no read of
-# this kind can hold a Bun row to its label. The builds that run those bytes hold them to the
-# pin instead, and both copy .bun-version into the stage: the plugin stage of
-# packages/daemon/docker/worker.Dockerfile, whose build script refuses any Bun but the one that
-# file pins, and the web stage of packages/envoy/docker/Dockerfile, which refuses a
-# `bun --version` that is not that file's content.
+# this kind can hold a Bun row to its label. The build that runs those bytes holds them to the
+# pin instead: the web stage of packages/envoy/docker/Dockerfile copies .bun-version into the
+# stage and refuses a `bun --version` that is not that file's content. The worker image takes
+# no oven/bun row: its Bun is bun_toolchain's (bazel/bun/repositories.bzl), held to the bun rows
+# of .github/ci-tools.yaml at .bun-version's release.
 #
 # It prints one line for each row the package already holds, two for each row it copies (the
 # copy it starts, then the digest that copy landed at), one for each row this repository builds

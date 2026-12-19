@@ -9,26 +9,29 @@
 #
 # Each row's `version` agrees with the pin that decides which version a job installs.
 # A row that none of the files below pins, and that is no `-aarch64` row, is its own pin: its
-# installers, and for the rows a test reads as a declared input the Bazel repository rule that
-# fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row to),
-# read the row and hold no version of their own.
+# installers, and for the rows a test reads as a declared input or the worker image ships the Bazel
+# repository rule that fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel
+# names each such row to), read the row and hold no version of their own. The jj, mise, uv and
+# bazelisk rows are such rows: CI's installs and the worker image take each from its row alone.
+#
+# A row whose version another file of this repository pins names that file, from the
+# repository's root, in `version_file`, and carries no `version`: every reader takes the version
+# from that file, and each `{version}` in the row's other fields is that version, so the row holds
+# no copy of it. .bun-version is the three bun rows' and .bazelversion the two bazel rows', which
+# .github/actions/setup-bazel hands to bazelisk; raising Bun or Bazel moves that file and the rows'
+# digests.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
-# `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
-# `packages/daemon/docker/worker.Dockerfile#ARG BAZELISK_VERSION` for the two bazelisk rows,
-# `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
-# `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
-# stage builds uv from those two,
 # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
-# .bun-version for the three bun rows,
-# .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
-# bazel rows, which .github/actions/setup-bazel hands to bazelisk,
-# and `packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain` for the two lean rows, which
-# bazel/ci_tools.bzl's ci_tools_archive holds equal to that file when it fetches them.
+# packages/daemon/image/agent-browser-pin for the agent-browser row, which the worker image's
+# npm package of the same release reads too,
+# and `packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain` for the two lean rows; for
+# these last two bazel/ci_tools.bzl's ci_tools_archive holds the row equal to that file when it
+# fetches it.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
 # install action picks one of the two from `uname -m`; a Bazel target picks one of the two
@@ -43,11 +46,11 @@
 # A row that disagrees with its pin installs one version and verifies another, and that is the
 # hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
 #
-# Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
-# second one, with .bun-version. That raise takes two because it moves a container image as
+# Raising Bun is the one raise that takes two commits, and the three bun rows' digests below move
+# in the second one, with .bun-version. That raise takes two because it moves a container image as
 # well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
 # consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
-# the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three rows follow in the second
+# the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three digests follow in the second
 # commit, which keeps the `oven/bun` rows it leaves; a kept row may go once no pin or `FROM` names
 # it (.github/ci-images.yaml's header says why). What a tool row cannot do is go ahead of its pin
 # the way an image row can, because a
@@ -65,7 +68,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum and jj publish the exact bytes nowhere but GitHub release
+# crane, changie, gotestsum, jj and mise publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -108,14 +111,14 @@
 # host, and a copy needs none: .github/actions/setup-bazel fetches Bazel through the helper and
 # hands bazelisk the verified binary, so bazelisk downloads nothing on a runner.
 # nats-server, prometheus-nats-exporter, ShellCheck, actionlint, Squawk, jq, Docker Compose, Lean,
-# the GitHub CLI and yq take a copy, as crane does: their release assets are GitHub release
-# assets, and the copy holds each asset whole. Their reader, and Node's, is a Bazel repository rule
-# rather than an action, bazel/ci_tools.bzl's ci_tools_archive, which holds the release and the copy
-# to the row's digest as .github/scripts/ci-tools.sh does.
-# That rule reads the jj, changie, helm, pulumi-cli, crane, bazel and Quint rows too, beside the
-# installs that read them, for the tests that run those tools as declared inputs; for a jj row it
-# holds the tarball the primary serves to the row's `primary_digest` and the member to the row's
-# digest.
+# the GitHub CLI, yq, gh-stack and agent-browser take a copy, as crane does: their release assets
+# are GitHub release assets, and the copy holds each asset whole. Their reader, and Node's, is a
+# Bazel repository rule rather than an action, bazel/ci_tools.bzl's ci_tools_archive, which holds
+# the release and the copy to the row's digest as .github/scripts/ci-tools.sh does.
+# That rule reads the jj, mise, uv, changie, helm, pulumi-cli, crane, bazelisk, bazel and Quint
+# rows too, beside the installs that read them, for the tests that run those tools as declared
+# inputs and for the worker image; for a row whose digest is of a member it holds the tarball the
+# primary serves to the row's `primary_digest` and the member to the row's digest.
 # natscli and shfmt take a copy for the same reason: their releases are GitHub release assets and
 # nothing else. Their reader is .github/scripts/fetch-ci-tool.sh, which the scripts and tests that
 # run them outside .github/actions fetch them with.
@@ -141,18 +144,23 @@
 # row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
 # none of the seven words .github/scripts/ci-tools.sh reads a source with, before the row is read
 # at all — so a row of one source is refused whichever way it is written.
-# So a decline is an entry of its own key, invisible to .github/scripts/ci-tools.sh,
-# .github/scripts/mirror-ci-tools.sh, .github/scripts/ci-tools-proof.sh and `tool-fallback`, and
-# read by the gate alone.
-# The gate holds an entry to rules of its own: its `url` is written by some file under .github/,
-# its `digest` occurs in the file its `pinned_in` names, that file is neither this manifest nor a
-# test's fixture, an entry a Dockerfile pins names the ARG that holds its digest in `pinned_as`
-# and that ARG's value is its digest, no row already covers its repository, and its `why` is a
-# sentence.
+# So a decline is an entry of its own key, which .github/scripts/ci-tools.sh fetches nothing for
+# and .github/scripts/mirror-ci-tools.sh, .github/scripts/ci-tools-proof.sh and `tool-fallback`
+# never read.
+# An entry names its pin one of two ways, and the gate holds it to the rules of that way.
+# An entry whose install writes its `url` and checks its digest itself names that file in
+# `pinned_in`: its `url` is written by some file under .github/, its `digest` occurs in the file
+# `pinned_in` names, that file is neither this manifest nor a test's fixture, and an entry a
+# Dockerfile pins names the ARG that holds its digest in `pinned_as`, whose value is its digest.
+# An entry whose installs read the `url` and the `digest` here names, in `pin`, the pin file whose
+# release it fetches, and that is how each install finds it: the entry is then the one place its
+# address and its digest are written, so no other file writes either.
+# Either way, no row already covers its repository, and its `why` is a sentence.
 # WHETHER THAT REASON IS TRUE IS THE REVIEWER'S JUDGEMENT, not the gate's; the rules before it
 # are the whole of what a program can check.
 # THE LIST HOLDS TWO ENTRIES TODAY, the release lane's gitleaks and the Oh My Pi archive
-# .github/actions/install-omp fetches. It held elan, uv and the docker provider plugin as well,
+# .github/actions/install-omp, MODULE.bazel's @omp_linux_amd64 and the skill-scenarios rig fetch.
+# It held elan, uv and the docker provider plugin as well,
 # and dispatch://INFRA-1986 gave each of those three a row with a second source, which is what
 # made each of those entries false and deleted it. gitleaks waits on something else: not a copy
 # of those bytes, but a way for a job holding the release credentials to read one, which its own
@@ -278,13 +286,43 @@ tools:
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
     mirror_member: ""
 
-  # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in
-  # packages/daemon/docker/worker.Dockerfile after the `@`, and the release tag carries a leading
-  # `v` that tool spec does not.
-  # .github/actions/install-jj fetches `primary` with .github/scripts/ci-tools.sh, as the worker
-  # image's tools stage fetches the same archive. The image holds it to its own `ARG JJ_SHA256`,
-  # which is this row's `primary_digest`: the digest of the tarball the primary serves, which the
-  # helper and bazel/ci_tools.bzl each check before they take `primary_member` out.
+  # jj, the fork the worker image ships (MODULE.bazel's @jj_linux_amd64) and
+  # .github/actions/install-jj installs on a runner: this row is the pin of both. The release tag
+  # carries a leading `v` the version does not.
+  # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
+  # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
+  # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
+  # sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
+  # (jj-vcs/jj#6369). sjawhar/jj#5 makes a `jj git import` that brings in many conflicted merges of
+  # many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
+  # builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour.
+  # Only the fork's tests hold #5's change: no Legion test bounds the import's time.
+  # sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
+  # new file once, with its mode, and read and write files across the process's available CPUs with
+  # a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
+  # symlink-safe and bounded, serializing paths a file system may alias beyond ASCII case and
+  # preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
+  # half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
+  # disk.
+  # jj fetches a tree, blob or symlink a partial clone lacks through the configured git and the
+  # repository's promisor remotes, where that git may use the remote's transport, batching a
+  # checkout's or merge's known missing inputs.
+  # sjawhar/jj#15 makes `jj git push` show, when git succeeds or fails only on rejected refs, the
+  # lines of git's standard error from its first error-looking line on, which it dropped: the lines
+  # the pre-push hook prints last (packages/daemon/docker/githooks/pre-push and its step,
+  # prepush-check) are such lines.
+  # A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
+  # a role's merge silently reverts work, a fresh workspace's import takes about an hour, a large
+  # tree's checkout takes two to five times as long again, a checkout or merge in a partial clone
+  # stops again on an object the clone lacks, or a push hides the lines the hook printed last.
+  # `primary_digest` is the digest of the tarball the primary serves, which the helper and
+  # bazel/ci_tools.bzl each check before they take `primary_member` out. It was read at this pin as
+  # the `digest` GitHub's API gives the release asset
+  # (`gh api repos/sjawhar/jj/releases/tags/<tag> --jq '.assets[]'`), equal to the sha256 of the
+  # archive downloaded from `primary`, and the archive verifies against the fork's sami-build.yml
+  # workflow at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
+  # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
+  # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
   # The digest is of that member, the binary itself, so the primary and the second source are held
   # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
   # which is what the copy holds.
@@ -319,6 +357,31 @@ tools:
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
+  # mise, which the worker image ships at /usr/local/bin/mise (MODULE.bazel's @mise_linux_amd64),
+  # its own pin, shaped as the jj row is: the digest is of the binary the release tarball holds at
+  # `primary_member`, which the copy holds, and `primary_digest` is of the tarball whole, which the
+  # helper and bazel/ci_tools.bzl check before they take the member out. `primary_digest` is the
+  # tarball's line in the release's SHASUMS256.asc, taken from the output of
+  # `gpg --decrypt SHASUMS256.asc` and never by grepping the `.asc` file itself: a forged line added
+  # outside its signed block does not stop `gpg --verify` from reporting a good signature, but
+  # `gpg --decrypt`'s output is exactly the signed text. It is taken only once that command reports
+  # a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D (published at
+  # https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint). The digest
+  # is the sha256 of the member of the tarball that digest holds. A bump repeats those reads.
+  - name: mise
+    version: 2026.8.12
+    digest: f2092b1e67f0abc8803d3be120dd2bc5b656dd99680ba3159f710e149da10d05
+    digest_of: the mise binary itself, the 117622400-byte `mise/bin/mise` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
+    primary_digest: 0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
+    primary_digest_of: the release tarball mise-v2026.8.12-linux-x64.tar.gz, whole
+    primary_member: mise/bin/mise
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/jdx/mise/releases/download/v2026.8.12/mise-v2026.8.12-linux-x64.tar.gz
+    mirror_member: mise/bin/mise
+
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
   # `oven-sh/setup-bun` fetches the GitHub zip itself, and .github/actions/setup-bun is the one
   # place this repository calls it from.
@@ -330,7 +393,9 @@ tools:
   # the variant a runner selects is read from /proc/cpuinfo, so which one a job installs is decided
   # on the runner, and a later Bun may ship two different binaries again.
   - name: bun-linux-x64
-    version: 1.4.4
+    # A row whose version another file pins: that file, from the repository's root, in place of
+    # `version`. Every reader reads the version there, and each `{version}` of this row is it.
+    version_file: .bun-version
     digest: 10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235
     digest_of: the installed bun binary, 107308936 bytes
     primary_source: github-release
@@ -348,7 +413,7 @@ tools:
   # Bun for an x64 runner whose CPU lacks the instructions the row above needs. One binary with the
   # row above at 1.4.4, two rows for the reason stated there.
   - name: bun-linux-x64-baseline
-    version: 1.4.4
+    version_file: .bun-version
     digest: 10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235
     digest_of: the installed bun binary, 107308936 bytes
     primary_source: github-release
@@ -363,7 +428,7 @@ tools:
 
   # Bun for an aarch64 runner. Its own binary, 107339768 bytes.
   - name: bun-linux-aarch64
-    version: 1.4.4
+    version_file: .bun-version
     digest: 354c2b049c716aca07b2e5cddb887928ac58950675d1258bb6312083917793b6
     digest_of: the installed bun binary, 107339768 bytes
     primary_source: github-release
@@ -529,14 +594,14 @@ tools:
     mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
     mirror_member: ""
 
-  # uv, which .github/actions/install-uv installs: the uv the worker image ships, pinned by
-  # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` and
-  # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, which the
-  # image's own toolchain stage builds uv from.
-  # This is the one row whose `digest` is of a member. PyPI's wheel and GitHub's tarball are two
-  # archives of one binary, so the binary is the only literal both sources can be held to:
-  # `digest` is of it, `primary_member` is where it sits in the tarball, and `primary_digest` is
-  # the tarball itself, which is the `ARG UV_SHA256` the image checks.
+  # uv, which .github/actions/install-uv installs and the worker image ships as MODULE.bazel's
+  # @uv_linux_amd64, and uvx, which the image ships as @uvx_linux_amd64 from the same tarball: this
+  # row is their pin.
+  # Its `digest` is of a member. PyPI's wheel and GitHub's tarball are two archives of one binary,
+  # so the binary is the only literal both sources can be held to: `digest` is of it,
+  # `primary_member` is where it sits in the tarball, and `primary_digest` is the tarball itself.
+  # uvx is the tarball's `uv-x86_64-unknown-linux-gnu/uvx`, which bazel/ci_tools.bzl takes out of
+  # the tarball held to `primary_digest`, so the primary alone serves it.
   - name: uv
     version: 0.13.5
     digest: 8a70db72685b7138121bfcda71fa1a00cb709ed9f1fdc4ecf1dd871e8e167e52
@@ -661,9 +726,10 @@ tools:
     mirror_from: https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz
     mirror_member: ""
 
-  # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel`: it reads .bazelversion
-  # and runs the Bazel the bazel row below pins, which that action places in its cache. The
-  # digest is the one GitHub records for this release asset, and the release's own
+  # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel` and the worker image ships
+  # at /usr/local/bin/bazelisk (MODULE.bazel's @bazelisk_linux_amd64): it reads .bazelversion and
+  # runs the Bazel the bazel row below pins, which each of the two places in bazelisk's cache. Its
+  # own pin. The digest is the one GitHub records for this release asset, and the release's own
   # bazelisk-linux-amd64.sha256 gives the same.
   - name: bazelisk
     version: 1.31.0
@@ -695,38 +761,39 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-arm64
     mirror_member: ""
 
-  # Bazel itself, the version .bazelversion pins, which .github/scripts/check-ci-tools.sh holds
-  # equal to this row. .github/actions/setup-bazel fetches it and places it in bazelisk's cache.
-  # The digest is the one the release's bazel-8.9.0-linux-x86_64.sha256 gives, which is also the
-  # one GitHub records for the asset.
+  # Bazel itself, the version .bazelversion pins, which this row and the bazel-aarch64 row take as
+  # theirs: .github/actions/setup-bazel fetches it and places it in bazelisk's cache, and
+  # MODULE.bazel's @bazel_linux_amd64 holds it for the tests that run Bazel and the worker image.
+  # The digest is the one the release's bazel-<version>-linux-x86_64.sha256 gives, which is also the
+  # one GitHub records for the asset, so raising Bazel moves .bazelversion and the two digests.
   - name: bazel
-    version: 8.9.0
+    version_file: .bazelversion
     digest: bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
-    digest_of: the release binary bazel-8.9.0-linux-x86_64, whole
+    digest_of: the release binary bazel-{version}-linux-x86_64, whole
     primary_source: github-release
-    primary: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-x86_64
+    primary: https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-x86_64
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-x86_64
+    mirror_from: https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-x86_64
     mirror_member: ""
 
   # Bazel for an arm64 runner: the release of the row above, built for arm64, whose digest the
-  # release's bazel-8.9.0-linux-arm64.sha256 gives.
+  # release's bazel-<version>-linux-arm64.sha256 gives.
   - name: bazel-aarch64
-    version: 8.9.0
+    version_file: .bazelversion
     digest: db09df9fffd29e739ec45f2ce1b6e9db8c763e86e0ca95f625863c5c1846194f
-    digest_of: the release binary bazel-8.9.0-linux-arm64, whole
+    digest_of: the release binary bazel-{version}-linux-arm64, whole
     primary_source: github-release
-    primary: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
+    primary: https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-arm64
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
+    mirror_from: https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-arm64
     mirror_member: ""
 
   # bazel-diff, which .github/scripts/ci-targets/impacted.sh runs in the targets job of ci.yaml to ask which
@@ -1318,11 +1385,13 @@ tools:
     mirror_from: https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-arm64.tar.xz
     mirror_member: ""
 
-  # The GitHub CLI 2.107.0, as a binary a test runs as a declared input in place of the runner's
-  # gh (bazel/tools/defs.bzl's gh tool). ci_tools_archive reads this row and the -aarch64 row below
-  # for the repositories gh_linux_amd64 and gh_linux_arm64. Its own pin. The digest is the one the
-  # release's own gh_2.107.0_checksums.txt gives for this tarball, and the tarball holds the binary
-  # at gh_2.107.0_linux_amd64/bin/gh.
+  # The GitHub CLI 2.107.0, which the worker image ships (MODULE.bazel's @gh_linux_amd64) and which a
+  # test runs as a declared input in place of the runner's gh (bazel/tools/defs.bzl's gh tool).
+  # ci_tools_archive reads this row and the -aarch64 row below for the repositories gh_linux_amd64
+  # and gh_linux_arm64. Its own pin: the saved help packages/daemon/cmd/legion/testdata/gh-help is
+  # this gh's, which .github/scripts/check-gh-version.sh holds to this row's version. The digest is
+  # the one the release's own gh_2.107.0_checksums.txt gives for this tarball, and the tarball holds
+  # the binary at gh_2.107.0_linux_amd64/bin/gh.
   - name: gh
     version: 2.107.0
     digest: 3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
@@ -1352,6 +1421,29 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # gh-stack, the `gh stack` extension (GitHub's stacked pull requests), which the worker image
+  # installs at /opt/legion/gh-extensions/gh-stack/gh-stack (MODULE.bazel's @gh_stack_linux_amd64),
+  # where the gh shim links it into gh's extension directory under each role's data home
+  # (podsafety.EnsureGhExtensions). Its own pin. The release ships bare binaries and no archive;
+  # the digest was read on 2026-11-22 as the `digest` GitHub's API gives the release asset
+  # (`gh api repos/github/gh-stack/releases/tags/<tag> --jq '.assets[]'`), equal to the sha256 of
+  # the binary downloaded from `primary`, and `gh attestation verify linux-amd64 --repo
+  # github/gh-stack` verified that binary against github/gh-stack's release.yml workflow at
+  # refs/tags/v0.3.0. A bump repeats those reads.
+  - name: gh-stack
+    version: 0.3.0
+    digest: 957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b
+    digest_of: the release binary linux-amd64, whole, 26885107 bytes
+    primary_source: github-release
+    primary: https://github.com/github/gh-stack/releases/download/v0.3.0/linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/github/gh-stack/releases/download/v0.3.0/linux-amd64
     mirror_member: ""
 
   # yq 4.55.1, as a binary a test runs as a declared input in place of the runner's yq
@@ -1388,6 +1480,32 @@ tools:
     mirror_from: https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_arm64
     mirror_member: ""
 
+  # agent-browser (github.com/vercel-labs/agent-browser), the browser driver compound-engineering's
+  # ce-dogfood skill runs when the session's host offers no built-in browser that covers its test
+  # matrix, which the worker image ships at /opt/agent-browser/bin/agent-browser-linux-x64
+  # (MODULE.bazel's @agent_browser_linux_amd64). Its version is packages/daemon/image/agent-browser-pin,
+  # which ci_tools_archive holds this row to when it fetches it, as the worker image's
+  # @agent_browser_package reads the same file for the npm package whose skill files and licences
+  # ship beside the binary. The release ships bare binaries; the digest is the `digest` GitHub's API
+  # gives the release asset (`gh api repos/vercel-labs/agent-browser/releases/tags/v<version>
+  # --jq '.assets[]'`), equal to the sha256 of the file downloaded from `primary` and of
+  # bin/agent-browser in npm's @agent-browser/cli-linux-x64-gnu at the same version, read on
+  # 2026-12-07 for 0.45.0. The release carries no GitHub attestation: the attestations API answers
+  # 404 for that digest. A bump reads the digest again and moves this row and the pin file together.
+  - name: agent-browser
+    version: 0.45.0
+    digest: 5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
+    digest_of: the release binary agent-browser-linux-x64, whole, 23180784 bytes
+    primary_source: github-release
+    primary: https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-linux-x64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-linux-x64
+    mirror_member: ""
+
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:
@@ -1409,18 +1527,22 @@ no_second_source:
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
 
-  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the e2e jobs
-  # whose scripts run it; a ci.yaml test leg takes the same archive from MODULE.bazel's
-  # @omp_linux_amd64, through the repository cache. The URL is built from the pin
-  # (`github:<owner>/<repo>@<version>`, the tag being `v` and the version), and the digest is
-  # `ARG OMP_SHA256` of the worker image's Dockerfile, which its tools stage checks the same
-  # archive against. `pinned_as` names that ARG,
-  # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
-  # this digest in one commit.
+  # Oh My Pi, the build .omp-pin names: .github/actions/install-omp installs it for the e2e jobs
+  # whose scripts run it, MODULE.bazel's @omp_linux_amd64 (bazel/ci_tools.bzl's
+  # pinned_release_archive) holds it for a ci.yaml test leg and the worker image, and
+  # packages/pi-legion/scripts/skill-scenarios/rig.sh holds a label's Oh My Pi to it.
+  # Each of the three finds this entry by its `pin`, the pin file whose release it is, and reads the
+  # url and the digest here, which no other file writes. The url is filled from the pin
+  # (`github:<owner>/<repo>@<version>`, the tag being `v` and the version). The digest was read at
+  # the 18.18.6-sami.20261216-034156 pin as the `digest` GitHub's API gives the release asset
+  # (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), equal to the sha256 of
+  # the archive downloaded from the url, and the archive verifies against the fork's
+  # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
+  # cybermonklabs/oh-my-pi`). A bump of .omp-pin moves this digest in the same commit and repeats
+  # those reads.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
     digest: 95c1dacd763c7ed1746c96ec668f45e4354b0f912189f63974eb0b740476adc2
-    pinned_in: packages/daemon/docker/worker.Dockerfile
-    pinned_as: ARG OMP_SHA256
+    pin: .omp-pin
     why: >-
       The fork publishes this archive as a release asset of its own repository and nowhere else,
       and no copy is kept on purpose: a ghcr copy, as jj has, is one more set of bytes to fill and

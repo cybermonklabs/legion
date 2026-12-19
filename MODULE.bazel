@@ -421,9 +421,11 @@ http_archive(
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
-# tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
-# its order, held to the row's digest (bazel/ci_tools.bzl's ci_tools_archive); {version} in a path
-# is the row's version. The real-hub topology test runs the nats-server rows' server too.
+# tools, and the tools the worker image ships. Each row of .github/ci-tools.yaml named here is
+# fetched from each source the row names, in its order, held to the row's digest
+# (bazel/ci_tools.bzl's ci_tools_archive); {version} in a path is the row's version, which a row
+# that names a version_file takes from that file. The real-hub topology test runs the nats-server
+# rows' server too.
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
 
 ci_tools_archive(
@@ -745,6 +747,55 @@ ci_tools_archive(
     row = "uv",
 )
 
+# The uvx the worker image ships beside that uv: another member of the same tarball, held to the
+# row's primary_digest and read from its primary alone, since the row's digest and its second
+# source are uv's own.
+ci_tools_archive(
+    name = "uvx_linux_amd64",
+    build_file_content = 'exports_files(["uvx"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "uvx",
+    member = "uv-x86_64-unknown-linux-gnu/uvx",
+    row = "uv",
+)
+
+# Tools the worker image ships, each its row's one binary.
+ci_tools_archive(
+    name = "mise_linux_amd64",
+    build_file_content = 'exports_files(["mise"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "mise",
+    row = "mise",
+)
+
+ci_tools_archive(
+    name = "bazelisk_linux_amd64",
+    build_file_content = 'exports_files(["bazelisk"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazelisk",
+    row = "bazelisk",
+)
+
+ci_tools_archive(
+    name = "gh_stack_linux_amd64",
+    build_file_content = 'exports_files(["gh-stack"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "gh-stack",
+    row = "gh-stack",
+)
+
+# agent-browser's binary, at the release packages/daemon/image/agent-browser-pin names, which the
+# worker image's npm package of agent-browser (@agent_browser_package) reads too.
+ci_tools_archive(
+    name = "agent_browser_linux_amd64",
+    build_file_content = 'exports_files(["agent-browser-linux-x64"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "agent-browser-linux-x64",
+    pin_file = "//packages/daemon/image:agent-browser-pin",
+    pin_prefix = "",
+    row = "agent-browser",
+)
+
 # The Lean toolchain lean-toolchain names, whole: lean and lake find their library beside them.
 ci_tools_archive(
     name = "lean_linux_amd64",
@@ -838,18 +889,17 @@ ci_tools_archive(
     row = "yq-aarch64",
 )
 
-# Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as
-# .github/actions/install-omp holds it. The fork publishes a linux-x64 archive alone.
+# Oh My Pi, the build .omp-pin names, at the address and held to the digest of the
+# no_second_source entry of .github/ci-tools.yaml that names that pin, as .github/actions/install-omp
+# holds it. The fork publishes a linux-x64 archive alone.
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
 
 pinned_release_archive(
     name = "omp_linux_amd64",
     build_file_content = 'exports_files(["bin/omp"])',
-    digest_arg = "OMP_SHA256",
-    digest_file = "//packages/daemon:docker/worker.Dockerfile",
+    ci_tools = "//:.github/ci-tools.yaml",
     pin = "//:.omp-pin",
     strip_prefix = "omp-v{version}-linux-x64",
-    url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
 )
 
 # Claude Code and Codex, the native builds of the npm releases .claude-code-pin and .codex-pin
@@ -1245,3 +1295,7 @@ register_toolchains("@musl_toolchains_hub//:all")
 # The worker image's plain download rows: each a vendor's file at an address that carries its
 # version, held to its sha256.
 include("//packages/daemon/image:image.MODULE.bazel")
+
+# The texts the worker image's notices read, each at the commit its tool's release names, which
+# tools/notices-lock writes from each tool's pin.
+include("//packages/daemon/image:notices.MODULE.bazel")

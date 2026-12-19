@@ -1,4 +1,26 @@
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# The harness of ci_tools.bzl's repository rules: the declared go's go test of the file-only test,
+# which starts the declared bazel, the release .bazelversion pins, in the sandbox with no network,
+# against a fixture workspace whose .github/ci-tools.yaml names a loopback server, each case with
+# an output base and a repository cache of its own but where it reads an earlier case's cache. A
+# nested Bazel runs here, so a Job of the builds namespace and CI run it, not an issue pod. Its cold
+# run took 17.5 s in a builds Job (8 CPUs, 2026-12-19), its go test 12 s; the deadline is above the
+# harness's go test bound of 4 minutes, so a stalled case is named by go.
+tool_harness_test(
+    name = "ci_tools_archive_test",
+    src = "ci-tools-archive.test.sh",
+    data = [
+        "ci_tools.bzl",
+        "testdata/ci-tools-archive_test.go",
+    ],
+    deadline = 300,
+    tools = [
+        "bazel",
+        "go",
+    ],
+)
 
 # The native Bazel-query reader, for the graph checks and inventories, and the cache fill.
 exports_files(

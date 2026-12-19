@@ -17,7 +17,8 @@ _E2E_LIB_DATA = glob(
     "//docs/site:reads_scripts_e2e_lib",
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
-    "//packages/daemon:docker/worker.Dockerfile",
+    # tar-pin-verdict.test.ts reads the two tar rows of the worker image's downloads.
+    "//packages/daemon/image:image.MODULE.bazel",
     "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
     # live-conversation-sender-check.test.ts checks frames with the web app's frame guard.
     "//packages/dispatch:reads_scripts_e2e_lib",

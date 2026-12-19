@@ -33,8 +33,8 @@ func Claude(t *testing.T) string {
 }
 
 // UV is the uv the worker image ships, which LEGION_TEST_UV names: under Bazel the declared uv tool
-// (bazel/tools/defs.bzl, from worker.Dockerfile's ARG UV_VERSION and ARG UV_SHA256), and
-// elsewhere the one .github/actions/install-uv installs.
+// (bazel/tools/defs.bzl, from the uv row of .github/ci-tools.yaml), and elsewhere the one
+// .github/actions/install-uv installs from that row.
 func UV(t *testing.T) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_UV", "uv")
@@ -57,7 +57,7 @@ func RequireJJFilters(t *testing.T) {
 		t.Fatal("the jj filter probe had not answered 30 s before the test binary's deadline")
 	}
 	if len(strings.TrimSpace(string(out))) == 0 {
-		t.Fatal("this jj has no working-copy filters: provisioning is proven against the jj the worker image ships (packages/daemon/docker/worker.Dockerfile, ARG JJ_TOOL), which CI installs")
+		t.Fatal("this jj has no working-copy filters: provisioning is proven against the jj the worker image ships (the jj row of .github/ci-tools.yaml), which CI installs")
 	}
 }
 

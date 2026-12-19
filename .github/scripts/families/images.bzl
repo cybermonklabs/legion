@@ -15,11 +15,13 @@ _PYYAML = ["pyyaml"]
 # //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
 # mode reads each for the digests of the package its references pin (rule 9), so a change to any
 # pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
-# a file REACH gains and this list lacks fails that mode by name.
+# a file REACH gains and this list lacks fails that mode by name. go.work is no REACH file: rules 3
+# and 7 read the Go release of its `go` line.
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
     "//:MODULE.bazel",
+    "//:go.work",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
@@ -108,14 +110,15 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the gh version check.
-    harness_test(
+    # Job test-arm64: the gh version check, which reads the gh row of the tool manifest with PyYAML.
+    tool_harness_test(
         name = "check_gh_version_test",
         src = "check-gh-version.test.sh",
         data = [
             "check-gh-version.sh",
             "test-lib.sh",
         ],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the gitleaks version check.
@@ -191,14 +194,16 @@ def images_targets():
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
-    # case reads this repository's own tool list. ci-tools.sh takes a member out of an archive with
-    # the declared tar.
+    # case reads this repository's own tool list, whose bun and bazel rows take their version from
+    # .bun-version and from .bazelversion, which every harness holds (//:bazel_pins). ci-tools.sh
+    # takes a member out of an archive with the declared tar.
     tool_harness_test(
         name = "ci_tools_test",
         src = "ci-tools.test.sh",
         data = [
             "ci-tools.sh",
             "test-lib.sh",
+            "//:.bun-version",
             "//:.github/ci-tools.yaml",
         ],
         tools = ["tar"],
@@ -206,7 +211,9 @@ def images_targets():
 
     # Job test-arm64: the fetch of a row's executable for scripts and tests outside
     # .github/actions. A file:// directory serves the releases; a case reads this repository's own
-    # tool list. ci_tools_extract takes a member out of an archive with the declared tar.
+    # tool list, with .bun-version and .bazelversion (//:bazel_pins), the two pin files its bun and
+    # bazel rows take their version from.
+    # ci_tools_extract takes a member out of an archive with the declared tar.
     tool_harness_test(
         name = "fetch_ci_tool_test",
         src = "fetch-ci-tool.test.sh",
@@ -214,6 +221,7 @@ def images_targets():
             "ci-tools.sh",
             "fetch-ci-tool.sh",
             "test-lib.sh",
+            "//:.bun-version",
             "//:.github/ci-tools.yaml",
         ],
         tools = ["tar"],

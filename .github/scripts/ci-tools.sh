@@ -115,6 +115,13 @@
 #   ci_tools_field <row> <field>          one field of that row of the manifest, and the
 #                                         manifest's own `registry` under that name. A field
 #                                         the manifest leaves null reads as an empty string.
+#                                         A row that names a `version_file` reads that file as
+#                                         its `version`, and each `{version}` of its other
+#                                         fields as that version.
+#   ci_tools_entry <pin> <field>          one field of the `no_second_source` entry whose `pin`
+#                                         is <pin>, the pin file whose release it is: how
+#                                         .github/actions/install-omp finds Oh My Pi's url and
+#                                         digest, which that entry alone holds.
 #   ci_tools_digest <row>                 that row's pinned digest.
 #   ci_tools_check_quint_pairing <manifest>
 #                                         each Quint pairing mismatch as row, field and message,
@@ -198,7 +205,9 @@
 #                                         there is no primary here to try.
 #
 # THE FIELDS OF A ROW THOSE FETCHES READ, beyond the `digest` and the `max_time` every row
-# carries:
+# carries, and the `version`, which a row whose version another file pins reads from the file its
+# `version_file` names, from the repository's root: ci_tools__row below fills it and each
+# `{version}` of the row, so every reader of a field below reads the filled row.
 #
 #   primary_source     the word the row's primary is read with, which is the word every line and
 #                      every refusal of it says. Every row carries it, a row whose primary bytes
@@ -301,7 +310,9 @@ ci_tools__row_fields=''
 
 # ci_tools__row <row>: every field of that row as `<field><TAB><value>` lines in
 # ci_tools__row_fields, with the manifest's own `registry` among them, since a ghcr row's second
-# source is a blob in that package.
+# source is a blob in that package. A row that names a `version_file` answers with that file's
+# content as its `version` and with each `{version}` of its fields filled with it, and a file it
+# cannot read, or that holds no version, is refused naming the row and the file.
 # A successful read is kept for the rest of this process: the file is small, but a full PyYAML
 # parse costs about 95 ms and one job makes a hundred of these calls.
 # Only a successful read is kept, so a refusal is produced and printed every time it is asked
@@ -339,6 +350,29 @@ if row is None:
         f"::error::ci-tools: {want}: {path} holds no row of that name (it holds: {held})\n"
     )
     raise SystemExit(1)
+version_file = row.get("version_file")
+if version_file:
+    pin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(path))), version_file)
+    try:
+        with open(pin) as handle:
+            version = handle.read().strip()
+    except OSError as error:
+        sys.stderr.write(
+            f"::error::ci-tools: {want}: this row takes its version from {version_file}, "
+            f"which this run cannot read ({error})\n"
+        )
+        raise SystemExit(1)
+    if not version:
+        sys.stderr.write(
+            f"::error::ci-tools: {want}: this row takes its version from {version_file}, "
+            f"which holds no version\n"
+        )
+        raise SystemExit(1)
+    row = {
+        field: value.replace("{version}", version) if isinstance(value, str) else value
+        for field, value in row.items()
+    }
+    row["version"] = version
 registry = document.get("registry") or ""
 print(f"registry\t{registry}")
 # A field the manifest leaves null reads as an empty string, which is the reading
@@ -379,6 +413,54 @@ ci_tools_field() {
   local value
   ci_tools__read value "$1" "$2" || return 1
   printf '%s\n' "$value"
+}
+
+# ci_tools_entry <pin> <field>: that field of the one `no_second_source` entry whose `pin` is
+# <pin>. An entry that names its pin file there is the one place its url and its digest are
+# written, and this is how an install finds them; a manifest with no such entry, or two, is
+# refused naming the pin.
+ci_tools_entry() {
+  if [ "$#" -ne 2 ]; then
+    ci_tools__error "ci_tools_entry takes a pin file and a field, and this call gave $#"
+    return 1
+  fi
+  local manifest
+  manifest=$(ci_tools__manifest) || return 1
+  CI_TOOLS_PIN="$1" CI_TOOLS_ENTRY_FIELD="$2" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import os
+import sys
+
+import yaml
+
+path = os.environ["CI_TOOLS_FILE"]
+pin = os.environ["CI_TOOLS_PIN"]
+field = os.environ["CI_TOOLS_ENTRY_FIELD"]
+try:
+    with open(path) as handle:
+        document = yaml.safe_load(handle) or {}
+except OSError as error:
+    sys.stderr.write(f"::error::ci-tools: {pin}: this run cannot read {path} ({error})\n")
+    raise SystemExit(1)
+entries = [
+    entry
+    for entry in document.get("no_second_source") or []
+    if isinstance(entry, dict) and entry.get("pin") == pin
+]
+if len(entries) != 1:
+    sys.stderr.write(
+        f"::error::ci-tools: {pin}: {path} holds {len(entries)} no_second_source entries whose pin "
+        f"is {pin}, and an install finds its one entry by that pin\n"
+    )
+    raise SystemExit(1)
+value = entries[0].get(field)
+if value is None:
+    sys.stderr.write(
+        f"::error::ci-tools: {pin}: the no_second_source entry whose pin is {pin} carries no field "
+        f"'{field}' (it carries: {', '.join(entries[0])})\n"
+    )
+    raise SystemExit(1)
+print(str(value).strip())
+PY
 }
 
 ci_tools_check_quint_pairing() {

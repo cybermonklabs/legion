@@ -1,5 +1,5 @@
-"""The repository rules that fetch the tools tests run as declared inputs, each held to a digest a
-file of this repository pins.
+"""The repository rules that fetch the tools tests run as declared inputs, and the worker image
+ships, each held to a digest a file of this repository pins.
 
 ci_tools_row: the fields of one row of .github/ci-tools.yaml, which bun_toolchain
   (bazel/bun/repositories.bzl) and ci_tools_archive read.
@@ -10,9 +10,13 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   of 504s on GitHub's release assets otherwise holds every merge. An archive is extracted (tar.gz,
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
   of (jj), is written as one executable. An archive a member is taken out of is first held to the
-  row's `primary_digest`, so no unverified archive is extracted.
-pinned_release_archive: an asset that a pin file of its own names and a Dockerfile ARG holds the
-  digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
+  row's `primary_digest`, so no unverified archive is extracted. With `member`, it writes another
+  file of the archive the row's primary serves (uvx, beside the uv the row's digest is of), held
+  through that archive's `primary_digest` alone. A row that names a `version_file` takes its
+  version from that file, as every reader of the manifest does.
+pinned_release_archive: an asset whose one source is its release, at the address and with the
+  digest the `no_second_source` entry of .github/ci-tools.yaml that names its pin file holds
+  (Oh My Pi: .omp-pin).
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
   Codex's .codex-pin), held to its registry integrity.
 source_manifest_archive: a source archive a JSON manifest names by URL and SHA-256, kept whole and
@@ -21,37 +25,43 @@ source_manifest_archive: a source archive a JSON manifest names by URL and SHA-2
 
 Each repository writes ci_tools_row.txt at its root, one line naming what it holds: a tool entry
 (bazel/tools/defs.bzl) names that file where it needs the repository's own directory (QUINT_HOME).
+bazel/ci-tools-archive.test.sh runs these rules in a Bazel of their own against a loopback server.
 """
 
-def ci_tools_row(text, name):
-    """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
+def _manifest_items(text, key):
+    """The items of the top-level list `key:` of .github/ci-tools.yaml, each its fields as strings.
 
-    A row starts at a `  - ` line under `tools:` and holds flat `key: value` lines indented four
-    spaces; its `name:` may sit on the dash line or below it, as the manifest's first row, which
-    opens with a comment, has it. Starlark has no YAML reader, and a row of another shape fails its
-    caller's fetch by name.
+    An item starts at a `  - ` line under `key:` and holds flat `key: value` lines indented four
+    spaces; its first field may sit on the dash line or below it, as the manifest's first row,
+    which opens with a comment, has it. A line indented further is a folded value's text (an
+    entry's `why`), which no reader here takes. Starlark has no YAML reader, and an item of another
+    shape fails its caller's fetch by name.
     """
-    rows = []
-    in_tools = False
+    items = []
+    inside = False
     for line in text.splitlines():
-        if line.startswith("tools:"):
-            in_tools = True
+        if line.startswith(key + ":"):
+            inside = True
             continue
-        if not in_tools:
+        if not inside:
             continue
         if line and not line.startswith(" ") and not line.startswith("#"):
             break
         if line.startswith("  - "):
-            rows.append({})
+            items.append({})
             line = "    " + line[len("  - "):]
-        if not rows:
+        if not items:
             continue
         stripped = line.strip()
-        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
+        if not line.startswith("    ") or line.startswith("     ") or stripped.startswith("#") or ":" not in stripped:
             continue
-        key, _, value = stripped.partition(":")
-        rows[-1][key.strip()] = value.strip().strip("\"")
-    for fields in rows:
+        field, _, value = stripped.partition(":")
+        items[-1][field.strip()] = value.strip().strip("\"")
+    return items
+
+def ci_tools_row(text, name):
+    """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings, or None."""
+    for fields in _manifest_items(text, "tools"):
         if fields.get("name") == name:
             return fields
     return None
@@ -168,13 +178,22 @@ def _fetch_row(rctx, row, name, held, executable, registry):
                 failures.append("%s %s (its pull token request %s answered no token)" % (side.word, side.url, side.token))
                 continue
             auth = {side.url: {"type": "pattern", "pattern": "Bearer <password>", "password": token}}
-        fetched = rctx.download(url = side.url, output = served, auth = auth, allow_fail = True)
+        # Where the row knows the served bytes' sha256 (the asset is the pinned file, or its
+        # primary_digest names the archive), the download is held to it: Bazel fetches a plain
+        # http address only with a checksum, and keeps the bytes in the repository cache. A
+        # checked download fails alike for a source that is down and one that serves other bytes,
+        # so a failed one is read once more unchecked to tell them apart: other bytes are refused
+        # here and never taken from the next source.
+        want = side.served_digest or ("" if side.member else digest)
+        fetched = rctx.download(url = side.url, output = served, auth = auth, sha256 = want, allow_fail = True)
+        if not fetched.success and want:
+            other = rctx.download(url = side.url, output = served, auth = auth, allow_fail = True)
+            if other.success:
+                fail("ci_tools_archive: %s served %s whose sha256 is %s, and the row %s of .github/ci-tools.yaml pins %s for it: refusing these bytes, and trying no other source" % (side.word, side.url, other.sha256, name, want))
         if not fetched.success:
             failures.append("%s %s" % (side.word, side.url))
             rctx.delete(served)
             continue
-        if side.served_digest and fetched.sha256 != side.served_digest:
-            fail("ci_tools_archive: %s served %s whose sha256 is %s, and the row %s of .github/ci-tools.yaml pins %s for it: refusing these bytes, and trying no other source" % (side.word, side.url, fetched.sha256, name, side.served_digest))
         source = served
         if side.member:
             unpacked = "%s/unpacked" % _DOWNLOADS
@@ -189,7 +208,8 @@ def _fetch_row(rctx, row, name, held, executable, registry):
         return
     fail("ci_tools_archive: no source of the row %s of .github/ci-tools.yaml could be downloaded: %s" % (name, ", ".join(failures)))
 
-# Every repository exports the line that names what it holds: <name> <version> <digest>.
+# Every repository exports the line that names what it holds: <name> <version> <digest>, where a
+# member's is the digest of the archive it was taken out of, followed by that member's path.
 _ROW_EXPORT = """
 exports_files(["ci_tools_row.txt"], visibility = ["//visibility:public"])
 """
@@ -199,12 +219,50 @@ def _finish(rctx, what, version):
     rctx.file("ci_tools_row.txt", what + "\n")
     rctx.file("BUILD.bazel", _expand(rctx.attr.build_file_content, version) + _ROW_EXPORT)
 
+def _versioned_row(rctx, row, name):
+    """The row with its version: its own `version`, or, where it names a `version_file`, that
+    file's content, read beside the manifest and watched, with each {version} of its fields
+    filled, as .github/scripts/ci-tools.sh fills it for every other reader."""
+    version_file = row.get("version_file")
+    if not version_file:
+        return row
+    version = rctx.read(rctx.attr.ci_tools.same_package_label(version_file)).strip()
+    if not version:
+        fail("ci_tools_archive: the row %s of .github/ci-tools.yaml takes its version from %s, which pins none" % (name, version_file))
+    filled = {field: value.replace("{version}", version) for field, value in row.items()}
+    filled["version"] = version
+    return filled
+
+def _fetch_member(rctx, row, name, version):
+    """Writes rctx.attr.member of the archive the row's primary serves at the executable path:
+    that archive held to the row's `primary_digest`, downloaded with it, so the repository cache
+    keeps the archive under its own digest and a fetch whose cache holds it reads no source. The
+    row's `digest` is of another file, so neither a cache entry under it nor a source held only
+    to it can serve this one: the primary alone is read."""
+    member = rctx.attr.member
+    primary_digest = row.get("primary_digest")
+    primary = row.get("primary")
+    if not primary_digest or not primary:
+        fail("ci_tools_archive: the row %s of .github/ci-tools.yaml pins no primary and primary_digest, so the archive %s would be taken out of could not be held to a digest" % (name, member))
+    if not rctx.attr.executable or rctx.attr.strip_prefix or rctx.attr.output:
+        fail("ci_tools_archive: %s of the row %s of .github/ci-tools.yaml is one file, so give executable, the path it is written at, and no strip_prefix or output" % (member, name))
+    archive = "%s/%s" % (_DOWNLOADS, _base_name(primary))
+    if not rctx.download(url = primary, output = archive, sha256 = primary_digest, allow_fail = True).success:
+        fail("ci_tools_archive: %s %s did not download with the sha256 %s, the primary_digest of the row %s of .github/ci-tools.yaml; its other source serves only the file the row's digest is of, so no other source can serve %s" % (row.get("primary_source"), primary, primary_digest, name, member))
+    unpacked = "%s/unpacked" % _DOWNLOADS
+    rctx.extract(archive = archive, output = unpacked)
+    source = rctx.path("%s/%s" % (unpacked, _member_path(member)))
+    if not source.exists:
+        fail("ci_tools_archive: %s, the archive the row %s of .github/ci-tools.yaml pins in primary_digest, holds no member %s" % (primary, name, member))
+    rctx.download(url = "file://%s" % source, output = _expand(rctx.attr.executable, version), executable = True)
+
 def _ci_tools_archive_impl(rctx):
     name = rctx.attr.row
     text = rctx.read(rctx.attr.ci_tools)
     row = ci_tools_row(text, name)
     if row == None:
         fail("ci_tools_archive: .github/ci-tools.yaml has no row %s" % name)
+    row = _versioned_row(rctx, row, name)
     digest = row.get("digest")
     if not digest:
         fail("ci_tools_archive: the row %s of .github/ci-tools.yaml has no digest" % name)
@@ -215,6 +273,10 @@ def _ci_tools_archive_impl(rctx):
         pinned = rctx.read(rctx.attr.pin_file).strip()
         if pinned != rctx.attr.pin_prefix + version:
             fail("ci_tools_archive: %s names %r, and the row %s of .github/ci-tools.yaml is %s%s: move the row, its -aarch64 row and the file together" % (rctx.attr.pin_file, pinned, name, rctx.attr.pin_prefix, version))
+    if rctx.attr.member:
+        _fetch_member(rctx, row, name, version)
+        _finish(rctx, "%s %s %s %s" % (name, version, row["primary_digest"], rctx.attr.member), version)
+        return
 
     # What the digest is of: a member, where a side of the row names one, which is then the tool
     # itself; else the asset whole, an archive or the tool by its file name.
@@ -245,8 +307,9 @@ ci_tools_archive = repository_rule(
     implementation = _ci_tools_archive_impl,
     attrs = {
         "build_file_content": attr.string(mandatory = True, doc = "The repository's BUILD.bazel, which names the files laid out; each {version} is the row's version."),
-        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose row holds the asset's addresses and digest: //:.github/ci-tools.yaml."),
-        "executable": attr.string(doc = "For a row whose digest is of one file (a single-file asset, or an archive's member): the path of the repository it is written at, executable; each {version} is the row's version."),
+        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose row holds the asset's addresses and digest: //:.github/ci-tools.yaml. A row's version_file is read beside it, from the repository's root."),
+        "executable": attr.string(doc = "For a row whose digest is of one file (a single-file asset, or an archive's member), or with member: the path of the repository it is written at, executable; each {version} is the row's version."),
+        "member": attr.string(doc = "Another file of the archive the row's primary serves than the one its digest is of (uvx, beside uv): the archive is held to the row's primary_digest and read from the primary alone, and this file of it is written at executable. A row with no primary_digest is refused."),
         "output": attr.string(doc = "For an archive: the directory of the repository it is extracted into, the root by default; each {version} is the row's version."),
         "pin_file": attr.label(allow_single_file = True, doc = "A file of this repository that also names the row's release, which must hold pin_prefix and the row's version and nothing else."),
         "pin_prefix": attr.string(doc = "What pin_file holds before the version."),
@@ -268,20 +331,25 @@ def _pinned_release_archive_impl(rctx):
     parts = [owner, repo, version]
     if scheme != "github" or ".." in pin or [p for p in parts if not p or [c for c in p.elems() if c not in allowed]]:
         fail("pinned_release_archive: %s holds %r, which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..'" % (rctx.attr.pin, pin))
-    url = rctx.attr.url.replace("{owner}", owner).replace("{repo}", repo).replace("{version}", version)
-    digest = None
-    prefix = "ARG %s=" % rctx.attr.digest_arg
-    for line in rctx.read(rctx.attr.digest_file).splitlines():
-        if line.startswith(prefix):
-            digest = line[len(prefix):].strip()
-    if not digest or len(digest) != 64 or [c for c in digest.elems() if c not in "0123456789abcdef"]:
-        fail("pinned_release_archive: %s holds no %s<64 hex>, the sha256 of the archive %s names" % (rctx.attr.digest_file, prefix, rctx.attr.pin))
 
-    # One source: the release asset, from the address GitHub serves it at, held to the ARG's
+    # The entry that names this pin file, from the repository's root, in its `pin`: the one place
+    # the archive's address and digest are written, which .github/actions/install-omp reads too.
+    pin_path = "/".join([part for part in (rctx.attr.pin.package, rctx.attr.pin.name) if part])
+    entries = [entry for entry in _manifest_items(rctx.read(rctx.attr.ci_tools), "no_second_source") if entry.get("pin") == pin_path]
+    if len(entries) != 1:
+        fail("pinned_release_archive: .github/ci-tools.yaml holds %d no_second_source entries whose pin is %s, and this archive is the one such entry's" % (len(entries), pin_path))
+    entry = entries[0]
+    digest = entry.get("digest", "")
+    if len(digest) != 64 or [c for c in digest.elems() if c not in "0123456789abcdef"]:
+        fail("pinned_release_archive: the no_second_source entry of .github/ci-tools.yaml whose pin is %s holds %r as its digest, which is no sha256 of 64 lower-case hex" % (pin_path, digest))
+    tag = "v" + version
+    url = entry.get("url", "").replace("${owner}", owner).replace("${repo}", repo).replace("${tag}", tag)
+
+    # One source: the release asset, from the address GitHub serves it at, held to the entry's
     # digest; the repository cache holds it after the first fetch.
     fetched = rctx.download(url = url, output = "%s/%s" % (_DOWNLOADS, _base_name(url)), sha256 = digest, allow_fail = True)
     if not fetched.success:
-        fail("pinned_release_archive: %s, the archive %s names, did not download with the sha256 %s that %s of %s pins" % (url, rctx.attr.pin, digest, prefix, rctx.attr.digest_file))
+        fail("pinned_release_archive: %s, the archive %s names, did not download with the sha256 %s that the no_second_source entry of .github/ci-tools.yaml whose pin is %s holds" % (url, pin_path, digest, pin_path))
     rctx.extract(archive = "%s/%s" % (_DOWNLOADS, _base_name(url)), strip_prefix = _expand(rctx.attr.strip_prefix, version))
     _finish(rctx, "%s %s %s" % (pin, version, digest), version)
 
@@ -289,13 +357,11 @@ pinned_release_archive = repository_rule(
     implementation = _pinned_release_archive_impl,
     attrs = {
         "build_file_content": attr.string(mandatory = True, doc = "The repository's BUILD.bazel; each {version} is the pin's version."),
-        "digest_arg": attr.string(mandatory = True, doc = "The ARG of digest_file whose value is the archive's sha256."),
-        "digest_file": attr.label(allow_single_file = True, mandatory = True, doc = "The Dockerfile that holds the archive's sha256 as an ARG."),
-        "pin": attr.label(allow_single_file = True, mandatory = True, doc = "The pin file: github:<owner>/<repo>@<version> on one line."),
+        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose no_second_source entry names the pin and holds the archive's address and sha256: //:.github/ci-tools.yaml."),
+        "pin": attr.label(allow_single_file = True, mandatory = True, doc = "The pin file: github:<owner>/<repo>@<version> on one line, which fills the entry's ${owner}, ${repo} and ${tag} (v and the version)."),
         "strip_prefix": attr.string(doc = "The directory of the archive whose contents are extracted; each {version} is the pin's version."),
-        "url": attr.string(mandatory = True, doc = "The archive's address, with {owner}, {repo} and {version} from the pin."),
     },
-    doc = "A release archive that a pin file names and a Dockerfile ARG holds the sha256 of.",
+    doc = "A release archive at the address, and held to the sha256, of the no_second_source entry of .github/ci-tools.yaml that names its pin file.",
 )
 
 def _npm_pinned_tarball_impl(rctx):

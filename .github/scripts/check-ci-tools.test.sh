@@ -56,31 +56,11 @@ UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.
 PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 
-# pins <root> [bun] [ARG JJ_TOOL] [ARG UV_VERSION] [ARG UV_SHA256] [DockerPluginVersion]
-#   [ARG BAZELISK_VERSION] [ARG BAZELISK_SHA256] [ARG BAZEL_VERSION] [ARG BAZEL_SHA256]
-#   [ARG JJ_SHA256]: writes the pins the rows answer to.
-#   The four Bazel ARGs default to the version and digest of the fixture's self-pinned row, so a
-#   fixture that names that row bazelisk or bazel agrees with them. ARG JJ_SHA256 is written only
-#   where one is given, as the gate reads it only where the Dockerfile declares it.
+# pins <root> [bun] [DockerPluginVersion]: writes the pins the rows answer to: .bun-version, which
+# the bun row takes its version from, and the Go constant the pulumi-docker row agrees with.
 pins() {
-  local root=$1 bun=${2:-9.9.9} jj_tool=${3:-github:example/jj@5.5.5} uv_version=${4:-6.6.6} \
-    uv_sha256=${5:-$UV_ARCHIVE} docker_plugin=${6:-4.4.4} bazelisk_version=${7:-1.0.0} \
-    bazelisk_sha256=${8:-$TOOL} bazel_version=${9:-1.0.0} bazel_sha256=${10:-$TOOL} \
-    jj_sha256=${11:-} jj_sha256_line=
-  [ -z "$jj_sha256" ] || jj_sha256_line="ARG JJ_SHA256=$jj_sha256"
+  local root=$1 bun=${2:-9.9.9} docker_plugin=${3:-4.4.4}
   printf '%s\n' "$bun" > "$root/.bun-version"
-  cat > "$root/packages/daemon/docker/worker.Dockerfile" <<DOCKERFILE
-# syntax=docker/dockerfile:1
-ARG JJ_TOOL=$jj_tool
-$jj_sha256_line
-ARG UV_VERSION=$uv_version
-ARG UV_SHA256=$uv_sha256
-ARG BAZELISK_VERSION=$bazelisk_version
-ARG BAZELISK_SHA256=$bazelisk_sha256
-ARG BAZEL_VERSION=$bazel_version
-ARG BAZEL_SHA256=$bazel_sha256
-FROM scratch
-DOCKERFILE
   cat > "$root/packages/envoy/infra/internal/pulumitest/pulumitest.go" <<GO
 package pulumitest
 
@@ -142,7 +122,7 @@ tools:
     mirror_member: ./jj
 
   - name: bun-linux-x64
-    version: 9.9.9
+    version_file: .bun-version
     digest: $BUN
     digest_of: the installed bun binary
     primary_source: github-release
@@ -244,7 +224,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row and the field it carries no value for" \
-  "$(contains "$out" 'the partial row carries no digest_of, and a npm row carries name, version, digest, digest_of, primary_source, primary, primary_digest, primary_digest_of, primary_member, second_source, max_time, npm_package, npm_member')"
+  "$(contains "$out" 'the partial row carries no digest_of, and a npm row carries name, version or version_file, digest, digest_of, primary_source, primary, primary_digest, primary_digest_of, primary_member, second_source, max_time, npm_package, npm_member')"
 check "and counts the problem" "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
 
 echo "case: rule 1 — a digest that is not 64 lower-case hex"
@@ -340,12 +320,14 @@ check "names the URL and the version it does not hold" \
 check "and says what such a row does" \
   "$(contains "$out" 'installs one version and pins another')"
 
-echo "case: rule 2 — a bun row at a version .bun-version does not pin"
+echo "case: rule 2 — a bun row that holds a version of its own"
+# Every job installs the Bun .bun-version pins, so a bun row takes its version from that file and
+# holds no copy a raise of it would leave behind.
 root=$(fixture pin-bun)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: bun-linux-aarch64
-    version: 9.9.8
+    version: 9.9.9
     digest: $BUN
     digest_of: the installed bun binary
     primary_source: github-release
@@ -360,36 +342,62 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-aarch64 row's version is 9.9.8 and .bun-version pins 9.9.9")"
-check "and says the bun rows move in the second commit of a Bun raise, with the pin, and that no call site moves" \
-  "$(contains "$out" 'Raising Bun takes two commits, unlike raising any other tool here: the new oven/bun row of .github/ci-images.yaml first, then .bun-version, the ARG BUN_VERSION default of packages/daemon/docker/worker.Dockerfile and every FROM on the row it leaves, and the three bun-\* rows of this file move in that second commit, with .bun-version. No call site moves, because a call site names a row rather than a version; that is also why a second row of this tool would have no name one could use.')"
+check "names the row, its version and the file every bun row takes its version from" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-aarch64 row holds the version 9.9.9 itself, and every job installs the version .bun-version pins: write \`version_file: .bun-version\` in its place")"
 
-echo "case: rule 2 — the jj row and ARG JJ_TOOL disagree"
-root=$(fixture pin-jj)
-pins "$root" 9.9.9 github:example/jj@6.6.6
+echo "case: rule 2 — a bun row that takes its version from another file"
+root=$(fixture pin-bun-other-file)
+printf '9.9.9\n' > "$root/.other-version"
+sed -i 's|^    version_file: .bun-version$|    version_file: .other-version|' "$root/.github/ci-tools.yaml"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "the jj row's version is 5.5.5 and packages/daemon/docker/worker.Dockerfile pins ARG JJ_TOOL=github:example/jj@6.6.6, whose version is 6.6.6")"
+check "names the file the row reads and the one every job installs from" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-x64 row takes its version from .other-version, and every job installs the version .bun-version pins")"
 
-echo "case: rule 2 — the jj row's primary_digest and ARG JJ_SHA256 disagree"
-# The row's own `digest` is of the binary inside the tarball, so the literal that answers to the
-# ARG is `primary_digest`: both are the digest of the release tarball the binary comes out of.
-root=$(fixture pin-jj-digest)
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$TOOL" "$BUN"
+echo "case: rule 2 — a bun row whose version file is missing"
+root=$(fixture pin-bun-no-file)
+rm -- "$root/.bun-version"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names both digests and both files" \
-  "$(contains "$out" "the jj row's primary_digest is $JJ_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG JJ_SHA256=$BUN")"
-check "and says one admits what the other refuses" \
-  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+check "names the row and the file" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-x64 row takes its version from .bun-version, which is missing, is not readable as text or pins no version")"
 
-echo "case: rule 2 — the jj row's primary_digest and ARG JJ_SHA256 agree"
-root=$(fixture pin-jj-digest-agrees)
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$TOOL" "$JJ_ARCHIVE"
+echo "case: rule 2 — the rows the worker image's Dockerfile pinned are their own pins"
+# jj, uv and bazelisk are their own pins: a Dockerfile that holds other versions and digests for
+# them decides nothing, and a mise row shaped as jj's is its own pin too.
+root=$(fixture pin-own bazelisk)
+cat > "$root/packages/daemon/docker/worker.Dockerfile" <<DOCKERFILE
+ARG JJ_TOOL=github:example/jj@6.6.6
+ARG JJ_SHA256=$BUN
+ARG UV_VERSION=8.8.8
+ARG UV_SHA256=$BUN
+ARG BAZELISK_VERSION=2.0.0
+ARG BAZELISK_SHA256=$SOLO
+FROM scratch
+DOCKERFILE
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: mise
+    version: 7.7.7
+    digest: $SOLO
+    digest_of: the binary inside the release tarball
+    primary_source: github-release
+    primary: https://github.com/example/mise/releases/download/v7.7.7/mise-v7.7.7-linux-x64.tar.gz
+    primary_digest: $UV_ARCHIVE
+    primary_digest_of: the release tarball, whole
+    primary_member: mise/bin/mise
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/mise/releases/download/v7.7.7/mise-v7.7.7-linux-x64.tar.gz
+    mirror_member: mise/bin/mise
+YAML
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
+check "and counts the mise row with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
+rm -- "$root/packages/daemon/docker/worker.Dockerfile"
+run_gate "$root"
+check "and exits 0 with no Dockerfile at all" "$(is "$status" 0)"
 
 # arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
 # shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
@@ -438,95 +446,105 @@ check "fails" "$(is "$status" 1)"
 check "names the row and the base row it lacks" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-aarch64 row is the arm64 build of a orphan row this file does not hold")"
 
-echo "case: rule 2 — the bazel rows at the version .bazelversion pins"
-root=$(fixture pin-bazel-agrees bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
+# bazel_rows <root> [version line]: appends the bazel and bazel-aarch64 rows in the manifest's
+# shape, each taking its version from .bazelversion and writing it in its addresses as
+# {version}, or holding <version line> where one is given in place of `version_file`.
+bazel_rows() {
+  local root=$1 line=${2:-"version_file: .bazelversion"} name machine
+  for name in bazel bazel-aarch64; do
+    machine=x86_64
+    [ "$name" = bazel ] || machine=arm64
+    cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: $name
+    $line
+    digest: $SOLO
+    digest_of: the release binary bazel-{version}-linux-$machine, whole
+    primary_source: github-release
+    primary: https://github.com/example/bazel/releases/download/{version}/bazel-{version}-linux-$machine
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/bazel/releases/download/{version}/bazel-{version}-linux-$machine
+    mirror_member: ""
+YAML
+  done
+}
+
+echo "case: rule 2 — the bazel rows take their version from .bazelversion"
+root=$(fixture pin-bazel-agrees)
+bazel_rows "$root"
 printf '1.0.0\n' > "$root/.bazelversion"
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts both bazel rows with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
 
-echo "case: rule 2 — the bazel row and .bazelversion disagree"
-root=$(fixture pin-bazel-version bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
-printf '2.0.0\n' > "$root/.bazelversion"
+echo "case: rule 2 — a bazel row that holds a version of its own"
+root=$(fixture pin-bazel-version)
+bazel_rows "$root" "version: 1.0.0"
+printf '1.0.0\n' > "$root/.bazelversion"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and .bazelversion pins 2.0.0")"
+check "names the row and the file it takes its version from" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row holds the version 1.0.0 itself, and every job installs the version .bazelversion pins: write \`version_file: .bazelversion\` in its place")"
+check "and the {version} a row with no version_file cannot fill" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's primary holds {version}, and this row names no version_file whose version fills it")"
+
+echo "case: rule 2 — a bazel row that writes the version .bazelversion pins in its address"
+root=$(fixture pin-bazel-literal)
+bazel_rows "$root"
+printf '1.0.0\n' > "$root/.bazelversion"
+sed -i 's|^    primary: https://github.com/example/bazel/releases/download/{version}/bazel-{version}-linux-x86_64$|    primary: https://github.com/example/bazel/releases/download/1.0.0/bazel-1.0.0-linux-x86_64|' \
+  "$root/.github/ci-tools.yaml"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the address and the placeholder to write" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's primary is https://github.com/example/bazel/releases/download/1.0.0/bazel-1.0.0-linux-x86_64, which writes 1.0.0, the version .bazelversion pins. Write {version} there")"
 
 echo "case: rule 2 — a bazel row and no .bazelversion"
-root=$(fixture pin-bazel-no-file bazel)
+root=$(fixture pin-bazel-no-file)
+bazel_rows "$root"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file and the row that carries its version" \
-  "$(contains "$out" "^.bazelversion:1: this file is missing or is not readable as text, and the bazel row of .github/ci-tools.yaml carries the version it pins")"
+check "names the row and the file it takes its version from" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row takes its version from .bazelversion, which is missing, is not readable as text or pins no version, so no reader of this row can fill its {version}.")"
 
 echo "case: rule 2 — a bazel row and an empty .bazelversion"
-root=$(fixture pin-bazel-empty-file bazel)
+root=$(fixture pin-bazel-empty-file)
+bazel_rows "$root"
 : > "$root/.bazelversion"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the pin file" "$(contains "$out" "^.bazelversion:1:")"
+check "names the row and the file" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel-aarch64 row takes its version from .bazelversion, which is missing")"
+check "and says nothing of a missing bazel row" "$(is "$(contains "$out" 'holds no bazel row')" false)"
 
 echo "case: rule 2 — a .bazelversion and no bazel row"
 root=$(fixture pin-bazel-no-row)
 printf '1.0.0\n' > "$root/.bazelversion"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
+check "names the file and the rows to add" \
+  "$(contains "$out" "^.bazelversion:1: this file pins Bazel 1.0.0 and .github/ci-tools.yaml holds no bazel row")"
 
-echo "case: rule 2 — the bazelisk row and its two worker image ARGs agree"
-root=$(fixture pin-bazelisk-agrees bazelisk)
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: rule 2 — the bazelisk row and ARG BAZELISK_VERSION disagree"
-root=$(fixture pin-bazelisk-version bazelisk)
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 2.0.0
+echo "case: rule 2 — a {version} in a row that names no version_file"
+root=$(fixture pin-placeholder)
+sed -i "s|^    digest_of: the release tarball, whole$|    digest_of: the release tarball at {version}, whole|" "$root/.github/ci-tools.yaml"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazelisk row's version is 1.0.0 and packages/daemon/docker/worker.Dockerfile pins ARG BAZELISK_VERSION=2.0.0.")"
-check "and says which to move" "$(contains "$out" "move this row to the ARG's version, or the ARG to the row's")"
+check "names the row and the field" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the tool row's digest_of holds {version}, and this row names no version_file whose version fills it")"
 
-echo "case: rule 2 — the bazelisk row's digest and ARG BAZELISK_SHA256 disagree"
-root=$(fixture pin-bazelisk-digest bazelisk)
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$SOLO"
+echo "case: rule 2 — a row that carries a version and a version_file"
+root=$(fixture pin-both)
+sed -i 's|^    version_file: .bun-version$|    version_file: .bun-version\n    version: 9.9.9|' "$root/.github/ci-tools.yaml"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names both digests and both files" \
-  "$(contains "$out" "the bazelisk row's digest is $TOOL and packages/daemon/docker/worker.Dockerfile pins ARG BAZELISK_SHA256=$SOLO")"
-check "and says one admits what the other refuses" \
-  "$(contains "$out" 'one of the two admits bytes the other refuses')"
-
-echo "case: rule 2 — the bazel row and ARG BAZEL_VERSION disagree"
-root=$(fixture pin-bazel-arg-version bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
-printf '1.0.0\n' > "$root/.bazelversion"
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 2.0.0
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bazel row's version is 1.0.0 and packages/daemon/docker/worker.Dockerfile pins ARG BAZEL_VERSION=2.0.0.")"
-
-echo "case: rule 2 — the bazel row's digest and ARG BAZEL_SHA256 disagree"
-root=$(fixture pin-bazel-arg-digest bazel)
-arm64_row "$root" bazel-aarch64 1.0.0
-printf '1.0.0\n' > "$root/.bazelversion"
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$SOLO"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both digests and both files" \
-  "$(contains "$out" "the bazel row's digest is $TOOL and packages/daemon/docker/worker.Dockerfile pins ARG BAZEL_SHA256=$SOLO")"
-
-echo "case: rule 2 — the worker Dockerfile declares no ARG BAZEL_SHA256"
-root=$(fixture pin-bazel-arg-missing)
-sed -i '/^ARG BAZEL_SHA256=/d' "$root/packages/daemon/docker/worker.Dockerfile"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file and the ARG it lacks" \
-  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG BAZEL_SHA256=<value>")"
+check "names the row and the line to delete" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-x64 row carries a version and takes its version from .bun-version too")"
 
 echo "case: rule 2 — the bun aarch64 row answers to .bun-version, not to a base row"
 # bun-linux-aarch64 has no bun-linux row beside it, by the naming Bun's own assets use, and the
@@ -535,7 +553,7 @@ root=$(fixture pin-arm64-bun)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 
   - name: bun-linux-aarch64
-    version: 9.9.9
+    version_file: .bun-version
     digest: $SOLO
     digest_of: the installed bun binary
     primary_source: github-release
@@ -551,34 +569,9 @@ YAML
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: rule 2 — the uv row and ARG UV_VERSION disagree"
-# The uv row answers to the same file the jj row does, and for the same reason: the image's
-# own toolchain stage builds uv from that ARG, so a row at another version installs one uv and
-# the image builds another.
-root=$(fixture pin-uv-version)
-pins "$root" 9.9.9 github:example/jj@5.5.5 8.8.8
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the uv row's version is 6.6.6 and packages/daemon/docker/worker.Dockerfile pins ARG UV_VERSION=8.8.8.")"
-check "and says which of the two to move" \
-  "$(contains "$out" 'move this row to the ARG.s version, or the ARG to the row.s.')"
-
-echo "case: rule 2 — the uv row's primary_digest and ARG UV_SHA256 disagree"
-# The row's own `digest` is of the binary inside the tarball, so the literal that answers to
-# the ARG is `primary_digest`: both are the digest of the archive that release serves.
-root=$(fixture pin-uv-digest)
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$BUN"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both digests and both files" \
-  "$(contains "$out" "the uv row's primary_digest is $UV_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG UV_SHA256=$BUN")"
-check "and says one admits what the other refuses" \
-  "$(contains "$out" 'one of the two admits bytes the other refuses')"
-
 echo "case: rule 2 — the pulumi-docker row and const DockerPluginVersion disagree"
 root=$(fixture pin-docker-plugin)
-pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 5.5.5
+pins "$root" 9.9.9 5.5.5
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
@@ -1776,7 +1769,48 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the missing field and the four an entry carries" \
-  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this no_second_source entry carries no why, and an entry carries url, digest, pinned_in, why: the URL it declines, the digest its bytes are pinned at, the file that pins them, and why there is no second source.$')"
+  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this no_second_source entry carries no why, and an entry carries url, digest, pinned_in or pin, why: the URL it declines, the digest its bytes are pinned at, the file that pins them or the pin file whose release they are, and why there is no second source.$')"
+
+# decline_by_pin <root> <pin> [extra line]: an entry its installs find by the pin file <pin>,
+# reading its url and digest from the entry itself, as Oh My Pi's is: no file writes the url.
+decline_by_pin() {
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+no_second_source:
+  - url: https://github.com/\${owner}/\${repo}/releases/download/\${tag}/solo-\${tag}.tar.gz
+    digest: $SOLO
+    pin: $2
+${3:-}
+    why: The fork publishes this archive as a release asset of its own and nowhere else.
+YAML
+}
+
+echo "case: a no_second_source entry its installs find by its pin file"
+# Its installs read the url and the digest here, so no file under .github writes the one and no
+# file pins the other: the rules that look for them elsewhere do not hold it.
+root=$(fixture decline-pin)
+printf 'github:example/solo@2.2.2\n' > "$root/.solo-pin"
+decline_by_pin "$root" .solo-pin
+run_gate "$root"
+check "passes" "$(is "$status" 0)"
+check "and counts the entry in the summary" "$(contains "$out" ', and 1 no_second_source entry;')"
+
+echo "case: a no_second_source entry whose pin file is missing"
+root=$(fixture decline-pin-missing)
+decline_by_pin "$root" .solo-pin
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the pin file no install can fill the url from" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry names .solo-pin as the pin file whose release it is, and that file is this manifest, a test's fixture, missing, not readable as text or empty")"
+
+echo "case: a no_second_source entry that names both a pin file and a file that pins it"
+root=$(fixture decline-pin-both)
+printf 'github:example/solo@2.2.2\n' > "$root/.solo-pin"
+decline_by_pin "$root" .solo-pin "    pinned_in: .github/workflows/ci.yaml"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the entry and the two ways" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this no_second_source entry carries both pinned_in and pin.")"
 
 echo "case: a no_second_source entry whose why is a placeholder"
 # Whether the reason is true is the reviewer's judgement. Whether anything was written at all is

@@ -197,12 +197,26 @@ describe("a setup that fails after install_model_route", () => {
     mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
     writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
     writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
-    // The digest as the worker image holds it: set once, and named again with no value in the
-    // stage that checks the archive.
-    mkdirSync(path.join(co, "packages/daemon/docker"), { recursive: true });
+    // The digest as the checkout's manifest holds it: in the entry its pin names, after an entry of
+    // another install whose folded why names a digest field of its own.
+    mkdirSync(path.join(co, ".github"), { recursive: true });
     writeFileSync(
-      path.join(co, "packages/daemon/docker/worker.Dockerfile"),
-      `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
+      path.join(co, ".github/ci-tools.yaml"),
+      [
+        "no_second_source:",
+        "  - url: https://example.invalid/other.tar.gz",
+        `    digest: ${"6".repeat(64)}`,
+        "    pinned_in: .github/scripts/other.sh",
+        "    why: >-",
+        `      digest: ${"7".repeat(64)} is no field of this entry.`,
+        "",
+        "  - url: https://example.invalid/${owner}/${repo}/releases/download/${tag}/omp.tar.gz",
+        `    digest: ${pinDigest}`,
+        "    pin: .omp-pin",
+        "    why: >-",
+        "      The one publisher of this archive.",
+        "",
+      ].join("\n")
     );
     // The real key-file route, with the libs it sources: model-endpoint.sh for its base URL's
     // check, and omp-home.sh for the line that shuts the setup wizard, whose make_omp_home is then
@@ -235,7 +249,7 @@ describe("a setup that fails after install_model_route", () => {
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
-        "worker_omp_digest",
+        "omp_entry_digest",
         "cmd_profile",
       ].map(fn),
       "checkout_commit() { printf 'fixture parents=base\\n'; }",
@@ -1184,11 +1198,15 @@ exit 3
 `,
       { mode: 0o755 }
     );
-    // Supply the cached binary digest that rig_omp would read from the pin's release archive.
-    const digest = /^ARG OMP_SHA256=([0-9a-f]{64})$/m.exec(
-      readFileSync(path.join(root, "packages/daemon/docker/worker.Dockerfile"), "utf8")
-    )?.[1];
-    if (digest === undefined) throw new Error("the judge's checkout must pin OMP_SHA256");
+    // Supply the cached binary digest that rig_omp would read from the pin's release archive: the
+    // digest of the manifest's entry whose pin is .omp-pin.
+    const manifest = readFileSync(path.join(root, ".github/ci-tools.yaml"), "utf8");
+    const entry = manifest
+      .slice(manifest.indexOf("\nno_second_source:\n"))
+      .split(/^ {2}- /m)
+      .find((item) => /^ {4}pin: \.omp-pin$/m.test(item));
+    const digest = entry === undefined ? undefined : /^ {4}digest: ([0-9a-f]{64})$/m.exec(entry)?.[1];
+    if (digest === undefined) throw new Error("the judge's checkout must pin the Oh My Pi entry's digest");
     mkdirSync(path.join(rigWork, "pinned-omp"));
     writeFileSync(path.join(rigWork, "pinned-omp", digest), `${sha256(omp)}\n`);
     if (withBwrap) {
@@ -3682,9 +3700,9 @@ controller_session "$3" "$R/fixed"
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
       // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
-      // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
-      // release row (LEGION_TEST_OMP_ROW, which env passes on) rather than fetching the archive
-      // (rig.sh pinned_omp_sha256).
+      // digest of .github/ci-tools.yaml's entry for .omp-pin; under bazel test it reads that from
+      // the declared omp's release row (LEGION_TEST_OMP_ROW, which env passes on) rather than
+      // fetching the archive (rig.sh pinned_omp_sha256).
       const label = "controller-plugins";
       const run = path.join(rigWork, "run");
       const env = {

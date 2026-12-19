@@ -418,7 +418,28 @@ import yaml
 manifest, payload, control, logfile, portfile = (Path(argument) for argument in sys.argv[1:6])
 
 document = yaml.safe_load(manifest.read_text()) or {}
-ROWS = document.get("tools") or []
+
+
+def filled(row):
+    """The row as the helper reads it: a row that names a `version_file`, from the repository's
+    root (the manifest's directory's parent), takes that file's content as its `version`, and
+    each `{version}` of its fields is that version, as ci_tools__row in
+    .github/scripts/ci-tools.sh fills it. A file that cannot be read leaves the row as written,
+    and the helper refuses that row before it asks this origin anything."""
+    version_file = str(row.get("version_file") or "").strip()
+    if not version_file:
+        return row
+    try:
+        version = (manifest.resolve().parent.parent / version_file).read_text().strip()
+    except OSError:
+        return row
+    row = {key: value.replace("{version}", version) if isinstance(value, str) else value
+           for key, value in row.items()}
+    row["version"] = version
+    return row
+
+
+ROWS = [filled(row) for row in document.get("tools") or []]
 GHCR_BLOB = re.compile(r"^/ghcr/v2/(?P<path>.+)/blobs/sha256:(?P<digest>[0-9a-f]{64})$")
 NPM_TARBALL = re.compile(r"^/npm/(?P<package>.+)/-/(?P<file>[^/]+\.tgz)$")
 # The size of one read of a payload, which is the size of one write to the socket.

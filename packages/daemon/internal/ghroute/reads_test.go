@@ -67,21 +67,21 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 }
 
 // The read rule is proven against the check the worker image pins: the tag ReadsProvenCheckTag
-// names is worker.Dockerfile's `ARG LEAK_CHECK_TAG`, ReadsProvenCheckSHA256 is the sha256 of a
-// public_leak_check.py, and it is the sha256 of the public_leak_check.py the tests' port of the
-// check was written against (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate
+// names is LEAK_CHECK_TAG of packages/daemon/image/constants.bzl, ReadsProvenCheckSHA256 is the
+// sha256 of a public_leak_check.py, and it is the sha256 of the public_leak_check.py the tests'
+// port of the check was written against (ghroutetest.PinnedCheckPortSHA256). That sha256 is the gate
 // `legion gh` hands the guard for every call, whatever checker a role is told. A bump of the pin
 // fails here until the tag, the sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
 	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
+	constants, err := os.ReadFile(filepath.Join("..", "..", "image", "constants.bzl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := regexp.MustCompile(`(?m)^ARG LEAK_CHECK_TAG=(\S+)$`).FindSubmatch(dockerfile)
+	pinned := regexp.MustCompile(`(?m)^LEAK_CHECK_TAG = "([^"]+)"$`).FindSubmatch(constants)
 	if pinned == nil {
-		t.Fatal("worker.Dockerfile holds no ARG LEAK_CHECK_TAG=<tag> line")
+		t.Fatal(`constants.bzl holds no LEAK_CHECK_TAG = "<tag>" line`)
 	}
 	if string(pinned[1]) != ReadsProvenCheckTag {
 		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)

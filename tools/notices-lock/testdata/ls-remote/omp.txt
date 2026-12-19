@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/cybermonklabs/oh-my-pi.git refs/tags/v18.18.6-sami.20261216-034156 'refs/tags/v18.18.6-sami.20261216-034156^{}'
+9ae88b95e9db0d1397f246a775e50448b29d4e40	refs/tags/v18.18.6-sami.20261216-034156

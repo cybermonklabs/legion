@@ -2610,10 +2610,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The tar pin's ARG values are TAR_VERSION and two SHA-256 digests; problems reports malformed ARG NAME= lines, not a secret setting.",
+        why: "The tar pin's rows give a row name, a version (<version>/<file>) and two SHA-256 digests, read from image.MODULE.bazel's http_file attributes; problems reports malformed rows, not a secret setting.",
         refused: [
-          'scripts/e2e/lib/tar-pin-verdict.sh:84: "${values[i]}": an array whose words come at run time, from ${line#"ARG ${names[i]}="}',
-          'scripts/e2e/lib/tar-pin-verdict.sh:90: "$problems": an array whose words come at run time, from "; it holds ${counts[i]} ARG ${names[i]}= lines, where a pin holds one" ${line#"ARG ${names[i]}="}',
+          'scripts/e2e/lib/tar-pin-verdict.sh:80: "$name": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/lib/tar-pin-verdict.sh:109: "${versions[0]}": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/lib/tar-pin-verdict.sh:109: "${versions[1]}": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/lib/tar-pin-verdict.sh:113: "$version": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
+          'scripts/e2e/lib/tar-pin-verdict.sh:116: "$problems": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
         ],
       },
       {

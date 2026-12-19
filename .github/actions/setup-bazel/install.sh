@@ -34,16 +34,9 @@ case "$machine" in
     exit 1
     ;;
 esac
-# The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
-# the checkout's root. The row must be that version, or bazelisk would pass the binary
-# below over and download the pinned one with no digest held to it
-# (.github/scripts/check-ci-tools.sh refuses that tree too).
+# The Bazel this job runs is the one .bazelversion names: the bazel rows take their version from
+# that file (their version_file), which bazelisk reads too, so the row's version is the pinned one.
 version=$(ci_tools_field "$bazel_row" version)
-pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
-if [ "$pinned" != "$version" ]; then
-  echo "::error::setup-bazel: .bazelversion pins $pinned and the $bazel_row row of .github/ci-tools.yaml is $version; move the two together" >&2
-  exit 1
-fi
 bin="$RUNNER_TEMP/bazel-bin"
 mkdir -p "$bin"
 ci_tools_fetch "$bazelisk_row" "$bin/bazel"

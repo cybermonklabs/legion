@@ -145,11 +145,11 @@ _PLUGIN_TOOLS = [
 # packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the two
 # .gitignore files keep out of that key. The scorer reads these and runs no Go.
 _RIG_DATA = _PLUGIN_DATA + [
+    # rig.sh reads the digest of the manifest's entry for .omp-pin for the Oh My Pi it installs.
+    "//:.github/ci-tools.yaml",
     "//:reads_pi_legion",
     "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
-    # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
-    "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",

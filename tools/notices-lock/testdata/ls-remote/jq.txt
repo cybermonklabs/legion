@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/jqlang/jq.git refs/tags/jq-1.7.1 'refs/tags/jq-1.7.1^{}'
+71c2ab509a8628dbbad4bc7b3f98a64aa90d3297	refs/tags/jq-1.7.1

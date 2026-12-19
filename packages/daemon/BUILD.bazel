@@ -1049,3 +1049,11 @@ exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//:__pkg__"],
 )
+
+# The CodeGraph CLI's package.json, whose @colbymchenry/codegraph dependency tools/notices-lock
+# reads as that tool's pin.
+# keep
+exports_files(
+    ["docker/codegraph/package.json"],
+    visibility = ["//tools/notices-lock:__pkg__"],
+)
