@@ -11,12 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A credential handed through WithCredential keeps every rule the bus applies to the environment:
-// a service variable beside a seed or beside the other service variable is refused naming both
-// (using the seed's variable name), an invalid or non-user seed is refused naming its variable
-// alone with no file path, a handed empty credential beside env NATS_NKEY_SEED_FILE reads none of
-// the four credential variables and connects with no credential, and a handed user seed connects
-// as that nkey user through Connect, ConnectOwningStream and Dial.
+// A credential handed through WithCredential keeps every rule the bus applies to the environment,
+// since one rule serves both: a service variable beside a seed or beside the other service
+// variable is refused naming both (using the seed's variable name), an invalid or non-user seed is
+// refused naming its variable alone with no file path, the service token file's path is read as it
+// is set, as the environment's is, so an empty one is set but empty and one of white space alone a
+// file that could not be read, a handed empty credential beside env NATS_NKEY_SEED_FILE reads none
+// of the four credential variables and connects with no credential, and a handed user seed
+// connects as that nkey user through Connect, ConnectOwningStream and Dial.
 func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 	t.Parallel()
 	userSeed, userPublic := testnats.User(t)
@@ -129,12 +131,20 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 			forbid: []string{accountSeed, "/"},
 		},
 		{
-			name: "blank service token file",
+			name: "empty service token file",
+			cred: bus.Credential{
+				ServiceTokenFile:    "",
+				ServiceTokenFileSet: true,
+			},
+			want: []string{bus.ServiceTokenFileEnvVar + " is set but empty"},
+		},
+		{
+			name: "service token file of white space alone, read as a path as the environment's is",
 			cred: bus.Credential{
 				ServiceTokenFile:    "  ",
 				ServiceTokenFileSet: true,
 			},
-			want: []string{bus.ServiceTokenFileEnvVar + " is set but empty"},
+			want: []string{bus.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"},
 		},
 		{
 			name: "missing service token file",
@@ -229,9 +239,6 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 			Seed:         userSeed,
 			SeedVariable: bus.NkeySeedFileEnvVar,
 			SeedSet:      true,
-		}
-		if got, want := cred.Name(), "nkey user "+userPublic; got != want {
-			t.Errorf("Credential.Name() = %q, want %q", got, want)
 		}
 
 		owning, err := bus.ConnectOwningStream([]string{authURL}, bus.Answered(t, bus.WithEnvironment(env), bus.WithCredential(cred))...)

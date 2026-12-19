@@ -57,8 +57,7 @@ type connectOpts struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	environment                 func(string) (string, bool)
-	handedCredential            bool
-	credential                  Credential
+	credential                  *Credential
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
@@ -145,14 +144,14 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	return allOf(settings...)
 }
 
-// resolveCredential resolves the connection's NATS credential: from the caller's handed
-// Credential when WithCredential was given (reading none of the credential environment variables),
-// or from environment otherwise.
+// resolveCredential is the option that presents the connection's NATS credential: the one
+// WithCredential handed, reading none of the credential variables, else the one environment names
+// (environmentCredential).
 func (o connectOpts) resolveCredential(environment func(string) (string, bool)) (nats.Option, error) {
-	if o.handedCredential {
-		return credentialFromHanded(o.credential)
+	if o.credential != nil {
+		return o.credential.option()
 	}
-	return credential(environment)
+	return environmentCredential(environment).option()
 }
 
 // parseConnectOptions applies options over the defaults every connect starts from.
@@ -304,10 +303,7 @@ func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 // so Connect, ConnectOwningStream and Dial read none of NATS_NKEY_SEED_FILE, NATS_NKEY_SEED,
 // NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE from the environment.
 func WithCredential(c Credential) DialOption {
-	return func(o *connectOpts) {
-		o.handedCredential = true
-		o.credential = c
-	}
+	return func(o *connectOpts) { o.credential = &c }
 }
 
 // WithName names the client, in place of "envoy": the name, with this binary's build after it or
@@ -1093,15 +1089,16 @@ type Client struct {
 }
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
-// infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
-// environment names (credential), through the SOCKS5 proxy it names (socks5Proxy). A caller
+// infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user of
+// the credential WithCredential hands it, else of the one environment names
+// (connectOpts.resolveCredential), through the SOCKS5 proxy environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
 // stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
 // reading ENVOY_ALLOW_REMOTE_NATS from environment too, which answers as os.LookupEnv does
 // (WithEnvironment), and a server URL nats.go would read other than as written (checkedNATSURLs).
 //
-// It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
+// It takes the DialOptions: WithCredential, WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
 // WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
