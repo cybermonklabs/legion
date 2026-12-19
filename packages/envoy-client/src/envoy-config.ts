@@ -496,6 +496,10 @@ async function runCommand(
  * caller on a deadline that a 10 s command would blow (the per-request feed of people's answers). */
 export type CommandMode = "run" | "kept";
 
+/** How the error of a `!` command that `kept` refuses to run ends, so a caller can tell a command
+ *  it did not run from one that failed. */
+export const COMMAND_NOT_RUN = "this read does not run it";
+
 /**
  * A value from the chosen file: as written, or, for one starting with `!`, its command's trimmed
  * stdout. The command runs under `/bin/sh -c` with `env`, in the directory of the file that names
@@ -538,7 +542,7 @@ export async function fileValue(
   if (commands === "kept") {
     if (outcome === undefined) {
       throw new Error(
-        `${filePath}: ${field}'s command has not run in this process yet, and this read does not run it`
+        `${filePath}: ${field}'s command has not run in this process yet, and ${COMMAND_NOT_RUN}`
       );
     }
   } else if (

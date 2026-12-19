@@ -8,6 +8,7 @@
 // the mod is `./fake-mod`, and the registration is held until it has reported the `/clear`.
 import { expect, test } from "bun:test"
 import { agentStreamControlSubject } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
@@ -63,6 +64,7 @@ async function startWithEarlyClear(broker?: SessionBroker) {
 test(
   "a /clear the mod reported before the live view listened moves the view once the server adopts it",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const { run, mod } = await startWithEarlyClear()
     try {
       await writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER)
@@ -93,6 +95,7 @@ test(
 test(
   "under the session's broker token, that view takes the new id's control subject once the connection presents the new id's token",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const tokens = await sessionBroker()
     const started = await startWithEarlyClear(tokens).catch(async (error: unknown) => {
       await tokens.stop()

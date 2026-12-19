@@ -3,7 +3,8 @@ import { access, link, mkdir, readdir, readFile, rm, stat, writeFile } from "nod
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { processStarted } from "../session-identity"
+import { procStarted } from "../session-identity"
+import { processStarted, processStartedLater } from "./codex-process-reads"
 
 /**
  * Which of a `codex` process's plugin servers owns its Envoy session.
@@ -140,16 +141,54 @@ export interface ProcessProbe {
   readonly started: (pid: number) => string | undefined
 }
 
-/** The start each live pid was last read at, so `ps` (off Linux) runs once per pid, not every
- *  poll. A pid's start changes only when the pid is used again, which `ESRCH` comes before. */
-const startedOf = new Map<number, string | undefined>()
+/** The start each live pid was read at, so `ps` (off Linux) runs once per pid, not every poll. A
+ *  pid's start changes only when the pid is used again, which `ESRCH` comes before. Only a start
+ *  read is kept: one `ps` could not give is asked again. */
+const startedOf = new Map<number, string>()
+/** Each pid whose start `ps` is reading now, with that read's own token. `gone` takes the pid off,
+ *  so a read that began before the pid exited caches nothing once it ends: its start is the old
+ *  process's, and the pid may already be another's. */
+const reading = new Map<number, symbol>()
 
 const SYSTEM_PROBE: ProcessProbe = {
   signal: (pid) => process.kill(pid, 0),
   started: (pid) => {
-    if (!startedOf.has(pid)) startedOf.set(pid, processStarted(pid))
-    return startedOf.get(pid)
+    const known = startedOf.get(pid) ?? procStarted(pid)
+    if (known !== undefined) {
+      startedOf.set(pid, known)
+      return known
+    }
+    // Off Linux: `ps` reads it without holding the event loop, and until it has, the start says
+    // nothing either way (`serverAlive`), so a slow `ps` never judges a live server gone.
+    if (!reading.has(pid)) {
+      const token = Symbol(String(pid))
+      reading.set(pid, token)
+      void processStartedLater(pid).then((started) => {
+        if (reading.get(pid) !== token) return
+        reading.delete(pid)
+        if (started !== undefined) startedOf.set(pid, started)
+      })
+    }
+    return undefined
   },
+}
+
+/**
+ * A probe for a caller that exits before a `ps` in the background would end (a hook), for which
+ * `SYSTEM_PROBE`'s start off Linux would never come: it reads each start at once, giving `ps` what
+ * `psTimeoutMs()` leaves at that moment (`processStarted`), and keeps each start it read for its
+ * own life. A start not read in that time says nothing either way (`serverAlive`).
+ */
+export function deadlineProbe(psTimeoutMs: () => number): ProcessProbe {
+  const read = new Map<number, string>()
+  return {
+    signal: (pid) => process.kill(pid, 0),
+    started: (pid) => {
+      const known = read.get(pid) ?? processStarted(pid, psTimeoutMs())
+      if (known !== undefined) read.set(pid, known)
+      return known
+    },
+  }
 }
 
 function gone(pid: number, probe: ProcessProbe): boolean {
@@ -159,6 +198,7 @@ function gone(pid: number, probe: ProcessProbe): boolean {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false // EPERM: a process runs.
     startedOf.delete(pid)
+    reading.delete(pid)
     return true
   }
 }
@@ -392,11 +432,13 @@ export async function markCodexServerStopping(
 }
 
 /** An owner can remain elected while it releases the relay and its inbox. A hook that sees its
- *  stopping marker prepares a successor instead of depending on that owner's last scan. */
+ *  stopping marker prepares a successor instead of depending on that owner's last scan. `probe`
+ *  reads the entries' processes; a hook passes `deadlineProbe`. */
 export async function acceptingCodexOwner(
   directory: string,
+  probe: ProcessProbe = SYSTEM_PROBE,
 ): Promise<CodexServerEntry | undefined> {
-  const owner = await currentOwner(directory)
+  const owner = await currentOwner(directory, probe)
   if (owner === undefined) return undefined
   try {
     await access(stoppingFile(directory, owner))
@@ -404,7 +446,7 @@ export async function acceptingCodexOwner(
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) throw error
     // The marker may have gone away with a departing owner. Its old entry is not accepting.
-    const current = await currentOwner(directory)
+    const current = await currentOwner(directory, probe)
     return current?.pid === owner.pid &&
       current.seq === owner.seq &&
       current.started === owner.started

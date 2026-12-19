@@ -38,6 +38,7 @@ import {
   registerServer,
   unregisterServer,
 } from "../src/codex/codex-owner"
+import { processStarted } from "../src/codex/codex-process-reads"
 import {
   codexSessionRecordFile,
   markSharedCodexThreadEnded,
@@ -51,7 +52,7 @@ import {
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
-import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
@@ -1281,9 +1282,9 @@ describe("under Codex's shared app server", () => {
       preload,
       `
         import { spyOn } from "bun:test"
-        import * as identity from ${JSON.stringify(resolve(import.meta.dir, "../src/session-identity.ts"))}
-        const processStarted = identity.processStarted
-        spyOn(identity, "processStarted").mockImplementation((pid) =>
+        import * as reads from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-process-reads.ts"))}
+        const processStarted = reads.processStarted
+        spyOn(reads, "processStarted").mockImplementation((pid) =>
           pid === ${run.app.pid} ? undefined : processStarted(pid),
         )
       `,

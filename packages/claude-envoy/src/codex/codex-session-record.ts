@@ -1,13 +1,14 @@
-import { spawnSync } from "node:child_process"
 import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { PS_OPTIONS, processExists, processStarted } from "../session-identity"
+import codexHooks from "../../codex/hooks/hooks.json" with { type: "json" }
+import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
+import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -382,11 +383,12 @@ export async function markSessionEnded(
 /**
  * Calls `changed` with the record and whether its session has ended each time the record file's stat
  * changes (a new record, or `markSessionEnded`'s touch), and once at once: a marker left before the
- * watch began, when nothing would move the stat again, is read all the same. Answers the stop.
+ * watch began, when nothing would move the stat again, is read all the same. `started` is the codex
+ * process's start (`processStartedLater`). Answers the stop.
  */
 export function watchRecord(
   file: string,
-  pid: number,
+  started: Promise<string | undefined>,
   ended: (sessionId: string) => Promise<boolean>,
   changed: (record: CodexSessionRecord, ended: boolean) => void,
   intervalMs: number,
@@ -394,7 +396,7 @@ export function watchRecord(
   const look = (): void => {
     void readCodexSessionRecord(file)
       .then(async (record) => {
-        if (record === undefined || !recordOfProcess(record, pid)) return
+        if (record === undefined || !recordOfProcess(record, await started)) return
         changed(record, await ended(record.session_id))
       })
       // A read that failed changes nothing: the next look, at the next stat change, reads again.
@@ -507,12 +509,48 @@ function procParent(pid: number): number | undefined {
   }
 }
 
-/** Whether `record` belongs to the `codex` process `pid` now runs, rather than to an earlier
- *  process that had the same id. A record or a process whose start cannot be read is not taken:
- *  records outlive their process, and a new `codex` that reused the pid would otherwise bind to the
- *  old one's session and register it until its first prompt. */
-export function recordOfProcess(record: CodexSessionRecord, pid: number): boolean {
-  const started = processStarted(pid)
+/** The `timeout` codex/hooks/hooks.json gives `event`'s `codex-hook.js <mode>` command, in ms.
+ *  Codex reads the hook's timeout from that one file, so the steps the hook sizes from it
+ *  (`hookDeadline`) follow it. */
+function codexHookTimeoutMs(event: "SessionStart" | "SessionEnd", mode: string): number {
+  const timeouts = codexHooks.hooks[event]
+    .flatMap((group) => group.hooks)
+    .filter((hook) => hook.command.endsWith(`codex-hook.js" ${mode}`))
+    .map((hook) => hook.timeout)
+  const [seconds] = timeouts
+  if (timeouts.length !== 1 || seconds === undefined) {
+    throw new Error(`codex/hooks/hooks.json names ${timeouts.length} codex-hook.js ${mode} hooks`)
+  }
+  return seconds * 1_000
+}
+
+/** The `timeout` codex/hooks/hooks.json gives the `SessionStart` hook, in ms. */
+export const SESSION_START_HOOK_TIMEOUT_MS = codexHookTimeoutMs("SessionStart", "session-start")
+/** The `timeout` codex/hooks/hooks.json gives the `SessionEnd` hook, in ms. */
+export const SESSION_END_HOOK_TIMEOUT_MS = codexHookTimeoutMs("SessionEnd", "session-end")
+/** How much earlier than Bun's own clock (`performance.now()`) Codex's clock for a hook starts: it
+ *  runs `$SHELL -lc "bun …"`, and a login bash and Bun's start took 135 to 288 ms before Bun's
+ *  clock began on the dev box at a load of 1,050, so this keeps over three times that. */
+const HOOK_START_MARGIN_MS = 1_000
+/** What a hook keeps of its time for the small writes after its reads. */
+export const HOOK_WRITES_MS = 500
+
+/** The `performance.now()` reading by which a hook whose Codex timeout is `timeoutMs` ends. */
+export function hookDeadline(timeoutMs: number): number {
+  return timeoutMs - HOOK_START_MARGIN_MS
+}
+
+/** Whole ms left now until `deadline`, a `performance.now()` reading; 0 once it has passed. */
+export function timeLeft(deadline: number): number {
+  return Math.max(0, Math.floor(deadline - performance.now()))
+}
+
+/** Whether `record` belongs to the `codex` process whose start is `started` (`processStarted` of
+ *  the pid it runs as now), rather than to an earlier process that had the same id. A record or a
+ *  process whose start cannot be read is not taken: records outlive their process, and a new
+ *  `codex` that reused the pid would otherwise bind to the old one's session and register it until
+ *  its first prompt. */
+export function recordOfProcess(record: CodexSessionRecord, started: string | undefined): boolean {
   return record.codex_started !== null && started !== undefined && record.codex_started === started
 }
 
@@ -520,11 +558,25 @@ export function recordOfProcess(record: CodexSessionRecord, pid: number): boolea
  * Whether the `codex` process `pid` is Codex's shared app server (`codex app-server`), which runs
  * several sessions in one process: a later plain `codex` reuses one `codex agents` started, and
  * Codex 0.170.0's terminal runs every session in a background `codex app-server --managed-daemon`
- * (measured on 0.170.0). Each of those threads has its own session and record.
+ * (measured on 0.170.0). Each of those threads has its own session and record. Its arguments come
+ * from `/proc/<pid>/cmdline`, or where there is no /proc, from `ps`, which gets `psTimeoutMs`, as
+ * `processStarted` gives it. Where they cannot be read it answers false, telling `why`: a hook
+ * that is not told cannot tell a process of its own from a shared app server it failed to read.
  */
-export function sharedAppServer(pid: number): boolean {
-  const argv = commandLine(pid)
-  return argv !== undefined && namesSharedAppServer(argv)
+export function sharedAppServer(
+  pid: number,
+  psTimeoutMs?: number,
+  why: (failure: string) => void = () => {},
+): boolean {
+  const args = commandLine(pid, psTimeoutMs, why)
+  return args !== undefined && namesSharedAppServer(args)
+}
+
+/** `sharedAppServer` for a caller with no deadline (a server): `ps` runs without holding the event
+ *  loop and is given as long as it takes (`psLater`). */
+export async function sharedAppServerLater(pid: number): Promise<boolean> {
+  const args = await commandLineLater(pid)
+  return args !== undefined && namesSharedAppServer(args)
 }
 
 /**
@@ -546,20 +598,51 @@ export function sharedAppServerExit(
   if (now === undefined || now.startsWith("ps:") !== started.startsWith("ps:"))
     return noSuchProcess(pid) ? "exited" : "unknown"
   if (now !== started) return "exited"
-  const argv = commandLine(pid)
-  if (argv === undefined) return noSuchProcess(pid) ? "exited" : "unknown"
-  return namesSharedAppServer(argv) ? "running" : "exited"
+  const args = commandLine(pid)
+  if (args === undefined) return noSuchProcess(pid) ? "exited" : "unknown"
+  return namesSharedAppServer(args) ? "running" : "exited"
 }
 
-/** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else `ps`'s (no /proc); undefined where
- *  neither can be read. */
-function commandLine(pid: number): string[] | undefined {
+/** A process's arguments as they were read: each apart (`/proc/<pid>/cmdline`), or, where there is
+ *  no /proc, the one line `ps -o args=` prints of them. That line joins the arguments with single
+ *  blanks and keeps no bound between them, so an argument that holds a blank (the script of
+ *  `sh -c 'read line; :' app-server`, a path) reads the same as several. */
+type ProcessArguments = { readonly argv: readonly string[] } | { readonly line: string }
+
+/** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else, where there is no /proc, the line `ps`
+ *  prints, given `psTimeoutMs` (`psNow`); undefined where neither can be read, telling `why`. */
+function commandLine(
+  pid: number,
+  psTimeoutMs?: number,
+  why: (failure: string) => void = () => {},
+): ProcessArguments | undefined {
+  const argv = procArguments(pid)
+  return argv !== undefined ? { argv } : psLine(psNow("args", pid, psTimeoutMs), why)
+}
+
+/** `commandLine` for a caller with no deadline: `ps` without holding the event loop (`psLater`). */
+async function commandLineLater(pid: number): Promise<ProcessArguments | undefined> {
+  const argv = procArguments(pid)
+  return argv !== undefined ? { argv } : psLine(await psLater("args", pid))
+}
+
+/** Process `pid`'s arguments by `/proc/<pid>/cmdline`; undefined where that cannot be read. */
+function procArguments(pid: number): string[] | undefined {
   try {
-    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return readFileSync(`${processReads.proc}/${pid}/cmdline`, "utf8").split("\0")
   } catch {
-    const ps = spawnSync("ps", ["-o", "args=", "-p", String(pid)], PS_OPTIONS)
-    return ps.status === 0 ? ps.stdout.trim().split(/\s+/) : undefined
+    return undefined
   }
+}
+
+/** The line `ps -o args=` printed, whole; undefined where it gave none, telling `why`. */
+function psLine(
+  outcome: PsOutcome,
+  why: (failure: string) => void = () => {},
+): ProcessArguments | undefined {
+  if ("stdout" in outcome) return { line: outcome.stdout }
+  why(outcome.failure)
+  return undefined
 }
 
 /** Whether no process has id `pid`: `kill(pid, 0)` answers ESRCH (EPERM: one runs). */
@@ -578,8 +661,61 @@ function noSuchProcess(pid: number): boolean {
 const SHARED_SUBCOMMANDS = new Set(["agents", "app-server"])
 
 /** Whether a `codex` process's arguments name one of `SHARED_SUBCOMMANDS`. */
-function namesSharedAppServer(argv: readonly string[]): boolean {
-  return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+function namesSharedAppServer(args: ProcessArguments): boolean {
+  return "argv" in args
+    ? SHARED_SUBCOMMANDS.has(codexSubcommand(args.argv.slice(1)) ?? "")
+    : lineNamesSharedAppServer(args.line)
+}
+
+/**
+ * Whether `line`, a `codex` process's arguments as `ps -o args=` prints them (`ProcessArguments`),
+ * names one of `SHARED_SUBCOMMANDS`. Its first word is the program, and the words after it are read
+ * as `codexSubcommand` reads arguments, but for one thing: the value a value option takes may hold
+ * blanks, so it starts at the word after the option and may run on over any number of the words
+ * after that. After a value option, then, a shared subcommand is read only in a word past the
+ * value's first word that only the subcommand's options follow: each later word starts with `-`,
+ * or is the one value right after such an option. Codex starts its shared app server as
+ * `codex [options] app-server [options]` or `codex [options] agents [options]`, so that line ends in
+ * the subcommand and its options, where a plain session's prompt runs on past such a word
+ * (`codex -m gpt-5 fix app-server tests`). The line keeps no bound between arguments, so some
+ * readings cannot be told apart, and this reading misreads them where a split of the line on its
+ * blanks read them right, which is the trade for reading a value that holds blanks whole. After a
+ * value option, a prompt that ends in a shared subcommand's word
+ * (`codex -m gpt-5 list the agents`) reads as the shared app server's, and so does a prompt whose
+ * words after such a word all follow an option (`codex -m gpt-5 fix app-server --now please`); and
+ * a shared app server whose subcommand option takes a value that holds blanks
+ * (`codex -c x=y app-server --listen unix:///Application Support/x.sock`) reads as a process of
+ * its own. So `sh -c read line; : app-server` names the shared app server, as its arguments do,
+ * and `codex -C app-server` and `codex fix the app-server tests` do not, as theirs do not. What
+ * procps-ng's `ps` printed for the processes of the row that tells the two apart is
+ * `tests/fixtures/ps/procps-ng-4.0.4-args.json`.
+ */
+export function lineNamesSharedAppServer(line: string): boolean {
+  const words = line.split(" ")
+  for (let index = 1; index < words.length; index++) {
+    const word = words[index] ?? ""
+    if (word === "--") return SHARED_SUBCOMMANDS.has(words[index + 1] ?? "")
+    if (!word.startsWith("-")) return SHARED_SUBCOMMANDS.has(word)
+    if (VALUE_OPTIONS.has(word)) {
+      // Past the value's first word: a shared subcommand that only options, each with at most one
+      // value, follow to the end of the line.
+      for (let at = index + 2; at < words.length; at++) {
+        if (SHARED_SUBCOMMANDS.has(words[at] ?? "") && onlyOptionsAfter(words, at)) return true
+      }
+      return false
+    }
+  }
+  return false
+}
+
+/** Whether each word of `words` after `at` is an option (starts with `-`) or the one word after an
+ *  option, its value. */
+function onlyOptionsAfter(words: readonly string[], at: number): boolean {
+  for (let later = at + 1; later < words.length; later++) {
+    if (!(words[later] ?? "").startsWith("-") && !(words[later - 1] ?? "").startsWith("-"))
+      return false
+  }
+  return true
 }
 
 /** The options of `codex` that take a value as the next argument (`codex --help`, 0.154.0). */

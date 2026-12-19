@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -6,9 +6,11 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { type RoleSkillRow as Role, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { until } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
@@ -243,6 +245,11 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
 
+// Every row keeps its own guard, 180 s, above the command's, and declares it for its waits
+// (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+const ROW_TIMEOUT_MS = 180_000
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
+
 /**
  * Claude Code's whole `--debug` log of one run, read from every log file of `configDir`'s `debug`
  * directory in the order they were written. The binary logs to a file named for a session id of
@@ -390,7 +397,7 @@ async function runWorker(options: {
     ) as Record<string, unknown>
   // The daemon's own golden answer, so a field the daemon adds to it reaches this stand-in.
   const registered = await fixture("register.json")
-  const ready = Promise.withResolvers<void>()
+  let ready = false
   let answered = 0
   const { requests, base } = serveStandin((url, body) => {
     // The stand-in Anthropic API: one scripted reply per model request, the last of them ending
@@ -420,7 +427,7 @@ async function runWorker(options: {
       })
     }
     if (url.pathname === "/legion/v1/claims/ready") {
-      ready.resolve()
+      ready = true
       return new Response(null, { status: 204 })
     }
     if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: true, work: WORK })
@@ -568,7 +575,12 @@ async function runWorker(options: {
         if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
         continue
       }
-      await ready.promise
+      // Through the shared wait, so a pane whose MCP server never starts fails the row by this
+      // name before the row's guard ends it.
+      await until(
+        "the pane's ready report to the daemon stand-in (POST /legion/v1/claims/ready), which its legion MCP server sends once the claim boots",
+        () => ready,
+      )
       prompt(next)
     }
   }
@@ -694,7 +706,7 @@ test.skipIf(skipped)(
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
@@ -741,7 +753,7 @@ test.skipIf(skipped)(
     })
     expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 // A turn that ends while a background task of the worker's own is still running is a
@@ -797,7 +809,7 @@ test.skipIf(skipped)(
       lastMessage: "WAITING on nothing more.",
     })
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 // What each role's own generated plugins give that role on the real binary, read as Claude Code
@@ -867,7 +879,7 @@ test.skipIf(skipped)(
     expect(planner.others).toEqual(architect.others)
     expect(tester.others).toContain("claude-envoy:dispatch-first")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 // A community skill on the real binary, used as its own text says: loaded by the name its
@@ -941,7 +953,7 @@ test.skipIf(skipped)(
     expect(ran).toContain(`base: ${head}`)
     expect(ran).not.toContain("Permission denied")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 // Claude Code refuses a model's Skill call when the pinned release's explicit-invocation mark
@@ -978,5 +990,5 @@ test.skipIf(skipped)(
     expect(implementer).toContain('"is_error":true')
     expect(implementer).not.toContain(join("compound-engineering", "skills", "ce-dogfood"))
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )

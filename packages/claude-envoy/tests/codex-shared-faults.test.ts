@@ -32,6 +32,7 @@ import {
   registerServer,
   unregisterServer,
 } from "../src/codex/codex-owner"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
@@ -45,7 +46,6 @@ import {
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
-import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -1137,7 +1137,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       `
         import { spyOn } from "bun:test"
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
-        import * as identity from ${JSON.stringify(resolve(import.meta.dir, "../src/session-identity.ts"))}
+        import * as reads from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-process-reads.ts"))}
         const read = records.readSharedCodexState
         spyOn(records, "readSharedCodexState").mockImplementation(async (...args) => {
           const state = await read(...args)
@@ -1145,8 +1145,8 @@ describe("a standby still waiting for ownership when Codex stops the app server"
           return state
         })
         let unreadable
-        const started = identity.processStarted
-        spyOn(identity, "processStarted").mockImplementation((pid) =>
+        const started = reads.processStarted
+        spyOn(reads, "processStarted").mockImplementation((pid) =>
           pid === unreadable ? undefined : started(pid),
         )
         process.on("message", (pid) => {

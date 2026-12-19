@@ -9,6 +9,7 @@
 import { expect, test } from "bun:test"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { nkeys } from "nats"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -32,14 +33,13 @@ const DIRECT = legacyAgentSubject(SESSION)
 
 /** A Claude Code channel server for session `SESSION`; `env` adds the credential's variables. */
 function startServer(
-  options: Pick<ReopenServerOptions, "nonce" | "waitForStart"> & {
+  options: Pick<ReopenServerOptions, "nonce"> & {
     readonly env?: Readonly<Record<string, string>>
   } = {},
 ): Promise<ReopenServer> {
   return startReopenServer({
     sessionId: SESSION,
     ...(options.nonce === undefined ? {} : { nonce: options.nonce }),
-    ...(options.waitForStart === undefined ? {} : { waitForStart: options.waitForStart }),
     env: (stateDirectory) => ({
       CLAUDE_CODE_SESSION_ID: SESSION,
       CLAUDE_PLUGIN_DATA: stateDirectory,
@@ -71,6 +71,7 @@ async function sessionMod(
 test(
   "a NATS connection closed for good while the session runs is dialed again: the outage is told once naming why, and the relay reopens on the new connection",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, stderr, state } = run
     const { mod, notices } = await sessionMod(run)
@@ -186,6 +187,7 @@ test(
 test(
   "a stop while the server dials a new NATS connection ends the dials, and the server exits leaving no connection open",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, server, stderr, state } = run
     try {
@@ -246,6 +248,7 @@ test(
 test.skipIf(process.platform !== "linux")(
   "the CONNECT through the gate names the server as its owner, read from /proc at the gate's own address",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     try {
       // The server is `bun`, by the name it was started with.
@@ -261,7 +264,6 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
   const user = nkeys.createUser()
   const run = await startServer({
     nonce: "fake-nonce",
-    waitForStart: until,
     env: { NATS_NKEY_SEED: new TextDecoder().decode(user.getSeed()) },
   })
   const { broker, stderr } = run
@@ -340,6 +342,7 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
 test(
   "under the session's broker token a connection closed for good is reopened presenting a token, and a /clear after it moves the new connection to the new id",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const tokens = await sessionBroker()
     const next = "ses_reopen_next"
     const started = await startServer({ nonce: "fake-nonce", env: tokens.env }).catch(
@@ -422,6 +425,7 @@ test(
 test(
   "a /clear while the NATS connection is closed for good waits for the new connection and completes on it",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, stderr, state } = run
     const next = "ses_reopen_next"

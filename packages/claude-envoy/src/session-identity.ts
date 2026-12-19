@@ -1,5 +1,4 @@
-import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -135,36 +134,24 @@ export function processExists(pid: number): boolean {
   }
 }
 
-/** Use the same locale and time zone in hooks and servers on systems without /proc. */
-export const PS_OPTIONS = {
-  encoding: "utf8",
-  env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
-  timeout: 1_000,
-} as const
+/** Where the plugin reads a process: `proc` (/proc) when `hasProc`, a pid with no entry there being
+ *  a process gone. Where there is no /proc, the Codex plugin reads `ps` instead
+ *  (`./codex/codex-process-reads`). A test points these elsewhere to run the no-/proc path on a
+ *  host that has /proc. */
+export const processReads = {
+  hasProc: existsSync("/proc/self/stat"),
+  proc: "/proc",
+}
 
 /** When process `pid` started by `/proc/<pid>/stat` alone: its 22nd field (clock ticks since
  *  boot); undefined where that file cannot be read (no /proc, or no such process). */
 export function procStarted(pid: number): string | undefined {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    const stat = readFileSync(`${processReads.proc}/${pid}/stat`, "utf8")
     return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
   } catch {
     return undefined
   }
-}
-
-/** When process `pid` started: `procStarted`, or where that cannot be read (macOS has no /proc),
- *  `ps`'s start time to the second, prefixed `ps:`; undefined where neither can be read. Two
- *  processes that had one id never share it. */
-export function processStarted(pid: number): string | undefined {
-  const started = procStarted(pid)
-  if (started !== undefined) return started
-  // No /proc (macOS): `ps` names the start to the second, which a reused pid does not repeat
-  // within a second of the process it replaced exiting, and the hook and the server read it the
-  // same way.
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], PS_OPTIONS)
-  const fromPs = ps.status === 0 ? ps.stdout.trim() : ""
-  return fromPs === "" ? undefined : `ps:${fromPs}`
 }
 
 export async function pruneStaleSessionHandoffs(stateDirectory: string): Promise<void> {
