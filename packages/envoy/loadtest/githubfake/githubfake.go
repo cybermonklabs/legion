@@ -13,7 +13,8 @@
 // It stands in for GitHub's cost and time, not for its facts: each answer is the shape the server
 // decodes, built from the request alone. The heads are the exception that matters to the reads
 // the load measures: a pull request is open at the head the copy's seed writes for it (HeadSHA);
-// a repository's open pull requests are the open heads of that seed (Options.Heads); a head's
+// a repository's open pull requests are the open heads of that seed (Options.Heads), and a search
+// of its merged pull requests finds the merged heads of that seed (mergedSearch); a head's
 // check runs, and so its GraphQL rollup, are drawn from the sample's check-run counts with the
 // head's sha as the seed (Sample.CheckRunCount), as the copy's seed of heads draws them; and a
 // pull request's reviews are drawn from its head's sha (ReviewCount).
@@ -89,7 +90,8 @@ type Options struct {
 	// Log takes a line for each unhandled request; nil discards them.
 	Log io.Writer
 	// Heads are the copy's pull request heads, as loadgen pr-heads lists them in
-	// seeded-heads.json: the fake lists each open one among its repository's open pull requests.
+	// seeded-heads.json: the fake lists each open one among its repository's open pull requests,
+	// and finds each merged one in a search of its repository's merged pull requests.
 	Heads []Head
 }
 
@@ -111,9 +113,10 @@ type Fake struct {
 	// delays are the sample's times by endpoint class, nil when the fake answers at once.
 	delays    map[string][]time.Duration
 	checkRuns []int
-	// open are the numbers of each repository's open pull requests (Options.Heads), in order, by
-	// the repository's lower-cased name.
-	open map[string][]int
+	// open and merged are the numbers of each repository's open and merged pull requests
+	// (Options.Heads), in order, by the repository's lower-cased name.
+	open   map[string][]int
+	merged map[string][]int
 
 	mu        sync.Mutex
 	draws     *rand.Rand
@@ -163,19 +166,25 @@ func New(options Options) (*Fake, error) {
 		byID:      map[int64]*installation{},
 		checkRuns: sample.checkRunCounts(),
 		open:      map[string][]int{},
+		merged:    map[string][]int{},
 		draws:     rand.New(rand.NewPCG(drawSeed, drawSeed)),
 		tokens:    map[string]*installation{},
 		requests:  map[string]map[string]int{},
 	}
 	for _, head := range options.Heads {
-		if head.State == "open" {
-			repository := strings.ToLower(head.Repository)
+		repository := strings.ToLower(head.Repository)
+		switch head.State {
+		case "open":
 			fake.open[repository] = append(fake.open[repository], head.Number)
+		case "merged":
+			fake.merged[repository] = append(fake.merged[repository], head.Number)
 		}
 	}
-	for repository, numbers := range fake.open {
-		slices.Sort(numbers)
-		fake.open[repository] = slices.Compact(numbers)
+	for _, numbers := range []map[string][]int{fake.open, fake.merged} {
+		for repository, of := range numbers {
+			slices.Sort(of)
+			numbers[repository] = slices.Compact(of)
+		}
 	}
 	if fake.log == nil {
 		fake.log = io.Discard

@@ -2,7 +2,7 @@
 # Dispatch names in DISPATCH_GITHUB_API_BASE (dispatch.yaml's # @githubfake block). It answers each
 # call after the latency sample's time (-latency sample) or at once (-latency 0), serves one
 # installation for each owner of the copy's repositories (-repos, read from the copy's heads),
-# answers each repository's open pull requests from those heads (-heads, ConfigMap
+# answers each repository's open and merged pull requests from those heads (-heads, ConfigMap
 # github-fake-heads, which cluster.sh writes from the runner's seeded-heads.json), and serves its
 # counts at /_githubfake/counts, which loadgen run -github-fake reads at the window's start and end.
 # cluster.sh fills every placeholder from validated values.

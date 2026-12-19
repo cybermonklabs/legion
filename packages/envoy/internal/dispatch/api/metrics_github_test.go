@@ -142,8 +142,8 @@ func TestGitHubCallsCountOnlyChargedCalls(t *testing.T) {
 		scraped := httptest.NewRecorder()
 		registry.Handler().ServeHTTP(scraped, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		for line := range strings.SplitSeq(scraped.Body.String(), "\n") {
-			labels, value, ok := strings.Cut(strings.TrimPrefix(line, gitHubRequestsMetric+"{"), "} ")
-			if !ok || !strings.HasPrefix(line, gitHubRequestsMetric+"{") || !strings.Contains(labels, `installation="202"`) {
+			labels, value, ok := strings.Cut(strings.TrimPrefix(line, GitHubRequestsMetric+"{"), "} ")
+			if !ok || !strings.HasPrefix(line, GitHubRequestsMetric+"{") || !strings.Contains(labels, `installation="202"`) {
 				continue
 			}
 			n, err := strconv.ParseInt(value, 10, 64)

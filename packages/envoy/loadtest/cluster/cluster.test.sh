@@ -7955,8 +7955,8 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json' "$fake/runner-starts"; } ||
   fail "tenfold ran no loadgen pr-heads on the copy: $(grep -- /work/loadgen "$fake/runner-starts")"
 # The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
-# repositories and answering their open pull requests from the heads, which ConfigMap
-# github-fake-heads holds as the runner wrote them.
+# repositories, answering their open pull requests and finding their merged ones from the heads,
+# which ConfigMap github-fake-heads holds as the runner wrote them.
 awk '/^# github-fake.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# github-fake.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/github-fake.yaml"
 grep -q "image: $fake_image" "$tmp/github-fake.yaml" || fail "the fake's Deployment does not run $fake_image"
 grep -qF 'args: [github-fake, -listen, ":9022", -latency, "sample", -repos, "acme/gears,acme/widgets", -heads, /heads/seeded-heads.json]' "$tmp/github-fake.yaml" ||

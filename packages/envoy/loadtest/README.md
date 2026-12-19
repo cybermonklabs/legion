@@ -280,7 +280,7 @@ It answers each REST call and each GraphQL query Dispatch's code sends at the de
 It answers 501 for a path it has no route for and for a GraphQL field it does not hold, counts every request and each installation's two budgets, and serves the counts to the run, which reads them at the window's start and end.
 On the cluster copy, `cluster.sh up --github-fake sample|0 --github-fake-image <ref>` runs it beside the copy and gives the copy's Dispatch a throwaway App that calls it.
 
-The copy keeps each pull request head once, so `loadgen pr-heads` writes each replica issue's heads as its source issue holds them, at the shas the fake answers, and lists every head in *seeded-heads.json*, from which the fake (`-heads`) lists each repository's open pull requests.
+The copy keeps each pull request head once, so `loadgen pr-heads` writes each replica issue's heads as its source issue holds them, at the shas the fake answers, and lists every head in *seeded-heads.json*, from which the fake (`-heads`) lists each repository's open pull requests and finds its merged ones in a search of merged pull requests.
 With `--ci-revisions-seed`, `loadgen ci-revisions-seed` then publishes each head's CI revision with the check runs the fake answers, waits until Dispatch has taken every one, and reads the results of a sample of the heads' issues back.
 
 `results-load.sh` runs the results check on one machine: its own NATS, listener, token issuer, fake and the Dispatch binary named, a small project with heads and checks, the results route at a low rate with half its reads moved to the checks route, and the judge.

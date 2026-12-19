@@ -241,10 +241,9 @@ func none() []*graphQLObject { return nil }
 // item) is made in.
 const example = "example/example"
 
-// queryRoot is the schema's root: a repository by its owner and name; the search, which finds
-// nothing, since the copy's heads name no pull request's merge time or author, which the search
-// asks for; and the query's rate limit, whose cost is the one point the fake charges each query
-// (charge).
+// queryRoot is the schema's root: a repository by its owner and name; the search, which finds the
+// copy's merged heads (mergedSearch); and the query's rate limit, whose cost is the one point the
+// fake charges each query (charge).
 func (f *Fake) queryRoot() *graphQLObject {
 	return objectOf("Query", fields{
 		"repository": func(arguments map[string]any) any {
@@ -254,10 +253,74 @@ func (f *Fake) queryRoot() *graphQLObject {
 			}
 			return f.repositoryObject(owner + "/" + name)
 		},
-		"search": connection("SearchResultItemConnection", none, func() *graphQLObject { return f.pullRequestObject(example, 1) },
-			fields{"issueCount": scalar(0)}),
+		"search": func(arguments map[string]any) any {
+			found := f.mergedSearch(stringArgument(arguments, "query"))
+			return connection("SearchResultItemConnection", func() []*graphQLObject { return found },
+				func() *graphQLObject { return f.pullRequestObject(example, 1) }, fields{"issueCount": scalar(len(found))})(arguments)
+		},
 		"rateLimit": object(func() *graphQLObject { return objectOf("RateLimit", fields{"cost": scalar(1)}) }),
 	})
+}
+
+// mergedWindow is the window before the fake started in which its merged heads were merged: the
+// 28 days the server's delivery reconcile backfills (delivery.BackfillWindow), less two hours, so
+// a backfill that starts within two hours of the fake finds every merged head.
+const mergedWindow = 28*24*time.Hour - 2*time.Hour
+
+// mergedSearch answers a search of merged pull requests, in the form the server's delivery package
+// writes it (repo:OWNER/NAME for each repository, is:pr is:merged, merged:FROM..TO in RFC 3339,
+// and author:LOGIN for each author), with each merged head of each repository named whose merge
+// time is FROM or later and before TO. A head's merge time is drawn from its sha over
+// mergedWindow before the fake started, and the window is half-open, so the halves of a window
+// that the server splits find each head once. Its author is the first author the search names,
+// as GitHub finds only pull requests of an author named. Any other search finds nothing.
+func (f *Fake) mergedSearch(query string) []*graphQLObject {
+	var repositories, authors []string
+	var from, to time.Time
+	var merged bool
+	for _, term := range strings.Fields(query) {
+		key, value, _ := strings.Cut(term, ":")
+		switch key {
+		case "repo":
+			repositories = append(repositories, value)
+		case "author":
+			authors = append(authors, value)
+		case "is":
+			merged = merged || value == "merged"
+		case "merged":
+			start, end, _ := strings.Cut(value, "..")
+			from, _ = time.Parse(time.RFC3339, start)
+			to, _ = time.Parse(time.RFC3339, end)
+		}
+	}
+	if !merged || from.IsZero() || to.IsZero() {
+		return nil
+	}
+	author := appSlug
+	if len(authors) > 0 {
+		author = authors[0]
+	}
+	var found []*graphQLObject
+	for _, full := range repositories {
+		for _, number := range f.merged[strings.ToLower(full)] {
+			sha := HeadSHA(full, number)
+			drawn, err := strconv.ParseUint(sha[:15], 16, 64)
+			if err != nil {
+				continue
+			}
+			at := f.started.Add(-time.Duration(drawn%uint64(mergedWindow/time.Second)) * time.Second)
+			if at.Before(from) || !at.Before(to) {
+				continue
+			}
+			pull := f.pullRequestObject(full, number)
+			pull.fields["state"] = scalar("MERGED")
+			pull.fields["mergedAt"] = scalar(at)
+			pull.fields["createdAt"] = scalar(at.Add(-time.Hour))
+			pull.fields["author"] = object(func() *graphQLObject { return objectOf("User", fields{"login": scalar(author)}) })
+			found = append(found, pull)
+		}
+	}
+	return found
 }
 
 // repositoryObject is the repository full (owner/name), as its REST answer (repositoryPayload)
