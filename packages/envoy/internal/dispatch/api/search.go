@@ -1101,10 +1101,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
 	}
 	count := func(projects searchProjectScope, window searchWindow) string {
 		if missing.Has(searchBM25CountIndex) {
@@ -1467,8 +1467,9 @@ func (p searchParameters) countScan() []string {
 // project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
 // of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
 // exact: lossy, it makes the count test the words again on every row of each lossy block.
-// cmd/dispatch/README.md's keyword search section holds the measurement, the choice of 16 MB, why a
-// search of every project keeps the default and the memory it can take.
+// The "Ranking and paging" section of docs/site/src/content/docs/dispatch/server/search.md holds
+// the measurement, the choice of 16 MB, why a search of every project keeps the default and the
+// memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).
@@ -2548,18 +2549,23 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // chose, noted before it runs, so a line that ends in 503 or 499 names it too: keyword is
 // the keyword statement of the present (searchKinds.statements, searchBM25QueryBody) for a request
 // that asked for keywords alone, or for a search of the present whose kinds are comments,
-// documents or both, answered by keywords while every meaning slot is held (runSearch);
+// documents or both, of no project whose meaning vector graph is warm, answered by keywords while
+// every meaning slot is held (runSearch); such a search of a project whose graph is warm waits for
+// a slot as any other, and names keyword-busy where none came free;
 // keyword-degraded is that statement because no embedder answered; and the three meaning shapes
 // name meaningStatementFor's three statements.
-// A search at a cut names the same two keyword shapes for the keyword statement at the cut
-// (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
-// meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
-// searchAsOfMeaningScopedQuery. A query of stop words alone, which runs no statement, names
-// searchShapeNone.
+// A search at a cut names keyword, keyword-degraded and keyword-busy (below) for the keyword
+// statement at the cut (searchAsOfQuery), and keyword for searchAsOfKeywordQuery, which a search at
+// a cut whose kinds are comments, documents or both alone runs with no meaning slot and no
+// embedding call; for meaningStatementAtACut's two statements, which it runs in place of
+// meaningStatementFor's three, it names meaning-as-of for searchAsOfMeaningQuery and
+// meaning-as-of-scoped for searchAsOfMeaningScopedQuery. A query of stop words alone, which runs
+// no statement, names searchShapeNone.
 //
 // keyword-busy is the keyword statement an interactive search runs because every meaning slot
 // stayed held through its wait for one (runKeywordBusy), whether that answered hits or 503
-// SEARCH_BUSY. Its hits are marked degraded embedder_unavailable, as keyword-degraded's are, so
+// SEARCH_BUSY: any other search, a comments-and-documents one of a project whose graph is warm
+// among them. Its hits are marked degraded embedder_unavailable, as keyword-degraded's are, so
 // this shape is what tells a busy search from an embedder failure. The record holds that fallback
 // by this shape alone and leaves fallback_reason null: search_records checks fallback_reason
 // against a fixed list of values, and this path adds none to it.

@@ -500,7 +500,7 @@ func TestTheWarningsSurviveANewUpkeep(t *testing.T) {
 				h.upkeep = h.buildWith(config)
 			}
 			before := len(h.lines(LineOverdue))
-			testwait.Pause(5 * time.Millisecond)
+			h.databaseClockPast("the cycle's deadline", due, config.CycleDeadline)
 			h.passAndSettle()
 			lines := h.lines(LineOverdue)
 			if len(lines) != before+1 {
@@ -537,7 +537,7 @@ func TestTheWarningsSurviveANewUpkeep(t *testing.T) {
 				h.upkeep = h.buildWith(config)
 			}
 			before := len(h.lines(LineGaugeFailing))
-			testwait.Pause(5 * time.Millisecond)
+			h.databaseClockPast("the gauge's failing age", first, config.FailingAge)
 			h.passAndSettle()
 			lines := h.lines(LineGaugeFailing)
 			if len(lines) != before+1 {
@@ -560,13 +560,15 @@ func TestTheWarningsSurviveANewUpkeep(t *testing.T) {
 func TestACyclePastItsDeadlineIsWarnedAndRunsToItsCleanup(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
-	h.upkeep = h.buildWith(Config{Tables: named(t, "public.late"), CycleDeadline: time.Millisecond})
+	config := Config{Tables: named(t, "public.late"), CycleDeadline: time.Millisecond}
+	h.upkeep = h.buildWith(config)
 	h.graphTable("late", true, "a")
 	release := h.writer("late")
 	h.pass()
 	pid := h.waiting(store.MaintenanceReindexApplication)
+	due := h.cycleDueAt("late")
 	for i := range 3 {
-		testwait.Pause(5 * time.Millisecond)
+		h.databaseClockPast("the cycle's deadline", due, config.CycleDeadline)
 		h.pass()
 		if n := len(h.lines(LineOverdue)); n < i+1 {
 			t.Fatalf("after %d pass(es) past the deadline the log holds %d overdue line(s), want at least %d", i+1, n, i+1)
@@ -609,7 +611,7 @@ func TestACycleWhoseCleanupDidNotStartInTimeStartsAgain(t *testing.T) {
 			h.upkeep = h.buildWith(Config{Tables: named(t, "public.stale"), RestartWindow: row.window})
 			h.graphTable("stale", true, "a", "all")
 			h.passAndSettle()
-			testwait.Pause(5 * time.Millisecond)
+			h.databaseClockPast("a millisecond past the cycle's last rebuild", h.lastRebuildAt("stale"), time.Millisecond)
 			h.passAndSettle()
 			if got := h.started(StatementRebuild); !slices.Equal(got, row.want) {
 				t.Fatalf("the two passes started the rebuilds %q, want %q", got, row.want)
@@ -658,7 +660,7 @@ func TestARunningRebuildKeepsItsCycleFromStartingAgain(t *testing.T) {
 	if _, ok := h.recordedStart("running_all", false); !ok {
 		t.Fatal("the second graph's rebuild runs but the record holds no start of it")
 	}
-	testwait.Pause(5 * time.Millisecond)
+	h.databaseClockPast("the restart window past the cycle's first rebuild", h.lastRebuildAt("running"), time.Millisecond)
 	h.passOf(h.buildWith(Config{Tables: tables, RestartWindow: time.Millisecond}))
 	if restarted := h.lines(LineCycleRestarted); len(restarted) != 0 {
 		t.Errorf("with a rebuild of the cycle running, a pass past the restart window logged %q, want no restart", restarted)
