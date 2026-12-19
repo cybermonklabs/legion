@@ -76,13 +76,16 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 		served <- err
 	}()
 	cancel()
+	// Each outcome is served from the writer's start at 0, so the reads take its value.
+	dropped := accesslog.LinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
+	abandoned := accesslog.LinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
 	testwait.Until(t, "the stop's last step to close the access writer", func() (string, bool) {
 		if len(served) > 0 {
 			t.Fatalf("serveUntilStopped returned before it closed the access writer, with the queued lines unwritten")
 		}
 		_, _ = lines.Write([]byte("{\"message\":\"probe\"}\n"))
 		text := string(registry.Text(accesslog.LinesMetric))
-		return text, strings.Contains(text, `outcome="dropped"`)
+		return text, seriesCount(t, text, dropped) > 0
 	})
 	stderr.open()
 	if err := testwait.Receive(t, "the stop and its final lines", served); err != nil {
@@ -117,7 +120,7 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 	if firstFinal < 0 || firstFinal < lastAccess {
 		t.Fatalf("the first final metrics line is entry %d of the log and the last access line entry %d, want every access line first; the log:\n%s", firstFinal, lastAccess, log)
 	}
-	if text := string(registry.Text(accesslog.LinesMetric)); strings.Contains(text, `outcome="abandoned"`) {
+	if text := string(registry.Text(accesslog.LinesMetric)); seriesCount(t, text, abandoned) != 0 {
 		t.Fatalf("the stop abandoned access lines that stderr took:\n%s", text)
 	}
 }

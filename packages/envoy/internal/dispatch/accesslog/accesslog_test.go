@@ -1073,6 +1073,51 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	})
 }
 
+// accesslogtest.Members, which the api tests hold a member to "once" and leave a line's own
+// members out by, reads the line in either form alike: the JSON object the line's output takes and
+// the text line of a logger a handler is given (HandlerOn) give the same members in the same order,
+// past those each form names its own way (time, severity or level, message or msg) and elapsed_ms,
+// which two requests need not share. A key written twice is read twice in either form.
+func TestMembersReadsEitherFormOfTheLineInOrder(t *testing.T) {
+	logged, text := capture(t), &lockedBuffer{}
+	noted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindUser, "alice")
+		NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+		w.WriteHeader(http.StatusTeapot)
+	})
+	for _, handler := range []http.Handler{
+		Handler("/api/v1/issues/{key}", noted),
+		HandlerOn("/api/v1/issues/{key}", noted, nil, slog.New(slog.NewTextHandler(text, nil))),
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/ACME-1", nil)
+		request.Header.Set("User-Agent", "members test/1")
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	}
+	want := [][2]string{
+		{"method", "GET"}, {"route", "/api/v1/issues/{key}"}, {"path", "/api/v1/issues/ACME-1"},
+		{"caller_kind", "user"}, {"caller", "alice"}, {"host", "example.com"}, {"address", "192.0.2.1"},
+		{"peer", "192.0.2.1"}, {"user_agent", "members test/1"}, {"status", "418"}, {"bytes", "0"},
+		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"github_calls", "0"},
+		{"search_key", "0123456789abcdef"}, {"search_shape", "keyword"},
+	}
+	for form, got := range map[string]string{"JSON": line(t, logged), "text": line(t, text)} {
+		read := slices.DeleteFunc(accesslogtest.Members(got), func(member [2]string) bool {
+			return slices.Contains([]string{"time", "severity", "level", "message", "msg", "elapsed_ms"}, member[0])
+		})
+		if !slices.Equal(read, want) {
+			t.Errorf("the %s line %q reads as %q, want %q", form, got, read, want)
+		}
+	}
+	for line, want := range map[string][][2]string{
+		`{"a":"1","a":2}`: {{"a", "1"}, {"a", "2"}},
+		`a=1 a="2 3"`:     {{"a", "1"}, {"a", "2 3"}},
+	} {
+		if read := accesslogtest.Members(line); !slices.Equal(read, want) {
+			t.Errorf("%q reads as %q, want %q", line, read, want)
+		}
+	}
+}
+
 // Route metadata follows the same recorder through normal, keyed and websocket contexts.
 func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 	t.Parallel()

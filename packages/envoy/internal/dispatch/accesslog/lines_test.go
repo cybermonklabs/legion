@@ -1,6 +1,7 @@
 package accesslog
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -93,12 +94,16 @@ func newLinesRig(t *testing.T, held bool, maxLines, maxBytes int) *linesRig {
 	return rig
 }
 
-// outcomes reads LinesMetric's four series from the registry's exposition text.
+// outcomes reads LinesMetric's four series from the registry's exposition text, and fails t where
+// the text lacks one: each is served from the writer's start, at 0 until its first line, so a
+// reader of a rise between two scrapes counts the first line of each outcome.
 func (r *linesRig) outcomes(t *testing.T) outcomeCounts {
 	t.Helper()
 	var counts outcomeCounts
+	served := 0
 	prefix := LinesMetric + `{outcome="`
-	for line := range strings.SplitSeq(string(r.registry.Text(LinesMetric)), "\n") {
+	text := string(r.registry.Text(LinesMetric))
+	for line := range strings.SplitSeq(text, "\n") {
 		name, value, ok := strings.Cut(line, " ")
 		if !ok || !strings.HasPrefix(name, prefix) {
 			continue
@@ -107,6 +112,7 @@ func (r *linesRig) outcomes(t *testing.T) outcomeCounts {
 		if err != nil {
 			t.Fatalf("the series line %q: %v", line, err)
 		}
+		served++
 		switch outcome := strings.TrimSuffix(strings.TrimPrefix(name, prefix), `"}`); outcome {
 		case LineWritten:
 			counts.written = n
@@ -119,6 +125,9 @@ func (r *linesRig) outcomes(t *testing.T) outcomeCounts {
 		default:
 			t.Fatalf("the series line %q has an outcome no row names", line)
 		}
+	}
+	if served != 4 {
+		t.Fatalf("the registry serves %d series of %s, want the four outcomes:\n%s", served, LinesMetric, text)
 	}
 	return counts
 }
@@ -233,10 +242,12 @@ func TestLinesDropsALinePastItsByteBound(t *testing.T) {
 	}
 }
 
-// Every line offered has one outcome: after drops and a release, written and dropped add up to
-// the lines offered, exactly, and the output holds each queued line.
+// Every line offered has one outcome: each of the four is served at 0 before the first line, and
+// after drops and a release, written and dropped add up to the lines offered, exactly, and the
+// output holds each queued line.
 func TestLinesCountsEveryLineOffered(t *testing.T) {
 	rig := newLinesRig(t, true, 4, 1<<20)
+	rig.want(t, outcomeCounts{})
 	rig.offer(1, 1)
 	rig.output.held(t)
 	rig.offer(2, 20)
@@ -432,6 +443,50 @@ func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 	if got := rig.output.got(); len(got) != queue+1 || len(accesslogtest.Lines(strings.Join(got, ""))) != queue+1 {
 		t.Fatalf("the output was given %d writes, want the %d request lines of the held line and the queue", len(got), queue+1)
 	}
+}
+
+// The line of a member of a read of several (Member) is written as the request's own line is:
+// one JSON object of the Cloud Logging handler, through the writer SetOutput installed, which
+// counts it. The default logger is the server's text handler and shares the writer's output, as
+// stderr is both, and that output is blocked while the request runs: the request still ends, and
+// once the output takes lines, each write it was given is one JSON object, the member's line with
+// the members it names in their order.
+func TestAMemberLineIsOneJSONObjectThroughTheWriter(t *testing.T) {
+	rig := newLinesRig(t, true, 8, 1<<20)
+	logtest.SetDefault(t, slog.NewTextHandler(rig.output, nil))
+	t.Cleanup(SetOutput(rig.lines))
+	handler := Handler("/api/v2/reference-reads", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindToken, "alice@example.com")
+		Note(r.Context(), KindSession, "session-of-the-reads")
+		Member(r, "/api/v1/comments/{id}", "/api/v1/comments/busy", http.StatusServiceUnavailable, 4*time.Millisecond, 10)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil)
+	request.Header.Set("User-Agent", "reference-reads/1")
+	testwait.Returns(t, "the request to end with stderr blocked", func() { handler.ServeHTTP(httptest.NewRecorder(), request) })
+	rig.output.open()
+	rig.close(t)
+	writes := rig.output.got()
+	for _, write := range writes {
+		if !strings.HasSuffix(write, "}\n") || !json.Valid([]byte(write)) {
+			t.Errorf("stderr was given %q, want each write one JSON object and its newline", write)
+		}
+	}
+	rig.want(t, outcomeCounts{written: 2})
+	got := accesslogtest.Lines(strings.Join(writes, ""))
+	if len(got) != 2 {
+		t.Fatalf("stderr was given %d request lines, want the member's and the request's: %q", len(got), writes)
+	}
+	member, own := got[0], got[1]
+	carries(t, member, "severity=INFO", "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy",
+		"caller_kind=session", "caller=session-of-the-reads", "user_agent=reference-reads/1", "status=503",
+		"elapsed_ms=4", "bytes=10", "member_of=/api/v2/reference-reads", "credential=token:alice@example.com")
+	want := []string{"time", "severity", "message", "method", "route", "path", "caller_kind", "caller", "host",
+		"address", "peer", "user_agent", "status", "elapsed_ms", "bytes", "member_of", "credential"}
+	if keys := memberOrder(t, member); !slices.Equal(keys, want) {
+		t.Errorf("the member's line has the members %v, want %v: %s", keys, want, member)
+	}
+	carries(t, own, "route=/api/v2/reference-reads", "status=200", "member_of=")
 }
 
 // The line's time and elapsed_ms are the request's own, read when it ended: the writer writes the

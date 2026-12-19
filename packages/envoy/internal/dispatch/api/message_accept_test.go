@@ -7,12 +7,14 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -181,6 +183,18 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	}
 }
 
+// linesNaming are the access-log lines logged holds whose member key is value, in order.
+func linesNaming(t *testing.T, logged *logBuffer, key, value string) []string {
+	t.Helper()
+	var named []string
+	for _, line := range accessLines(t, logged) {
+		if accesslogtest.Field(line, key) == value {
+			named = append(named, line)
+		}
+	}
+	return named
+}
+
 func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -222,12 +236,12 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 			deref(root.Deliveries[0].EnvelopeID) != "envelope-1" {
 			t.Fatalf("the %s Send must return attempt 1 with the listener's envelope ID", apiVersion)
 		}
-		line := logged.Lines(" message_id=" + root.ID)
-		if root.ID == "" || strings.Count(line, " message_id=") != 1 ||
-			!strings.Contains(line, "path="+sendPath+" ") || !strings.Contains(line, "status=201 ") ||
-			strings.Count(line, "envoy_envelope_id=") != 1 ||
-			!strings.Contains(line, "envoy_envelope_id="+*root.Deliveries[0].EnvelopeID) ||
-			!strings.Contains(line, "caller_kind=user caller=alice ") || strings.Contains(line, body) {
+		sent := linesNaming(t, logged, "message_id", root.ID)
+		if root.ID == "" || len(sent) != 1 || len(membersNamed(sent[0], "message_id")) != 1 ||
+			accesslogtest.Field(sent[0], "path") != sendPath || accesslogtest.Field(sent[0], "status") != "201" ||
+			!slices.Equal(membersNamed(sent[0], "envoy_envelope_id"), []string{*root.Deliveries[0].EnvelopeID}) ||
+			accesslogtest.Field(sent[0], "caller_kind") != "user" || accesslogtest.Field(sent[0], "caller") != "alice" ||
+			strings.Contains(sent[0], body) {
 			t.Errorf("the %s Send's request line must carry both timing IDs once, the caller and status, and no body", apiVersion)
 		}
 
@@ -252,18 +266,21 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
-		line = logged.Lines("path=" + path + " ")
-		if !strings.Contains(line, "status=200 ") || !strings.Contains(line, " message_id="+root.ID) ||
-			strings.Contains(line, body) {
+		accepts := linesNaming(t, logged, "path", path)
+		if len(accepts) != 1 {
+			t.Fatalf("the %s accept %s wrote %d request lines, want one", apiVersion, row.name, len(accepts))
+		}
+		if accesslogtest.Field(accepts[0], "status") != "200" || accesslogtest.Field(accepts[0], "message_id") != root.ID ||
+			strings.Contains(accepts[0], body) {
 			t.Errorf("the %s accept %s must log the Send's message ID and no body", apiVersion, row.name)
 		}
 		if row.logTiming {
-			if !strings.Contains(line, "envoy_stored_at="+storedAt) ||
-				!strings.Contains(line, "plugin_receipt_to_accept_ms=12.5") {
+			if accesslogtest.Field(accepts[0], "envoy_stored_at") != storedAt ||
+				accesslogtest.Field(accepts[0], "plugin_receipt_to_accept_ms") != "12.5" {
 				t.Errorf("the fresh accept must log both timing fields, with the store time in UTC")
 			}
-		} else if strings.Contains(line, "envoy_stored_at=") ||
-			strings.Contains(line, "plugin_receipt_to_accept_ms=") || strings.Contains(line, "not a duration") {
+		} else if len(membersNamed(accepts[0], "envoy_stored_at")) != 0 ||
+			len(membersNamed(accepts[0], "plugin_receipt_to_accept_ms")) != 0 || strings.Contains(accepts[0], "not a duration") {
 			t.Errorf("the %s accept %s must log neither timing field nor raw telemetry", apiVersion, row.name)
 		}
 		sum += delivery.AcceptedAt.Sub(delivery.CreatedAt).Seconds()
@@ -277,9 +294,9 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 				t.Errorf("the v2 no-op must return the original accepted attempt and body")
 			}
 		}
-		_, repeatedLine, _ := strings.Cut(logged.Lines("path="+path+" "), "\n")
-		if repeatedLine == "" || strings.Contains(repeatedLine, " message_id=") ||
-			strings.Contains(repeatedLine, "envoy_stored_at=") || strings.Contains(repeatedLine, "plugin_receipt_to_accept_ms=") {
+		accepts = linesNaming(t, logged, "path", path)
+		if len(accepts) != 2 || len(membersNamed(accepts[1], "message_id")) != 0 ||
+			len(membersNamed(accepts[1], "envoy_stored_at")) != 0 || len(membersNamed(accepts[1], "plugin_receipt_to_accept_ms")) != 0 {
 			t.Errorf("the repeated %s accept %s must not log a new acceptance", apiVersion, row.name)
 		}
 	}
@@ -324,37 +341,37 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 				deref(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
 				t.Fatal("the repeat must return the original message and listener envelope")
 			}
-			lines := strings.Split(strings.TrimSuffix(logged.Lines("path="+path+" "), "\n"), "\n")
+			lines := linesNaming(t, logged, "path", path)
 			if len(lines) != 2 {
 				t.Fatalf("got %d request lines, want one for the original and one for the repeat", len(lines))
 			}
-			if !strings.Contains(lines[0], " message_id="+original.ID) ||
-				!strings.Contains(lines[0], "envoy_envelope_id=envelope-1") ||
+			if accesslogtest.Field(lines[0], "message_id") != original.ID ||
+				accesslogtest.Field(lines[0], "envoy_envelope_id") != "envelope-1" ||
 				strings.Contains(lines[0], body) {
 				t.Error("the original request line must carry both timing IDs and no body")
 			}
-			if !strings.Contains(lines[1], "status=201 ") ||
-				strings.Contains(lines[1], " message_id=") ||
-				strings.Contains(lines[1], "envoy_envelope_id=") ||
+			if accesslogtest.Field(lines[1], "status") != "201" ||
+				len(membersNamed(lines[1], "message_id")) != 0 ||
+				len(membersNamed(lines[1], "envoy_envelope_id")) != 0 ||
 				strings.Contains(lines[1], body) {
 				t.Error("the repeated request line must record 201 without timing IDs or a body")
 			}
 			for _, line := range lines {
-				if strings.Count(line, " dispatch_message_id="+original.ID) != 1 ||
-					strings.Count(line, " message_source="+contracts.DispatchLiveViewMessageSource) != 1 {
+				if !slices.Equal(membersNamed(line, "dispatch_message_id"), []string{original.ID}) ||
+					!slices.Equal(membersNamed(line, "message_source"), []string{contracts.DispatchLiveViewMessageSource}) {
 					t.Error("the fresh and repeated request lines must each carry the stored message and live-view source once")
 				}
 			}
 			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)
 			if version == "v1" {
-				if timingID == "" || strings.Count(lines[0], " request_id="+timingID) != 1 {
+				if timingID == "" || !slices.Equal(membersNamed(lines[0], "request_id"), []string{timingID}) {
 					t.Error("the fresh timed v1 Send must return and log one request ID")
 				}
-			} else if timingID != "" || strings.Contains(lines[0], " request_id=") {
+			} else if timingID != "" || len(membersNamed(lines[0], "request_id")) != 0 {
 				t.Error("the v2 Send must not return or log a browser timing ID")
 			}
 			if again.Header().Get(contracts.DispatchTimingIDHeader) != "" ||
-				strings.Contains(lines[1], " request_id=") {
+				len(membersNamed(lines[1], "request_id")) != 0 {
 				t.Error("the replay must not return or log a browser timing ID")
 			}
 		})

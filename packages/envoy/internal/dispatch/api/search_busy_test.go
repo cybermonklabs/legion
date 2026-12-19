@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -248,7 +249,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 		requireKeywordBusyRecord(t, srv, database, path, id, searchOutcomeOK)
 	}
 	lines := accessLines(t, logged)
-	if len(lines) != 2 || !strings.Contains(lines[0], " search_shape=keyword-busy") || !strings.Contains(lines[1], " search_shape=keyword-busy") {
+	if len(lines) != 2 || accesslogtest.Field(lines[0], "search_shape") != "keyword-busy" || accesslogtest.Field(lines[1], "search_shape") != "keyword-busy" {
 		t.Errorf("the two searches wrote request lines %v, want two with search_shape=keyword-busy", lines)
 	}
 

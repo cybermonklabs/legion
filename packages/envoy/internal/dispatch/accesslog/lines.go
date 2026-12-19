@@ -88,7 +88,9 @@ type Lines struct {
 
 // NewLines is a writer to out that queues at most maxLines lines and maxBytes bytes of them,
 // counting each line's outcome in registry's LinesMetric, and starts the goroutine that writes
-// them. A nil registry counts nothing. The caller closes it (Close).
+// them. Every outcome is served from the start, at 0 until its first line, so a reader of a rise
+// between two scrapes counts the first line dropped, failed or abandoned. A nil registry counts
+// nothing. The caller closes it (Close).
 func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int) *Lines {
 	l := &Lines{
 		out:      out,
@@ -99,6 +101,9 @@ func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int)
 	}
 	if registry != nil {
 		l.outcomes = registry.NewCounter(LinesMetric, "Access lines offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued when the shutdown's bound ran out)")
+		for _, labels := range outcomeLabels {
+			l.outcomes.Declare(labels...)
+		}
 	}
 	go l.run()
 	return l

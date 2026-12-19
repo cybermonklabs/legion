@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -94,20 +96,14 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
 	line := oneAccessLogLine(t, logged, 0)
-	for _, want := range []string{
-		`level=INFO`,
-		`method=GET`,
-		`route=/api/v1/issues`,
-		`path=/api/v1/issues`,
-		`host=B.Example.Test:8443 `,
-		`caller_kind=user`,
-		`caller=alice`,
-		`status=200`,
-		`elapsed_ms=`,
-		`bytes=`,
-	} {
-		if !strings.Contains(line, want) {
-			t.Errorf("access-log line %q does not carry %q", line, want)
+	if level := cmp.Or(accesslogtest.Field(line, "severity"), accesslogtest.Field(line, "level")); level != "INFO" {
+		t.Errorf("access-log line %q is written at %q, want INFO", line, level)
+	}
+	carries(t, line, `method=GET`, `route=/api/v1/issues`, `path=/api/v1/issues`, `host=B.Example.Test:8443`,
+		`caller_kind=user`, `caller=alice`, `status=200`)
+	for _, key := range []string{"elapsed_ms", "bytes"} {
+		if _, err := strconv.ParseInt(accesslogtest.Field(line, key), 10, 64); err != nil {
+			t.Errorf("access-log line %q carries no %s: %v", line, key, err)
 		}
 	}
 }
@@ -137,11 +133,7 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 		t.Fatalf("POST /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
 	line := oneAccessLogLine(t, logged, 0)
-	for _, want := range []string{`method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`} {
-		if !strings.Contains(line, want) {
-			t.Errorf("access-log line %q does not carry %q", line, want)
-		}
-	}
+	carries(t, line, `method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`)
 	for _, forbidden := range []string{"agent-token", "Bearer", "Authorization", "An issue a session created"} {
 		if strings.Contains(line, forbidden) {
 			t.Fatalf("access-log line %q carries %q, which no line may hold", line, forbidden)
@@ -164,11 +156,7 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues with an unknown bearer = %d, want 401", response.Code)
 	}
 	line := oneAccessLogLine(t, logged, 0)
-	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
-		if !strings.Contains(line, want) {
-			t.Errorf("access-log line %q does not carry %q", line, want)
-		}
-	}
+	carries(t, line, `caller_kind=anonymous`, `host=old.example.test`, `status=401`)
 	if strings.Contains(line, "not-a-token") {
 		t.Fatalf("access-log line %q carries the refused bearer", line)
 	}
@@ -202,19 +190,14 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			}
 		}
 		if len(want) == 0 {
-			for _, field := range []string{"upload_source=", "artifact_id=", "artifact_version="} {
-				if strings.Contains(line, field) {
+			for _, field := range []string{"upload_source", "artifact_id", "artifact_version"} {
+				if len(membersNamed(line, field)) != 0 {
 					t.Errorf("access-log line %q unexpectedly carries %s", line, field)
 				}
 			}
 			return
 		}
-		got := strings.Fields(line)
-		for _, field := range want {
-			if !slices.Contains(got, field) {
-				t.Errorf("access-log line %q does not carry %q", line, field)
-			}
-		}
+		carries(t, line, want...)
 	}
 
 	for at, row := range []struct {
@@ -417,11 +400,11 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 			if strings.Contains(line, body) || strings.Contains(line, unknownSource) {
 				t.Errorf("access-log line carries request text: %s", line)
 			}
-			if !row.wantSource && strings.Contains(line, "message_source=") {
+			if !row.wantSource && len(membersNamed(line, "message_source")) != 0 {
 				t.Errorf("unmarked send logged a source: %s", line)
 			}
 			if row.path != agentPath || row.wantStatus != http.StatusCreated {
-				if strings.Contains(line, "dispatch_message_id=") {
+				if len(membersNamed(line, "dispatch_message_id")) != 0 {
 					t.Errorf("not a successful direct send, but the line names a message: %s", line)
 				}
 				return
@@ -443,18 +426,11 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 					t.Fatalf("retry did not replay message %s: %s", *row.id, response.Body)
 				}
 			}
-			got := strings.Fields(line)
-			for _, want := range []string{
-				"method=POST", "route=/api/v1/agents/{session_id}/messages", "path=" + agentPath,
+			carries(t, line, "method=POST", "route=/api/v1/agents/{session_id}/messages", "path="+agentPath,
 				"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-ask.js", "status=201",
-				"dispatch_message_id=" + message.ID,
-			} {
-				if !slices.Contains(got, want) {
-					t.Errorf("access-log line %q does not carry %q", line, want)
-				}
-			}
-			if row.wantSource && !slices.Contains(got, "message_source=live-view") {
-				t.Errorf("access-log line does not name the live view: %s", line)
+				"dispatch_message_id="+message.ID)
+			if row.wantSource {
+				carries(t, line, "message_source=live-view")
 			}
 		})
 	}
@@ -473,20 +449,19 @@ func requestLineSince(t *testing.T, logged *logBuffer, before int, method, route
 	if len(lines) != 1 {
 		t.Fatalf("the row's request wrote %d access-log lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	gotMethod, _ := horizontest.Field(lines[0], "method")
-	gotRoute, _ := horizontest.Field(lines[0], "route")
+	gotMethod, gotRoute := accesslogtest.Field(lines[0], "method"), accesslogtest.Field(lines[0], "route")
 	if gotMethod != method || gotRoute != route {
 		t.Fatalf("the row's access-log line is not one of %s %s: %s", method, route, lines[0])
 	}
 	return lines[0]
 }
 
-// fieldsNamed is every field of line named name, each as name=value.
-func fieldsNamed(line, name string) []string {
+// membersNamed is the value of every member of line named name, in the line's order.
+func membersNamed(line, name string) []string {
 	var named []string
-	for _, field := range strings.Fields(line) {
-		if strings.HasPrefix(field, name+"=") {
-			named = append(named, field)
+	for _, member := range accesslogtest.Members(line) {
+		if member[0] == name {
+			named = append(named, member[1])
 		}
 	}
 	return named
@@ -497,8 +472,8 @@ func fieldsNamed(line, name string) []string {
 func requireInboxFields(t *testing.T, line string, fields ...string) {
 	t.Helper()
 	for _, field := range fields {
-		name, _, _ := strings.Cut(field, "=")
-		if named := fieldsNamed(line, name); len(named) != 1 || named[0] != field {
+		name, value, _ := strings.Cut(field, "=")
+		if named := membersNamed(line, name); len(named) != 1 || named[0] != value {
 			t.Errorf("the request line names %s as %q, want %s: %s", name, named, field, line)
 		}
 	}
@@ -512,8 +487,8 @@ func requireNoInboxFields(t *testing.T, line string, names ...string) {
 		names = inboxFieldNames
 	}
 	for _, name := range names {
-		if value, found := horizontest.Field(line, name); found {
-			t.Errorf("the request line names %s=%s, want no %s field: %s", name, value, name, line)
+		if named := membersNamed(line, name); len(named) != 0 {
+			t.Errorf("the request line names %s as %q, want no %s field: %s", name, named, name, line)
 		}
 	}
 }
@@ -541,10 +516,10 @@ func recordMark(t *testing.T, database *store.Store, marks *[]string) string {
 	return at
 }
 
-// lineOwnFields are the fields of a request line that name a time or an id of the line's own: the
+// lineOwnFields are the members of a request line that name a time or an id of the line's own: the
 // time it was written, the request's own path, and the ids of what a write stored or sent and of
 // its timing. The rest of the line names no id and no text a caller wrote.
-var lineOwnFields = []string{"time=", "path=", "message_id=", "dispatch_message_id=", "envoy_envelope_id=", "artifact_id=", "request_id="}
+var lineOwnFields = []string{"time", "path", "message_id", "dispatch_message_id", "envoy_envelope_id", "artifact_id", "request_id"}
 
 // seededLineTexts is every id and every text a test seeded that the database holds: each
 // comment's, message's and ask's id, and each one's body or question.
@@ -553,15 +528,15 @@ const seededLineTexts = `
 	union all select id::text from messages union all select body from messages
 	union all select id::text from asks union all select question from asks`
 
-// requireLineCarriesNoSeededText fails t when line, past its own fields (lineOwnFields), carries
+// requireLineCarriesNoSeededText fails t when line, past its own members (lineOwnFields), carries
 // an id or a text the database holds (seededLineTexts), or any of also: the marks and the cursors
 // the row's request sent.
 func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line string, also ...string) {
 	t.Helper()
 	var rest []string
-	for _, field := range strings.Fields(line) {
-		if !slices.ContainsFunc(lineOwnFields, func(own string) bool { return strings.HasPrefix(field, own) }) {
-			rest = append(rest, field)
+	for _, member := range accesslogtest.Members(line) {
+		if !slices.Contains(lineOwnFields, member[0]) {
+			rest = append(rest, member[0]+"="+member[1])
 		}
 	}
 	read := strings.Join(rest, " ")
@@ -840,7 +815,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			written := row.drive(t)
 			var line string
 			for _, drove := range accessLines(t, logged) {
-				if !slices.Contains(strings.Fields(drove), "method=GET") {
+				if accesslogtest.Field(drove, "method") != http.MethodGet {
 					line = drove
 				}
 			}
@@ -856,7 +831,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			// an own close that dismissed none can be another person's (carol's answer), whose
 			// drive names the thread of the person it leaves alone.
 			if row.want == "inbox_dismissed=1" || row.keeps || row.dismissedBefore {
-				if fields := strings.Fields(line); !slices.Contains(fields, "caller_kind=user") || !slices.Contains(fields, "caller="+written.person) {
+				if accesslogtest.Field(line, "caller_kind") != accesslog.KindUser || accesslogtest.Field(line, "caller") != written.person {
 					t.Fatalf("the drive's last write is not %s's own: %s", written.person, line)
 				}
 			}
@@ -944,7 +919,7 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 			if response.Code != row.status {
 				t.Fatalf("GET %s: status=%d body=%s, want %d", target, response.Code, response.Body.String(), row.status)
 			}
-			if !slices.Contains(strings.Fields(line), row.caller) {
+			if key, value, _ := strings.Cut(row.caller, "="); accesslogtest.Field(line, key) != value {
 				t.Fatalf("the request line names no %s: %s", row.caller, line)
 			}
 			if row.first {
@@ -1341,13 +1316,13 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	}
 	var named []string
 	for _, line := range lines {
-		named = append(named, fieldsNamed(line, "inbox_dismissed")...)
+		named = append(named, membersNamed(line, "inbox_dismissed")...)
 		requireNoInboxFields(t, line, inboxFieldNames[1:]...)
 		requireLineCarriesNoSeededText(t, seed.database, line)
 	}
 	slices.Sort(named)
-	if !slices.Equal(named, []string{"inbox_dismissed=0", "inbox_dismissed=2"}) {
-		t.Errorf("the two Dismisses name %q, want inbox_dismissed=2 for the first and inbox_dismissed=0 for the second", named)
+	if !slices.Equal(named, []string{"0", "2"}) {
+		t.Errorf("the two Dismisses name inbox_dismissed %q, want 2 for the first and 0 for the second", named)
 	}
 }
 
@@ -1999,8 +1974,10 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the going request wrote %d request lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	if strings.Contains(lines[0], "search_") {
-		t.Fatalf("the going request's line names a search: %s", lines[0])
+	for _, member := range accesslogtest.Members(lines[0]) {
+		if strings.HasPrefix(member[0], "search_") {
+			t.Fatalf("the going request's line names a search: %s", lines[0])
+		}
 	}
 }
 

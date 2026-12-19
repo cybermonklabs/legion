@@ -108,6 +108,17 @@ func lineLogger() *slog.Logger {
 	return stderrLogger
 }
 
+// writeLine writes one line of attrs, at INFO under Message, to logger, the logger a request's
+// handler was given (HandlerOn), or where that is nil to the line's output as it is now
+// (lineLogger). A request's own line and its members' lines (Member) all go through it, so with
+// Dispatch's writer installed each is counted and none waits on stderr.
+func writeLine(logger *slog.Logger, attrs []slog.Attr) {
+	if logger == nil {
+		logger = lineLogger()
+	}
+	logger.LogAttrs(context.Background(), slog.LevelInfo, Message, attrs...)
+}
+
 // SetOutput makes w the line's output: each line is one Write of one JSON object that ends in a
 // newline, from the request's goroutine. It returns the function that puts back the output that
 // was in effect. The output is process-wide, so a test that sets it runs beside no other that
@@ -204,8 +215,9 @@ type recorder struct {
 	streaming bool
 	lastWrite time.Time
 	observed  bool
-	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
-	// log: nil is the default logger as it is when the line is written.
+	// logger is where the request's lines go (HandlerOn). Where it is nil, its line and its
+	// members' lines go to the line's output (writeLine) and its closed-by-client line to the
+	// default logger (log), each as it is when that line is written.
 	logger *slog.Logger
 	// The Inbox fields (NoteInboxDismissed and the setters beside it). Each count has a set flag
 	// beside it, so a count noted as 0 is written as 0 and one never noted is not written.
@@ -215,9 +227,9 @@ type recorder struct {
 	inboxPage                                        InboxPage
 }
 
-// log is the logger the request's lines are written to: its logger, and slog.Default() while that
-// is nil. Each line calls it and nothing keeps its answer, so a nil logger writes where the default
-// points at that line.
+// log is the logger the request's closed-by-client line is written to (ClosedByClient): its
+// logger, and slog.Default() while that is nil. Nothing keeps its answer, so a nil logger writes
+// where the default points at that line.
 func (rec *recorder) log() *slog.Logger {
 	if rec.logger == nil {
 		return slog.Default()
@@ -966,14 +978,14 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // The member's store time and its requests to GitHub stay on the request's line, which counted
 // them, so this line carries none.
 // A member that answered below 500 writes no line, and nor does a member of a request its client
-// closed, whose own line reads StatusClientClosed for them all. The line goes to the logger the
-// request's line goes to (HandlerOn).
+// closed, whose own line reads StatusClientClosed for them all. The line is written as the
+// request's own line is and goes where it goes (writeLine).
 func Member(r *http.Request, route, path string, status int, elapsed time.Duration, written int) {
 	if status < http.StatusInternalServerError {
 		return
 	}
 	kind, id, credential, enclosing := KindAnonymous, "", "", ""
-	logger := slog.Default()
+	var logger *slog.Logger
 	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
 		if errors.Is(rec.request.Err(), context.Canceled) {
 			return
@@ -982,27 +994,28 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		kind, id, credential = rec.kind, rec.id, rec.credential
 		rec.mu.Unlock()
 		enclosing = rec.route
-		logger = rec.log()
+		logger = rec.logger
 	}
-	attrs := []any{
-		"method", http.MethodGet,
-		"route", route,
-		"path", Clip(path),
-		"caller_kind", kind,
-		"caller", Clip(id),
-		"host", Clip(r.Host),
-		"address", Clip(auth.ForwardedAddress(r)),
-		"peer", peerAddress(r),
-		"user_agent", Clip(r.UserAgent()),
-		"status", status,
-		"elapsed_ms", elapsed.Milliseconds(),
-		"bytes", written,
-		"member_of", enclosing,
-	}
+	attrs := make([]slog.Attr, 0, 14)
+	attrs = append(attrs,
+		slog.String("method", http.MethodGet),
+		slog.String("route", route),
+		slog.String("path", Clip(path)),
+		slog.String("caller_kind", kind),
+		slog.String("caller", Clip(id)),
+		slog.String("host", Clip(r.Host)),
+		slog.String("address", Clip(auth.ForwardedAddress(r))),
+		slog.String("peer", peerAddress(r)),
+		slog.String("user_agent", Clip(r.UserAgent())),
+		slog.Int("status", status),
+		slog.Int64("elapsed_ms", elapsed.Milliseconds()),
+		slog.Int("bytes", written),
+		slog.String("member_of", enclosing),
+	)
 	if credential != "" {
-		attrs = append(attrs, "credential", credential)
+		attrs = append(attrs, slog.String("credential", credential))
 	}
-	logger.Info(Message, attrs...)
+	writeLine(logger, attrs)
 }
 
 // write logs the request's line, the handler having returned at returned, elapsed after it took
@@ -1130,11 +1143,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted {
 		attrs = append(attrs, slog.Bool("aborted", true))
 	}
-	logger := rec.logger
-	if logger == nil {
-		logger = lineLogger()
-	}
-	logger.LogAttrs(context.Background(), slog.LevelInfo, Message, attrs...)
+	writeLine(rec.logger, attrs)
 }
 
 // wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.
