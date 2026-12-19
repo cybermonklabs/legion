@@ -27,9 +27,13 @@ import (
 //
 // A message offered at the instance's commit position P (the last commit its note numbered) can
 // carry nothing past P. It may go once every commit through P is classified, every update the
-// instance listed as unstored through P is stored (awaitAppended), and every repair the room took
+// instance listed as unstored through P is stored (awaitAppended), every repair the room took
 // through P - a settlement's or the block-id backfill's, which the room sends its sockets before
-// their transaction commits and never lists as unstored - has been committed by its writer. Every
+// their transaction commits and never lists as unstored - has been committed by its writer, and
+// every entry of parked bytes the instance queued for those commits is stored (parked_appender.go).
+// The parked bytes are the structs and deletions a commit left waiting for an edit the room lacks:
+// no commit's update carries them, but the answer to a SyncStep1 does, since it carries what the
+// room holds parked (crdt.SplitStateAsUpdateV1), and only the room's appender stores them. Every
 // change those read wakes the instance's notification (roomDelivery.stored), and a repair's own
 // slot closes when its writer is done with it, so nothing polls.
 //
@@ -54,16 +58,16 @@ import (
 //
 // The receipt. A page deletes a saved row on the SyncStatus of 1 that answers the frame which
 // carried it, so a SyncStatus waits too (holdAnswerLocked), whatever its flag, since the hook
-// cannot tell a 0 from a 1: until every commit through the instance's commit position as it is
-// offered is classified and every update the instance listed through it is stored, as a document
-// message does, and until every entry of parked bytes the instance had queued by then is stored
-// (parked_appender.go). The frame's own edits are among them: ygo offers its SyncStatus only once
-// the frame's apply and its hook have run. ygo's own wait (Server.AnswerOnceStored) covers only
-// the commits it numbered, and never the bytes a frame parks, which no commit carries. ygo keeps a
-// SyncStatus behind the socket's held messages, so the answers stay in the order of the frames. A
-// SyncStatus of a failed instance is held for good and dropped unsent by the 4412 close, so the
-// page gets no 1 for an edit the store dropped and keeps its row. A frame whose apply leaves part
-// of it past the store - a guarded insert not yet judged, a parked deletion - is answered 0
+// cannot tell a 0 from a 1, for what a document message offered when it was offered waits for:
+// every commit through the instance's commit position classified, every update the instance
+// listed through it stored, and every entry of parked bytes the instance had queued by then
+// stored. The frame's own edits are among them: ygo offers its SyncStatus only once the frame's
+// apply and its hook have run. ygo's own wait (Server.AnswerOnceStored) covers only the commits it
+// numbered, and never the bytes a frame parks, which no commit carries. ygo keeps a SyncStatus
+// behind the socket's held messages, so the answers stay in the order of the frames. A SyncStatus
+// of a failed instance is held for good and dropped unsent by the 4412 close, so the page gets no 1
+// for an edit the store dropped and keeps its row. A frame whose apply leaves part of it past the
+// store - a guarded insert not yet judged, a parked deletion - is answered 0
 // (Server.AnswerParkedNotApplied), whose wait is the same, and its rows go only on the 1 that
 // answers the page's state once that part lands (parked_resync.go).
 
@@ -136,8 +140,11 @@ type roomDelivery struct {
 }
 
 // heldPosition is the wait the messages offered at one commit position share: release is closed
-// once the store holds every edit of the instance through position, and offered is when the first
-// of them was offered, from which the delivery limit counts.
+// once the store holds every edit of the instance through position and every entry of parked
+// bytes the instance queued for those commits, and offered is when the first of them was offered,
+// from which the delivery limit counts. The parked entries are read once every commit through
+// position is classified (releaseHeld), so a message offered later at the same position shares
+// the wait.
 type heldPosition struct {
 	position uint64
 	offered  time.Time
@@ -190,12 +197,14 @@ func (instance *roomInstance) unlistRepair(slot *suppressSlot) {
 	instance.delivery.repairs = slices.DeleteFunc(instance.delivery.repairs, func(repair openRepair) bool { return repair.slot == slot })
 }
 
-// deliverableLocked reports whether a document message the instance offers at commit position may
-// go now: every commit through position is classified, every update it listed through position is
-// stored, and no repair it took through position is open. The instance's unstoredMu is held.
-func (instance *roomInstance) deliverableLocked(position uint64) bool {
+// deliverableLocked reports whether a message the instance offered at commit position, with parked
+// the instance's count of queued entries of parked bytes it waits for, may go now: every commit
+// through position is classified, every update it listed through position is stored, no repair it
+// took through position is open, and every entry of parked bytes through parked is stored. A
+// document message and a SyncStatus both wait for it. The instance's unstoredMu is held.
+func (instance *roomInstance) deliverableLocked(position, parked uint64) bool {
 	delivery := &instance.delivery
-	if delivery.classified < position {
+	if delivery.classified < position || delivery.parkedStored < parked {
 		return false
 	}
 	for _, class := range instance.unstored {
@@ -439,7 +448,7 @@ func (s *Service) holdAnswerLocked(room string, instance *roomInstance, admissio
 		return heldForGood
 	}
 	position, parked := delivery.committed.Load(), delivery.parkedQueued
-	if instance.answerableLocked(position, parked) {
+	if instance.deliverableLocked(position, parked) {
 		verdict.release()
 		return nil
 	}
@@ -452,23 +461,16 @@ func (s *Service) holdAnswerLocked(room string, instance *roomInstance, admissio
 	return held.release
 }
 
-// answerableLocked reports whether a SyncStatus the instance offered at commit position and
-// parked entry parked may go now: a document message offered at position may
-// (deliverableLocked), and every entry of parked bytes through parked is stored. The instance's
-// unstoredMu is held.
-func (instance *roomInstance) answerableLocked(position, parked uint64) bool {
-	return instance.deliverableLocked(position) && instance.delivery.parkedStored >= parked
-}
-
 // holdMessageLocked is the wait of a document message room's instance offers now: nil where it may
 // go at once, else the wait of the instance's commit position, which every message offered at that
 // position shares, and which a releaser of the instance closes (releaseHeld), started here where
-// none runs. Positions are taken under the instance's lock, so the waits stand in commit order.
-// The instance's unstoredMu is held.
+// none runs. A message that may go at once finds every commit through the position classified, so
+// every entry of parked bytes those commits queued is counted in parkedQueued. Positions are taken
+// under the instance's lock, so the waits stand in commit order. The instance's unstoredMu is held.
 func (s *Service) holdMessageLocked(room string, instance *roomInstance) <-chan struct{} {
 	delivery := &instance.delivery
 	position := delivery.committed.Load()
-	if instance.deliverableLocked(position) {
+	if instance.deliverableLocked(position, delivery.parkedQueued) {
 		return nil
 	}
 	if last := len(delivery.waiting) - 1; last >= 0 && delivery.waiting[last].position == position {
@@ -484,10 +486,10 @@ func (s *Service) holdMessageLocked(room string, instance *roomInstance) <-chan 
 }
 
 // releaseHeld lets room's instance's held messages go, the oldest first: it waits until the store
-// holds everything the oldest may carry (awaitDeliverable), then closes its wait and that of every
-// later one that may go too, and goes on to the next, until none is held. It holds no socket's
-// lock and writes to no socket, so a socket that stopped reading delays no other: ygo moves each
-// socket's released messages into its own queue.
+// holds everything the oldest may carry (awaitDeliverable, awaitQueuedParked), then closes its wait
+// and that of every later one that may go too, and goes on to the next, until none is held. It
+// holds no socket's lock and writes to no socket, so a socket that stopped reading delays no other:
+// ygo moves each socket's released messages into its own queue.
 //
 // A wait that ends past the delivery limit of the oldest message, or on a repair its writer did not
 // store, is a failure the releaser alone finds: it fails the instance, and the room with it
@@ -507,6 +509,9 @@ func (s *Service) releaseHeld(room string, instance *roomInstance) {
 		instance.unstoredMu.Unlock()
 		ctx, cancel := s.clock.WithDeadline(context.Background(), oldest.offered.Add(s.storeDelivery))
 		err := s.awaitDeliverable(ctx, instance, oldest.position)
+		if err == nil {
+			err = s.awaitQueuedParked(ctx, room, instance, 0)
+		}
 		cancel()
 		if err != nil {
 			s.failOnWait(room, instance, err, "dispatch: closed a document room's sockets: an edit they were to receive is not stored")
@@ -521,13 +526,15 @@ func (s *Service) releaseHeld(room string, instance *roomInstance) {
 // releaseThroughLocked lets go the held messages of the oldest commit position, oldest, whose wait
 // the store has met, and with them each later one that may go now and whose own limit, counted
 // from when it was offered, has not passed by now: a later message whose limit has passed is the
-// next oldest, whose wait answers late (awaitDeliverable). It counts each position it lets go once
-// in timings' held part, from its offer to now. The instance's unstoredMu is held.
+// next oldest, whose wait answers late (awaitDeliverable). A later one waits for every parked entry
+// queued by now: the entries of its own commits may have been queued after its offer. It counts
+// each position it lets go once in timings' held part, from its offer to now. The instance's
+// unstoredMu is held.
 func (instance *roomInstance) releaseThroughLocked(oldest uint64, now time.Time, limit time.Duration, timings *holdTimings) {
 	delivery := &instance.delivery
 	released := 0
 	for _, held := range delivery.waiting {
-		if held.position > oldest && (now.After(held.offered.Add(limit)) || !instance.deliverableLocked(held.position)) {
+		if held.position > oldest && (now.After(held.offered.Add(limit)) || !instance.deliverableLocked(held.position, delivery.parkedQueued)) {
 			break
 		}
 		close(held.release)
@@ -569,19 +576,30 @@ func (s *Service) failOnWait(room string, instance *roomInstance, err error, mes
 	}
 }
 
+// awaitQueuedParked waits until every entry of parked bytes instance has queued by now, and at
+// least through parked, is stored (awaitParked), and starts room's appender where one of them is
+// not stored yet (handOffParked starts one only where entries wait and none runs). A releaser calls
+// it once every commit through its oldest message's position is classified, since only then is
+// each entry those commits parked queued: another drain of the room's log (a readPoint) can take a
+// frame's commit off the log before the frame's observers run, and queue its entry after the
+// message was offered, past a hand-off that found nothing queued. The count only grows, so the
+// entries queued by then are all the message may carry or answer for.
+func (s *Service) awaitQueuedParked(ctx context.Context, room string, instance *roomInstance, parked uint64) error {
+	instance.unstoredMu.Lock()
+	parked = max(parked, instance.delivery.parkedQueued)
+	unstored := instance.delivery.parkedStored < parked
+	instance.unstoredMu.Unlock()
+	if unstored {
+		s.handOffParked(room)
+	}
+	return awaitParked(ctx, instance, parked)
+}
+
 // releaseAnswers lets room's instance's held SyncStatus messages go, the oldest first, as
 // releaseHeld lets its document messages go: it waits until the store holds everything the oldest
-// answers for (awaitStored, awaitParked), then closes its wait and that of every later one that may
-// go too, until none is held. A wait past the oldest's delivery limit, or on a store that never
-// will be, fails the instance and its room (failOnWait), whose close drops the held answers.
-//
-// The parked entries an answer waits for are read again once every commit through its position
-// is classified, since only then is each entry those commits parked numbered: another drain of
-// the room's log (a readPoint) can take the frame's own commit off the log before the frame's
-// observers run, and queue its entry after the answer was offered, past a hand-off that found
-// nothing queued. So the answer waits for every entry queued by then, and starts the room's
-// appender where one of them is not stored yet (handOffParked starts one only where entries wait
-// and none runs).
+// answers for (awaitStored, awaitQueuedParked), then closes its wait and that of every later one
+// that may go too, until none is held. A wait past the oldest's delivery limit, or on a store that
+// never will be, fails the instance and its room (failOnWait), whose close drops the held answers.
 func (s *Service) releaseAnswers(room string, instance *roomInstance) {
 	delivery := &instance.delivery
 	for {
@@ -596,14 +614,7 @@ func (s *Service) releaseAnswers(room string, instance *roomInstance) {
 		ctx, cancel := s.clock.WithDeadline(context.Background(), oldest.offered.Add(s.storeDelivery))
 		_, err := s.awaitStored(ctx, instance, oldest.position)
 		if err == nil {
-			instance.unstoredMu.Lock()
-			parked := max(oldest.parked, delivery.parkedQueued)
-			unstored := delivery.parkedStored < parked
-			instance.unstoredMu.Unlock()
-			if unstored {
-				s.handOffParked(room)
-			}
-			err = awaitParked(ctx, instance, parked)
+			err = s.awaitQueuedParked(ctx, room, instance, oldest.parked)
 		}
 		cancel()
 		if err != nil {
@@ -626,7 +637,7 @@ func (instance *roomInstance) releaseAnswersLocked(oldest *heldAnswer, now time.
 	delivery := &instance.delivery
 	released := 0
 	for _, held := range delivery.answers {
-		if held != oldest && (now.After(held.offered.Add(limit)) || !instance.answerableLocked(held.position, max(held.parked, delivery.parkedQueued))) {
+		if held != oldest && (now.After(held.offered.Add(limit)) || !instance.deliverableLocked(held.position, max(held.parked, delivery.parkedQueued))) {
 			break
 		}
 		released++

@@ -264,6 +264,23 @@ func (f *heldFrames) carried(update []byte) (any, whileSettling bool) {
 	return any, whileSettling
 }
 
+// carriedDeletionOf reports whether a message whose update deletes a struct of client has reached
+// the socket: a deletion carries no text, so it is read from each update's delete set.
+func (f *heldFrames) carriedDeletionOf(client crdt.ClientID) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, message := range f.received {
+		ids, err := crdt.ContentIDsFromUpdateV1(message.update)
+		if err != nil {
+			return false, err
+		}
+		if slices.Contains(ids.Deletes.Clients(), client) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // watch reads connection until it ends and judges every message it carries against the store. It
 // runs on a goroutine of its own, so it fails no test itself: what it found is read through
 // faults.
@@ -779,6 +796,58 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		rig.releaseTheStore(t)
 		awaitEveryReader(t, askers, heldEdit)
 		requireNoEarlyFrame(t, "the store took the edit", askers)
+	})
+
+	// A page's frame that deletes an item the room has not received parks the deletion in the
+	// room's ordinary pending queue, and the answer to a SyncStep1 carries what the room holds
+	// parked (crdt.SplitStateAsUpdateV1). The deletion reaches the store only through the room's
+	// appender of parked bytes, which parked_append_pause holds here, so a socket that asks for the
+	// document meanwhile receives the deletion only once doc_updates holds it.
+	t.Run("the answer to a SyncStep1 while a deletion the room parked waits for its store", func(t *testing.T) {
+		t.Parallel()
+		const deleter = crdt.ClientID(9)
+		rig := newStoreHoldRig(t)
+		writer := rig.writerSocket(t)
+		rig.switches.Set(safedeletehooks.Settings{ParkedAppendPause: rig.artifactID})
+		sendUpdate(t, writer, rig.artifactID, parkedDeletion(deleter))
+		rig.awaitParkedTaken(t, 1)
+		if pending := rig.service.srv.GetDoc(rig.artifactID).PendingStats(); pending.DeleteRanges == 0 || pending.Guarded != 0 {
+			t.Fatalf("the room parks %+v, want the deletion parked as ordinary bytes, so nothing here is tested", pending)
+		}
+
+		askers := map[string]*heldFrames{}
+		for _, capable := range []bool{false, true} {
+			who := fmt.Sprintf("the asking socket (capability %t)", capable)
+			asking := rig.readerSocket(t, capable)
+			askers[who] = rig.watch(who, asking)
+			sendSyncStep1(t, asking, rig.artifactID)
+			rig.sentThrough(t, asking, askers[who], who)
+		}
+		if held, err := rig.storeHoldsDeletionOf(deleter); err != nil || held {
+			t.Fatalf("doc_updates holds the parked deletion (%v) while its append is held, so the row tests nothing", err)
+		}
+		for who, frames := range askers {
+			if carried, err := frames.carriedDeletionOf(deleter); err != nil || carried {
+				t.Fatalf("no frame holds an edit that doc_updates lacks: %s received the deletion the room parked while its append was held (%v)", who, err)
+			}
+		}
+
+		rig.switches.Set(safedeletehooks.Settings{})
+		for who, frames := range askers {
+			testwait.Until(t, fmt.Sprintf("%s to receive the parked deletion once doc_updates holds it", who), func() (string, bool) {
+				if ended := frames.end(); ended != nil {
+					t.Fatalf("%s ended before it received the parked deletion: %v", who, ended)
+				}
+				carried, err := frames.carriedDeletionOf(deleter)
+				if err != nil {
+					t.Fatalf("read what %s received: %v", who, err)
+				}
+				return fmt.Sprintf("received the deletion: %t", carried), carried
+			})
+		}
+		if held, err := rig.storeHoldsDeletionOf(deleter); err != nil || !held {
+			t.Fatalf("the asking sockets received the parked deletion, and doc_updates holds no deletion of client %d (%v)", deleter, err)
+		}
 	})
 
 	// Server.BroadcastUpdate sends its bytes to the room's peers without applying them, which a

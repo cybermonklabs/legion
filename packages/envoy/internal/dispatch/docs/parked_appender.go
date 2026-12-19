@@ -20,11 +20,13 @@ import (
 //
 // Each entry is numbered on the instance that parked it (queueParked), and the instance knows the
 // last entry up to which every one is stored (storedParked): a SyncStatus waits until every entry
-// its instance had queued when it was offered is stored (holdAnswerLocked). The room keeps one
-// queue for all its sockets, so an entry one socket's apply queued can be taken by the appender
-// another socket's hand-off started; the count is the instance's, and the wait covers it whoever
-// took it. A failed append fails the entry's instance as a failed commit append does
-// (appendFailed): its room's close, with 4412, drops the SyncStatus that waited for it.
+// its instance had queued when it was offered is stored (holdAnswerLocked), and a document message
+// until every entry the commits through its position queued is (holdMessageLocked), since the
+// answer to a SyncStep1 carries what the room holds parked. The room keeps one queue for all its
+// sockets, so an entry one socket's apply queued can be taken by the appender another socket's
+// hand-off started; the count is the instance's, and the wait covers it whoever took it. A failed
+// append fails the entry's instance as a failed commit append does (appendFailed): its room's
+// close, with 4412, drops the messages that waited for it.
 
 // errFailNextAppend is the failure the safe-delete switch fail_next_append gives the room's next
 // append (safedeletehooks.Switches.FailNextAppend).
