@@ -12,7 +12,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -109,7 +108,7 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 			name, runs, at, excerpt(got, at), excerpt(want, at))
 		return true
 	}
-	if !reflect.DeepEqual(gotLayout, wantLayout) || layoutSize(gotLayout) != layoutSize(wantLayout) {
+	if !sameLayout(t, gotLayout, wantLayout, got, next) || layoutSize(gotLayout) != layoutSize(wantLayout) {
 		t.Errorf("%s: Splice of %v answered layout %+v (%d bytes), the whole render records %+v (%d bytes)",
 			name, runs, gotLayout, layoutSize(gotLayout), wantLayout, layoutSize(wantLayout))
 	}
@@ -774,7 +773,8 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
 		// Relabelled, the definition makes the first paragraph's `[^b]` a reference to escape.
 		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, false)
-		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, false)
+		// The label set is the one it was, so the definition's own text splices.
+		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, true)
 		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, false)
 		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}}, true)
 	})
@@ -793,14 +793,15 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		if err != nil || !strings.Contains(markdown, "* two") {
 			t.Fatalf("the second list should take the other marker: %q, %v", markdown, err)
 		}
-		// Written, the paragraph stands between the lists: the second takes `-` again.
-		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, false)
+		// Written, the paragraph stands between the lists: the second takes `-` again, which
+		// the splice writes by rendering that list again.
+		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, true)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)
-		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
+		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, true)
 		spliceCase(t, "a written paragraph emptied", &Node{Type: "doc", Children: []*Node{
 			bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two"))),
-		}}, map[int]*Node{1: paragraph("")}, false)
+		}}, map[int]*Node{1: paragraph("")}, true)
 	})
 	t.Run("G6 the span budget", func(t *testing.T) {
 		row := func(kind string, cells ...*Node) *Node { return &Node{Type: kind, Children: cells} }
@@ -822,7 +823,9 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		nearly := &Node{Type: "doc", Children: []*Node{table(1000, 99, 99), paragraph("text"), table(1, 1, 3)}}
 		spliceCase(t, "spans past what is left", nearly, map[int]*Node{2: table(1000, 3, 3)}, false)
 		spliceCase(t, "spans within what is left", nearly, map[int]*Node{2: table(2, 2, 3)}, true)
-		spliceCase(t, "a block that charged spans", nearly, map[int]*Node{0: table(1000, 99, 99)}, false)
+		// The budget the block's own spans held is its own again, so a table the change leaves
+		// under it splices.
+		spliceCase(t, "a block that charged spans", nearly, map[int]*Node{0: table(1000, 99, 99)}, true)
 		spliceCase(t, "beside a block that charged spans", nearly, map[int]*Node{1: paragraph("text, more")}, true)
 	})
 	t.Run("G7 a blank empty code block in a typed block in a spread list", func(t *testing.T) {
@@ -941,53 +944,8 @@ func TestIncrementalRenderGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, nil, changedRuns(3, []int{1}), func(index int) (*Node, error) { return next.Children[index], nil })
-		if !ok || got != want || !reflect.DeepEqual(gotLayout, wantLayout) || !reflect.DeepEqual(gotOffsets, wantOffsets[1:2]) {
+		if !ok || got != want || !sameLayout(t, gotLayout, wantLayout, want, next) || !reflect.DeepEqual(gotOffsets, wantOffsets[1:2]) {
 			t.Errorf("Splice with no offsets answered %q, %+v, offsets %+v (%v); want %q, %+v, offsets %+v", got, gotLayout, gotOffsets, ok, want, wantLayout, wantOffsets[1:2])
 		}
 	})
-}
-
-// TestIncrementalRenderLayoutRecordsBlocksAndSize checks what a layout tells its caller of a
-// document holding asks, a decision and a reading: the markdown and block offsets
-// RenderWithBlockOffsets writes, the block count, where each block ends, and the bytes it holds;
-// and that the walk of each top-level block in turn finds every credited block of the document,
-// wherever it stands, which a room's commit note reads block by block.
-func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
-	t.Parallel()
-	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n" +
-		"::::decision{#d1}\nWe chose A.\n\n:::reading{#g1}\nThe agent reads it as A.\n:::\n::::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown, offsets, layout, err := RenderWithLayout(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantMarkdown, wantOffsets, err := RenderWithBlockOffsets(doc)
-	if err != nil || markdown != wantMarkdown || !reflect.DeepEqual(offsets, wantOffsets) {
-		t.Fatalf("RenderWithLayout differs from RenderWithBlockOffsets: %v", err)
-	}
-	var credited []string
-	for _, block := range doc.Children {
-		WalkCreditedBlocks(block, func(id string) { credited = append(credited, id) })
-	}
-	if !slices.Equal(credited, []string{"a1", "a2", "d1", "g1"}) {
-		t.Errorf("WalkCreditedBlocks visits %v, want the two asks, the decision and its reading", credited)
-	}
-	if len(layout.ends) != 5 {
-		t.Errorf("the layout records the ends of %d top-level blocks, want 5", len(layout.ends))
-	}
-	for index, end := range layout.ends {
-		if start := layout.start(index); markdown[int(end):int(end)+1] != "\n" || index > 0 && markdown[start-2:start] != "\n\n" {
-			t.Errorf("block %d ends at %d in %q", index, end, markdown)
-		}
-	}
-	if size := layoutSize(layout); size < 5*5 || size > 5*5+64 {
-		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
-	}
-}
-
-// layoutSize is how many bytes l holds: its own fields and its two slices' arrays.
-func layoutSize(l *Layout) int {
-	return int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)
 }

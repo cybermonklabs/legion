@@ -114,10 +114,14 @@ type renderer struct {
 	// and wroteBlankEmptyCode records one written with a line between them (emptyCodeWrittenBare).
 	bareEmptyCode, wroteBlankEmptyCode bool
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
-	// a spanless render (renderSpanless).
-	spanBudget   int
-	err          error
-	blockOffsets []BlockOffset
+	// a spanless render (renderSpanless), and spansCutShort records that the budget ran out while
+	// a table asked for more: a span's tail or a rowspan's cover tableGrid shortened, or a gap it
+	// stopped filling. While nothing was cut short, every block writes what it writes with any
+	// budget that lasts, which is what lets a splice continue the render (Layout.finish).
+	spanBudget    int
+	spansCutShort bool
+	err           error
+	blockOffsets  []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
@@ -151,9 +155,10 @@ func Render(doc *Node) (string, error) {
 // at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
 // budget for each render would let a write across many tables add maxSpanCells cells for every one
 // of them; a render of the whole document, the one a write stores or reads back (NewMisread),
-// spends one budget in all.
+// spends one budget in all. Its document holds that one block alone, so it is no render of a
+// whole document (renderBlockAlone).
 func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
+	r, err := renderBlockAlone(doc, 0)
 	if err != nil {
 		return "", err
 	}
@@ -201,11 +206,28 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
-// renderDocument is render, validating doc first only when validate says so and recording the
-// renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+// renderBlockAlone is the render of a document made to hold one top-level block and nothing the
+// block does not hold - the read-back of that block alone (ReadBackBlock, blockPaddingCounts,
+// readBackBlock) - which is no render of a whole document: it does not call the count the
+// edit-cost probe keeps (observeWholeRender), which renderDocument calls and which counts whole
+// documents alone.
+func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
+	return renderTree(doc, spanCells, true, false)
+}
+
+// renderDocument is render of a whole document, validating doc first only when validate says so
+// and recording the renderer's layout as well when recordLayout says so: ValidDocument's
+// rendering passes false for the tree it validated once already. A nil or non-doc tree is
+// refused either way, every refusal of the renderer's own runs either way, and a panic is an
+// ErrPanic either way.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
+	observeWholeRender()
+	return renderTree(doc, spanCells, validate, recordLayout)
+}
+
+// renderTree is renderDocument of a tree that is a whole document or one block read back alone
+// (renderBlockAlone).
+func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -213,6 +235,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 			return nil, fmt.Errorf("%w: Render wants a doc, got nil", ErrSchema)
 		}
 		return nil, fmt.Errorf("%w: Render wants a doc, got %q", ErrSchema, doc.Type)
+	}
+	if err := wholeDocumentStandIn(doc, "a render"); err != nil {
+		return nil, err
 	}
 	if validate {
 		if err := doc.Validate(); err != nil {
@@ -237,9 +262,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
-	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
-	// shape this parser reads only as the browser editor does, where that line is refused
-	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
+	// fences, except in a document holding a shape this parser reads only as the browser editor
+	// does, where that line is refused (emptyCodeWrittenBare): there the document is written again
+	// with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
 		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
@@ -315,20 +340,28 @@ func (labels footnoteLabelSet) refersTo(label string) bool {
 	return labels.keys[FootnoteLabelKey(label)] || labels.lowered[strings.ToLower(label)]
 }
 
+func newFootnoteLabelSet() footnoteLabelSet {
+	return footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+}
+
+func (labels *footnoteLabelSet) add(label string) {
+	labels.keys[FootnoteLabelKey(label)] = true
+	labels.lowered[strings.ToLower(label)] = true
+	runeCount := 0
+	for range label {
+		runeCount++
+	}
+	labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
+	labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+}
+
 func definedFootnoteLabels(doc *Node) footnoteLabelSet {
-	labels := footnoteLabelSet{keys: make(map[string]bool), lowered: make(map[string]bool)}
+	labels := newFootnoteLabelSet()
 	var walk func(*Node)
 	walk = func(node *Node) {
 		if node.Type == "footnote_definition" {
 			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok {
-				labels.keys[FootnoteLabelKey(label)] = true
-				labels.lowered[strings.ToLower(label)] = true
-				runeCount := 0
-				for range label {
-					runeCount++
-				}
-				labels.longestRuneCount = max(labels.longestRuneCount, runeCount)
-				labels.hasBracket = labels.hasBracket || strings.Contains(label, "[")
+				labels.add(label)
 			}
 		}
 		for _, child := range node.Children {

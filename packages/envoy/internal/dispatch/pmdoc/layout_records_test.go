@@ -1,0 +1,261 @@
+package pmdoc
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+// The probe's comparisons (edit_cost_test.go) hold layouts to each other with their records
+// measured, as every other test here does.
+func init() {
+	layoutsAlike = sameLayout
+}
+
+// blocksOf reads doc's top-level blocks, the reader MeasureBlocks takes.
+func blocksOf(doc *Node) func(index int) (*Node, error) {
+	return func(index int) (*Node, error) {
+		if index < 0 || index >= len(doc.Children) {
+			return nil, ErrSchema
+		}
+		return doc.Children[index], nil
+	}
+}
+
+// measureLayout measures layout's records from doc, the document it was recorded with, whose
+// rendering markdown is, failing t where it cannot.
+func measureLayout(t testing.TB, markdown string, layout *Layout, doc *Node) {
+	t.Helper()
+	if err := layout.MeasureBlocks(markdown, blocksOf(doc)); err != nil {
+		t.Fatalf("measure the layout's blocks: %v", err)
+	}
+}
+
+// sameLayout reports whether got and want record one document alike, markdown being its rendering
+// and doc its tree: everything the render records and the records of the blocks' bytes, each
+// layout measured from doc where it is not measured yet. A layout a splice of a measured layout
+// answered is measured already, so its carried records are what is compared.
+func sameLayout(t testing.TB, got, want *Layout, markdown string, doc *Node) bool {
+	t.Helper()
+	if got == nil || want == nil {
+		return got == want
+	}
+	measureLayout(t, markdown, got, doc)
+	measureLayout(t, markdown, want, doc)
+	gotView, wantView := *got, *want
+	gotView.records, wantView.records = nil, nil
+	return reflect.DeepEqual(gotView, wantView) && reflect.DeepEqual(got.recorded(), want.recorded())
+}
+
+// recordsTestDocument holds the blocks every record kind describes: a task list, a question
+// block, an ask and a marked check, between plain paragraphs.
+const recordsTestDocument = "Intro paragraph.\n\n- [x] done\n- [ ] open\n\n" +
+	":::ask{#q1}\nWhich day?\n:::\n\nMiddle paragraph.\n\n" +
+	":::check{#c1 subject=\"code\"}\nIt builds.\n:::\n\nLast paragraph.\n"
+
+func TestALayoutMeasuresItsBlocksOnTheFirstReadThatNeedsThem(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse(recordsTestDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, layout, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout.BlocksMeasured() {
+		t.Fatal("the render measured the blocks' records; it must leave them to the first read that needs them")
+	}
+	if _, ok := layout.TasksRecorded(); ok {
+		t.Error("TasksRecorded answers an unmeasured layout as recorded")
+	}
+	if _, ok := layout.QuestionBlocks(); ok {
+		t.Error("QuestionBlocks answers an unmeasured layout")
+	}
+	if _, ok := layout.MarkedCheckBlocks(); ok {
+		t.Error("MarkedCheckBlocks answers an unmeasured layout")
+	}
+	if _, ok := layout.MarkedCheckIDs(0); ok {
+		t.Error("MarkedCheckIDs answers an unmeasured layout")
+	}
+	if _, ok := layout.AskAttributeBlocks([]string{"state"}); ok {
+		t.Error("AskAttributeBlocks answers an unmeasured layout")
+	}
+	if _, _, _, size := layout.Measure(markdown); size != MeasureDocument(markdown) {
+		t.Errorf("an unmeasured layout measures %+v; MeasureDocument %+v", size, MeasureDocument(markdown))
+	}
+	if _, last := layout.QuestionBlocksIn(markdown, 0, 0); last != -1 {
+		t.Errorf("QuestionBlocksIn scans an unmeasured layout's blocks from no recorded state (scanned to %d)", last)
+	}
+	whole, wholeErr := ParseRendering(markdown)
+	parsed, parseErr := layout.ParseBlocks(markdown, []int{2})
+	if wholeErr != nil || parseErr != nil || readDifference(document(whole.Children[2]), document(parsed...), skip{}) != "" {
+		t.Errorf("ParseBlocks of an unmeasured layout answers %v (%v); the whole parse's block %v (%v)", parsed, parseErr, whole.Children[2], wholeErr)
+	}
+
+	// A splice of a layout whose records are not measured answers one whose records are not
+	// measured either, which then measures as the whole render of the new document does.
+	next := replaceBlocks(doc, map[int]*Node{3: oneBlock(t, "Changed middle paragraph.\n")})
+	spliced, _, splicedLayout, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{3}), blocksOf(next))
+	if !ok {
+		t.Fatal("the splice of the middle paragraph declined")
+	}
+	if splicedLayout.BlocksMeasured() {
+		t.Error("the splice of an unmeasured layout measured the records of the new one")
+	}
+	want, _, wantLayout, err := RenderWithLayout(next)
+	if err != nil || spliced != want || !sameLayout(t, splicedLayout, wantLayout, want, next) {
+		t.Errorf("the splice of an unmeasured layout answers %q, the whole render %q (%v), or another layout", spliced, want, err)
+	}
+
+	// The first read measures once, through any copy, and every copy shares what it measured.
+	copied := layout.WithTransactionReaderRefusals([]int{1}, []error{ErrSchema})
+	if copied == layout {
+		t.Fatal("WithTransactionReaderRefusals answered the layout itself")
+	}
+	reads := 0
+	counting := func(index int) (*Node, error) {
+		reads++
+		return blocksOf(doc)(index)
+	}
+	if err := copied.MeasureBlocks(markdown+"x", counting); !errors.Is(err, ErrSchema) || reads != 0 || copied.BlocksMeasured() {
+		t.Errorf("MeasureBlocks of another markdown answers %v after %d reads (measured %v); want ErrSchema and no read", err, reads, copied.BlocksMeasured())
+	}
+	failing := errors.New("the reader fails")
+	if err := copied.MeasureBlocks(markdown, func(int) (*Node, error) { return nil, failing }); !errors.Is(err, failing) || copied.BlocksMeasured() {
+		t.Errorf("MeasureBlocks of a failing reader answers %v (measured %v); want the reader's error and nothing recorded", err, copied.BlocksMeasured())
+	}
+	if err := copied.MeasureBlocks(markdown, counting); err != nil || reads != len(doc.Children) {
+		t.Fatalf("MeasureBlocks answers %v after %d reads; want every one of the %d blocks read once", err, reads, len(doc.Children))
+	}
+	if !layout.BlocksMeasured() || layout.recorded() != copied.recorded() {
+		t.Error("the copy measured records the layout it was copied from does not share")
+	}
+	if err := layout.MeasureBlocks(markdown, counting); err != nil || reads != len(doc.Children) {
+		t.Errorf("a second MeasureBlocks answers %v after %d reads; want none", err, reads-len(doc.Children))
+	}
+	if progress, ok := layout.TasksRecorded(); !ok || progress != CountTasks(doc) {
+		t.Errorf("the measured layout records tasks %+v (%v); the document holds %+v", progress, ok, CountTasks(doc))
+	}
+	if blocks, ok := layout.QuestionBlocks(); !ok || !slices.Equal(blocks, QuestionBlocks(markdown)) {
+		t.Errorf("the measured layout declares %+v (%v); the whole read %+v", blocks, ok, QuestionBlocks(markdown))
+	}
+	if blocks, ok := layout.MarkedCheckBlocks(); !ok || !slices.Equal(blocks, []int{4}) {
+		t.Errorf("the measured layout's marked checks stand in blocks %v (%v); want block 4", blocks, ok)
+	}
+
+	// A splice of a measured layout carries the records into the new one and measures the
+	// blocks it rendered: the records MeasureBlocks gives the whole render of the new document.
+	_, _, carried, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{3}), blocksOf(next))
+	if !ok || !carried.BlocksMeasured() {
+		t.Fatalf("the splice of a measured layout answers ok %v, measured %v; want its records carried", ok, carried.BlocksMeasured())
+	}
+	_, _, wantMeasured, _ := RenderWithLayout(next)
+	if !sameLayout(t, carried, wantMeasured, want, next) {
+		t.Error("the records the splice carried and measured are not the whole render's")
+	}
+}
+
+func TestMeasureBlocksReadsEachBlockOnceWhateverCallsRace(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse(recordsTestDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, _, layout, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int64
+	var wait sync.WaitGroup
+	for range 8 {
+		wait.Go(func() {
+			if err := layout.MeasureBlocks(markdown, func(index int) (*Node, error) {
+				reads.Add(1)
+				return doc.Children[index], nil
+			}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wait.Wait()
+	if got := reads.Load(); got != int64(len(doc.Children)) {
+		t.Errorf("eight racing MeasureBlocks calls read %d blocks; want each of the %d once", got, len(doc.Children))
+	}
+}
+
+// oneBlock is the one top-level block markdown reads as.
+func oneBlock(t testing.TB, markdown string) *Node {
+	t.Helper()
+	doc, err := Parse(markdown)
+	if err != nil || len(doc.Children) != 1 {
+		t.Fatalf("%q reads as %v (%v); want one block", markdown, doc, err)
+	}
+	return doc.Children[0]
+}
+
+// TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse holds ParseBlocks of a measured layout
+// to the whole parse on the blocks whose bytes read as no node: a document of empty paragraphs
+// only, whose whole parse reads one empty paragraph and gives it to the first block, and a
+// paragraph holding only a line feed, which the render writes as one and the whole parse reads
+// as nothing beside other blocks (fuzz inputs 26064aa2ca56b9f5 and cfc34b24743f44cf). Each block
+// is read on the layout's own path, never the whole parse's.
+func TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse(t *testing.T) {
+	t.Parallel()
+	headed, err := Parse("# A heading\n\nA paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineFeed := func() *Node { return paragraphOf(textOf("\n")) }
+	for _, row := range []struct {
+		name string
+		doc  *Node
+	}{
+		{"two empty paragraphs", document(paragraphOf(), paragraphOf())},
+		{"three empty paragraphs", document(paragraphOf(), paragraphOf(), paragraphOf())},
+		{"an empty paragraph and one holding a line feed", document(paragraphOf(), lineFeed())},
+		{"a paragraph holding a line feed alone", document(lineFeed())},
+		{"a paragraph holding a line feed, a heading and a paragraph", document(append([]*Node{lineFeed()}, headed.Children...)...)},
+	} {
+		markdown, _, layout, err := RenderWithLayout(row.doc)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		measureLayout(t, markdown, layout, row.doc)
+		if !layout.measuredBlocks || layout.wholeParseRefuses() {
+			t.Fatalf("UNKNOWN: %s (%q) is parsed whole, so the row tests nothing of the blocks' own reads", row.name, markdown)
+		}
+		for index := range layout.ends {
+			got, err := layout.ParseBlocks(markdown, []int{index})
+			if err != nil {
+				t.Fatalf("%s: ParseBlocks of block %d: %v", row.name, index, err)
+			}
+			want, err := wholeParseTouchedBlocks(markdown, layout, []int{index})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !document(got...).Equal(document(want...)) {
+				t.Errorf("%s (%q): ParseBlocks of block %d answers %d nodes %v, the whole parse %d nodes %v", row.name, markdown, index, len(got), got, len(want), want)
+			}
+		}
+	}
+}
+
+// BenchmarkMeasureBlocksOfLongProse is what the first read of a long document's records costs,
+// paid once per layout by an agent edit (MeasureBlocks), beside the render that no longer pays it.
+func BenchmarkMeasureBlocksOfLongProse(b *testing.B) {
+	doc := longProse(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		markdown, _, layout, err := RenderWithLayout(doc)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := layout.MeasureBlocks(markdown, blocksOf(doc)); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

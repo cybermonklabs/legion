@@ -53,6 +53,26 @@ func heapAskFixtureMarkdown(t *testing.T, prose string) string {
 	return prose + askBlock
 }
 
+// heapTaskFixtureMarkdown is the first 64 KiB of prose, cut at a block's end, followed by task
+// lists whose items each end in an HTML comment: every such list is a block the writer rule marks
+// (pmdoc.VerbatimTextCause), so a room that kept the written tree of each marked block in its
+// layout would hold this document's tasks twice. The whole 1 MiB of prose beside the tasks would
+// pass the 65,536 elements a stored document may hold; the prose kept holds the text the edit
+// arms change, which opens the fixture.
+func heapTaskFixtureMarkdown(prose string) string {
+	head := prose[:min(len(prose), 64<<10)]
+	if end := strings.LastIndex(head, "\n\n"); end > 0 {
+		head = head[:end]
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(head, "\n"))
+	for task := range 1500 {
+		fmt.Fprintf(&b, "\n\n- [ ] task %d <!-- note -->", task)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
 type preparedHeapFixture struct {
 	state     []byte
 	canonical string
@@ -73,11 +93,13 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 
 	proseMD := heapFixtureMarkdown(t)
 	askMD := heapAskFixtureMarkdown(t, proseMD)
+	taskMD := heapTaskFixtureMarkdown(proseMD)
 
 	proseFixture, proseTemplateID, _ := prepareHeapFixture(t, service, 1, proseMD)
-	askFixture, askTemplateID, lastDoc := prepareHeapFixture(t, service, 1, askMD)
+	askFixture, askTemplateID, _ := prepareHeapFixture(t, service, 1, askMD)
+	taskFixture, taskTemplateID, lastDoc := prepareHeapFixture(t, service, 1, taskMD)
 
-	allDocs := []string{proseTemplateID, askTemplateID}
+	allDocs := []string{proseTemplateID, askTemplateID, taskTemplateID}
 	// Warm the websocket, child-peer, and read paths once on a throwaway load and unload.
 	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", proseTemplateID, proseFixture.sha256, allDocs, lastDoc)
 
@@ -88,6 +110,11 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		4: make([]int64, 0, heapTestTrials),
 	}
 	askDeltas := map[int][]int64{
+		2: make([]int64, 0, heapTestTrials),
+		3: make([]int64, 0, heapTestTrials),
+		4: make([]int64, 0, heapTestTrials),
+	}
+	taskDeltas := map[int][]int64{
 		2: make([]int64, 0, heapTestTrials),
 		3: make([]int64, 0, heapTestTrials),
 		4: make([]int64, 0, heapTestTrials),
@@ -130,6 +157,22 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		a4, lastDoc = measureEditedArm(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, true, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "ask", 4, trial, a4)
 		askDeltas[4] = append(askDeltas[4], a4)
+
+		taskIssueNum := trial + 200
+		taskIssueKey := fmt.Sprintf("DOC-%d", taskIssueNum)
+		taskDocID := seedHeapTrialDocument(t, service, taskIssueNum, taskFixture.canonical, taskFixture.state)
+		allDocs = append(allDocs, taskDocID)
+
+		var k2, k3, k4 int64
+		k2, k3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, false, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "task", 2, trial, k2)
+		logHeapDelta(t, treeCommit, "task", 3, trial, k3)
+		taskDeltas[2] = append(taskDeltas[2], k2)
+		taskDeltas[3] = append(taskDeltas[3], k3)
+
+		k4, lastDoc = measureEditedArm(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, false, allDocs, lastDoc)
+		logHeapDelta(t, treeCommit, "task", 4, trial, k4)
+		taskDeltas[4] = append(taskDeltas[4], k4)
 	}
 
 	proseFigures := map[int]int64{
@@ -150,12 +193,22 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	for _, arm := range []int{2, 3, 4} {
 		t.Logf("room-heap: figure tree=%s fixture=ask arm=%d bytes=%d", treeCommit, arm, askFigures[arm])
 	}
+	taskFigures := map[int]int64{
+		2: slices.Min(taskDeltas[2]),
+		3: slices.Min(taskDeltas[3]),
+		4: slices.Min(taskDeltas[4]),
+	}
+	for _, arm := range []int{2, 3, 4} {
+		t.Logf("room-heap: figure tree=%s fixture=task arm=%d bytes=%d", treeCommit, arm, taskFigures[arm])
+	}
 
 	assertHeapRatio(t, treeCommit, "prose", 2, proseFigures[2], 1, proseFigures[1])
 	assertHeapRatio(t, treeCommit, "prose", 3, proseFigures[3], 2, proseFigures[2])
 	assertHeapRatio(t, treeCommit, "prose", 4, proseFigures[4], 2, proseFigures[2])
 	assertHeapRatio(t, treeCommit, "ask", 3, askFigures[3], 2, askFigures[2])
 	assertHeapRatio(t, treeCommit, "ask", 4, askFigures[4], 2, askFigures[2])
+	assertHeapRatio(t, treeCommit, "task", 3, taskFigures[3], 2, taskFigures[2])
+	assertHeapRatio(t, treeCommit, "task", 4, taskFigures[4], 2, taskFigures[2])
 }
 
 // TestABlocksReadInstallsAndReusesTheResidentEntry verifies on a room held by a read-only peer

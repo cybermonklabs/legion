@@ -68,6 +68,11 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 // write starts from (refuseUncreatable), and then writes want's children into frag. It is what
 // every writer here does once the tree it writes is validated.
 func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+	// A whole-document write writes every block, and a sparse document holds blocks whose content
+	// no edit read: writing one would empty them.
+	if err := wholeDocumentStandIn(want, "a whole-document write"); err != nil {
+		return err
+	}
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}

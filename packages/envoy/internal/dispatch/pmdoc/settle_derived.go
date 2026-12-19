@@ -20,7 +20,9 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	if readBack == nil {
 		readBack = ReadBackBlock
 	}
-	tops := blocksByID(before.Children)
+	// The blocks before the edit by id, built where a block that holds a derived value asks for
+	// them: a sparse document's are its few filled blocks, its stand-ins holding no id.
+	var tops map[string]*Node
 	var held *heldDerived
 	heldBefore := func() *heldDerived {
 		if held == nil {
@@ -32,6 +34,9 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	for index, block := range doc.Children {
 		if !holdsDerived(block) {
 			continue
+		}
+		if tops == nil {
+			tops = blocksByID(before.Children)
 		}
 		if previous := tops[block.ID()]; previous == block || previous.Equal(block) {
 			continue
@@ -112,9 +117,16 @@ func holdsDerived(block *Node) bool {
 	return found
 }
 
-// blocksByID is blocks by block id, those with none left out.
+// blocksByID is blocks by block id, those with none left out. The map is sized for the blocks that
+// carry one, so a sparse document's stand-ins cost it nothing.
 func blocksByID(blocks []*Node) map[string]*Node {
-	byID := make(map[string]*Node, len(blocks))
+	held := 0
+	for _, block := range blocks {
+		if block.ID() != "" {
+			held++
+		}
+	}
+	byID := make(map[string]*Node, held)
 	for _, block := range blocks {
 		if id := block.ID(); id != "" {
 			byID[id] = block
