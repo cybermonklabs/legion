@@ -2,6 +2,7 @@
  *  rejection is the assertion */
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
 import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
@@ -20,6 +21,12 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import {
+  expectBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -852,9 +859,12 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
         `In progress is not under the touch drop at ${drop}: ${JSON.stringify(landing)}`
       );
     }
-    // A finger resting before it lifts: the drop target is read at the lift, so this pause is
-    // part of the gesture under test.
-    await page.waitForTimeout(100);
+    // The drop target is read at the lift, from the sensor's own `over`, which the column the
+    // card is over draws as its header's border (`selectedCardBorder`, `IssueBoard.tsx`): the
+    // finger rests until In progress draws it, so the lift lands where the finger is.
+    await expect(inProgress.getByTestId("board-column-header")).toHaveClass(
+      new RegExp(`(^|\\s)${selectedCardBorder}(\\s|$)`)
+    );
     await finger.lift();
     const moveResponse = await movePatch;
     expect(moveResponse.status()).toBe(200);
@@ -1297,6 +1307,55 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     await expect(listTrigger(card, `Priority of ${key}`)).toHaveAccessibleName(
       `Priority of ${key} P1`
     );
+  } finally {
+    await context.close();
+  }
+});
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): opening the board in swimlanes and walking every Tab stop on the page.
+test("a board lane box that draws no card is a Tab stop with a name @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const closed = await createIssue({ project: "CORE", title: "Done in P0" });
+  const active = await createIssue({ project: "CORE", title: "Open in P2" });
+  await Promise.all([
+    patchIssue(closed.key, { priority: 0, status: "done" }),
+    patchIssue(active.key, { priority: 2, status: "todo" }),
+  ]);
+
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board" }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+
+    const p0Lane = page.getByRole("region", { name: "P0 lane" });
+    const laneBox = p0Lane.getByTestId("board-lane-scroll-container");
+    await expect(laneBox, "the P0 lane scroll box is not drawn").toBeVisible();
+    await expect(
+      p0Lane.getByRole("region", { name: "Done (collapsed)" }),
+      "the P0 issue is not in the collapsed Done rail"
+    ).toContainText("1");
+    await expect(
+      laneBox.getByRole("article"),
+      "the P0 lane drew a card instead of holding only collapsed issues"
+    ).toHaveCount(0);
+    await expectRunsPast(laneBox, "the P0 lane columns box", { axis: "x" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop
+    // itself only in Firefox; every engine asserts the role, name and no unnamed scroll stop.
+    if (browserName === "firefox") {
+      await expectBoxIsNamedStop(stops, laneBox, "the P0 lane columns box");
+    }
+    expectNoUnnamedScrollStop({ "board swimlanes at 1280": stops });
+    await expect(laneBox).toHaveRole("group");
+    await expect(laneBox).toHaveAccessibleName("P0 lane columns");
   } finally {
     await context.close();
   }

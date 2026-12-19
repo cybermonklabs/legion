@@ -40,10 +40,10 @@ import (
 // directory, through the containment the workspace read uses — as the child of an init of its own
 // in a nested unprivileged user namespace where those covers are locked, with the init reporting
 // how git ended (packrefs.go): a path a role planted in the clone reaches no file the role could
-// not read itself and writes no reviewer's clone, so the end of what git printed, which the pack's
-// line quotes, holds nothing of one. In a microVM pod the init has no PID namespace of its own, as
-// a microVM role-init has none, so the launcher holds the init's user namespace from its start and,
-// once the init has ended, kills every process left in it or in one nested under it
+// not read itself and writes no retired review clone, so the end of what git printed, which the
+// pack's line quotes, holds nothing of one. In a microVM pod the init has no PID namespace of its
+// own, as a microVM role-init has none, so the launcher holds the init's user namespace from its
+// start and, once the init has ended, kills every process left in it or in one nested under it
 // (sweepUserNamespace), git among them, before it reads which files the pack left.
 
 // gitPackThreshold is the loose count under refs/jj at which a clock pass packs. It is in the

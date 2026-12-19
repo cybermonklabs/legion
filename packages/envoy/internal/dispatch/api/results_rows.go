@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // results_rows.go holds the table of results, check_results: its column list, its one writer
@@ -22,7 +22,7 @@ const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact
 
 // insertCheckResult writes one result's row and fills in the created_at the row takes, which
 // the record route answers with: the pointer is the caller's own value, not a copy of it.
-func insertCheckResult(ctx context.Context, tx pgx.Tx, result *model.CheckResult) error {
+func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.CheckResult) error {
 	actorJSON, err := encodeJSON(result.Actor)
 	if err != nil {
 		return err
@@ -47,7 +47,7 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *model.CheckResult
 // from any issue, by the block id of the check each names, newest first within each. One query
 // serves the whole document: a Verification document holding twenty checks is one round trip,
 // not twenty.
-func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]model.CheckResult, error) {
+func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`
 		from check_results
@@ -58,7 +58,7 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
 	defer rows.Close()
-	results := map[string][]model.CheckResult{}
+	results := map[string][]displaymodel.CheckResult{}
 	for rows.Next() {
 		result, err := scanCheckResult(rows)
 		if err != nil {
@@ -72,8 +72,8 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 	return results, nil
 }
 
-func scanCheckResult(row pgx.Row) (model.CheckResult, error) {
-	var result model.CheckResult
+func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
+	var result displaymodel.CheckResult
 	var actorJSON []byte
 	if err := row.Scan(
 		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
@@ -82,10 +82,10 @@ func scanCheckResult(row pgx.Row) (model.CheckResult, error) {
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
 		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
 	); err != nil {
-		return model.CheckResult{}, err
+		return displaymodel.CheckResult{}, err
 	}
 	if err := json.Unmarshal(actorJSON, &result.Actor); err != nil {
-		return model.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
+		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
 	}
 	return result, nil
 }

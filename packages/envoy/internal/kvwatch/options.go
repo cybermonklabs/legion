@@ -21,11 +21,12 @@ func WithLogger(log *slog.Logger) Option {
 }
 
 // WithRequestWait sets the JetStream MaxWait of the legacy lookup and of the legacy bucket handle
-// that Rewatch opens on the connection it moves to (bus.OpenKeyValue). The handle keeps that wait
-// for its later requests unless a caller's context replaces it. The registries pass their own
-// request wait: store.Open to its interest and role claim watchers, and session.OpenSessionRegistry
-// to the session registry's. Every other watcher keeps defaultRequestWait. A d of zero or less
-// keeps the default.
+// that Rewatch opens on the connection it moves to (bus.OpenKeyValue, or bus.OpenKeyValueWaiting
+// at the same wait for a handle opened with one, bus.KeyValue.DefaultWait). The handle keeps that
+// wait for its later requests unless a caller's context replaces it. The registries pass their own
+// request wait: store.Open to its interest and role claim watchers, session.OpenSessionRegistry to
+// the session registry's, and session.OpenKnownSessions its serve wait to the known-session
+// store's. Every other watcher keeps defaultRequestWait. A d of zero or less keeps the default.
 func WithRequestWait(d time.Duration) Option {
 	return func(w *Watcher) {
 		if d > 0 {
@@ -90,11 +91,12 @@ type AfterFunc func(d time.Duration, f func()) Timer
 // wait for a repair, the wait before a bucket is read again (rereadDelay after a timed-out scan or
 // a re-read that failed to start, none after a recreate a stream read found, or the re-read
 // backoff's wait in place of either: WithRereadBackoff), the wait before a
-// scheduled read (WithScheduledRead), the wait before the next stream probe, and a read's scan idle
+// scheduled read (WithScheduledRead), the wait before the next stream probe, a read's scan idle
 // wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read
 // backoff, and what remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc
-// arms that one. The production waits are a minute and seconds, so a test hands in its own, keeps
-// each callback and fires it itself rather than sleeping for it.
+// arms that one, the bound on draining a discarded watcher (bus.AbandonedWatcherDrain) and the
+// bound of a WaitCaughtUp barrier. The production waits are a minute and seconds, so a test hands
+// in its own, keeps each callback and fires it itself rather than sleeping for it.
 func WithAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.after = after }
 }
@@ -133,7 +135,7 @@ func WithNow(now func() time.Time) Option {
 
 // WithScanIdleTimeout sets how long a read's scan may deliver nothing before the read ends as timed
 // out, in place of ScanIdleTimeout: for a test whose watcher runs on the real clock and the real
-// AfterFunc, as a store's tests build theirs.
+// AfterFunc.
 func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
 }

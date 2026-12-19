@@ -27,6 +27,10 @@ the files a case writes to <state dir>, read at each request:
   reply        `<status> <message>`: every route request is answered that status and message,
                with the `Name: value` lines of reply-headers as its headers (none where that file
                is absent: a gateway's 504, say).
+  reply-path   exact URL path, without the query: only matching requests can receive `reply`.
+               Absent or empty: every non-rate_limit route remains eligible.
+  reply-calls  N: `reply` answers the first N eligible requests alone (counted in reply-made).
+               Later eligible requests are answered as if no `reply` were written.
   hold-secondary  a token (fresh per case): a request about to take the secondary refusal holds
                until a second request has made the same check, 2 s at most.
   hold-spend-read  a token (fresh per case): a rate_limit request holds its read of spent-until
@@ -35,6 +39,7 @@ the files a case writes to <state dir>, read at each request:
                empty file until that read is done (2 s at most).
   answer       what a route answers once the budget is back: 200 or 404.
   body         the body of a 200.
+  body-headers `Name: value` lines added to the ordinary 200 `body`, without replacing its JSON.
   release      present: the release routes answer v1 as a release whose name and body must
                reach no log (RELEASE below), each answer held `release-delay` seconds (0.3 by
                default), and POST /graphql answers gh's draft lookup at once with no draft. gh
@@ -45,24 +50,32 @@ the files a case writes to <state dir>, read at each request:
   route-delay  seconds every other route holds its answer, read when it was asked.
   raw          present: GET /repos/o/r/raw answers this file's bytes as text/plain, a body gh's
                request trace prints as it came, line for line.
-  redirect     present: GET /repos/o/r/moved answers a 301 to /repos/o/r/pulls/1, which gh
-               follows, before any refusal, with the text of redirect-body as its body.
+  redirect     present: the redirect route answers before any refusal, with redirect-body as text.
+               Defaults: 301 from /repos/o/r/moved to http://api.github.localhost/repos/o/r/pulls/1.
+  redirect-path, redirect-status, redirect-location  override that route, status and Location.
+               An absent or empty redirect-body sends Content-Length: 0, including with status 302.
   workflow     present: GET /repos/o/r/actions/workflows/ci.yaml answers that workflow, id 7, so
                gh workflow run goes on to its dispatch, which `answer` decides like any route.
+  no-date      present: no answer carries a Date header.
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
-body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
+body (gh sends one read from stdin chunked), a line of its own, to `bodies`. Each answer that
+carries x-ratelimit-* headers also appends `<epoch of its Date> <path> <name>=<value>...`, those
+headers in lower case, to `served`: a record of what it answered, apart from what gh-read.sh read.
 
-Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent). A case
-driven on the stand-in clock (gh-read.test.sh's drive_on_clock) runs the helper with a `sleep`
-that waits one real second and then adds its seconds to clock-offset, and with a `date +%s` that
-answers the same clock. So a wait the helper sleeps takes a second, and the helper, the stand-in's
-spends and resets and the time logged for each request all read one clock: a call the helper makes
-before a reset, or before its sleep has ended, reaches the stand-in before that reset. The server
+Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent), and
+each answer's Date reads it. A case driven on the stand-in clock (gh-read.test.sh's
+drive_on_clock) runs the helper with a `sleep` that waits one real second and then adds its
+seconds to clock-offset, and with a `date +%s` that answers the same clock. So a wait the helper
+sleeps takes a second, and the helper, the stand-in's spends and resets and the time logged for
+each request all read one clock: a call the helper makes before a reset, or before its sleep has
+ended, reaches the stand-in before that reset. The server
 answers each request in a thread of its own, and gh release view and edit send two at once, so the
-steps that read a state file and then write one (spent-until, secondary-done, refused-calls) run
-under one lock, and so does the read of spent-until each answer is made from. The two hold knobs
-make the interleavings that lock rules out certain, so a case can show each part of it is needed.
+steps that read a state file and then write one (spent-until, secondary-done, refused-calls,
+reply-made) run under one lock, and so does the read of spent-until each answer is made from. The
+two hold knobs make the interleavings that lock rules out certain, so a case can show each part of
+it is needed.
 """
+import email.utils
 import http.server
 import json
 import os
@@ -97,6 +110,10 @@ def read(name, default=""):
             return handle.read().strip()
     except FileNotFoundError:
         return default
+
+
+def header_lines(name):
+    return [tuple(line.split(": ", 1)) for line in read(name).splitlines() if line]
 
 
 def write(name, value, mode="w"):
@@ -146,6 +163,8 @@ def read_spent_until(path, mine):
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, status, body, headers=()):
         data = json.dumps(body, separators=(",", ":")).encode()
+        # One reading of the clock for the answer's Date and its line in served.
+        stamp = self.stamp = clock()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         for name, value in headers:
@@ -153,6 +172,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        rate = [f"{name.lower()}={value}" for name, value in headers if name.lower().startswith("x-ratelimit-")]
+        if rate:
+            write("served", f"{int(stamp)} {urllib.parse.urlsplit(self.path).path} {' '.join(rate)}\n", "a")
+
+    def date_time_string(self, timestamp=None):
+        stamp = self.__dict__.pop("stamp", None) if timestamp is None else timestamp
+        return email.utils.formatdate(clock() if stamp is None else stamp, usegmt=True)
+
+    def send_response(self, code, message=None):
+        if not os.path.exists(os.path.join(state, "no-date")):
+            super().send_response(code, message)
+            return
+        self.__dict__.pop("stamp", None)
+        self.log_request(code)
+        self.send_response_only(code, message)
+        self.send_header("Server", self.version_string())
 
     def handle_any(self):
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
@@ -204,6 +239,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if secondary:
                 write("secondary-done", "1")
                 write("refused", f"{path}\n", "a")
+            reply_path = read("reply-path")
+            replying = (path != "/rate_limit" and read("reply") != ""
+                        and (not reply_path or path == reply_path))
+            if replying and read("reply-calls"):
+                made = int(read("reply-made", "0")) + 1
+                write("reply-made", str(made))
+                replying = made <= int(read("reply-calls"))
         spent = now < spent_until or os.path.exists(os.path.join(state, "always-spent"))
         if path != "/rate_limit":
             time.sleep(float(read("route-delay", "0")))
@@ -216,19 +258,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if os.path.exists(os.path.join(state, "graphql-spent")):
                 graphql = {"limit": 5000, "used": 5000, "remaining": 0, "reset": int(now) + 3600}
             self.answer(200, {"resources": {"core": bucket, "graphql": graphql}, "rate": bucket})
-        elif os.path.exists(os.path.join(state, "redirect")) and path == "/repos/o/r/moved":
+        elif (os.path.exists(os.path.join(state, "redirect"))
+              and path == read("redirect-path", "/repos/o/r/moved")):
             data = read("redirect-body").encode()
-            self.send_response(301)
-            self.send_header("Location", "http://api.github.localhost/repos/o/r/pulls/1")
+            self.send_response(int(read("redirect-status", "301")))
+            self.send_header("Location", read("redirect-location", "http://api.github.localhost/repos/o/r/pulls/1"))
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
-        elif read("reply"):
+        elif replying:
             status, message = read("reply").split(" ", 1)
             self.answer(int(status), {"message": message, "documentation_url": "https://docs.github.com/rest",
                                       "status": status},
-                        [tuple(line.split(": ", 1)) for line in read("reply-headers").splitlines() if line])
+                        header_lines("reply-headers"))
         elif secondary:
             status, retry_after = read("secondary").split()
             self.answer(int(status), {
@@ -276,7 +319,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer(404, {"message": "Not Found",
                               "documentation_url": "https://docs.github.com/rest", "status": "404"})
         else:
-            self.answer(200, json.loads(read("body", "{}")))
+            self.answer(200, json.loads(read("body", "{}")),
+                        header_lines("body-headers"))
 
     do_GET = do_POST = do_PATCH = do_DELETE = handle_any
 

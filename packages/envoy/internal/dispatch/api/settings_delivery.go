@@ -70,18 +70,11 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	warnDeliverySettingsLoneCR(r, &input)
 	repoOwner, repoName, err := parseSourceRepo(input.DeployRepo)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	// The deploy repository and each excluded one are stored under their new name where a rename
-	// pair renames them away (refs.Renames.Canonical), so no write stores an old name. The access
-	// check below reads the deploy repository by that name, the one GitHub answers for.
-	repoOwner, repoName = s.renamedOwnerName(repoOwner, repoName)
-	excludedRepos := make([]string, len(input.ExcludedRepos))
-	for i, excluded := range input.ExcludedRepos {
-		excludedRepos[i] = s.deps.Renames.Canonical(excluded)
 	}
 	for name, value := range map[string]string{
 		"deploy_workflow_path":    input.DeployWorkflowPath,
@@ -120,7 +113,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		ProductionApplyStepName: optionalJobName(input.ProductionApplyStepName),
 		PRChecksWorkflowPath:    input.PRChecksWorkflowPath,
 		PopulationAuthors:       input.PopulationAuthors,
-		ExcludedRepos:           excludedRepos,
+		ExcludedRepos:           input.ExcludedRepos,
 		StagingE2EJobName:       optionalJobName(input.StagingE2EJobName),
 		StagingApplyJobName:     optionalJobName(input.StagingApplyJobName),
 		PRChecksRollupJobName:   optionalJobName(input.PRChecksRollupJobName),
@@ -143,6 +136,36 @@ func optionalJobName(name *string) *string {
 		return nil
 	}
 	return &trimmed
+}
+
+// warnDeliverySettingsLoneCR checks the settings as sent, before their existing trims, and warns
+// of a lone carriage return in a workflow path, job or step name, author or repository.
+func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
+	for _, text := range []struct {
+		name  string
+		value *string
+	}{
+		{"deploy_workflow_path", &input.DeployWorkflowPath},
+		{"production_apply_step_name", input.ProductionApplyStepName},
+		{"pr_checks_workflow_path", &input.PRChecksWorkflowPath},
+		{"staging_e2e_job_name", input.StagingE2EJobName},
+		{"staging_apply_job_name", input.StagingApplyJobName},
+		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
+	} {
+		if text.value != nil {
+			warnOfALoneCR(r, text.name, *text.value)
+		}
+	}
+	for _, list := range []struct {
+		name   string
+		values []string
+	}{
+		{"production_job_names", input.ProductionJobNames},
+		{"population_authors", input.PopulationAuthors},
+		{"excluded_repos", input.ExcludedRepos},
+	} {
+		warnOfALoneCR(r, list.name, list.values...)
+	}
 }
 
 // trimmedProductionJobNames is production_job_names as delivery_settings stores it: each name

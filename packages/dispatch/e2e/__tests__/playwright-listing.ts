@@ -1,6 +1,7 @@
 /** The one `playwright test --list` subprocess the bun tests of this directory read a listing
- *  from, and the helper that keeps a listing started ahead of its test from being reported as an
- *  unhandled rejection.
+ *  from, the one runner argv the tests of a command-line reader write their rows as, and the
+ *  helper that keeps a listing started ahead of its test from being reported as an unhandled
+ *  rejection.
  *
  * It lives here rather than in `e2e/configurations.ts` because that module's header promises it
  * imports no Playwright and spawns nothing, and the contract this file holds is one subprocess's
@@ -78,6 +79,20 @@ export async function listing(
  *  (`packages/dispatch/e2e/README.md`, "Projects"). */
 export function projectArguments(projects: readonly string[]): string[] {
   return projects.map((project) => `--project=${project}`);
+}
+
+/** `bunx playwright test --config e2e/playwright.config.ts <rest>` as the runner, the process
+ *  that evaluates the configuration, reads it: the whole `process.argv`, with the executable, the
+ *  script, the `test` command word and the rest. */
+export function playwrightArgv(...rest: readonly string[]): readonly string[] {
+  return [
+    "/usr/local/bin/bun",
+    "node_modules/.bun/playwright@1.64.1/node_modules/playwright/cli.js",
+    "test",
+    "--config",
+    "e2e/playwright.config.ts",
+    ...rest,
+  ];
 }
 
 /** Keeps a rejection of `promise` from being reported as unhandled before the test that awaits

@@ -68,7 +68,7 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		{graphstore.KindMessage, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
 		{graphstore.KindComment, seeded.comment, "BACK", nil, seeded.at},
 	} {
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, want.kind, want.id)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
 		if err != nil || !held {
 			t.Fatalf("the store holds no node %s/%s after the run (held %t, %v)", want.kind, want.id, held, err)
 		}

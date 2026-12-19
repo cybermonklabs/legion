@@ -6,6 +6,7 @@ import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/key
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
 import { ROW_SELECTOR } from "./row-marker";
 
@@ -17,8 +18,8 @@ import { ROW_SELECTOR } from "./row-marker";
  * is still live there (`causedByReader`, `pressOnRowMark`): on the lost control, inside any row
  * around it, or inside the dialog, panel or selection bar it was lost from. Some hand-offs work
  * from a record of their own instead, and ask none of this, among them ControlRow's chips
- * hand-off, which keeps the last click inside a chip's box or on **Clear filters**, whether or
- * not it took anything off (`ControlRow`'s `handOff`), until what was clicked has left the page,
+ * hand-off, which watches a click inside a chip's box or on **Clear filters** through
+ * `useLeavingWatch` until what was clicked leaves or the reader moves (`ControlRow`'s `handOff`),
  * and the Agents page's follow of a row the reader's own pin moved (`AgentsPage`'s
  * `focusAfterPin`), which keeps a pin made from the row holding the focus until the commit that
  * draws it. A hold on what answers the press keeps it live (`holdHandOff`) - a hold over a write
@@ -53,6 +54,12 @@ import { ROW_SELECTOR } from "./row-marker";
  * while the press was armed - a scroll of the window or of a box around it took it out of sight
  * after a read had found it in sight, where a move of the page's own draw with no scroll is none -
  * scrolls nothing and focuses no control (`outOfSight`).
+ *
+ * `useDelayedFocus`, `useFocusGrant` and `useQuoteLanding` start pending landings at the owning act
+ * and expire them on a later unrelated act or focus move. Quote's recognized Retry press or touch
+ * and a navigation's accepted opening stops may continue pending permission, but cannot revive
+ * expired permission. One-shot grants are consumed at most once, and mounting or replaying stored
+ * data grants no new permission.
  */
 
 /** The form controls: the focus reaches one only while it is not `disabled` (`FOCUSABLE`), and a
@@ -429,8 +436,8 @@ const MARK = 'input[type="checkbox"]';
 
 /** Whether `element` is a row's mark: the one checkbox a row draws (`MARK`), inside a row by
  *  `row-marker.ts`'s one rule (`ROW_SELECTOR`). A press on one is read apart (`pressOnRowMark`),
- *  and the selection bar arms the hand-off for one (`SelectionBar`). */
-export function isRowMark(element: Element): boolean {
+ *  and the selection bar arms the hand-off for one (`armAtRowMarks`). */
+function isRowMark(element: Element): boolean {
   return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
 }
 
@@ -1281,6 +1288,25 @@ export function armHandOff(
   armed = armPress(control, root, rows);
 }
 
+/** Arms the hand-off (`armHandOff`) at each press on a row's mark (`isRowMark`) that `accepts`
+ *  takes, until the function it answers is called. It listens for `click` and `change` on the
+ *  document, in its capture phase, since the rows are the page's and stand outside the component
+ *  that arms for them, so it arms before the row's own handler marks or unmarks the row. It arms
+ *  at no root. The selection bar arms so while it is drawn (`SelectionBar`), and so does the
+ *  Inbox for its phone's hand-off between its bars (`Inbox`). */
+export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
+  const armOnMark = (event: Event) => {
+    const { target } = event;
+    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+  };
+  document.addEventListener("click", armOnMark, true);
+  document.addEventListener("change", armOnMark, true);
+  return () => {
+    document.removeEventListener("click", armOnMark, true);
+    document.removeEventListener("change", armOnMark, true);
+  };
+}
+
 /** The React handler a component that hands its focus off puts on its root, the one that carries
  *  its `useFocusPlace` handler, as `onClickCapture`, `onChangeCapture` and `onKeyDownCapture`
  *  (`ARM_ON_PRESS`): it arms the hand-off for the element a press landed on (`armHandOff`), at
@@ -1716,8 +1742,7 @@ function pressPlaces(element: Element): Element[] {
  * in a list portalled out of the selection bar is a press in the bar. A loss the reader caused
  * keeps the hand-off that pulls the focus to the control now at the lost one's place; one they did
  * not - a live update taking a row away, a refetch emptying a bar - and every loss with nothing
- * armed leaves the focus on the body, and scrolls nothing, except in the pending-writes indicator,
- * whose own hand-off answers those too (below). A component hand-off that can move the
+ * armed leaves the focus on the body, and scrolls nothing. A component hand-off that can move the
  * focus to another row reads this one rule unless it answers its own press without it, as these
  * do, for example: the Agents page's follow of a row the reader's own pin moved (`AgentsPage`'s
  * `focusAfterPin`), which runs only in the commit after that pin, from its own record of it, and
@@ -1725,18 +1750,14 @@ function pressPlaces(element: Element): Element[] {
  * row's place (`controlsLikeRow`); and the issue page's Unpin (`IssuePins`), which hands the
  * focus to the next pin's link, else the one before, else the section's heading, in the press
  * itself, before its row goes. The pending-writes indicator
- * (`features/writes/PendingWritesIndicator.tsx`'s `usePanelFocusReturn`) reads this rule, and
- * keeps a hand-off of its own for a loss the reader did not cause, one that answers no press: a
- * late write that lands or is refused while its Stop trying holds the focus takes that control off
- * the page, and the browser leaves the focus on the body, where a keyboard reader loses their
- * place. For such a loss it moves the focus, with no scroll, to the first button in the lost
- * control's row that takes it, as the Retry a refused write's row offers, else the panel's first
- * button, which can be another write's Stop trying, else the element the focus came from, else
- * the page's main region (`app.tsx`'s `main-content`). For a loss the reader's press caused it
- * goes the same way, but passes over a button, or the element the focus came from, that the
- * reader cannot see now (`inSightNow`), and moves nothing once they had scrolled the lost control
- * out of their sight (`outOfSight`). A hand-off to the lost control's own row, as AskCard's is,
- * is no move to another row.
+ * (`features/writes/PendingWritesIndicator.tsx`'s `usePanelFocusReturn`) reads this rule: a loss
+ * the reader's press caused moves the focus, with no scroll, to the first button of the lost
+ * control's row the reader can see now (`inSightNow`), else the panel's first such button, else
+ * the element the focus came from where they can see it, else the page's main region (`app.tsx`'s
+ * `main-content`), and moves nothing once they had scrolled the lost control out of their sight
+ * (`outOfSight`). A loss they did not cause, such as a late write that lands or is refused while
+ * its Stop trying holds the focus, moves nothing. A hand-off to the lost control's own row, as
+ * AskCard's is, is no move to another row.
  */
 export function causedByReader(element: Element): boolean {
   return armed !== null && pressPlaces(element).some((place) => pressMadeIn(place));
@@ -1875,48 +1896,6 @@ const ROW_CONTROL = [
 function rowControls(row: Element): Element[] {
   const inside = [...row.querySelectorAll(ROW_CONTROL)];
   return row.matches(ROW_CONTROL) ? [row, ...inside] : inside;
-}
-
-/** The longest an armed press waits for an animation frame before it goes on without one
- *  (`afterComponents`). WebKit can hold a page's frames back while nothing on it is drawn -
- *  measured in headless WebKit, one wait for a frame lasted 775 ms, and another had none in 2 s
- *  while the page's timers ran - and a press is not to stay live that long past its answer. */
-const FRAME_WAIT_MS = 100;
-
-/** Runs `then` once the components have had their turn with what a press did: a frame, or
- *  `FRAME_WAIT_MS` where no frame comes, and then a task later. Answers what cancels it.
- *
- *  That is after the commit a press of the reader's makes and after its effects: React commits
- *  an update made in an event of theirs before the next paint and runs its passive effects at
- *  the end of that commit. A commit at normal priority - one an update outside any event makes,
- *  as a write's answer or a read's own bound does - runs its passive effects in a task of
- *  React's scheduler, which can come after this. A component whose hand-off must run in such a
- *  commit commits it synchronously, so the hand-off runs with it: the project List's bar goes
- *  that way (`features/project/issues-table-actions.ts`). Once cancelled it does nothing, even
- *  where a timer it set fires after all: a cancel made under another clock than the one the
- *  timer was set on - a unit test's fake clock, installed or put back between the two - leaves
- *  that timer set, and a zero-delay timer set on the fake clock and left there holds up every
- *  zero-delay timer after the real clock is back. An armed press can outlive the test that made
- *  it (`armHandOff`), so its end is cancelled under the next test's clock. */
-function afterComponents(then: () => void): () => void {
-  let task: number | undefined;
-  let cancelled = false;
-  const go = () => {
-    if (task !== undefined || cancelled) return;
-    window.cancelAnimationFrame(frame);
-    window.clearTimeout(late);
-    task = window.setTimeout(() => {
-      if (!cancelled) then();
-    }, 0);
-  };
-  const frame = window.requestAnimationFrame(go);
-  const late = window.setTimeout(go, FRAME_WAIT_MS);
-  return () => {
-    cancelled = true;
-    window.cancelAnimationFrame(frame);
-    window.clearTimeout(late);
-    window.clearTimeout(task);
-  };
 }
 
 /** The place of a control taken away from `spot`, itself or with a parent, among `controls`: how

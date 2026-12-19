@@ -14,8 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -60,7 +62,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// with a new key put first, it still opens a refresh token sealed under the key before.
 		t.Run("people store", func(t *testing.T) {
 			database := storetest.Open(t)
-			if err := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed"); err != nil {
+			if err := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed", ""); err != nil {
 				t.Fatal(err)
 			}
 			people, key, err := openPeople(resolveWith(t, map[string]string{"DISPATCH_SIGNING_KEY": "new-key table-key"}), t.TempDir(), database.Pool, nil)
@@ -103,7 +105,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				handler.ServeHTTP(response, request)
 				return response
 			}
-			handler := signInRouter(t, boot, store.NewPgPeopleStore(database.Pool, testSigningKey, nil))
+			handler := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil))
 			member := poolSignIn(t, handler, pool, "dispatch-members")
 			if member.Code != http.StatusFound || !sessionCookieSet(member) {
 				t.Fatalf("sign-in: the callback answered %d %s, want a signed-in redirect", member.Code, member.Body.String())
@@ -120,7 +122,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh with the opened token", response.Code, response.Body.String(), pool.Refreshes())
 			}
 			// The refresh just confirmed the membership; the rotated store opens none of it all the same.
-			rotated := signInRouter(t, boot, store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
+			rotated := signInRouter(t, boot, peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
 			if response := whoami(rotated, member); response.Code != http.StatusUnauthorized || errorCode(response) != "NO_IDENTITY" || pool.Refreshes() != 1 {
 				t.Errorf("a refresh token sealed under another key: whoami answered %d %s after %d refreshes, want 401 NO_IDENTITY with the pool not asked", response.Code, response.Body.String(), pool.Refreshes())
 			}
@@ -215,6 +217,40 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + ",," + inCluster}, "DISPATCH_PROOF_ORIGINS entry 2 of 3 is empty")
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + "/"}, `DISPATCH_PROOF_ORIGINS entry 1 of 1 is "`+public+`/"`)
 		// What the verifier main builds takes from it is TestDispatchReadsItsProofOrigins'.
+	},
+	"DISPATCH_PROJECT_REPOSITORY_READERS": func(t *testing.T) {
+		const reader, other = "system:serviceaccount:cipher:cipherd", "system:serviceaccount:legion:legion-worker"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " " + reader + "\n\t" + other + " "}); !slices.Equal(boot.ProjectRepositoryReaders, []string{reader, other}) {
+			t.Errorf("ProjectRepositoryReaders = %q, want each whitespace-separated subject", boot.ProjectRepositoryReaders)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " "}); boot.ProjectRepositoryReaders != nil {
+			t.Errorf("a blank value: ProjectRepositoryReaders = %q, want none", boot.ProjectRepositoryReaders)
+		}
+		// The route the router serves: the listed subject's verified service-account token is
+		// admitted and told the project is not held, and with the setting unset it is refused.
+		t.Run("router", func(t *testing.T) {
+			issuer := oidctest.New(t)
+			key := issuer.PublishKey(t, "service-token-key")
+			verifier, err := oidc.New(context.Background(), issuer.URL(), "dispatch")
+			if err != nil {
+				t.Fatalf("build the service-account token verifier: %v", err)
+			}
+			token := issuer.Mint(t, key, issuer.Claims(reader, "dispatch"))
+			database := storetest.Open(t)
+			read := func(boot bootConfig) (int, string) {
+				request := httptest.NewRequest(http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil)
+				request.Header.Set("Authorization", "Bearer "+token)
+				response := httptest.NewRecorder()
+				routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: verifier}).ServeHTTP(response, request)
+				return response.Code, errorCode(response)
+			}
+			if status, code := read(resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": reader})); status != http.StatusNotFound || code != "PROJECT_NOT_FOUND" {
+				t.Errorf("listed: the read answered %d %s, want 404 PROJECT_NOT_FOUND", status, code)
+			}
+			if status, code := read(resolveWith(t, nil)); status != http.StatusForbidden || code != "PROJECT_REPOSITORY_READER_REQUIRED" {
+				t.Errorf("unset: the read answered %d %s, want 403 PROJECT_REPOSITORY_READER_REQUIRED", status, code)
+			}
+		})
 	},
 })
 
