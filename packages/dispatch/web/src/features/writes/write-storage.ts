@@ -340,6 +340,17 @@ export class WriteStorage {
     this.#confirm(write.key, WriteStorage.#settled(write));
   }
 
+  /** Whether a reload will find a record kept under `key`: `false` where the page has no storage,
+   *  once this storage is retired, and where the last keep was refused or kept nothing. */
+  holds(key: string): boolean {
+    if (this.#retired || this.#storage === undefined) return false;
+    try {
+      return this.#storage.getItem(`${ENTRY_PREFIX}${key}`) !== null;
+    } catch {
+      return false;
+    }
+  }
+
   /** Drops the write kept under `key`: it landed, or the reader dropped its refusal. */
   forget(key: string): void {
     if (this.#retired) return;

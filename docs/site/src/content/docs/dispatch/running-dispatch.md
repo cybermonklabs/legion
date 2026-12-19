@@ -986,21 +986,25 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
-- The dashboard's build check offers **A new version is available** only once every server runs
-  one version, so while two versions are serving it tells nobody to reload. A page that receives
-  an event it cannot read offers the same notice at once, even during the rollout; a Reload then
-  can load the earlier version again, which offers it again at the next such event, and nothing
-  is lost. A page that fails to load one of its files reloads itself, at most three times in five
+- The dashboard offers **A new version is available** only once every server runs one version,
+  so while two versions are serving it tells nobody to reload. Once every server runs one version,
+  each server tells the open pages of another version at once, over their live connection, and
+  the next page a reader moves to then loads the new version in full. A page that receives an
+  event it cannot read offers the same notice at once, even during the rollout; a Reload then can
+  load the earlier version again, which offers it again at the next such event, and nothing is
+  lost. A page that fails to load one of its files reloads itself, at most three times in five
   minutes.
-- Every page names its version to Dispatch. Once every server has run one version for an hour,
-  and no server of another version has run in that hour, Dispatch closes the live connection of a
-  page of another version, which then offers the same notice, even if its reader dismissed it,
-  and receives no live updates until it reloads. The hour counts from when the last server of
+- Every page names its version to Dispatch. Once every server has run one version for ten
+  minutes, and no server of another version has run in those ten minutes, Dispatch retires a
+  page of another version: it closes the page's live connection and answers each of its requests
+  `410 BUILD_RETIRED`. The page then offers the same notice, even if its reader dismissed it, and
+  receives no live updates until it reloads. The ten minutes count from when the last server of
   another version stopped, so a rollout that took longer, a rollback, and a rollout stopped
-  halfway and undone each give open pages their hour. A page in a background tab reloads itself
-  instead, within the same budget of three reloads in five minutes, unless it has a change still
-  being sent, an open dialog or a field with text in it. While two versions are serving, no page
-  is closed for its version.
+  halfway and undone each give open pages their ten minutes. A page in a background tab reloads
+  itself instead, within the same budget of three reloads in five minutes, unless it has a change
+  still being sent, an open dialog or a field with text in it; a page in front of its reader
+  reloads when a change the reader made is refused that way, and sends that change again once
+  reloaded. While two versions are serving, no page is retired for its version.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 

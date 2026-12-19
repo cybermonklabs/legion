@@ -9,7 +9,12 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
-import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import {
+  requireBuildReload,
+  requireEventReload,
+  requireNewerBuild,
+  requirePressReload,
+} from "../../api/event-compatibility";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -544,6 +549,38 @@ test("shows a reloadable update notice when one build other than the tab's is li
   }
 });
 
+// Dispatch answers the build check of a page whose build it retired as it answers every request of
+// that page, 410 BUILD_RETIRED: the check says so (`requireBuildReload`), so the page offers Reload
+// even where its reader dismissed the notice before - and here, in front of its reader, holding
+// nothing, it offers Reload rather than reloading, as a retired socket's close does.
+test("a build check answered 410 BUILD_RETIRED offers Reload, even after the notice was dismissed", async () => {
+  const user = userEvent.setup();
+  const currentScript = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({
+      status: 410,
+      body: { code: "BUILD_RETIRED", error: "this page's version of Dispatch is retired" },
+    })
+  );
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireNewerBuild());
+    await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    const notice = await screen.findByRole("status", { name: "A new version is available" });
+    expect(notice.querySelector("button")).toHaveTextContent("Reload");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    reload.mockRestore();
+    fetch.mockRestore();
+    currentScript.remove();
+    view.unmount();
+  }
+});
+
 test("an unknown event offers Reload without a build check or automatic reload", async () => {
   const user = userEvent.setup();
   const fetch = spyOn(globalThis, "fetch");
@@ -741,9 +778,9 @@ test("a retired build leaves a hidden page whose create dialog holds a typed tit
   }
 });
 
-// A reader who dismissed the notice - which the build check raises up to an hour before Dispatch
-// retires the build - would otherwise be left on a page whose live updates have stopped with no
-// sign of it: the retired build offers Reload again, whatever was dismissed before.
+// A reader who dismissed the notice - which Dispatch raises once the fleet serves a newer build,
+// minutes before it retires the page's - would otherwise be left on a page whose live updates have
+// stopped with no sign of it: the retired build offers Reload again, whatever was dismissed before.
 test("a retired build offers Reload on a page whose reader dismissed the notice", async () => {
   const user = userEvent.setup();
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -758,6 +795,98 @@ test("a retired build offers Reload on a page whose reader dismissed the notice"
   } finally {
     view.unmount();
     reload.mockRestore();
+  }
+});
+
+// Dispatch tells a page of another build, on its live socket, which one build every live process
+// serves (`requireNewerBuild`, which the build check on focus also calls): the page offers Reload at
+// once, without asking Dispatch which builds it serves and without reloading by itself, since its
+// build is not retired yet. A reader who dismissed the notice is not shown it again for that.
+test("a newer build offers Reload without a build check or a reload, unless the reader dismissed the notice", async () => {
+  const user = userEvent.setup();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const fetch = spyOn(globalThis, "fetch");
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireNewerBuild());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    act(() => requireNewerBuild());
+    expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    expect(reload).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    fetch.mockRestore();
+    reload.mockRestore();
+  }
+});
+
+// A write the reader pressed that Dispatch refused because the page's build is retired
+// (`requirePressReload`, which the write store calls once it has kept the refused write) is the
+// reader asking Dispatch for something the page can no longer get: the page reloads, in front of
+// the reader too, and the reloaded page sends the write again under its key. A read Dispatch
+// refused so (`requireBuildReload`) may be a refresh nobody asked for, so on a page the reader is
+// looking at it only offers Reload, as the live socket's retirement does. A page that holds typed
+// text, or whose recovery reloads are spent, offers Reload after a press too.
+test("a pressed write refused as retired reloads a visible page, and a refused read or a typed field only offers Reload", () => {
+  const start = 1_800_000_000_000;
+  const pages: [string, () => void, () => () => void, boolean][] = [
+    [
+      "a visible page whose pressed write was refused",
+      requirePressReload,
+      () => () => undefined,
+      true,
+    ],
+    ["a visible page whose read was refused", requireBuildReload, () => () => undefined, false],
+    [
+      "a visible page holding typed text whose pressed write was refused",
+      requirePressReload,
+      () => onThePage(typedField("textarea", "A draft")),
+      false,
+    ],
+    [
+      "a visible page with its recovery reloads spent whose pressed write was refused",
+      requirePressReload,
+      () => {
+        window.sessionStorage.setItem(
+          "dispatch.chunk-reloads",
+          JSON.stringify([start, start, start])
+        );
+        return () => undefined;
+      },
+      false,
+    ],
+  ];
+  const dateNow = spyOn(Date, "now").mockReturnValue(start + minute);
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    const seen = pages.map(([name, refuse, arrange]) => {
+      window.sessionStorage.clear();
+      reload.mockClear();
+      const undo = arrange();
+      const view = render(<DeploymentResilience />);
+      try {
+        act(() => refuse());
+        return {
+          name,
+          offered: screen.queryByRole("button", { name: "Reload" }) !== null,
+          reloads: reload.mock.calls.length,
+        };
+      } finally {
+        view.unmount();
+        undo();
+      }
+    });
+    expect(seen).toEqual(
+      pages.map(([name, , , reloads]) =>
+        reloads ? { name, offered: false, reloads: 1 } : { name, offered: true, reloads: 0 }
+      )
+    );
+  } finally {
+    reload.mockRestore();
+    dateNow.mockRestore();
+    window.sessionStorage.clear();
   }
 });
 

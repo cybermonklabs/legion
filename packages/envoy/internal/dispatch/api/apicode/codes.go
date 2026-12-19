@@ -510,6 +510,10 @@ var (
 	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
+	// BuildRetired is every request of a page whose build is retired (refuseRetiredPage): the 410
+	// before anything runs or claims a key, which the page answers by keeping its writes and
+	// reloading, never by sending the request again.
+	BuildRetired = both(contracts.DispatchBuildRetired, http.StatusGone)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2

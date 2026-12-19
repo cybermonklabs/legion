@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  An open Dispatch tab of an earlier build moves to the new build within minutes of a deploy.
+  Once every live server process serves one build, Dispatch tells each open page of another
+  build so on its live socket (`update_available`): the page offers Reload, and its next
+  navigation loads the new build in full. Ten minutes after the fleet last served another build
+  (it was an hour), Dispatch retires the page's build: it closes the page's open live socket with
+  4002, as before only as one opened, and answers each of its requests `410 BUILD_RETIRED`
+  (never cached) before anything runs or claims a key; the page then stops its polls. A hidden
+  page that loses nothing reloads; a page the reader is looking at reloads at their next
+  navigation or when a write they pressed is refused so, and the reloaded page sends that write
+  again under its key; a page holding typed text or a write still out offers Reload. Migration
+  `20261217022734` makes the registry notify `dispatch_dashboard_builds` when a process of a
+  dashboard build joins or leaves.
+time: 2026-12-17T03:10:38Z
+custom:
+    Issue: INFRA-9223

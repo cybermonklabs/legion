@@ -2283,6 +2283,11 @@ the first one checks its keys again before it counts as live once more, and besi
 
 **Every release keeps the build before it working** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
+A page of the earlier build is supported only while the release rolls and until the page reloads.
+Once every live process serves one build, Dispatch tells each open page of another build so on its live socket (`update_available`), and the page loads the new build in full at its next navigation.
+Ten minutes after the fleet last served another build (`buildRetiredAfter`, `internal/dispatch/api/dashboard_builds.go`), Dispatch retires the page's build: it closes the page's live socket with 4002 and answers each of the page's requests `410 BUILD_RETIRED`.
+The page then keeps its writes and reloads: a page in the background at once, and a page the reader is looking at when the reader next moves to another page or presses a control that asks Dispatch to change something, offering Reload until then; a page that holds typed text or a write still out only offers Reload.
+No release has to keep a page of an earlier build working after that.
 A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
 Each crossing before this rule is named where it happened rather than counted here:
 the migrations the Database migrations section below marks as deployed with no server of the earlier release running, which a deployment still on a release before them crosses with Dispatch stopped;
@@ -4498,10 +4503,14 @@ The release before it never reads or writes these tables, so it serves beside `0
 the tables are left for the next release that carries them, whose boot prunes what no build still needs.
 
 Migration `20261130115613_dashboard_builds_last_live` adds `dashboard_builds.last_live_at`, when a server process of the build last left the registry, and a statement trigger on `server_processes` that stamps it for every build a delete takes a row of: a deregistration, or the prune of a process gone without one (`processes.PruneAge`, which stamps it ten minutes or more after the process left, never earlier).
-The live socket's retirement reads it to count its hour from when the fleet last served another build (`GET /ws/live` in the `internal/dispatch/api` package documentation).
+The retirement of a page's build reads it to count its ten minutes from when the fleet last served another build (`GET /ws/live` in the `internal/dispatch/api` package documentation).
 The column is a plain nullable add, a catalog change that rewrites no row, and `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction, so a heartbeat waits behind it;
 it refuses and rewrites no row.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
+
+Migration `20261217022734_dashboard_builds_notify` makes the registry notify `dispatch_dashboard_builds`, with an empty payload, when a process of a dashboard build joins it (a row trigger on its insert) or leaves it (the delete trigger of `20261130115613`, whose function it replaces), so every process's build watch tells the open pages of another build which one build the fleet serves, and sets its timer for that build's retirement (`GET /ws/live` in the `internal/dispatch/api` package documentation).
+A heartbeat, the registration's conflict update and a delete that removes no row send nothing; `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction.
+The release before it registers and deregisters the same way, so its processes' joins and leaves are told as this release's are; rolling back past it is an image rollback alone, since an earlier release listens on no such channel.
 
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.

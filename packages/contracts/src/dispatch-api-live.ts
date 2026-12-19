@@ -237,6 +237,16 @@ export interface LiveHeartbeat {
   /** The latest measured round trip in milliseconds; absent before a measurement. */
   readonly round_trip_ms?: number;
 }
+/** Sent to a page whose build (`LIVE_SOCKET_WEB_BUILD_PARAM`) is not the one build every live
+ *  Dispatch process serves, once the fleet serves one: when the last process of another build
+ *  leaves, and as such a page's socket opens. `live` is that build's entry chunk
+ *  (`DASHBOARD_ENTRY_CHUNK_PATTERN`). The page offers Reload and loads its next navigation in full;
+ *  its build is retired some minutes later (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`). A build that does
+ *  not know the frame drops it. */
+export interface LiveUpdateAvailable {
+  readonly type: "update_available";
+  readonly live: string;
+}
 export type LiveServerFrame =
   | DeliveryLiveSnapshot
   | DeliveryLiveDelta
@@ -246,4 +256,5 @@ export type LiveServerFrame =
   | LiveAgentFrame
   | LiveEnded
   | LiveError
-  | LiveHeartbeat;
+  | LiveHeartbeat
+  | LiveUpdateAvailable;

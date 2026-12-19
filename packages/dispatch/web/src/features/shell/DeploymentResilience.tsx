@@ -5,8 +5,13 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
+import { answersBuildRetired, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  isRetirement,
+  requireBuildReload,
+  requireNewerBuild,
+  subscribeReload,
+} from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -58,16 +63,17 @@ declare global {
 // is not this tab's. One request answers it, from whichever process the load balancer picks, since
 // every process reads the same registry; asking `/` instead named the build of that one process,
 // so during a rolling update or a rollback, while two builds are live, a tab was told to reload
-// into a page the next request could replace with its own build again. Anything but a 200 offers
-// nothing: a 404 from a process older than the route (one of the two during a roll), a 401, a 5xx,
-// and a network failure, which rejects and which the caller swallows. A page that names no entry
-// chunk offers nothing either: the build ID it falls back to (`runningBuild`) is never a live entry
-// path, so under `bun run dev` every focus would offer a reload. The check names the page's build,
-// as every request of the page does (`DispatchApiClient.answered`).
+// into a page the next request could replace with its own build again. A 410 BUILD_RETIRED says
+// the page's build is retired, as Dispatch answers every request of the page once it is. Anything
+// else but a 200 offers nothing: a 404 from a process older than the route (one of the two during
+// a roll), a 401, a 5xx, and a network failure, which rejects and which the caller swallows. A page
+// that names no entry chunk offers nothing either: the build ID it falls back to (`runningBuild`)
+// is never a live entry path, so under `bun run dev` every focus would offer a reload. The check
+// names the page's build, as every request of the page does (`DispatchApiClient.answered`).
 //
 // The request is held to the read deadline, its body included, so a check Dispatch never answers
 // gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
-async function deploymentChanged(): Promise<boolean> {
+async function deploymentVerdict(): Promise<"newer" | "retired" | undefined> {
   const running = runningBuild();
   const response = await fetch(DASHBOARD_BUILDS_PATH, {
     cache: "no-store",
@@ -75,16 +81,20 @@ async function deploymentChanged(): Promise<boolean> {
     signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
   });
   if (response.status !== 200) {
-    return false;
+    if (response.status !== 410) return undefined;
+    const { code } = (await response.json()) as { code?: unknown };
+    return answersBuildRetired(response.status, code) ? "retired" : undefined;
   }
   const { live } = (await response.json()) as { live?: unknown };
   if (!Array.isArray(live) || live.length !== 1) {
-    return false;
+    return undefined;
   }
   const [newest] = live;
-  return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
-  );
+  return typeof newest === "string" &&
+    DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) &&
+    newest !== running
+    ? "newer"
+    : undefined;
 }
 
 // Set from the start of a navigation away from this page (`beforeunload`, or the Navigation API's
@@ -287,8 +297,14 @@ const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
 };
 
 // The editable regions a reader types into besides a field: `contenteditable` set to anything but
-// "false", as the document editor sets it.
+// "false", as the document editor sets it on every document the reader may edit.
 const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
+
+/** The attribute, set to "true", of an element whose editable regions' edits this browser keeps,
+ *  so a reload draws them again: the document editor's, once its store of edits opens
+ *  (`ProofDocument`, `PendingState.stored`). Its regions hold no unkept input however much text
+ *  they show, since that text is the stored document and the reader's edits of it. */
+export const KEEPS_ITS_EDITS = "data-keeps-its-edits";
 
 // An open dialog, which holds what the reader was doing even where no field in it holds text yet.
 const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
@@ -296,9 +312,11 @@ const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-
 /**
  * Whether the page holds something a reload would throw away that no store keeps: an open dialog
  * (the create-issue dialog keeps its title and spec in its own fields), a text field that is not
- * empty, or an editable region with text in it. The draft stores keep only the composers' text
- * (`draft-store.ts`) and the write store only what the reader pressed (`write-storage.ts`), so a
- * page that reloads by itself (a retired build, below) does so only where this is false.
+ * empty, or an editable region with text in it whose edits no store keeps (`KEEPS_ITS_EDITS`). The
+ * draft stores keep only the composers' text (`draft-store.ts`), the write store only what the
+ * reader pressed (`write-storage.ts`), and the document editor its documents' edits, so a page that
+ * reloads by itself (a retired build, below) or turns a navigation into a full load
+ * (`DeploymentRouter`) does so only where this is false.
  */
 function holdsUnkeptInput(): boolean {
   if (document.querySelector(OPEN_DIALOG) !== null) {
@@ -313,6 +331,9 @@ function holdsUnkeptInput(): boolean {
     }
   }
   for (const region of document.querySelectorAll(EDITABLE_REGION)) {
+    if (region.closest(`[${KEEPS_ITS_EDITS}="true"]`) !== null) {
+      continue;
+    }
     if ((region.textContent ?? "").trim() !== "") {
       return true;
     }
@@ -320,13 +341,23 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
+/** Whether a load of the page would lose nothing: no write still out (whose reload would ask the
+ *  reader to confirm leaving) and nothing typed or open that no store keeps (`holdsUnkeptInput`). */
+export function losesNothingOnLoad(): boolean {
+  return !writeStorage().holdsUnconfirmed() && !holdsUnkeptInput();
+}
+
 /**
  * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
- * deliberate reload once every live server process serves one build other than the page's. A page
- * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
- * hidden, holds no write still out and nothing typed or open that a reload would lose
- * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
- * where the reader dismissed the notice before, since its live updates have stopped.
+ * deliberate reload once every live server process serves one build other than the page's
+ * (`requireNewerBuild`: Dispatch's `update_available`, or the build check on focus). A page whose
+ * build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`, or a request answered
+ * `410 BUILD_RETIRED`) reloads by itself while it is hidden; one in front of the reader reloads only
+ * for a write the reader pressed that Dispatch refused so (`requirePressReload`), which the write
+ * store has kept and the reloaded page sends again, since a read so refused may be a refresh nobody
+ * asked for. Either reload needs a page that loses nothing (`losesNothingOnLoad`) and a recovery
+ * reload left; any other retired page offers Reload, even where the reader dismissed the notice
+ * before, since its live updates have stopped.
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -349,12 +380,11 @@ export function DeploymentResilience(): ReactNode {
   useEffect(
     () =>
       subscribeReload((reason) => {
-        const retired = reason === "build-retired";
+        const retired = isRetirement(reason);
         if (
           retired &&
-          document.visibilityState === "hidden" &&
-          !writeStorage().holdsUnconfirmed() &&
-          !holdsUnkeptInput() &&
+          (reason === "press-retired" || document.visibilityState === "hidden") &&
+          losesNothingOnLoad() &&
           spendChunkReload(Date.now())
         ) {
           window.location.reload();
@@ -372,11 +402,10 @@ export function DeploymentResilience(): ReactNode {
         return;
       }
       lastVersionCheckAt.current = now;
-      void deploymentChanged()
-        .then((changed) => {
-          if (changed && !dismissed.current) {
-            setUpdateAvailable(true);
-          }
+      void deploymentVerdict()
+        .then((verdict) => {
+          if (verdict === "newer") requireNewerBuild();
+          if (verdict === "retired") requireBuildReload();
         })
         .catch(() => undefined);
     };

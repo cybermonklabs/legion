@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,8 +44,11 @@ import (
 //     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
 //     judged again;
 //   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
-//     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
-//     offers Reload, which a socket refused before the upgrade could not tell it;
+//     (contracts.LiveSocketWebBuildParam) is retired (tellOrRetireOpened), and while it is open,
+//     when the build watch finds the page's build retired (tellPagesOfTheLiveBuild): the page stops
+//     reconnecting and offers Reload, which a socket refused before the upgrade could not tell it.
+//     Before then, once the fleet serves one build that is not the page's, the socket sends the page
+//     an update_available frame naming it (LiveUpdateAvailable), as it opens or from the watch;
 //   - 1012 (service restart) when Dispatch shuts down (server.lifetime) or the disconnect test hook
 //     asks, and as it opens once the shutdown waits for the open sockets (closeUnserved);
 //   - 1008 (policy violation) once its caller no longer resolves (whileCallerResolves);
@@ -85,7 +87,7 @@ const (
 	// liveSocketCredentialExpiredReason is the reason a 4001 close carries when the credential the
 	// socket's upgrade carried has expired rather than the socket's own age (errCredentialExpired).
 	liveSocketCredentialExpiredReason = "credential expired"
-	// liveSocketBuildRetiredReason is the reason a 4002 close carries (retiredBuild).
+	// liveSocketBuildRetiredReason is the reason a 4002 close carries (pageVerdict).
 	liveSocketBuildRetiredReason = "build retired"
 )
 
@@ -101,6 +103,12 @@ type liveSocket struct {
 	// socket's authorization is decided: a frame carries no credential of its own, so a view the
 	// socket serves reads what the caller proved when it opened (holds).
 	credential *model.Credential
+	// build is the build the page named on its upgrade (contracts.LiveSocketWebBuildParam), which
+	// the build watch reads (tellPagesOfTheLiveBuild); told is the live build's entry chunk the page
+	// was last told of (tell), under toldMu.
+	build  string
+	toldMu sync.Mutex
+	told   string
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
 	// stream holds the frames of the events and agent subscriptions (SendWait).
@@ -176,6 +184,19 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 // caller may watch, which is model.Credential.Holds over the credential the upgrade kept.
 func (socket *liveSocket) holds(scope string) bool {
 	return socket.credential.Holds(scope)
+}
+
+// tell queues the update_available frame naming live, the one live build's entry chunk, unless the
+// page was told of that build already: as its socket opened, or by an earlier pass of the build
+// watch.
+func (socket *liveSocket) tell(live string) {
+	socket.toldMu.Lock()
+	defer socket.toldMu.Unlock()
+	if socket.told == live {
+		return
+	}
+	socket.told = live
+	socket.Send(liveUpdateAvailable(live))
 }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or
@@ -347,7 +368,7 @@ func (socket *liveSocket) close(code int, reason string) {
 // closeUnserved ends a socket Dispatch accepted and does not serve, closing it with code and reason
 // as it opens: with 1012 once Dispatch's shutdown is already waiting for the open sockets
 // (liveSocketSet.wait), as every open socket closes at shutdown, so the page reconnects to a server
-// that is not stopping; and with 4002 for a page of a retired build (retiredBuild). It reads off
+// that is not stopping; and with 4002 for a page of a retired build (tellOrRetireOpened). It reads off
 // whatever the page sent until the page's close arrives or liveSocketCloseWait passes, so the
 // connection ends with a FIN behind the close frame rather than a reset that can overtake it.
 func (socket *liveSocket) closeUnserved(code int, reason string) {
@@ -496,11 +517,6 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.WebBuildRequired, "a signed-in page must name its build in web_build")
 		return
 	}
-	live, retired, err := s.retiredBuild(r.Context(), build)
-	if err != nil {
-		// A read that fails retires nothing: the socket is served as it was before pages named a build.
-		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
-	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -509,20 +525,25 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
+	socket.build = build
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
-	if retired {
-		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
-		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
-		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
-		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
-		return
+	if s.liveSocketBeforeAdd != nil {
+		s.liveSocketBeforeAdd(socket)
 	}
 	if !s.liveSockets.add(socket) {
 		socket.closeUnserved(gws.CloseServiceRestart, "")
 		return
 	}
 	defer s.liveSockets.remove(socket)
+	// A page reads the registry once its socket is in the set, so a pass of the build watch that
+	// runs before then - the roll's last old process leaving, or the build retiring - cannot pass
+	// it by: it is told of the one live build the fleet serves, or closed unserved where its build
+	// is retired, the process's own build as much as another, as the watch's pass would close it.
+	// The watch's timer for the retirement closes it later.
+	if namesEntryChunk(build) && s.tellOrRetireOpened(r.Context(), socket) {
+		return
+	}
 	defer conn.Close()
 	defer socket.stopReadDeadline()
 	defer s.deliveryHub.Close(socket)

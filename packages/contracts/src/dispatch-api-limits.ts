@@ -561,15 +561,29 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
 /** The most subscriptions one live socket holds at once; a subscribe past it is refused with a
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
-/** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
- *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
- *  which first started more than an hour ago, and no process of any other build has served within
- *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
- *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
- *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
- *  holds nothing the reader could lose. Generated into Go as
+/** How long the live server processes must have served one dashboard build alone, and that build
+ *  have served since it first started, before a page of another build is retired: ten minutes,
+ *  about twice the five to seven minutes a roll of production takes from its first new process to
+ *  the last old one's leaving. Generated into Go as `contracts.DashboardBuildRetiredAfter`, which
+ *  the server's retirement reads (`buildRetiredAfter`), and read by the browser row that brings a
+ *  retirement near (packages/dispatch/e2e/seed.ts). */
+export const DASHBOARD_BUILD_RETIRED_AFTER_MS = 600_000;
+/** The close code Dispatch ends a live socket with when the socket's page is of a retired build
+ *  (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
+ *  which first started more than `DASHBOARD_BUILD_RETIRED_AFTER_MS` ago, and no process of any
+ *  other build has served within that time, so it counts from when the fleet last served two
+ *  builds, however a rollout, rollback or undone rollout ended. Dispatch closes a socket so as it
+ *  opens, and closes every open socket of such a page when the build retires. It accepts the
+ *  upgrade first, so the page reads the code; the page stops reconnecting and offers Reload, or
+ *  reloads at once while it is hidden and holds nothing the reader could lose. Generated into Go as
  *  `contracts.LiveSocketBuildRetiredClose`. */
 export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
+/** The code of the `410` Dispatch answers each request of a page of a retired build with
+ *  (`LIVE_SOCKET_BUILD_RETIRED_CLOSE` says when a build is retired), before anything runs or claims
+ *  its `Idempotency-Key`, and the code each live subscription of such a page fails with. The page
+ *  never sends the request again: it keeps its writes and reloads, or offers Reload. Generated into
+ *  Go as `contracts.DispatchBuildRetired`. */
+export const DISPATCH_BUILD_RETIRED = "BUILD_RETIRED";
 /** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
  *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
  *  names a build by, and the value a page names its build by. Generated into Go as
@@ -577,7 +591,8 @@ export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 /** The request header a dashboard page puts on every request it makes: its build, the entry chunk
  *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
- *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
+ *  Dispatch writes it on the request's log line as `web_build`, and answers a request of a retired
+ *  build `410 BUILD_RETIRED` by it (`DISPATCH_BUILD_RETIRED`); it grants nothing by it. Generated
  *  into Go as `contracts.DispatchWebBuildHeader`. */
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 /** The query parameter a page's `GET /ws/live` names its build in, the value

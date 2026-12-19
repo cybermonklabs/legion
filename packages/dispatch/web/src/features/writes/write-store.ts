@@ -4,12 +4,15 @@ import { useRef, useSyncExternalStore } from "react";
 
 import {
   ApiError,
+  answersBuildRetired,
   api,
   goesUnderKey,
+  isBuildRetired,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
+import { requirePressReload } from "../../api/event-compatibility";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { endNamedWrite } from "../../lib/browser-timings";
@@ -1295,12 +1298,19 @@ export class Writes {
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     // A refusal that answered only the request another build made of the write is no verdict
-    // on it (`WriteKind.refusalOfAnotherBuild`): the write is taken up as one still out at its
-    // last press, and past the window comes back as any interrupted write does (`refusalFrom`).
+    // on it (`WriteKind.refusalOfAnotherBuild`), and neither is a retired page's `410
+    // BUILD_RETIRED`, which Dispatch answers before anything runs or claims the key: the write is
+    // taken up as one still out at its last press, and past the window comes back as any
+    // interrupted write does (`refusalFrom`).
+    const keptRefusalOf = kept.state.status === "refused" ? kept.state.refusal : undefined;
+    const retired =
+      keptRefusalOf?.kind === "api" &&
+      answersBuildRetired(keptRefusalOf.status, keptRefusalOf.code);
     const refused =
-      kept.state.status === "refused" &&
-      kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
-        ? kept.state.refusal
+      keptRefusalOf !== undefined &&
+      !retired &&
+      kind.refusalOfAnotherBuild?.(detail, keptRefusalOf) !== true
+        ? keptRefusalOf
         : undefined;
     const out = refused === undefined;
     // A write that only reads what became of it (`WriteKind.checksOnTakeUp`) is made again at
@@ -1691,6 +1701,13 @@ export class Writes {
     this.#settleOut(entry, "refused");
     this.#advance(write.target);
     this.#signOutEnded(entry);
+    // A write the reader pressed that Dispatch refused because the page's build is retired, now
+    // kept refused: the shell reloads (`requirePressReload`), and the reloaded page takes the write
+    // up and makes it again under its key (`#resume`). A quiet write is no press of the reader's,
+    // and an inline one, or one the storage did not keep (an upload whose file the browser kept
+    // nothing of, a full storage), a reload would lose: its surface shows the refusal, and the
+    // shell offers Reload.
+    if (stays && isBuildRetired(refusal) && this.#kept.holds(write.key)) requirePressReload();
   }
 
   /** A sign-out of this page's that ended with its person still signed in - refused, or

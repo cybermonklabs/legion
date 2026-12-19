@@ -1028,7 +1028,7 @@ for (const pageProcess of ["b", "a"] as const) {
 // tab's live socket with 1012, and the tab opens its next one on A. The fleet is read as having
 // served A alone for two hours (`retireTheStoppedBuild`), and the tab's next live socket, which a
 // rotation opens, is closed with 4002: Dispatch decides as a socket opens whether the page's build
-// is retired (`retiredBuild` in `api/dashboard_builds.go`), and a page told so
+// is retired (`tellOrRetireOpened` in `api/dashboard_build_watch.go`), and a page told so
 // stops its live socket and, visible, offers Reload. Before the reload the tab's storage holds the
 // refused write and the two ask drafts byte for byte, and the composer still holds its own; the
 // page A then serves shows the refused write under its key with Retry and Discard, sends nothing

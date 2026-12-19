@@ -1072,8 +1072,9 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // snapshot, the delta of one deploy, a merge and a pull request leaving the window, the snapshot
 // a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
 // freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
-// its events and its end, and an agent view's responder verdict, the one agent frame whose data
-// Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
+// its events and its end, an agent view's responder verdict, the one agent frame whose data
+// Dispatch writes itself, and the frame that tells a page of another build which one build the
+// fleet serves (liveUpdateAvailable). It writes a `legion` view's snapshot and delta as well
 // (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
 // row moved, whole, null for the entry that left, and the header and the columns that moved, and
 // no entry whose values only grew with the clock. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
@@ -1144,10 +1145,11 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
-		"events_start.json": liveEventsStart("events-1", 41, true),
-		"event.json":        event,
-		"ended.json":        liveEnded("events-1", liveEndedBehind),
-		"agent.json":        liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"events_start.json":     liveEventsStart("events-1", 41, true),
+		"event.json":            event,
+		"ended.json":            liveEnded("events-1", liveEndedBehind),
+		"agent.json":            liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"update_available.json": liveUpdateAvailable("/assets/index-new.js"),
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")

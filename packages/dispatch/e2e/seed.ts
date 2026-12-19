@@ -1,3 +1,5 @@
+import { DASHBOARD_BUILD_RETIRED_AFTER_MS } from "@legion/contracts/dispatch-api-limits";
+
 import { restoreRetiredBuildsBlock, retiredBuildsTable } from "./build-retirement";
 import { sql } from "./psql";
 
@@ -93,12 +95,14 @@ function keepBuilds(which: string): string {
 }
 
 /**
- * Retires the build this stack serves for every page that opens a live socket after it: the
- * dashboard_builds row of each build a live process serves names another entry chunk and a first
- * start two hours ago, which, with no other build served in the hour, is a retired build to
- * Dispatch (`retiredBuild`, `api/dashboard_builds.go`). The values it changes are kept first, in a
- * table no reset empties, and the next reset puts them back whatever became of the row that
- * retired the build (`retiredBuildsTable`). Answers how many builds it retired.
+ * Retires the build this stack serves for every page that opens a live socket after it (a request
+ * naming the process's own build is served unread): the dashboard_builds row of each build a live
+ * process serves names another entry chunk and a first start two hours ago, which, with no other
+ * build served in the ten minutes before
+ * (`buildRetiredAfter`), is a retired build to Dispatch (`pageVerdict`, `api/dashboard_build_watch.go`).
+ * The values it changes are kept first, in a table no reset empties, and the next reset puts them
+ * back whatever became of the row that retired the build (`retiredBuildsTable`). Answers how many
+ * builds it retired.
  */
 export async function retireTheServedBuild(): Promise<number> {
   await sql(`DO $$
@@ -121,7 +125,7 @@ export async function retireTheServedBuild(): Promise<number> {
  * exits, which stamps its build's last time live (migration 20261130115613). The live build keeps
  * its entry chunk and first started two hours before it did, and every other build was last
  * started and last live two hours before it was, so a page that names another build's entry
- * chunk is a page of a retired build to Dispatch (`retiredBuild`, `api/dashboard_builds.go`).
+ * chunk is a page of a retired build to Dispatch (`pageVerdict`, `api/dashboard_build_watch.go`).
  * Every row it changes is kept first, as `retireTheServedBuild` keeps its own, and the next reset
  * puts them back. It then reads the live registry, and refuses, naming what it read, a registry
  * whose live rows name no build or more than one, and a registry row of another build whose
@@ -167,6 +171,39 @@ export async function retireTheStoppedBuild(): Promise<string> {
     );
   }
   return entry;
+}
+
+/** How long the fleet must serve one dashboard build alone before a page of another build is
+ *  retired, in seconds: the contract's bound, which the servers read
+ *  (`DASHBOARD_BUILD_RETIRED_AFTER_MS`, `contracts.DashboardBuildRetiredAfter`). */
+export const buildRetiredAfterSeconds = DASHBOARD_BUILD_RETIRED_AFTER_MS / 1_000;
+
+/**
+ * Brings the retirement of the builds no live process serves to `seconds` from now, as though the
+ * fleet had served the one live build alone for all but those seconds of `buildRetiredAfterSeconds`:
+ * the live build first started two hours before it did, and every other build was last started and
+ * last live `buildRetiredAfterSeconds - seconds` before now, or earlier where it already was. It
+ * then sends the notification the registry sends when a process of a dashboard build joins or leaves
+ * (`dispatch_dashboard_builds`, migration 20261217022734), so every process's build watch passes
+ * again, reads the nearer retirement and sets its timer for it (`runDashboardBuildWatch`,
+ * api/dashboard_build_watch.go): the pages of the other builds are retired by that timer, with no
+ * wait of the ten minutes. Every row it changes is kept first, as `retireTheStoppedBuild` keeps its
+ * own, and the next reset puts them back.
+ */
+export async function retireTheStoppedBuildIn(seconds: number): Promise<void> {
+  const servedAgo = `make_interval(secs => ${buildRetiredAfterSeconds - seconds})`;
+  await sql(`DO $$
+    BEGIN
+      ${keepBuilds("true")}
+      UPDATE dashboard_builds SET first_started_at = first_started_at - interval '2 hours'
+        WHERE build IN (${liveBuilds});
+      UPDATE dashboard_builds
+        SET last_started_at = least(last_started_at, now() - ${servedAgo}),
+          last_live_at = least(last_live_at, now() - ${servedAgo})
+        WHERE build NOT IN (${liveBuilds});
+      PERFORM pg_notify('dispatch_dashboard_builds', '');
+    END
+  $$`);
 }
 
 /** Puts back what `retireTheServedBuild` or `retireTheStoppedBuild` changed, as the next reset

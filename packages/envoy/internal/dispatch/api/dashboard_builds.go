@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,16 +20,28 @@ import (
 // a page names its build by and dashboard_builds.entry records.
 var dashboardEntryChunk = regexp.MustCompile(contracts.DashboardEntryChunkPattern)
 
-// pageBuildMaxBytes bounds the build a live socket names that retiredBuild reads at all: an entry
-// chunk's path is a few dozen bytes, and the request line keeps the same 256 bytes of it.
+// pageBuildMaxBytes bounds the build a page names that is told of or retired at all
+// (namesEntryChunk): an entry chunk's path is a few dozen bytes, and the request line keeps the
+// same 256 bytes of it.
 const pageBuildMaxBytes = 256
 
 // buildRetiredAfter is how long the fleet must have served one dashboard build alone, and that build
-// have served since it first started, before a live socket of a page of another build is closed as
-// retired (retiredBuild): a tab loaded before a release, before a rollback, or during a rollout
-// stopped halfway and undone keeps its socket through the hour after the last process of any other
-// build left.
-const buildRetiredAfter = time.Hour
+// have served since it first started, before a page of another build is retired (pageVerdict): its
+// live socket is closed with contracts.LiveSocketBuildRetiredClose, as it opens and, while open, by
+// the build watch (runDashboardBuildWatch), and each of its requests is answered 410 BUILD_RETIRED
+// (refuseRetiredPage). A tab loaded before a release, before a rollback, or during a rollout
+// stopped halfway and undone is told of the one live build at once (update_available) and keeps
+// working through the ten minutes after the last process of any other build left. The value, and
+// why it is ten minutes, is the contract's DASHBOARD_BUILD_RETIRED_AFTER_MS, which the browser row
+// that brings a retirement near reads too.
+const buildRetiredAfter = contracts.DashboardBuildRetiredAfter
+
+// DashboardBuildsChannel is the Postgres channel the registry notifies, with an empty payload, when
+// a process of a dashboard build joins it (a registration) or leaves it (a deregistration or the
+// prune of a process gone without one), by the triggers on server_processes migration
+// 20261217022734 makes. cmd/dispatch hands the shared listener's wake on it to the build watch
+// (runDashboardBuildWatch).
+const DashboardBuildsChannel = "dispatch_dashboard_builds"
 
 // dashboardBuilds is GET /api/v1/dashboard/builds: the entry chunk of the dashboard build this
 // process serves ("" when it serves none), and the distinct entry chunks of the builds every live
@@ -95,46 +108,71 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// retiredBuild reports whether a page of build, the entry chunk its live socket names
-// (contracts.LiveSocketWebBuildParam), runs a retired build, and answers the entry chunk of the
-// live build when it does. A build is retired when the live server processes serve exactly one
-// dashboard build (LiveDashboardBuilds) whose entry chunk is another, that build first started
-// (dashboard_builds.first_started_at) more than buildRetiredAfter ago, and no other build has been
-// served within buildRetiredAfter, every time on the database's clock. A build was served at its
-// last start (last_started_at, which a process's boot writes before it serves), when a process of
-// it last left the registry (last_live_at, which a delete from server_processes stamps, migration
-// 20261130115613: a deregistration, or the prune of a process gone without one), and at the last
-// heartbeat of a row of it still in the registry but no longer live (a process gone that the prune
-// has not yet deleted). So the hour counts from when the fleet last served two builds: the end of a
-// rollout however long it took, a rollback however long ago its build first served, and the undo of
-// a rollout stopped halfway, whose pages loaded the build it took back. A value that names no entry
-// chunk - none, an agent's, Vite's dev server's build id - or one longer than pageBuildMaxBytes is
-// never retired, and neither is any build while two are live, as during a rolling update or a
-// rollback, when a reload could land on either.
-func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
-	if len(build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(build) {
-		return "", false, nil
-	}
-	builds, err := LiveDashboardBuilds(ctx, s.deps.Store.Pool)
-	if err != nil || len(builds) != 1 {
-		return "", false, err
-	}
+// oneLiveBuild answers the entry chunk of the one dashboard build the live server processes serve
+// (the processes whose heartbeat is within processes.LiveWindow, as processes.Live reads them, and
+// that serve a dashboard), and how long until that build is past buildRetiredAfter: zero or less
+// once it is. It answers ok false while two builds or none are live, as during a rolling update or
+// a rollback, when a reload could land on either, and for a live build whose page names no entry
+// chunk. The time runs from the latest of the build's first start (dashboard_builds.
+// first_started_at) and the last moment any other build was served, every time on the database's
+// clock. A build was served at its last start (last_started_at, which a process's boot writes before
+// it serves), when a process of it last left the registry (last_live_at, which a delete from
+// server_processes stamps, migration 20261130115613: a deregistration, or the prune of a process
+// gone without one), and at the last heartbeat of a row of it still in the registry but no longer
+// live (a process gone that the prune has not yet deleted). So the bound counts from when the fleet
+// last served two builds: the end of a rollout however long it took, a rollback however long ago its
+// build first served, and the undo of a rollout stopped halfway, whose pages loaded the build it
+// took back. It is one statement, so every request of a page of another build pays one round trip
+// and reads the registry and the builds in one snapshot.
+func (s *server) oneLiveBuild(ctx context.Context) (entry string, retiresIn time.Duration, ok bool, err error) {
+	var seconds float64
 	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select b.entry,
-			b.entry <> '' and b.entry <> $2
-			and b.first_started_at < now() - make_interval(secs => $3)
-			and not exists (
-				select 1 from dashboard_builds o
-				where o.build <> b.build
-				  and greatest(o.last_started_at, o.last_live_at) >= now() - make_interval(secs => $3))
-			and not exists (
-				select 1 from server_processes p
-				where p.dashboard_build <> b.build and p.dashboard_build <> ''
-				  and p.heartbeat_at >= now() - make_interval(secs => $3))
+		select b.entry, extract(epoch from greatest(
+			b.first_started_at,
+			(select max(greatest(o.last_started_at, o.last_live_at)) from dashboard_builds o where o.build <> b.build),
+			(select max(p.heartbeat_at) from server_processes p where p.dashboard_build <> b.build and p.dashboard_build <> '')
+		) + make_interval(secs => $2) - now())::float8
 		from dashboard_builds b
-		where b.build = $1`, builds[0], build, buildRetiredAfter.Seconds()).Scan(&live, &retired)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		where b.build = (
+			select min(dashboard_build) from server_processes
+			where heartbeat_at > now() - make_interval(secs => $1) and dashboard_build <> ''
+			having count(distinct dashboard_build) = 1)`,
+		processes.LiveWindow.Seconds(), buildRetiredAfter.Seconds()).Scan(&entry, &seconds)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && entry == "") {
+		return "", 0, false, nil
 	}
-	return live, retired, err
+	if err != nil {
+		return "", 0, false, err
+	}
+	return entry, time.Duration(seconds * float64(time.Second)), true, nil
+}
+
+// namesEntryChunk reports whether build, the value a page names its build by, names a dashboard
+// build's entry chunk (contracts.DashboardEntryChunkPattern) within pageBuildMaxBytes: none, an
+// agent's, Vite's dev server's build id, and anything longer is never told of or retired.
+func namesEntryChunk(build string) bool {
+	return len(build) <= pageBuildMaxBytes && dashboardEntryChunk.MatchString(build)
+}
+
+// retiredBuild reports whether a request's page, of build, the entry chunk the request names
+// (contracts.DispatchWebBuildHeader), runs a retired build (pageVerdict): the one live build's entry
+// chunk is another, past buildRetiredAfter. A value that names no entry chunk (namesEntryChunk) is
+// never retired, and reads nothing; neither is any build while two or none are live.
+func (s *server) retiredBuild(ctx context.Context, build string) (bool, error) {
+	if !namesEntryChunk(build) {
+		return false, nil
+	}
+	live, retiresIn, ok, err := s.oneLiveBuild(ctx)
+	if err != nil || !ok {
+		return false, err
+	}
+	_, retire := pageVerdict(build, live, retiresIn)
+	return retire, nil
+}
+
+// logRetiredSocket writes the line of a live socket closed because its page's build, build, is
+// retired beside the one live build, live: web_build is cut as the request's own line cuts it
+// (accesslog.Clip), so the line's bound does not rest on namesEntryChunk's.
+func (s *server) logRetiredSocket(live, build string) {
+	s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 }

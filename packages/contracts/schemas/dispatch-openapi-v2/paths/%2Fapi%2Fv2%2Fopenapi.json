@@ -52,6 +52,7 @@
     },
     "x-auth": "public",
     "x-refusal-codes": {
+      "BUILD_RETIRED": 410,
       "INTERNAL": 500,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,

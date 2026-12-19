@@ -15,6 +15,7 @@ import subscribeAgent from "../fixtures/live/subscribe_agent.json";
 import subscribeEvents from "../fixtures/live/subscribe_events.json";
 import subscribeTimeline from "../fixtures/live/subscribe_timeline.json";
 import unsubscribe from "../fixtures/live/unsubscribe.json";
+import updateAvailable from "../fixtures/live/update_available.json";
 import { AGENT_STREAM_PROTOCOL, type AgentStreamResponder } from "./agent-stream";
 import {
   type AgentLiveView,
@@ -53,6 +54,7 @@ import {
   type LiveServerFrame,
   type LiveSubscribe,
   type LiveUnsubscribe,
+  type LiveUpdateAvailable,
   type LiveView,
 } from "./dispatch-api";
 
@@ -98,6 +100,7 @@ const SERVER_FRAME_KEYS = {
   ended: allOf<keyof LiveEnded>()(["type", "sub", "reason"]),
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
   heartbeat: allOf<keyof LiveHeartbeat>()(["type", "round_trip_ms"]),
+  update_available: allOf<keyof LiveUpdateAvailable>()(["type", "live"]),
 } satisfies Record<LiveServerFrame["type"], readonly string[]>;
 const CLIENT_FRAME_KEYS = {
   subscribe: allOf<keyof LiveSubscribe>()(["type", "sub", "view", "resume"]),
@@ -131,10 +134,11 @@ const EVENT_KEYS = allOf<keyof DispatchEvent>()([
   "trees",
 ]);
 /** The frames that are not one subscription's: freshness goes to every subscriber of the socket,
- *  heartbeat to the socket itself. */
+ *  heartbeat and update_available to the socket itself. */
 const SOCKET_WIDE: Partial<Record<LiveServerFrame["type"], true>> = {
   freshness: true,
   heartbeat: true,
+  update_available: true,
 };
 const TIMELINE_KEYS = allOf<keyof DeliveryTimelineWithMeasures>()([
   "window",
@@ -372,6 +376,12 @@ test("an error frame names its code and its message", () => {
 
 test("a heartbeat without a round-trip sample remains readable", () => {
   expect(heartbeat).toEqual({ type: "heartbeat" });
+});
+
+test("an update_available frame names the entry chunk of the one build every live process serves", () => {
+  expect(keysOf(updateAvailable)).toEqual(sorted(SERVER_FRAME_KEYS.update_available));
+  expect(updateAvailable.type).toBe("update_available");
+  expect(updateAvailable.live).toMatch(DASHBOARD_ENTRY_CHUNK_PATTERN);
 });
 
 test("a freshness frame carries the freshness object a delivery body carries, and the stale sources", () => {

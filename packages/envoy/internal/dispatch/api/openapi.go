@@ -942,7 +942,8 @@ var callerCodes = []apicode.Code{
 //
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
-//     refuseUnstorableParameters), and the server's own fault (INTERNAL);
+//     refuseUnstorableParameters), the retired page's BUILD_RETIRED (refuseRetiredPage), and the
+//     server's own fault (INTERNAL);
 //   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
 //     a read without that mark that holds no history (asOfNoHistory), which refuses a token
 //     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, asOfMemberReads,
@@ -977,7 +978,7 @@ var callerCodes = []apicode.Code{
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
 // with no store answers.
 func openAPIOperationCodes(route apiRoute) map[string]any {
-	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
+	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.BuildRetired, apicode.InternalError}
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}

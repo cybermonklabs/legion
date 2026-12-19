@@ -1660,6 +1660,14 @@ That ceiling is the one this job was given before its data moved to Bazel, the s
 Its test results upload on `if: failure()`, for the reason [the multiprocess job's traces](#multiprocess-traces) give: the project sets `retries: 0`.
 The merge job needs this job, as it needs every job of this workflow, and its verdict step reads no result of it, as it reads none of the embedder job's: this job uploads no blob report, and a failure of it fails the nightly workflow that calls this one.
 
+## Tab-updates target
+
+//packages/dispatch:e2e_tab_updates runs e2e/tab-updates.multiprocess.e2e.ts's one row on two envoy-dispatch processes of this tree against one Postgres behind the round-robin proxy: A serves this tree's dashboard (`:web_dist`) and B a second build of it (`:web_dist_second`, which differs from `:web_dist` only by its stamp, DISPATCH_BUILD), which `.github/scripts/dispatch-browser-built-inputs.sh --second-web-dist` hands B as DISPATCH_E2E_WEB_DIST_B.
+It sets DISPATCH_E2E_TAB_UPDATES=1, which names the file to e2e/playwright.config.ts (`namesTabUpdates`); //packages/dispatch:e2e_multiprocess, which globs the file into its data, sets no such variable and leaves it out.
+The row stops B and reads, in order, an open tab of B's page told of A's build on its live socket and that tab's next navigation loading A's page in full. It then moves B's registry stamps back so B retires 15 s later rather than the ten minutes production waits, and notifies every process (packages/dispatch/e2e/seed.ts, `retireTheStoppedBuildIn`), and reads, when A's build watch's timer fires, a second tab's socket closed with 4002, a request naming B's build answered `410 BUILD_RETIRED`, and the typed text that tab holds kept beside the Reload it offers.
+In ci.yaml it is a `test-x86_64` test the graph selects, with `leg-prepare:dispatch-host` like every target that runs Playwright on the host; it carries neither `slow` nor `merge-group-placement`, so a pull request whose change reaches it runs it.
+One run on a development box took 1.3 minutes for the stack's start and the row.
+
 ## Embedder
 
 The rows that read what the bar costs a model, which no other lane runs. The two tiers of

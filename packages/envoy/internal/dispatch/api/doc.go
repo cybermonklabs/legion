@@ -296,8 +296,8 @@
 //
 // The server tests retirement only for a valid entry chunk within pageBuildMaxBytes. The fleet
 // must have one live build with a different entry chunk.
-// That build’s dashboard_builds.first_started_at must be more than buildRetiredAfter ago.
-// No other build can have served within that interval.
+// That build’s dashboard_builds.first_started_at must be more than buildRetiredAfter (ten minutes)
+// ago. No other build can have served within that interval.
 //
 // A process writes last_started_at at boot, before it serves.
 // The retirement check counts the build as served before any page can load it from that process.
@@ -324,8 +324,27 @@
 // serving every socket during the retirement interval, while multiple builds are live, or if the
 // retirement read fails.
 //
-// On 4002 the dashboard stops reconnecting and offers Reload. Existing and new delivery or agent
-// views fail with BUILD_RETIRED.
+// While the fleet serves one build and the interval runs, a socket whose page names another
+// build's entry chunk is sent one update_available frame naming the live build's entry chunk
+// (LiveUpdateAvailable): as it opens, and, for the sockets already open, when the registry
+// notifies DashboardBuildsChannel that a process of a dashboard build joined or left (migration
+// 20261217022734), which every process's build watch hears (runDashboardBuildWatch). The watch
+// arms a timer for the end of the interval whenever one build not yet retired is live, and then
+// closes each open socket of another build with 4002 and the same log line, as one opening then is
+// closed. A process gone without deregistering leaves the registry at its prune, so its leaving is
+// told then.
+//
+// Once the interval has passed, every request whose Dispatch-Web-Build names a retired build is
+// answered 410 BUILD_RETIRED (apicode.BuildRetired, refuseRetiredPage) with Cache-Control no-store,
+// before anything reads, gates or writes it and before its Idempotency-Key is claimed. A request
+// naming no build, this process's own, or one that is not retired reads the registry at most once
+// and is served.
+//
+// On 4002 the dashboard stops reconnecting and offers Reload, or reloads a hidden page that loses
+// nothing. Existing and new delivery or agent views fail with BUILD_RETIRED. On a request's
+// 410 BUILD_RETIRED the page sends the request no more and stops every poll, focus and reconnect
+// fetch; a write the reader pressed that Dispatch refused so is kept, the page reloads, and the
+// reloaded page sends it again under its key.
 //
 // # Dashboard refresh after events
 //

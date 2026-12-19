@@ -1033,6 +1033,32 @@ test("a 4002 stops reconnecting and asks the shell for a reload", () => {
   }
 });
 
+// Once every live Dispatch process serves one build, Dispatch tells each page of another build
+// which one (`update_available`): the socket tells the shell, which offers its reload notice and
+// loads the next page the reader moves to in full. A frame naming the page's own build tells it
+// nothing, and the socket carries on as before either way.
+test("an update_available naming another build tells the shell, and one naming the page's own build does not", () => {
+  const script = runningPage("/assets/index-current.js");
+  const reasons: ReloadReason[] = [];
+  const stopReload = subscribeReload((reason) => {
+    reasons.push(reason);
+  });
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  try {
+    sockets.latest().open();
+    sockets.latest().receive({ type: "update_available", live: "/assets/index-current.js" });
+    expect(reasons).toEqual([]);
+    sockets.latest().receive({ type: "update_available", live: "/assets/index-next.js" });
+    expect(reasons).toEqual(["newer-build"]);
+    expect(live.state().state).toBe("open");
+    expect(sockets.sockets).toHaveLength(1);
+  } finally {
+    stop();
+    stopReload();
+    script.remove();
+  }
+});
+
 // No socket carries a subscription of a retired page again, so each one fails as Dispatch's
 // refusal of it would, and its view draws its failed line rather than waiting for ever: a delivery
 // view still loading rejects, one already drawn keeps its data and reads as a failed refetch, an

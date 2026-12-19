@@ -503,6 +503,7 @@
     "LiveServerFrame": "type",
     "LiveSubscribe": "type",
     "LiveUnsubscribe": "type",
+    "LiveUpdateAvailable": "type",
     "LiveView": "type",
     "LiveWritePauseState": "type",
     "MAX_BLOCK_ID_BYTES": "constant",
