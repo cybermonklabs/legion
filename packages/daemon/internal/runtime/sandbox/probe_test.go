@@ -65,13 +65,6 @@ func newProbeRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption
 	// finishes its pods itself, and an autoStart turned off once newRig had returned left a pass in
 	// that gap that could make a seeded Running Sandbox's pod scheduled and Running.
 	g := &probeRig{rig: newRig(t, objects, append([]rigOption{withoutAutoStart()}, options...)...), finishedUID: map[types.UID]bool{}}
-	g.standIn()
-	return g
-}
-
-// standIn answers the probe's log reads and Sandbox creates from what the probe rig holds, and
-// starts its stand-in for the probe's container and the garbage collector (containerAndCollector).
-func (g *probeRig) standIn() {
 	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if action.GetSubresource() != "log" {
 			return false, nil, nil
@@ -93,6 +86,7 @@ func (g *probeRig) standIn() {
 		return false, nil, nil
 	})
 	go g.containerAndCollector()
+	return g
 }
 
 // with edits what the stand-ins answer.
