@@ -2,14 +2,19 @@ import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamSubagent,
   type AgentStreamSubagentCall,
-  type AgentStreamToolStatus,
   agentStreamFirstLine,
   agentStreamSubagentEnded,
   capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamToolCallFields } from "@legion/pi-shared/agent-stream"
-import { AgentWork, type AgentWorkEnd } from "@legion/pi-shared/agent-work"
+import {
+  AgentWork,
+  type AgentWorkEnd,
+  type AgentWorkResult,
+  settledCallStatus,
+} from "@legion/pi-shared/agent-work"
+import { dated, when } from "../record-times"
 import type { CodexToolItem } from "./codex-tool-items"
 import {
   type CodexCallWork,
@@ -32,11 +37,12 @@ type ToolCallEvent = Extract<CodexTranscriptEvent, { kind: "tool-call" }>
 type ToolResultEvent = Extract<CodexTranscriptEvent, { kind: "tool-result" }>
 
 /** One of a child's last calls, by its id, which its result finds it by; `recorded` once the record
- *  Codex completed for it gave its status. */
+ *  Codex completed for it gave its status, and `answered` once its output came. */
 interface RecentCall {
   readonly id: string
   call: AgentStreamSubagentCall
   recorded?: true
+  answered?: true
 }
 
 /** What the session keeps of a child beside its state, which the session's work derives. */
@@ -85,16 +91,6 @@ function turnEnd(event: Extract<CodexTranscriptEvent, { kind: "turn-ended" }>): 
   return event.aborted ? "incomplete" : "completed"
 }
 
-/** A time a record of the rollout gives, where it gives one: an undated line reads at 0. */
-function dated(at: number | undefined): number | undefined {
-  return at === undefined || at <= 0 ? undefined : at
-}
-
-/** `at` as a lifecycle event carries it. */
-function when(at: number | undefined): { readonly at?: number } {
-  return at === undefined ? {} : { at }
-}
-
 /** The task the call `call` hands a subagent, as the table of kinds reads it from its arguments. */
 function callTask(call: ToolCallEvent | undefined): string | undefined {
   if (call === undefined) return undefined
@@ -107,6 +103,7 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
   const fields = codexCallFields(call.name, args, {
     at: call.at,
     ...(call.namespace !== undefined && { namespace: call.namespace }),
+    ...(call.plaintextArguments && { plaintextArguments: true }),
   })
   return fields.view?.kind === "subagent" ? fields.view.tasks[0]?.title : fields.title
 }
@@ -114,7 +111,7 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
 /**
  * The work a Codex session started, read from the session's own records and each child's own
  * rollout and mapped to the lifecycle events of `AgentWork`, which derives every state from them:
- * each child's, each call's that started work (`callStatus`), and the counts of the children the
+ * each child's, each call's that started work (`result`), and the counts of the children the
  * `subagents` frame leaves out.
  *
  * A child is a subagent keyed by its thread. A record of the call that started it only starts it,
@@ -200,9 +197,16 @@ export class CodexSubagents implements CodexCallWork {
     )
   }
 
-  /** The status of the call `toolCallId` by the work it started; undefined where it started none. */
-  callStatus(toolCallId: string): AgentStreamToolStatus | undefined {
-    return this.#work.callStatus(toolCallId)
+  /** The status and end of the result of the call `toolCallId`: the work it started gives them,
+   *  else `own` (`AgentWork.result`). */
+  result(toolCallId: string, own: AgentWorkResult): AgentWorkResult {
+    return this.#work.result(toolCallId, own)
+  }
+
+  /** Whether the child `thread` has ended. */
+  ended(thread: string): boolean {
+    const now = this.#work.state(thread)
+    return now !== undefined && agentStreamSubagentEnded(now.state)
   }
 
   /** A record Codex completed for one of the session's calls, with the call it is the record of
@@ -345,6 +349,7 @@ export class CodexSubagents implements CodexCallWork {
           codexCallFields(event.name, args, {
             at: event.at,
             ...(event.namespace !== undefined && { namespace: event.namespace }),
+            ...(event.plaintextArguments && { plaintextArguments: true }),
           }),
         )
         return true
@@ -372,7 +377,9 @@ export class CodexSubagents implements CodexCallWork {
         if (!child.recorded.has(event.callId)) {
           this.command(event, child.calls.get(event.callId), child.paginated)
         }
-        const status = this.#work.callStatus(event.callId) ?? "completed"
+        const recent = child.recentCalls.find((entry) => entry.id === event.callId)
+        if (recent !== undefined) recent.answered = true
+        const { status } = this.#work.result(event.callId, { status: "completed" })
         return (
           ((status === "completed" || status === "failed" || status === "incomplete") &&
             this.#settled(child, event.callId, status, false)) ||
@@ -395,6 +402,7 @@ export class CodexSubagents implements CodexCallWork {
     const list = this.#work
       .children()
       .map(({ endedAt, facts, id, startedAt, state, toolCallId }) => {
+        const ended = agentStreamSubagentEnded(state)
         const transcript =
           facts.path === undefined ? undefined : mint(codexCursorBody({ thread: id }))
         return {
@@ -409,12 +417,22 @@ export class CodexSubagents implements CodexCallWork {
           ...(facts.path !== undefined && { toolCount: facts.toolCount }),
           ...(facts.activity !== undefined && { activity: facts.activity }),
           ...(facts.recentCalls.length > 0 && {
-            recentCalls: facts.recentCalls.map((recent) => recent.call),
+            recentCalls: facts.recentCalls.map((recent) => this.#cardCall(recent, ended)),
           }),
           ...(transcript !== undefined && { transcript }),
         }
       })
     return { list, omitted: this.#work.omitted, runningOmitted: this.#work.runningOmitted }
+  }
+
+  /** The child's call `recent` as its card shows it: with the status the work it started gives
+   *  it, else its own (`AgentWork.result`), and `incomplete` where it has no result and the child
+   *  has ended (`settledCallStatus`). */
+  #cardCall({ answered, call, id }: RecentCall, childEnded: boolean): AgentStreamSubagentCall {
+    const own =
+      call.status === undefined ? undefined : this.#work.result(id, { status: call.status })
+    const status = settledCallStatus(own?.status, childEnded && answered !== true)
+    return status === undefined || status === call.status ? call : { ...call, status }
   }
 
   /** The child `thread` that a record written at `at` says the call `toolCallId` started, pending,

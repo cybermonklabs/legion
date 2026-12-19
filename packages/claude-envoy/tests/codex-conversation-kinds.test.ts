@@ -1311,6 +1311,8 @@ const functionCall = (id: string, name: string, args: object): object => ({
   },
 })
 
+// The rollout's record of a turn's end is a turn boundary: the shared publisher draws each call of
+// the turn with no result again, in its place, as incomplete.
 test("draws a call whose turn ended with no result again, in its place, as incomplete", async () => {
   const frames = await rowsFor([
     turnStarted("turn-stopped"),
@@ -1328,6 +1330,18 @@ test("draws a call whose turn ended with no result again, in its place, as incom
     [expect.objectContaining({ kind: "execute", status: "incomplete", title: "sleep 60" })],
   ])
   expect(drawn[1]?.at).toBe(drawn[0]?.at)
+})
+
+// A row shaped as a person's, such as an Envoy message handed over while the turn runs, ends no
+// turn: only the rollout's record of a turn's end, or the end of the process that wrote it, does.
+test("keeps a call running across a user-shaped row its turn takes before the call's result", async () => {
+  const frames = await rowsFor([
+    turnStarted("turn-busy"),
+    functionCall("busy", "exec_command", { cmd: "make test" }),
+    userMessage("envoy-mid-turn", ENVOY_CARD),
+  ])
+  expect(shownRows(frames).map((row) => row.id)).toEqual(["fc_busy", "envoy-mid-turn"])
+  expect(callStatuses(frames, "fc_busy")).toEqual(["in_progress"])
 })
 
 /** The first line of a rollout that keeps the record of every call Codex completes. */
@@ -1472,16 +1486,6 @@ test("draws a command an earlier process ran, whose record never came, as incomp
     await rowsFor([paginatedRollout, ...runningCommand(false)], NO_DELIVERIES, 1_800_000_000_000),
   )
   expect(results.map((result) => result.status)).toEqual(["incomplete"])
-})
-
-// Codex writes no end of a turn its process did not finish, so a later turn's start ends it.
-test("draws a call of an earlier turn that a new turn's start found with no result again, as incomplete", async () => {
-  const frames = await rowsFor([
-    turnStarted("turn-cut"),
-    functionCall("cut", "exec_command", { cmd: "sleep 60" }),
-    turnStarted("turn-next"),
-  ])
-  expect(callStatuses(frames, "fc_cut")).toEqual(["in_progress", "incomplete"])
 })
 
 test("shows an output whose call no row of the session names under Codex tool output, with its words", async () => {
@@ -3220,6 +3224,11 @@ test("follows a recorded multi-agent V2 subagent from its activity records: star
     const spawned = resultsOf(frames).filter((result) => result.toolCallId === V2_SPAWN)
     expect(spawned.map((result) => result.status)).toEqual(["in_progress", "completed"])
     expect(spawned.at(-1)).toMatchObject({ view: { kind: "subagent", children: [V2_THREAD] } })
+    // The spawn's own record ends at 1797639947626; the call's work, its subagent, ends later.
+    expect(spawned.map((result) => result.endedAt)).toEqual([
+      undefined,
+      Date.parse("2026-12-19T00:25:56.624Z"),
+    ])
     const ids = frames.map((frame) =>
       frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
     )
@@ -3487,18 +3496,62 @@ test.each(v2Activities)(
 const SEALED_MESSAGE = "gAAAAABrJc8LoCXMFlMs12PKQRf2CCI-_OPmHUqphwc0KcFOecnWSAW6ORdmk5_1lP7dXAA="
 
 // Codex 0.171.0 marks the `message` of V2's `send_message`, `followup_task` and `spawn_agent`
-// encrypted (core/src/tools/handlers/multi_agents_spec.rs:213-218, :246-251, :648-655), and the
-// Responses API may then return ciphertext there. V1's `send_input` marks nothing, so its message
-// is words whatever they look like, and a V2 message a provider left plain is words too.
+// encrypted (core/src/tools/handlers/multi_agents_spec.rs:213-218, :246-251, :650-656), and hands a
+// subagent such a message as encrypted content unless the call's record says the Responses API
+// encrypted none of its arguments, an empty `encrypted_function_args`
+// (core/src/tools/router.rs:69-85, core/src/tools/handlers/multi_agents_v2.rs:54-67). V1's
+// `send_input` marks nothing, so its message is words whatever they look like.
 const messageForms = [
-  ["V2's send_message holds ciphertext", "send_message", SEALED_MESSAGE, "/root/worker"],
-  ["V2's send_message holds words", "send_message", "Check the logs.", "Check the logs."],
-  ["V1's send_input holds a token's look", "send_input", SEALED_MESSAGE, SEALED_MESSAGE],
+  [
+    "V2's send_message holds ciphertext",
+    "send_message",
+    "collaboration",
+    undefined,
+    SEALED_MESSAGE,
+    "/root/worker",
+  ],
+  [
+    "V2's send_message holds words its record does not say are plain",
+    "send_message",
+    "collaboration",
+    undefined,
+    "Check the logs.",
+    "/root/worker",
+  ],
+  [
+    "V2's send_message holds words shaped as a token that its record says are plain",
+    "send_message",
+    "collaboration",
+    [],
+    "gAAAAAhello",
+    "gAAAAAhello",
+  ],
+  [
+    "V1's send_input holds a token's look",
+    "send_input",
+    undefined,
+    undefined,
+    SEALED_MESSAGE,
+    SEALED_MESSAGE,
+  ],
 ] as const
 test.each(messageForms)(
-  "titles a call whose message %s by what Codex marks encrypted and the value says",
-  async (_label, name, message, title) => {
-    const frames = await rowsFor([functionCall("said", name, { message, target: "/root/worker" })])
+  "titles a call whose message %s by what Codex's record of the call says it encrypted",
+  async (_label, name, namespace, sealed, message, title) => {
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          arguments: JSON.stringify({ message, target: "/root/worker" }),
+          call_id: "call_said",
+          id: "fc_said",
+          name,
+          ...(namespace !== undefined && { namespace }),
+          ...(sealed !== undefined && { encrypted_function_args: sealed }),
+          type: "function_call",
+        },
+      },
+    ])
     expect(lastCalls(frames).get(name)).toMatchObject({ kind: "subagent", title })
   },
 )

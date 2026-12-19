@@ -58,8 +58,6 @@ export interface CodexRowFacts {
   readonly toolName?: string
   /** For a result, the record Codex completed for its call. */
   readonly item?: CodexToolItem
-  /** For a call, that its turn ended with no result. */
-  readonly incomplete?: true
 }
 
 /** A row's message, as the shared publisher reads a host's message. */
@@ -206,8 +204,8 @@ export function codexRow(
       const tool: CodexCallFacts = {
         at: event.at,
         ...(event.namespace !== undefined && { namespace: event.namespace }),
+        ...(event.plaintextArguments && { plaintextArguments: true }),
         ...(facts.item !== undefined && { item: facts.item }),
-        ...(facts.incomplete && { incomplete: true }),
       }
       return {
         dispatchMessageId: undefined,

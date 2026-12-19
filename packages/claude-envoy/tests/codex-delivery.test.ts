@@ -734,6 +734,67 @@ describe("createCodexDelivery", () => {
     }
   })
 
+  /** A delivery of the inbox `directory` that holds two lines no write waits on, the rest of a
+   *  SessionStart context, whose first queue fails and then puts a file where the waiting lines'
+   *  directory was, so neither line can go back to wait. */
+  async function strandedLines(directory: string) {
+    await putInbox(directory, { content: "the rest", start: true }, "0-rest.start.json")
+    await putInbox(directory, { content: "the rest, continued", start: true }, "1-rest.start.json")
+    const waiting = join(directory, "waiting")
+    const queued: string[] = []
+    const warnings: string[] = []
+    let failures = 1
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      pollMs: 3_600_000,
+      queue: async ({ content }) => {
+        if (failures-- > 0) {
+          rmSync(waiting, { recursive: true })
+          writeFileSync(waiting, "not a directory")
+          throw new Error("codex queue exited 1")
+        }
+        queued.push(content)
+      },
+      sessionId: () => SESSION,
+      warn: (text) => warnings.push(text),
+    })
+    await delivery.turnEnded()
+    return { delivery, queued, unblock: () => rmSync(waiting), warnings }
+  }
+
+  // No frame brings such a line again, so a put-back that fails keeps it, and the lines after it
+  // wait behind it.
+  test("a waiting line no write waits on whose queue and put-back both fail is kept, and the next sweep queues it before every line after it", async () => {
+    const directory = inbox()
+    const { delivery, queued, unblock, warnings } = await strandedLines(directory)
+    try {
+      expect(queued).toEqual([])
+      expect(warnings.filter((text) => text.includes("kept to wait again"))).toHaveLength(2)
+      await delivery.turnEnded()
+      expect(queued).toEqual([])
+      unblock()
+      await delivery.turnEnded()
+      expect(queued).toEqual(["the rest", "the rest, continued"])
+    } finally {
+      await delivery.stop()
+    }
+  })
+
+  test("a stop puts a kept line back to wait for the session's next server, and says it is lost where it cannot", async () => {
+    const back = inbox()
+    const kept = await strandedLines(back)
+    kept.unblock()
+    await kept.delivery.stop()
+    expect(waitingLines(back)).toBe(2)
+    expect(kept.warnings.some((text) => text.includes("are lost"))).toBe(false)
+
+    const lost = await strandedLines(inbox())
+    await lost.delivery.stop()
+    expect(lost.warnings.filter((text) => text.includes("are lost"))).toEqual([
+      expect.stringContaining("2 waiting message(s)"),
+    ])
+  })
+
   test("closed sessions refuse delivery before reading an unavailable transcript", async () => {
     const unavailable = async (): Promise<never> => {
       throw new Error("the transcript is unavailable")

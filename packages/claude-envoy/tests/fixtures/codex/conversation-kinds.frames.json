@@ -2419,7 +2419,7 @@
       "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
       "toolName": "spawn_agent",
       "status": "completed",
-      "endedAt": 1794614362287,
+      "endedAt": 1794614364893,
       "view": {
         "children": ["01a28853-bd72-7e81-abef-00f93d2243c0"],
         "kind": "subagent"

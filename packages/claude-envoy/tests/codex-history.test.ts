@@ -536,6 +536,154 @@ test.each(yieldedCommands)(
   },
 )
 
+/** The status the part of the call `callId` goes out with in the last frame of `frames` that
+ *  holds it. */
+function callStatusIn(frames: readonly RowFrame[], callId: string): string | undefined {
+  for (const frame of frames.toReversed()) {
+    if (frame.kind !== "message") continue
+    const part = frame.message.parts.find(
+      (each) => each.type === "tool-call" && each.toolCallId === callId,
+    )
+    if (part?.type === "tool-call") return part.status
+  }
+  return undefined
+}
+
+/** A line of the session's rollout of the type `type`, dated `seconds` past 23:59 of the committed
+ *  rollout's day, before the rows after it start (`AFTER_KINDS`). */
+function turnLine(seconds: number, type: string, payload: object): string {
+  return JSON.stringify({
+    timestamp: new Date(AFTER_KINDS - 30_000 + seconds * 1_000).toISOString(),
+    type,
+    payload,
+  })
+}
+
+/** A turn whose `exec_command` `sleep 600` has no output, and that Codex ended with its record of
+ *  the turn's abort where `aborted`. */
+function unansweredTurn(aborted: boolean): string[] {
+  return [
+    turnLine(26, "event_msg", { type: "task_started", turn_id: "turn-cut" }),
+    turnLine(27, "response_item", {
+      arguments: JSON.stringify({ cmd: "sleep 600" }),
+      call_id: "call_unanswered",
+      id: "fc_unanswered",
+      name: "exec_command",
+      type: "function_call",
+    }),
+    ...(aborted
+      ? [
+          turnLine(28, "event_msg", {
+            reason: "interrupted",
+            turn_id: "turn-cut",
+            type: "turn_aborted",
+          }),
+        ]
+      : []),
+  ]
+}
+
+// A call with no result ends `incomplete` at the turn boundary its owner recorded: the rollout's
+// record of the turn's end, or the end of the earlier process that wrote the turn and no end of
+// it. A page past the ring reads it so, as the session's rows do.
+const unansweredForms = [
+  ["after its turn's end record", true, NOW],
+  ["after the earlier process that wrote its turn ended", false, 1_800_000_000_000],
+] as const
+test.each(unansweredForms)(
+  "reads a call left with no result as incomplete on a page of earlier turns, %s",
+  async (_label, aborted, now) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(
+      path,
+      rollout([...unansweredTurn(aborted), ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]),
+    )
+    const host = viewer(now)
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      const replay = await host.ask<AgentStreamReplay>(replayRequest)
+      expect(rows(replay.frames).map(keyOf)).not.toContain("fc_unanswered")
+      const paged = older(await host.pages(replay.earlier))
+      expect(callStatusIn(paged, "call_unanswered")).toBe("incomplete")
+    } finally {
+      await host.stop()
+    }
+  },
+)
+
+test("reads a call an earlier process left with no result as incomplete on the session's rows once its rollout is read", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(unansweredTurn(false)))
+  const host = viewer(1_800_000_000_000)
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    expect({
+      live: callStatusIn(rows(host.frames()), "call_unanswered"),
+      replay: callStatusIn(rows(replay.frames), "call_unanswered"),
+    }).toEqual({ live: "incomplete", replay: "incomplete" })
+  } finally {
+    await host.stop()
+  }
+})
+
+/** The line of a task's own rollout in which its `apply_patch` call asks to add a file, which no
+ *  output follows: its process ended during the call. */
+const TASK_PATCH = JSON.stringify({
+  timestamp: "2026-12-18T18:57:00.250Z",
+  type: "response_item",
+  payload: {
+    call_id: "call_task_patch",
+    id: "ctc_task_patch",
+    input: "*** Begin Patch\n*** Add File: count.txt\n+3\n*** End Patch\n",
+    name: "apply_patch",
+    status: "completed",
+    type: "custom_tool_call",
+  },
+})
+
+// A task whose process ended during its `apply_patch` has ended, so its page and its card read
+// the call it left with no result `incomplete`; while that process runs, the call runs.
+const patchingTasks = [
+  ["while its process runs", NOW, "in_progress"],
+  ["once the earlier process that ran it ended", 1_800_000_000_000, "incomplete"],
+] as const
+test.each(patchingTasks)(
+  "reads a task's apply_patch call with no result alike on its page and its card, %s",
+  async (_label, now, status) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
+    await writeFile(
+      join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
+      rollout([...TASK_ROLLOUT.slice(0, 3), TASK_PATCH]),
+    )
+    const host = viewer(now)
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      const card = await until("the task's apply_patch call on its card", () => {
+        const listed = host.frames().findLast((frame) => frame.kind === "subagents")
+        const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
+        return task?.recentCalls?.some((call) => call.toolName === "apply_patch") === true
+          ? task
+          : undefined
+      })
+      const taskPage = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
+      expect({
+        card: card.recentCalls?.find((call) => call.toolName === "apply_patch")?.status,
+        page: callStatusIn(rows(taskPage.frames), "call_task_patch"),
+      }).toEqual({ card: status, page: status })
+    } finally {
+      await host.stop()
+    }
+  },
+)
+
 const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
 /** The picture the committed rollout's `view_image` output holds, as base64. */
 const PICTURE =

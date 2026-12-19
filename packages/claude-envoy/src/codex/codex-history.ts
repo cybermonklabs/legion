@@ -77,8 +77,6 @@ export interface CodexRowSource {
   readonly toolName?: string
   /** For a tool result, the record Codex completed for its call (`CodexRowFacts.item`). */
   readonly item?: { readonly read: RolloutRead; readonly id: string }
-  /** For a call, that its turn ended with no result (`CodexRowFacts.incomplete`). */
-  readonly incomplete?: true
 }
 
 /** A row as the live view drew it: where it is, the place its message took, and the Dispatch
@@ -403,7 +401,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
           : codexRow(event, drawn.timestamp, drawn.context, {
               ...(drawn.toolName !== undefined && { toolName: drawn.toolName }),
               ...(item !== undefined && { item: item.item }),
-              ...(drawn.incomplete && { incomplete: true }),
             })
       // The words are the line's, which its digest proves; the row, its sender and its Dispatch
       // message must be the ones the live view drew.
@@ -469,9 +466,11 @@ function childRollout(path: string, thread: string): string | undefined {
  * reader that names each row this plugin delivered from the session's own inbox. Each event of a
  * line goes to `onEvent` and to the live view with where it was read.
  * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
- * (`CodexRollout`). Each subagent the session's records name is followed the same way in its own
- * rollout, from its first line, into the live view alone (`CodexAgentStream.childEvent`); one
- * whose rollout is not there yet is looked for again at the next record that names it.
+ * (`CodexRollout`); once every line the rollout held when this began is read, the live view is
+ * told so (`CodexAgentStream.caughtUp`). Each subagent the session's records name is followed the
+ * same way in its own rollout, from its first line, into the live view alone
+ * (`CodexAgentStream.childEvent`); one whose rollout is not there yet is looked for again at the
+ * next record that names it.
  */
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
@@ -517,9 +516,16 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
     },
     { warn, ...timing },
   )
+  let stopped = false
+  if (stream !== undefined) {
+    void parent.read().then(() => {
+      if (!stopped) stream.caughtUp()
+    })
+  }
   return {
     read: (signal) => parent.read(signal),
     stop: () => {
+      stopped = true
       parent.stop()
       for (const child of children.values()) child.stop()
     },

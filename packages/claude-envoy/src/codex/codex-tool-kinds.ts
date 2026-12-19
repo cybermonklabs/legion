@@ -25,6 +25,8 @@ import {
   type AgentStreamToolResultFields,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
+import { type AgentWorkResult, settledCallStatus } from "@legion/pi-shared/agent-work"
+import { dated } from "../record-times"
 import { type Json, record } from "./codex-json"
 import type { CodexImage } from "./codex-pictures"
 import { type CodexFileChange, type CodexToolItem, commandLine } from "./codex-tool-items"
@@ -143,14 +145,14 @@ export function codexItemTool(item: CodexCallItem): string {
 }
 
 /** What a call row's message carries beside its tool-call part for the table of kinds: when the
- *  call's record was written, the namespace Codex names its tool in, the record Codex completed
- *  for it where the row is drawn from that record alone (a code-mode script's nested call), and
- *  whether its turn ended with no result. */
+ *  call's record was written, the namespace Codex names its tool in, whether that record says the
+ *  Responses API encrypted none of its arguments, and the record Codex completed for it where the
+ *  row is drawn from that record alone (a code-mode script's nested call). */
 export interface CodexCallFacts {
   readonly at: number
   readonly namespace?: string
+  readonly plaintextArguments?: true
   readonly item?: CodexToolItem
-  readonly incomplete?: true
 }
 
 /** What a result row's message carries for the table of kinds: when its record was written, the
@@ -162,11 +164,11 @@ export interface CodexResultFacts {
   readonly images?: readonly CodexImage[]
 }
 
-/** What the session's work says of a call's result (`CodexSubagents`): the status the work the
- *  call started gives it, undefined for a call that started none, whose own record decides; and
- *  the subagents the record `item` of a call ties the call to that the session started. */
+/** What the session's work says of a call's result (`CodexSubagents`): the status and end the
+ *  work the call started gives it, else its own (`AgentWork.result`); and the subagents the record
+ *  `item` of a call ties the call to that the session started. */
 export interface CodexCallWork {
-  callStatus(toolCallId: string): AgentStreamToolStatus | undefined
+  result(toolCallId: string, own: AgentWorkResult): AgentWorkResult
   children(item: CodexToolItem): readonly string[]
 }
 
@@ -277,24 +279,35 @@ function words(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined
 }
 
-/** The token form of a value the Responses API encrypted (a Fernet token, `gAAAA…`). */
-const CIPHERTEXT = /^gAAAA[A-Za-z0-9_-]+=*$/
+/** The namespace Codex names multi-agent V2's tools in (core/src/tools/router.rs:71 at
+ *  rust-v0.171.0). */
+const V2_NAMESPACE = "collaboration"
+
+/** The multi-agent V2 tools whose `message` Codex marks encrypted
+ *  (core/src/tools/handlers/multi_agents_spec.rs:213-218, :246-251, :650-656 at rust-v0.171.0). */
+const SEALED_MESSAGE_TOOLS: Readonly<Record<string, true>> = {
+  followup_task: true,
+  send_message: true,
+  spawn_agent: true,
+}
 
 /**
- * The words of the `message` of the call `name` with the arguments `args`, or none where Codex
- * marks that field encrypted and the value is ciphertext. Codex 0.171.0 marks it on multi-agent
- * V2's `send_message`, `followup_task` and `spawn_agent` (core/src/tools/handlers/
- * multi_agents_spec.rs:213-218, :246-251, :650-656), whose V2 form requires a `task_name` (:157)
- * that V1's does not have. The mark says where the Responses API may encrypt a value, not that it
- * did: a provider that encrypts nothing returns the words, so the value's own form tells which.
+ * The words of the `message` of the call `name` in `namespace` with the arguments `args`, or none
+ * where Codex reads that message as ciphertext: a multi-agent V2 tool that marks it encrypted,
+ * whose record does not say the Responses API encrypted none of its arguments (`plaintext`). Codex
+ * decides so itself whether it hands the subagent that message as words or as encrypted content
+ * (core/src/tools/router.rs:69-85, core/src/tools/handlers/multi_agents_v2.rs:54-67 at
+ * rust-v0.171.0), never by how the value looks.
  */
-function messageWords(name: string, args: Json): string | undefined {
-  const said = words(args["message"])
-  const marked =
-    name === "send_message" ||
-    name === "followup_task" ||
-    (name === "spawn_agent" && args["task_name"] !== undefined)
-  return said !== undefined && marked && CIPHERTEXT.test(said.trim()) ? undefined : said
+function messageWords(
+  name: string,
+  namespace: string | undefined,
+  args: Json,
+  plaintext: boolean,
+): string | undefined {
+  const sealed =
+    namespace === V2_NAMESPACE && Object.hasOwn(SEALED_MESSAGE_TOOLS, name) && !plaintext
+  return sealed ? undefined : words(args["message"])
 }
 
 /** A call's title and the view its arguments or its record give. */
@@ -484,8 +497,13 @@ function namedTitle(name: string, namespace: string | undefined): Described {
 }
 
 /** A call's title and view from its arguments, as Codex holds them for the tool `name` in
- *  `namespace`. */
-function fromArguments(name: string, namespace: string | undefined, raw: unknown): Described {
+ *  `namespace`, whose record says the Responses API encrypted none of them where `plaintext`. */
+function fromArguments(
+  name: string,
+  namespace: string | undefined,
+  raw: unknown,
+  plaintext: boolean,
+): Described {
   const args = record(raw)
   const task = codexTaskTool(name, namespace)
   if (task !== undefined && args !== undefined) {
@@ -538,14 +556,15 @@ function fromArguments(name: string, namespace: string | undefined, raw: unknown
     // clear: a new subagent's `task_name`, else the `target` it writes to.
     case "spawn_agent":
     case "followup_task": {
-      const task = messageWords(name, args) ?? words(args["task_name"])
+      const task = messageWords(name, namespace, args, plaintext) ?? words(args["task_name"])
       if (task !== undefined) return subagentTask(task)
       const target = words(args["target"])
       return target === undefined ? {} : { title: agentStreamFirstLine(target) }
     }
     case "send_message":
     case "send_input": {
-      const said = messageWords(name, args) ?? words(args["target"]) ?? words(args["id"])
+      const said =
+        messageWords(name, namespace, args, plaintext) ?? words(args["target"]) ?? words(args["id"])
       return said === undefined ? {} : { title: agentStreamFirstLine(said) }
     }
     // A hosted picture's call holds the prompt Codex revised the model's request to
@@ -741,20 +760,18 @@ function resultView(
   }
 }
 
-/** A time a record of the rollout gives, where it gives one: an undated line reads at 0. */
-function dated(at: number | undefined): number | undefined {
-  return at === undefined || at <= 0 ? undefined : at
-}
-
 /** A call's fields: its kind by its name and namespace, its title and view from the record Codex
  *  completed for it where its row is drawn from that record, else from its arguments, its status,
  *  and when it started. A call this describes no title of goes out titled by its tool's name
- *  (`AgentStreamPublisher`). A subagent call that failed, or whose turn ended with no result,
- *  started no task its records name, so it asks for none and is titled by its tool's name. */
+ *  (`AgentStreamPublisher`). A call with no record reads `in_progress` until its turn ended with
+ *  no result to it (`turnEnded`, `settledCallStatus`). A subagent call that failed or ended
+ *  `incomplete` started no task its records name, so it asks for none and is titled by its tool's
+ *  name. */
 export function codexCallFields(
   name: string,
   args: unknown,
   facts: CodexCallFacts | undefined,
+  turnEnded = false,
 ): AgentStreamToolCallFields {
   const item = facts?.item
   const namespace =
@@ -764,12 +781,13 @@ export function codexCallFields(
         ? item.server
         : facts?.namespace
   const kind = codexToolKind(name, namespace)
-  const status: AgentStreamToolStatus = facts?.incomplete
-    ? "incomplete"
-    : item === undefined
-      ? "in_progress"
-      : (itemStatus(item) ?? "completed")
-  const described = item === undefined ? fromArguments(name, namespace, args) : fromItem(item)
+  const own: AgentStreamToolStatus =
+    item === undefined ? "in_progress" : (itemStatus(item) ?? "completed")
+  const status = settledCallStatus(own, turnEnded) ?? own
+  const described =
+    item === undefined
+      ? fromArguments(name, namespace, args, facts?.plaintextArguments === true)
+      : fromItem(item)
   const { title, view } =
     described.view?.kind === "subagent" && (status === "failed" || status === "incomplete")
       ? namedTitle(name, namespace)
@@ -784,10 +802,10 @@ export function codexCallFields(
   }
 }
 
-/** The fields of the result of the call `toolCallId`: its status and end, and its view. The work
- *  the call started gives its status, with no end while any of it runs (`work`); a call that
- *  started none reads as the record Codex completed for it says, and one with no record is final.
- *  Its view is what only that record says, and the subagents it ties the call to that the session
+/** The fields of the result of the call `toolCallId`: its status and end, and its view. Its own
+ *  status and end are what the record Codex completed for it says, and one with no record is
+ *  final at its own time; the work the call started gives both in their place (`work`). Its view
+ *  is what only that record says, and the subagents it ties the call to that the session
  *  started. */
 export function codexResultFields(
   facts: CodexResultFacts | undefined,
@@ -795,12 +813,11 @@ export function codexResultFields(
   work: CodexCallWork,
 ): Omit<AgentStreamToolResultFields, "images"> {
   const item = facts?.item
-  const worked = toolCallId === undefined ? undefined : work.callStatus(toolCallId)
-  const status = worked ?? (item === undefined ? "completed" : (itemStatus(item) ?? "completed"))
-  const endedAt =
-    status === "in_progress"
-      ? undefined
-      : (item?.endedAt ?? (worked === undefined ? dated(facts?.at) : undefined))
+  const ownStatus = item === undefined ? "completed" : (itemStatus(item) ?? "completed")
+  const ownEnd = ownStatus === "in_progress" ? undefined : (item?.endedAt ?? dated(facts?.at))
+  const own: AgentWorkResult =
+    ownEnd === undefined ? { status: ownStatus } : { endedAt: ownEnd, status: ownStatus }
+  const { endedAt, status } = toolCallId === undefined ? own : work.result(toolCallId, own)
   const view = item === undefined ? undefined : resultView(item, work.children(item))
   return {
     status,
@@ -829,8 +846,13 @@ function listedImages(images: unknown, message: unknown): AgentStreamHostImage[]
  */
 export function codexToolDescriber(work: CodexCallWork): AgentStreamToolDescriber {
   return {
-    call: (call, message) =>
-      codexCallFields(call.name, call.arguments, record(message)?.["tool"] as CodexCallFacts),
+    call: (call, message, _streaming, turnEnded) =>
+      codexCallFields(
+        call.name,
+        call.arguments,
+        record(message)?.["tool"] as CodexCallFacts,
+        turnEnded,
+      ),
     images: (message) =>
       record(message)?.["role"] === "user"
         ? listedImages(record(message)?.["images"], message)

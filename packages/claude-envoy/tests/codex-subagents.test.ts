@@ -28,6 +28,14 @@ function started(thread: string, at: number) {
   } as const
 }
 
+/** The status the work the call `id` started gives its result (`CodexSubagents.result`);
+ *  undefined for a call that started none, which keeps its own. */
+function workStatus(subagents: CodexSubagents, id: string): AgentStreamToolStatus | undefined {
+  const own = { status: "completed" } as const
+  const result = subagents.result(id, own)
+  return result === own ? undefined : result.status
+}
+
 test("a subagent forgotten past the cap is made again by no later record of its start, and is counted once", () => {
   const since = 1_000
   const subagents = new CodexSubagents(since)
@@ -223,13 +231,13 @@ test.each(endRecords)(
     const moved: string[] = []
     const subagents = pastTheCap(since, moved)
     expect(subagents.list(() => undefined)).toMatchObject({ omitted: 1, runningOmitted: 1 })
-    expect(subagents.callStatus("call_thread-0")).toBe("in_progress")
-    expect(subagents.callStatus("call_thread-1")).toBe("in_progress")
+    expect(workStatus(subagents, "call_thread-0")).toBe("in_progress")
+    expect(workStatus(subagents, "call_thread-1")).toBe("in_progress")
     moved.length = 0
 
     expect(end(subagents, since + 100)).toBe(true)
     expect(subagents.list(() => undefined)).toMatchObject({ omitted: 1, runningOmitted: 0 })
-    expect(subagents.callStatus("call_thread-0")).toBe(state)
+    expect(workStatus(subagents, "call_thread-0")).toBe(state)
     expect(moved).toEqual(["call_thread-0"])
   },
 )
@@ -249,7 +257,7 @@ test("a record older than the one that gave a subagent its state when the list l
   const olderWait = JSON.stringify({ status: { "thread-0": { completed: "The first task." } } })
   expect(subagents.waited(olderWait, since + 400)).toBe(false)
   expect(subagents.list(() => undefined)).toMatchObject({ runningOmitted: 1 })
-  expect(subagents.callStatus("call_thread-0")).toBe("in_progress")
+  expect(workStatus(subagents, "call_thread-0")).toBe("in_progress")
 
   expect(
     childLines(subagents, "thread-0", [
@@ -257,7 +265,7 @@ test("a record older than the one that gave a subagent its state when the list l
     ]),
   ).toBe(true)
   expect(subagents.list(() => undefined)).toMatchObject({ runningOmitted: 0 })
-  expect(subagents.callStatus("call_thread-0")).toBe("completed")
+  expect(workStatus(subagents, "call_thread-0")).toBe("completed")
 })
 
 /** The record of a `send_message_to_thread` call that the terminal's task tools, as the MCP server

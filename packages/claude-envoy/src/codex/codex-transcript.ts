@@ -138,6 +138,10 @@ export type CodexTranscriptEvent =
        *  multi-agent tools a `tool_search` brings in. */
       readonly namespace?: string
       readonly arguments: string
+      /** The call's record says the Responses API encrypted none of its arguments: its
+       *  `encrypted_function_args` is an empty list (protocol/src/models.rs:1236-1238 at
+       *  rust-v0.171.0). */
+      readonly plaintextArguments?: true
       readonly at: number
     }
   | {
@@ -1167,6 +1171,7 @@ function lineEvents(
         if (callId === undefined) return []
         const args = payload["arguments"] ?? payload["input"]
         const namespace = text(payload["namespace"])
+        const sealed = payload["encrypted_function_args"]
         return [
           {
             arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
@@ -1176,6 +1181,7 @@ function lineEvents(
             kind: "tool-call",
             name: text(payload["name"]) ?? "tool",
             ...(namespace !== undefined && { namespace }),
+            ...(Array.isArray(sealed) && sealed.length === 0 && { plaintextArguments: true }),
           },
         ]
       }
