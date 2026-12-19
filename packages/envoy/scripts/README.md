@@ -197,12 +197,13 @@ times past the judge's settle window following the read.
 - `recreate-live`: recreates the session bucket under a running listener before the next possible
   self-health tick, so the tick cannot be what reads it, in two shapes: an old stream shorter than
   the new one, and one longer (the old bucket's records written three times). The old bucket has a
-  30 s `MaxAge` (the listener adopts a bucket's), 1,000 `same` and 1,000 `chg` sessions, and `hb`,
+  30 s `MaxAge` (the listener adopts a bucket's), 3,000 `same` and 3,000 `chg` sessions, and `hb`,
   whose old record expires 3.5 s after the recreate; the new one holds `same` unchanged, `chg` with
-  changed titles, 1,000 `new` and `hb` renewed. The recreate lands between two of the watcher's
-  stream probes, and NATS is stopped for 4 s from the watcher's `bucket was recreated under its
-  watcher` line, so `hb`'s old record expires after the copy stopped following and before the read
-  delivers its renewal. Each shape passes when the watcher logs that finding and completes the read
+  changed titles, 3,000 `new` and `hb` renewed. The recreate lands 200 ms after a watcher probe,
+  leaving most of the two-second interval for the fill. NATS is stopped for 4 s from the watcher's
+  `bucket was recreated under its watcher` line, so `hb`'s old record expires after the copy stopped
+  following and before the read delivers its renewal. Each shape passes when the watcher logs that
+  finding and completes the read
   of the new bucket before the tick, with no self-health failure or rebuild; every `GET
   /v1/sessions` answer lists every record of the old copy, `hb` included, until the read completes;
   none answered before a line says the copy stopped following lists records only the new bucket has
@@ -211,13 +212,11 @@ times past the judge's settle window following the read.
   new bucket. A listener that finds a recreate only by the self-health tick's `Check` fails both
   shapes: the longer one shows nothing of the new bucket before the tick, the shorter one part of
   it. `refillrig recreate -fill-log` records when each record of the fill was acknowledged, so a
-  read that begins before the fill is done is judged against what the bucket held. NATS sends the
-  first 2 MB of the new bucket at once, without waiting for the listener (the push consumer's
-  flow-control window). In an agent pod with 2 CPUs it had sent all 3,001 records about 18 ms after
-  the read began, and the stop on the finding line came 0.2 to 24 ms after that line. A stop that
-  comes after the send holds nothing back, and the shape is `INVALID`: the one at 24 ms was. So a
-  shape that is `INVALID` runs again on a fresh NATS and listener, up to three attempts in all, with
-  a later attempt's evidence in `recreate-live/<shape>-attempt-<n>`. A missed window is never a
+  read that begins before the fill is done is judged against what the bucket held. NATS can send
+  2 MB before the listener acknowledges more (the push consumer's flow-control window); the 9,001
+  records exceed that window, so the stop can hold the read back. A shape that is `INVALID` runs
+  again on a fresh NATS and listener, up to three attempts in all, with a later attempt's evidence
+  in `recreate-live/<shape>-attempt-<n>`. A missed window is never a
   pass, so another attempt changes no judgement. A `PASS` or `FAIL` on a later attempt says so and
   quotes the `INVALID` reason of each earlier attempt. Three `INVALID` attempts give `INVALID`, with
   all three reasons.

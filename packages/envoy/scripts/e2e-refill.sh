@@ -240,7 +240,7 @@ readonly boot_count=40000
 # 4 s stop below); that record expires this long after the recreate; NATS is stopped this long from
 # the watcher's finding, well under the 10 s the listener's JetStream requests wait, so the read of
 # the new bucket comes after that expiry; the longer shape writes same and chg this many times more.
-readonly live_count=1000
+readonly live_count=3000
 readonly live_ttl_seconds=30
 readonly live_renewed_expiry_ms=3500
 readonly live_stop_seconds=4
@@ -725,10 +725,11 @@ run_interrupt() {
 # The old session bucket has a 30 s MaxAge and holds hb, written so its old record expires 3.5 s
 # after the recreate, and same and chg, written pads+1 times, which makes the old stream shorter (0)
 # or longer (2) than the new one. The recreate lands 2 to 4 s after the latest possible tick,
-# before the next, with the listener running, and 1 s after one of the session watcher's stream
-# probes, which it sends every 2 s from its first read: the fill, some 100 ms, is done before the
-# next probe finds the new stream. The new bucket holds new, chg at a changed value, same as it was
-# and hb renewed. NATS is stopped for 4 s from the moment the watcher logs that finding, which holds
+# before the next, with the listener running, and 200 ms after one of the session watcher's stream
+# probes, which it sends every 2 s from its first read. This leaves most of the 2 s probe interval
+# for the larger fill to finish before the next probe finds the new stream. The new bucket holds
+# new, chg at a changed value, same as it was and hb renewed. NATS is stopped for 4 s from the
+# moment the watcher logs that finding, which holds
 # the read of the new bucket back, so hb's old record expires after the copy stopped following and
 # before the read delivers its renewal: the copy must keep it. A listener that finds a recreate only
 # by the tick's Check fails both shapes.
@@ -750,7 +751,7 @@ live_shape() {
   monitor_ms=$((monitor_ns / 1000000))
   # The first tick at least live_ttl_seconds - 4 s ahead, so hb's write, live_ttl_seconds - 3.5 s
   # before the recreate, is still ahead too. Schedule from the later bound on ticker start.
-  recreate_ms=$((monitor_ms + ((now_ms + live_ttl_seconds * 1000 - 4000 - monitor_ms) / 30000 + 1) * 30000 + 2000 + (3000 - (monitor_ms - probe_ms) % 2000) % 2000))
+  recreate_ms=$((monitor_ms + ((now_ms + live_ttl_seconds * 1000 - 4000 - monitor_ms) / 30000 + 1) * 30000 + 2000 + (2200 - (monitor_ms - probe_ms) % 2000) % 2000))
   say "recreate-live (${shape}): recreating the session bucket in $(((recreate_ms - now_ms) / 1000)) s, $(((recreate_ms - monitor_ms) % 30000)) ms after the latest possible self-health tick"
   sleep_until_ms $((recreate_ms + live_renewed_expiry_ms - live_ttl_seconds * 1000))
   renewed_from="$(date +%s%N)"
@@ -814,17 +815,10 @@ run_recreate_live() {
 # which attempt it ended and quotes the INVALID reason of each earlier attempt. Three INVALIDs are
 # INVALID, with all three reasons.
 #
-# An attempt can miss the window it means to observe. NATS sends the first 2 MB of the new bucket
-# at once, without waiting for the listener: that is the push consumer's flow-control window. The
-# new bucket holds 3,001 records, about 0.9 MB, and NATS has sent all of it about 18 ms after the
-# read begins. A stop after that does not hold the read back: the listener reads what it was sent
-# (in 95 to 220 ms) and completes the read while NATS is stopped. In an agent pod with 2 CPUs the
-# stop on the finding line came 0.2 to 24 ms after that line, and the attempt whose stop came 24 ms
-# after it missed the window. On a faster machine NATS sends sooner: on a 4-CPU build Job 2 of 8
-# shapes missed the window. A missed window is INVALID, never a PASS, so a new attempt keeps every
-# judgement the same. A larger set count does not help: the window grows only past 2 MB, between
-# 2,500 and 3,000 records a set. At 3,000 the fill took 0.63 to 0.86 s in the pod, and once the
-# probe 1 s after the recreate came only 25 ms after the fill ended.
+# A stop can miss the intended window if NATS has sent the whole new bucket before it arrives. A
+# set of 3,000 makes the new bucket larger than the 2 MB initial push-consumer flow-control window,
+# so the scan needs data beyond that window; the recreate starts 200 ms after a probe to give the
+# larger fill most of the next probe interval. A missed window remains INVALID, never a PASS.
 live_attempts() {
   local shape=$1 pads=$2 attempts=3 attempt=1 dir="recreate-live/$1" earlier="" word
   while :; do
