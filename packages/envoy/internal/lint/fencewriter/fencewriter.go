@@ -11,9 +11,10 @@
 //
 // The rule reads each statement as package sqltext folds it, in every non-test file of the module,
 // for a write of the table under any of the names a statement gives it, and each Identifier literal
-// that names the table (fenceTableIdentifiers), which a CopyFrom takes. A table name built at run
-// time is beyond it. A test writes the fence directly on purpose, to seed a state, so test files
-// are outside it, as are the migrations, which no Go analyzer reads.
+// that names the table (fenceTableIdentifiers), which a CopyFrom takes. Beyond it are a table name
+// built at run time, an SQL comment between a write's verb and the table, and a schema name written
+// apart from the table (public . legion_fences). A test writes the fence directly on purpose, to
+// seed a state, so test files are outside it, as are the migrations, which no Go analyzer reads.
 package fencewriter
 
 import (

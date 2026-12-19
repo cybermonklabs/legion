@@ -147,8 +147,8 @@ func (e *FenceNotCheckedError) Error() string {
 }
 
 // ErrFenceBusy is a raise whose wait for one of its locks outlasted RaiseLockTimeout: a daemon
-// write's transaction held the gate, or a registration held the activation lock, for longer. The
-// raise changed nothing. The API answers it 503 FENCE_BUSY.
+// write's transaction or another raise held the gate, or a registration held the activation lock,
+// for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
 var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
 
 // selectFence is ReadFence's statement: the one row of the project's fence, by its primary key.

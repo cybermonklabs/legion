@@ -80,8 +80,8 @@ import (
 // expected_revision, the revision of the fold it replaces: a stored fold at another revision answers
 // 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom). So a writer that reads the
 // set, decides, and writes loses no change of the fold made between its read and its write. A
-// by-session write that keeps every pair of the fold (a change of a claim or a works_step, or a
-// session the fold does not show) leaves the revision, so a later write of those two routes that
+// by-session write that keeps every pair of the fold (such as a change of a claim, or of a session
+// the fold does not show) leaves the revision, so a later write of those two routes that
 // names it replaces that write's set with no refusal. The daemon names none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
