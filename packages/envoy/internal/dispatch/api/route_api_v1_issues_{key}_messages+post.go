@@ -16,7 +16,9 @@ var _ = declareRoute(routeDecl{
 		"reply_block. The reply event uses a shorter preview of that excerpt as reply_body. quote and " +
 		"occurrence select text from the named block on all three message routes, using the same matching " +
 		"rules as a comment quote. A block quote ambiguity does not include candidate ranges. A reply written " +
-		"before deletion keeps its body and place in the thread.",
+		"before deletion keeps its body and place in the thread. A recognized server bound ending a targeted " +
+		"send after message storage still answers 201 with the stored message. An unsent attempt remains " +
+		"pending for the delivery sweep; interrupted settlement finishes in the background.",
 	Handler:    (*server).createMessage,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: scopeProject,

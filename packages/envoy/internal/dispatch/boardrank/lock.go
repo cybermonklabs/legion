@@ -13,8 +13,14 @@ import (
 
 // Lock takes project's board rank lock until tx ends. Its key is hashtext of the project's name,
 // so two project names can share one key. An ordinary move and a create take it, as every earlier
-// release does, before the owner locks.
+// release does, before the owner locks. A caller's write waits for it no later than its
+// write-request bound, by the owner locks' rule (store.BoundCallerLockWait): a lock not granted
+// by then fails with that bound's deadline, which the API answers 503 DOC_SERVICE_UNAVAILABLE,
+// and the caller's transaction, which has written nothing that took effect, rolls back. The
+// server's own work, whose mark is taken off, waits on ctx alone.
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
+	ctx, cancel := store.BoundCallerLockWait(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock the board rank of project %s: %w", project, err)
 	}
@@ -68,8 +74,14 @@ func TryRankKeys(ctx context.Context, tx pgx.Tx, projects []string) error {
 
 // WaitKey waits for the board rank key of contended alone, in a transaction of its own that holds
 // no owner or dependency lock, and releases it before it returns. The writer calls it only after
-// the attempt that met the key has rolled back. ctx bounds the wait.
+// the attempt that met the key has rolled back. ctx bounds the wait, and so does the caller's
+// write-request bound, by the owner locks' rule (store.BoundCallerLockWait), over the whole
+// transaction: a wait either ends returns the bounded context's error, which the API answers
+// 503 DOC_SERVICE_UNAVAILABLE for a caller's write, and the move, whose attempt has rolled back,
+// has changed nothing.
 func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error {
+	ctx, cancel := store.BoundCallerLockWait(ctx)
+	defer cancel()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err

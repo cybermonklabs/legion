@@ -13,6 +13,16 @@
     "issue": {
       "$ref": "#/components/schemas/Issue"
     },
+    "unwritten": {
+      "items": {
+        "enum": [
+          "comment",
+          "recovery_mark"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

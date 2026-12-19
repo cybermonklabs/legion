@@ -24,8 +24,9 @@ const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
 
 // Limit is the memory this process may use: its Go memory limit where one is set (GOMEMLIMIT, or
 // debug.SetMemoryLimit before the first call), else its cgroup's memory.max, else 0 for none
-// known. A deployment sets the container's memory limit and no GOMEMLIMIT, so the cgroup is what
-// says how large a pod is.
+// known. A deployment sets the container's memory limit and no GOMEMLIMIT, and the server's boot
+// sets its Go memory limit to 90% of that container limit before it sizes a cache (cmd/dispatch's
+// setGoMemoryLimit), so a serving process reads that Go limit, and the cgroup where none is set.
 func Limit() int64 {
 	return limitOf(debug.SetMemoryLimit(-1), func() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) })
 }

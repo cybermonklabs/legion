@@ -1,3 +1,8 @@
+import {
+  type StatusChangeUnwrittenPart,
+  statusChangeHasUnwritten,
+  unwrittenPartsText,
+} from "@legion/contracts/dispatch-api-limits";
 import type { ISSUE_STATUS_OPTIONS } from "@legion/contracts/dispatch-tools";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -38,6 +43,17 @@ export function isParentStatusConflict(error: unknown): error is ApiError {
  *  names it: move the open issues under the issue with it, unlink its open children, or move its
  *  parents into work. */
 export type ParentStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
+
+/** Plain-words account of the parts of a status change of `key` that Dispatch still did not write
+ *  after the repeat, or `undefined` when every part was written. */
+export function unwrittenStatusChangeNote(
+  key: string,
+  parts: readonly StatusChangeUnwrittenPart[] | undefined
+): string | undefined {
+  const what = unwrittenPartsText(key, parts);
+  if (what === undefined) return undefined;
+  return `${key}'s status change was saved, but Dispatch did not ${what}.`;
+}
 
 /** Whether the issue page knows `issue` has a parent or an open child: only then can the rule
  *  refuse a write of its status. */
@@ -155,6 +171,9 @@ export interface ParentStatusMove {
   /** Why the last move's dry run was refused, until the next move. */
   readonly refusal: unknown;
   readonly question: ParentStatusQuestion | undefined;
+  /** Plain-words note naming any parts of the last landed status change Dispatch still did not
+   *  write after the repeat, until the next move. */
+  readonly unwritten: string | undefined;
 }
 
 /** The options the question offers for the issues that hold a write: the children's two where a
@@ -248,6 +267,7 @@ export function useParentStatusMove(): ParentStatusMove {
   const writes = useWrites();
   const [pending, setPending] = useState<StatusPick>();
   const [refusal, setRefusal] = useState<unknown>();
+  const [unwritten, setUnwritten] = useState<string>();
   const [asking, setAsking] = useState<Asking>();
   /** Whether a move is checking or asking: current in the task that starts one, so a second
    *  press in that task waits for the check (`checking`) or, while the question is open, does
@@ -269,6 +289,7 @@ export function useParentStatusMove(): ParentStatusMove {
     label: ({ input, key }: StatusChangePress) => `${key} set to ${statusText(input.status)}`,
     target: ({ key }) => `issue:${key}`,
     request: ({ input, key }) => statusChangeRequest(key, input),
+    repeatOnce: statusChangeHasUnwritten,
   });
   const { mutateAsync: writeChange } = change;
 
@@ -363,6 +384,7 @@ export function useParentStatusMove(): ParentStatusMove {
       }
       if (busy.current) return { kind: "busy" };
       setRefusal(undefined);
+      setUnwritten(undefined);
       if (!next.related) {
         await next.patch();
         return { kind: "patched" };
@@ -416,6 +438,7 @@ export function useParentStatusMove(): ParentStatusMove {
         if (row.status === "refused" && row.refusal === conflict) writes.supersede(row.id);
       }
       setRefusal(undefined);
+      setUnwritten(undefined);
       return open({ key: pick.key, status: pick.status }, conflict);
     },
     [open, writes]
@@ -430,6 +453,7 @@ export function useParentStatusMove(): ParentStatusMove {
     writeChange({ input: optionInput(pick.status, option), key: pick.key }).then(
       (answer) => {
         landStatusChange(client, answer);
+        setUnwritten(unwrittenStatusChangeNote(pick.key, answer?.unwritten));
         end({ answer, kind: "changed" });
       },
       (error: unknown) => {
@@ -490,5 +514,5 @@ export function useParentStatusMove(): ParentStatusMove {
           status: asking.pick.status,
           writing: asking.writing,
         };
-  return { ask, move, pending, question, refusal };
+  return { ask, move, pending, question, refusal, unwritten };
 }

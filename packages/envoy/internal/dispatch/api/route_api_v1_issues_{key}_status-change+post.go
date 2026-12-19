@@ -34,7 +34,17 @@ var _ = declareRoute(routeDecl{
 		"DISPATCH_PARENT_STATUS_RULE is off. A conflicting entry’s status is the value the planned writes " +
 		"would leave. relation is parent or child. The error text names the visible conflicting issues and " +
 		"their statuses. The planner makes at most " + countInWords(parentLockAttempts, "attempt") + " to lock the affected issues. " +
-		"If every attempt finds that the issues changed, it applies nothing.",
+		"If every attempt finds that the issues changed, it applies nothing." +
+		" When a write-slot wait, caller's write-request bound, keyed run's limit or shutdown ends the finish " +
+		"after every step committed, the answer remains 200 with the stored issue and steps. unwritten names " +
+		"only the finish parts still owed: comment, recovery_mark or both, with recovery_mark only for a keyed " +
+		"call; an uncut answer omits unwritten. An eligible repeat under the same key writes only the missing " +
+		"finish work, not the committed issue steps, and returns the original issue and changed snapshots. " +
+		"Later issue events beyond expected_sequence and newly added children under include_children do not " +
+		"change that result. Completion records the answer as answered in the recovery point; later eligible " +
+		"repeats retain it even after an intervening completion attempt died or returned 5xx. A successful " +
+		"answer with a finished point or no point uses the existing replay path. A refused Dispatch-Going-Run " +
+		"permits only key-only answers, not handler execution or recovery writes.",
 	Handler:    (*server).changeIssueStatus,
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: scopeProject,

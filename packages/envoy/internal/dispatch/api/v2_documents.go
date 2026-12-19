@@ -998,7 +998,7 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 // decoder read, a body the request may leave out, then the refusal of an artifact that is no project
 // document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
+	r, _ = s.withResolvedCaller(r)
 	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return

@@ -329,7 +329,7 @@ func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person
 // it may read first (requireSeenIssue), then the writer the removal takes (subscriptionRemoverV1).
 // A person's removal reads no issue before the writer. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
+	r, _ = s.withResolvedCaller(r)
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)
 	if !ok {
@@ -359,7 +359,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 // artifact first (pathDocument), then the writer the removal takes (subscriptionRemoverV1), then the
 // refusal of an artifact that is no project document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
+	r, _ = s.withResolvedCaller(r)
 	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return

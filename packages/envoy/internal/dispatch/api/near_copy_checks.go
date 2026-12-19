@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The record of every answer the near-copy gate gives a create. Before it only a create forced
@@ -207,14 +206,17 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // own, outside every transaction of the create: a refusal's row, before the 409 it answers
 // (recordNearCopyRefusal), and the row of a create that went in, after the create's commit
 // (recordNearCopyCheck). The row is the gate's record of a create and no part of the create, so its
-// transaction takes no commit step a keyed request's context carries (store.WithoutBeforeCommit),
-// as a related-item check's rows do (insertRelatedChecks). Were a refusal's row to mark the
-// request's Idempotency-Key committed, a repeat after a crash before the 409 was kept would be
-// answered 409 KEY_COMMITTED, a create that landed and lost its answer, for a create that was
-// refused and made nothing; unmarked, the repeat runs the gate again and is answered as the gate
-// answers then. A create's row follows the create's own commit, which has marked the key already.
+// transaction runs on a context kept apart from the request (recordApart), as a related-item check's
+// rows do (insertRelatedChecks), and takes no commit step a keyed request's context carries
+// (store.WithoutBeforeCommit). Were a refusal's row to mark the request's Idempotency-Key
+// committed, a repeat after a crash before the 409 was kept would be answered 409 KEY_COMMITTED, a
+// create that landed and lost its answer, for a create that was refused and made nothing;
+// unmarked, the repeat runs the gate again and is answered as the gate answers then. A create's row
+// follows the create's own commit, which has marked the key already. The record is the server's own
+// bookkeeping, so its begin takes the caller's mark and write limiter off too
+// (store.WithoutCallerWriteDeadline): it holds no slot of the caller's write limit.
 func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.deps.Store.Pool.Begin(recordApart(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}

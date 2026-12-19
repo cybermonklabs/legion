@@ -169,8 +169,13 @@ func needsAddWaits(adds []string) issueWaitsInput {
 // lock. The two-key namespace is separate from Dispatch's one-key rank, document and event locks.
 // It is the one statement of a project's dependency lock: lockIssueDependencyWrite takes each
 // project's lock through it, and its id is hashtext of the project key, so a caller holding
-// several takes them in docs.ProjectsInLockOrder's order.
+// several takes them in docs.ProjectsInLockOrder's order. A caller's write waits for it no later
+// than its write-request bound, by the owner locks' rule (store.BoundCallerLockWait), and is
+// answered 503 DOC_SERVICE_UNAVAILABLE with its transaction rolled back when that bound ends the
+// wait.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
+	ctx, cancel := store.BoundCallerLockWait(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
@@ -205,8 +210,11 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // (TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks, issue_dependencies_test.go).
 //
 // The key is its own name rather than lockProjectIssueDependencies' namespace with a literal
-// second key, so a project whose key happens to hash to that literal cannot collide with it.
+// second key, so a project whose key happens to hash to that literal cannot collide with it. A
+// caller's write waits for it under its write-request bound, as for a project's lock.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
+	ctx, cancel := store.BoundCallerLockWait(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`); err != nil {
@@ -224,7 +232,10 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 // plain and its locks are advisory transaction locks, so none of it assigns the transaction an id
 // (INFRA-636): it is the first step of the write's read phase. project is the issue's own project,
 // targets are its blocked_by targets, parent is the parent it names ("" for none), and caller is
-// the one project the request's credential names, empty for a credential that names none.
+// the one project the request's credential names, empty for a credential that names none. A
+// caller's write waits for each of these locks no later than its write-request bound
+// (store.BoundCallerLockWait, in each lock's function), and is answered 503 DOC_SERVICE_UNAVAILABLE
+// with nothing changed when that bound ends a wait.
 //
 // The project locks are taken in lock id order, not key order, because the lock id is what
 // Postgres waits on: two key sets whose keys collide in hashtext would, in key order, take the

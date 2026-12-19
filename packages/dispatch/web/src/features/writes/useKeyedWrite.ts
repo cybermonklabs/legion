@@ -88,6 +88,9 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   ) => unknown;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
+  /** Whether a 2xx answer asks for the same request to be sent once more under the same key
+   *  (`WriteSpec.repeatOnce`). */
+  readonly repeatOnce?: (answer: TData) => boolean;
   /** Names the surface subject each press belongs to (`WriteSpec.subject`), such as
    *  `answer:<ask id>`, kept with the write across a reload so a surface drawn for that subject
    *  takes it up again (`drawnFor`, `kept`); `undefined` for a press of no subject. */
@@ -633,6 +636,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onSettled,
   onSuccess,
   refreshesUnanswered,
+  repeatOnce,
   request,
   subject,
   target,
@@ -686,6 +690,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        repeatOnce,
         subject: subject?.(variables),
       } as const;
       // A press made again under its own key (`again`) whose stopped row the shell's line still

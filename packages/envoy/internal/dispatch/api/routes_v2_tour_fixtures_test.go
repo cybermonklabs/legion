@@ -108,6 +108,14 @@ func newRouteTour(t *testing.T) *routeTour {
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
+	// tourPrincipalLogin signed in at a browser, and by the time that person sends a write their
+	// person is recorded: a cookie sign-in records it, and an IAP deployment records it at the
+	// person's first request. The header identity records each person it resolves, and a write
+	// resolves its caller before its query is decoded (holdWriteLimit), so without this the tour's
+	// refused write as that person would record the person and read as a change.
+	if err := principals.header.People.Record(context.Background(), tourPrincipalLogin); err != nil {
+		t.Fatalf("record the tour's signed-in person: %v", err)
+	}
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {

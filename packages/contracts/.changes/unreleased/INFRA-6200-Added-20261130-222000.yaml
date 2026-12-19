@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `StatusChangeAnswer`, the `200` of `POST /api/v1/issues/{key}/status-change` and of the
+  status-change form of `PATCH /api/v2/issues/{key}` in both OpenAPI documents, carries
+  `unwritten`, an optional list of `"comment"` and `"recovery_mark"`: the parts of the call's
+  finish, the comment on the issue it names and a keyed call's recovery mark, that a bound of
+  Dispatch's ended after every step committed, which a repeat under the same key writes. An
+  uncut call's answer leaves it out.
+time: 2026-11-30T22:20:00Z
+custom:
+    Issue: INFRA-6200

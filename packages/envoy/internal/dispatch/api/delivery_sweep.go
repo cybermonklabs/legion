@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -218,7 +219,8 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 		return nil
 	}
 	slog.Info("dispatch: resume deliveries a process left owed", "attempts", len(owed))
-	sending := context.WithoutCancel(ctx)
+	// The sends are the server's own work, so no caller's write bound reaches them.
+	sending := store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx))
 	pending := make(chan owedDelivery)
 	var wait sync.WaitGroup
 	for range min(broadcastDeliveryWorkers, len(owed)) {

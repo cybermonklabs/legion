@@ -1212,7 +1212,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 // writer subscriptionRemover resolves from the body the decoder read, a
 // body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
+	r, _ = s.withResolvedCaller(r)
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)
 	if !ok {

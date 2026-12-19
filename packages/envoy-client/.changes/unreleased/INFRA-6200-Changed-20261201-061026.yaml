@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `DispatchClient.changeIssueStatus` (`dispatch issue-update` with `--include-children`,
+  `--unlink-children` or `--include-parent`) sends the status change once more under the same
+  `Idempotency-Key` when Dispatch answers `unwritten` after a bound ended the finish transaction,
+  and returns the repeat's answer (at most one repeat); if the repeat ends without a 2xx answer,
+  the first answer stands since its steps already committed. When the answer still names `unwritten`
+  parts, `dispatch issue-update` prints a line naming each part not written (the comment on the
+  issue and/or the mark that records the change as finished) and includes `unwritten` in its tool
+  details.
+time: 2026-12-01T06:10:26Z
+custom:
+    Issue: INFRA-6200

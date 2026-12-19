@@ -600,7 +600,9 @@ func (c *gitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) 
 // fetch when none is out and the request's ctx has not ended. Once the read has answered, keep is
 // given its answer, under the same lock that takes the read out of reads, so a later request finds
 // either the read or what it kept. Each request waits until the read answers or its own ctx ends,
-// with ctx's error.
+// with ctx's error. The read is shared between its callers, so its context takes the caller's mark
+// and write limiter off too (store.WithoutCallerWriteDeadline): it holds no slot of any caller's
+// write limit, and no caller's bound ends it.
 func (c *gitHubSnippetFiles) shared(
 	ctx context.Context,
 	key string,
@@ -623,7 +625,7 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		go func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+			readCtx, cancel := context.WithTimeout(store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx)), store.GitHubSnippetReadTimeout)
 			defer cancel()
 			file, err := fetch(readCtx)
 			c.mu.Lock()

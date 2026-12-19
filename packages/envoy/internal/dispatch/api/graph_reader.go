@@ -113,7 +113,7 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // (withRequestViewer), so the handler resolves neither again.
 // withinSeenDocument asks it for every route whose path names a document.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
-	r = s.withResolvedCaller(r)
+	r, _ = s.withResolvedCaller(r)
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)

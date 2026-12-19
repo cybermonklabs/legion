@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -229,10 +228,12 @@ func (s *loopIDStore) held() map[string]int { return maps.Clone(s.loaded) }
 
 // --- what the seed sends -------------------------------------------------------------------
 
-// loopIssueTitle names one proposal's issue. The proposal's own name is the loop's, and the index
-// makes two proposals of one name two issues.
-func loopIssueTitle(pr *loopProposal) string {
-	return fmt.Sprintf("%s (proposal %04d)", pr.Name, pr.Index)
+// loopIssueTitle names one proposal's issue. The proposal's own name is the loop's, the index
+// makes two proposals of one name two issues, and the plan's identity (loopPlanID) makes two
+// plans' issues of one proposal two titles, while every run and resume of one plan names its
+// issue alike.
+func loopIssueTitle(planID string, pr *loopProposal) string {
+	return fmt.Sprintf("%s (proposal %04d, plan %s)", pr.Name, pr.Index, planID)
 }
 
 // loopIssueSpec is the issue's own primary document (spec.md, which every Dispatch issue is
@@ -465,13 +466,16 @@ type loopSend struct {
 	// the seed's session under the stack's shared bearer, which is what every write but the
 	// project create does.
 	person string
-	// accept lists the statuses other than 2xx this write takes as the object existing.
-	accept  []int
+	// exists is the code the route refuses an object that is already there with, which this write
+	// takes as the object existing (callResult.createStands); "" for none.
+	exists  string
 	localID func(body []byte) string
 	// match finds what the write made when it landed with no answer to give
 	// (callResult.landed): readBack's element whose field match holds what the write's body holds
-	// under match. Every title, name and body the seed writes is one object's own. An empty match is
-	// a write whose localID reads no answer at all (a resolve, the project).
+	// under match. An issue title carries its plan's identity, so no other plan's issue in the
+	// project shares it; a document name and a comment body are unique on their issue, which is the
+	// plan's own. An empty match is a write whose localID reads no answer at all (a resolve, the
+	// project).
 	match string
 }
 
@@ -497,8 +501,7 @@ func (w *loopWriter) send(ctx context.Context, s loopSend) (string, bool, error)
 		return "", false, ctx.Err()
 	}
 	landed := res.landed()
-	accepted := res.err == nil && slices.Contains(s.accept, res.status)
-	if !res.ok() && !accepted && !landed {
+	if !res.createStands(s.exists) {
 		w.refuse(s, res.status, loopAnswerCode(res))
 		return "", false, nil
 	}
@@ -526,29 +529,20 @@ func (w *loopWriter) send(ctx context.Context, s loopSend) (string, bool, error)
 
 // readBack finds what a landed write made in the list the GET of its own route answers - the
 // project's issues for an issue create, the issue's documents or comments for theirs, each of
-// which holds every object of its kind - as the element whose field s.match holds what s.body
-// holds under s.match: its key for an issue, else its id; "" when no element is.
+// which holds every object of its kind - as the sole element whose field s.match holds what
+// s.body holds under s.match: its key for an issue, else its id; "", nil when no element matches,
+// and "", err when the GET fails or more than one element matches.
 func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	path, id := s.url, "id"
 	if s.kind == loopKindIssue {
 		path, id = s.url+"?project="+url.QueryEscape(w.project), "key"
 	}
-	res := w.api.callRetry(ctx, "GET", path, who{}, nil)
-	if !res.ok() {
-		return "", fmt.Errorf("GET %s: %d %s", path, res.status, loopAnswerCode(res))
-	}
-	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal(res.body, &rows); err != nil {
-		return "", fmt.Errorf("GET %s: %w", path, err)
-	}
 	want, _ := s.body.(map[string]any)[s.match].(string)
-	for _, row := range rows {
-		var got, local string
-		if json.Unmarshal(row[s.match], &got) == nil && got == want && json.Unmarshal(row[id], &local) == nil {
-			return local, nil
-		}
+	found, err := w.api.findListed(ctx, path, s.match, want, id)
+	if found == nil {
+		return "", err
 	}
-	return "", nil
+	return found[0], nil
 }
 
 // loopAnswerCode names an answer the seed could not use: the error code Dispatch's body names, the
@@ -662,9 +656,10 @@ func (w *loopWriter) progress() {
 	}
 }
 
-// createProject creates the project every issue is created in. A project that is already there
-// answers 409, which the existing seed takes the same way (seed.go:125-131): the project exists,
-// which is all this write wanted.
+// createProject creates the project every issue is created in. The create is taken when it
+// succeeded, landed under its key, or answered PROJECT_EXISTS, as the seed takes its own project
+// create (seed.go seed): the project exists, which is all this write wanted. Any other answer, a
+// 409 KEY_IN_FLIGHT that outlived every retry among them, is a refusal like any other write's.
 //
 // It is the one write made as a person, seedPerson, so that the project names them as its
 // default assignee: the create takes the person creating it where the call names no login, and
@@ -674,7 +669,7 @@ func (w *loopWriter) createProject(ctx context.Context) error {
 		kind: loopKindProject, path: loopKindProject, route: "POST /api/v1/projects",
 		method: "POST", url: "/api/v1/projects", person: seedPerson,
 		body:    map[string]any{"key": w.project, "name": "Verified Linux spec loop " + w.project},
-		accept:  []int{http.StatusConflict},
+		exists:  "PROJECT_EXISTS",
 		localID: func([]byte) string { return w.project },
 	})
 	return err
@@ -686,7 +681,7 @@ func (w *loopWriter) proposal(ctx context.Context, index int) error {
 	key, ok, err := w.send(ctx, loopSend{
 		kind: loopKindIssue, path: loopIssuePath(index), route: "POST /api/v1/issues",
 		method: "POST", url: "/api/v1/issues",
-		body: map[string]any{"project": w.project, "title": loopIssueTitle(pr),
+		body: map[string]any{"project": w.project, "title": loopIssueTitle(w.planID, pr),
 			"spec": loopIssueSpec(pr), "force": true, "actor": loopSeedActorBody},
 		localID: localOfKey,
 		match:   "title",

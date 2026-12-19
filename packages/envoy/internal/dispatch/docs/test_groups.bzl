@@ -434,7 +434,6 @@ GROUPS = [
         "TestTheMarkingRuleNamesTheStatementsItMarksWith",
         "TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock",
         "TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes",
-        "TestTheReadBudgetFollowsTheGoMemoryLimit",
         "TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord",
         "TestTheRenderShadowReadsClassesForAParkedOnlyCommit",
         "TestTheRestoresFinderListsNoWorkOfARetiredSpec",

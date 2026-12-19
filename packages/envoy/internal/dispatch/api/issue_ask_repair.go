@@ -101,11 +101,12 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // is invented. Every record is dated when the pass writes it. Each issue is repaired in a
 // transaction of its own that holds the issue's owner lock and reads its state and asks again
 // under it, so two passes running at once serialise on that lock and the second finds nothing
-// left; a pass that finds nothing writes nothing and appends no event. One issue's failure is
-// logged and the pass goes on to the next; the returned error names how many failed. A restore
-// judges an approval request's form as a reopen does (spec_form.go), so deps are the routes' own
-// (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec included, never a set built
-// beside them.
+// left; a pass that finds nothing writes nothing and appends no event. Each issue's transaction
+// ends docs.WriteRequestBound after it begins (repairIssueAsksOf). One issue's failure, an end at
+// that bound among them, is logged and the pass goes on to the next; the returned error names how
+// many failed. A restore judges an approval request's form as a reopen does (spec_form.go), so
+// deps are the routes' own (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec
+// included, never a set built beside them.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
 	s := &server{deps: deps}
 	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
@@ -257,6 +258,9 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 		}
 		repair, err := s.repairIssueAsksOf(ctx, issueKey, nil)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				err = fmt.Errorf("the issue's write bound of %s ended its transaction, which rolled back, and the next pass repairs the issue: %w", s.issueAskWriteBound(), err)
+			}
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
 			unrepaired = append(unrepaired, issueKey)
@@ -274,8 +278,24 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // it commits through the document ledger before publishing the events it appended. Where opened is
 // not nil, it receives, once the repair has committed, the ids of the asks its restore opened
 // again, oldest first, which the ask repair's test hook answers (repairIssueAsksHook).
+//
+// The transaction ends docs.WriteRequestBound after it begins (issueAskWriteBound), inside the
+// pass's own bound. The pass is the server's own work, which carries no caller's mark, so Join
+// puts no bound on it (docs' boundCallerWrite), and a transaction waiting on a lock another writer
+// holds - the issue's owner lock, or a lock of one of its documents - would hold its connection
+// until the pass's own bound ended it, if the pass has one: 30 s at boot (cmd/dispatch), 5
+// minutes for an interval pass (issueAskRepairTimeout), spending the time of every issue after it.
+// It would hold no slot of the serving server's write limit: the pass runs on a server of its own
+// (RepairIssueAsks, RunIssueAskRepair), whose limiter is its own. A transaction the bound ends
+// rolls back, and the next pass repairs the issue (repairIssueAsks). The publish after the commit
+// runs under the pass's context, which the transaction's bound does not end. The test hook runs it
+// on the serving server under a caller's write request instead: there it holds a slot of that
+// server's write limit, and Join and the owner lock end at the caller's write-request bound.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
+	pass := ctx
+	ctx, cancel := context.WithTimeout(ctx, s.issueAskWriteBound())
+	defer cancel()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return repair, err
@@ -383,7 +403,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	if err := ledger.Commit(ctx); err != nil {
 		return IssueAskRepair{}, err
 	}
-	s.publish(ctx, appendedEvents(events...)...)
+	s.publish(pass, appendedEvents(events...)...)
 	if opened != nil {
 		*opened = restored
 	}
@@ -391,6 +411,17 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		s.log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}
 	return repair, nil
+}
+
+// issueAskWriteBound is how long a transaction of the server's own that writes an issue's asks -
+// an issue's of the ask repair's pass (repairIssueAsksOf), and a closed issue's sweep
+// (sweepClosedIssueAsksTx) - runs from its begin before it is ended (docs.WriteRequestBound;
+// issueAskWriteLimit in a test).
+func (s *server) issueAskWriteBound() time.Duration {
+	if s.issueAskWriteLimit > 0 {
+		return s.issueAskWriteLimit
+	}
+	return docs.WriteRequestBound
 }
 
 // askRepairHookAnswer is what the ask repair's test hook answers: the ids of the asks the repair

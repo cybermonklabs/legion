@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -813,12 +814,14 @@ const keepFetchedBound = 30 * time.Second
 // the request's end reached before it returned (commitPullRead.whole) was cut short rather than
 // answered, and nothing is applied for it. It runs on the request's values without its
 // cancellation, bounded by keepFetchedBound, since the request that would have bounded it has
-// ended. A read-only caller's read keeps nothing, as it stores nothing (plan D32).
+// ended. Its stores and records are the server's own bookkeeping, so it takes the caller's mark and
+// write limiter off too (store.WithoutCallerWriteDeadline): they hold no slot of the caller's write
+// limit. A read-only caller's read keeps nothing, as it stores nothing (plan D32).
 func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]commitPullRead) {
 	if c.readOnly || len(reads) == 0 {
 		return
 	}
-	keeping, cancel := c.server.clock().WithTimeout(context.WithoutCancel(ctx), keepFetchedBound)
+	keeping, cancel := c.server.clock().WithTimeout(store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx)), keepFetchedBound)
 	defer cancel()
 	pairs := slices.SortedFunc(maps.Keys(reads), func(a, b [2]string) int {
 		return cmp.Compare(reads[a].order, reads[b].order)
@@ -1498,12 +1501,14 @@ const recordAnsweredBound = 5 * time.Second
 // is stored and holds every read of the pair off GitHub before notBefore
 // (delivery.RecordCommitPullAnswered). The walk records on a fresh bound the request cannot
 // cancel; keepFetched gives recordOn its existing detached bound so the recovery's total bound
-// stands. A record that fails is logged: this process's own claim still holds the pair, and another
-// process asks GitHub about it.
+// stands. The record is the server's own bookkeeping, so that fresh bound takes the caller's mark
+// and write limiter off too (store.WithoutCallerWriteDeadline): it holds no slot of the caller's
+// write limit. A record that fails is logged: this process's own claim still holds the pair, and
+// another process asks GitHub about it.
 func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
 	if recordOn == nil {
 		var cancel context.CancelFunc
-		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
+		recordOn, cancel = c.server.clock().WithTimeout(store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx)), recordAnsweredBound)
 		defer cancel()
 	}
 	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, repo, sha, notBefore, c.server.resultsNow()); err != nil {

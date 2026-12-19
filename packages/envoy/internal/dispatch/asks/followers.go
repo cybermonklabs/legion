@@ -2,6 +2,11 @@
 // the API handlers, document ask blocks and the outbox that routes to followers all reach, and the
 // one writer of an ask's answer state (Settle). It sits below api and docs (docs cannot import
 // api) so no insert site can miss either.
+//
+// Its errors name the ask and never the session. A session's id can be the one a caller's
+// broker-issued token proved, read from the request's Authorization header, and the API logs an
+// error it cannot name whole (writeHandlerError), so the id there would be a header's value in the
+// operator's log (CodeQL go/clear-text-logging).
 package asks
 
 import (

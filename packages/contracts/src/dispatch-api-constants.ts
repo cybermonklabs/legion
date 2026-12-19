@@ -515,9 +515,10 @@ export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
- * Dispatch's verdict, and the same key would be answered with it again. The page and the
- * `dispatch` command both retry by this rule. The page first classifies a Define's stored 5xx
- * after its model call as Dispatch's refusal, before consulting this rule.
+ * Dispatch's verdict, and the same key would be answered with it again. The `dispatch` command
+ * retries by this rule; the page retries by `pageRetriesUnderKey`, which also takes a
+ * `503 BODY_TOO_SLOW` as a verdict, and reads the one 5xx Dispatch stores, a Define's after its
+ * model call, as Dispatch's refusal before it asks that rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;

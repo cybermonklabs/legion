@@ -1,6 +1,56 @@
 // Command dispatch serves the Dispatch dashboard and API, signs people in through a Cognito
 // sign-in pool or with Google directly, and reads GitHub for the web app as the GitHub App.
 //
+// # Go memory limit
+//
+// Every invocation of envoy-dispatch, including a subcommand, first calls prepareStartup
+// (startup_preflight.go). Its first step, setGoMemoryLimit, uses automemlimit to set Go's soft
+// memory limit to 90% of the container's cgroup memory limit. The collector works harder as
+// memory nears that limit instead of allowing garbage to accumulate until the container is killed.
+//
+// GOMEMLIMIT in the environment is used as it is, without reading the container's limit.
+// AUTOMEMLIMIT=off disables the automatic setting; a valid AUTOMEMLIMIT ratio replaces the
+// default 0.9 ratio. These are the runtime's and library's variables, not rows in Dispatch's
+// settings table. Dispatch neither reads nor sets GOGC.
+//
+// Setup logs one memory-limit line: "dispatch: go memory limit set from the container's" with
+// container_limit_bytes and go_memory_limit_bytes, or a line explaining why no limit was set
+// or that GOMEMLIMIT supplied it.
+//
+// The cold document-read cache has a fixed 256 MiB accounting budget in each process.
+// Changing the Go memory limit does not resize that cache, and no Dispatch setting sizes it.
+//
+// # Memory tracing
+//
+// DISPATCH_MEMORY_TRACE names a file that receives one key=value sample every 50 ms
+// (memory_trace.go). It distinguishes a pod near its memory limit from one Go is keeping within
+// its soft limit. Unset, it samples nothing and writes no file. Its row in settings_local.go
+// describes the setting for the generated configuration reference.
+//
+// Each line contains:
+//
+//   - time: the sample's UTC timestamp.
+//   - total and every memory class it sums: heap_objects, heap_unused, heap_free,
+//     heap_released, heap_stacks, os_stacks, the metadata_* classes, profiling_buckets and other.
+//   - go_memory_limit and heap_goal.
+//   - gc_cycles and gc_limiter_last_enabled_cycle, the last cycle in which the collector
+//     spent more than half the processor on collection.
+//   - goroutines.
+//   - vmrss, rssanon, rssfile and vmhwm from /proc/self/status, each -1 if the kernel
+//     supplies no such field.
+//   - cgroup_memory_current: the container's current memory charge, memory.current under
+//     control group v2 or memory.usage_in_bytes under v1, -1 where neither is readable.
+//
+// Go's soft limit applies to total - heap_released, not vmrss. Compare that difference with
+// go_memory_limit, and compare cgroup_memory_current with the container's memory limit.
+// A vmrss above the Go limit while total - heap_released is below it can reflect memory
+// outside Go or pages Go released that the kernel still counts as resident.
+// On gVisor, madvise(MADV_DONTNEED) drops pages only when the call covers at least 2 MiB;
+// the Go scavenger releases smaller pieces, so those released pages can remain in vmrss.
+//
+// A sample costs two small file reads and one runtime/metrics read.
+// An hour of tracing produces about 70,000 lines and 35 MB.
+//
 // # Removed settings
 //
 // If a variable in removedSettings has a nonempty value, Dispatch refuses startup and names the

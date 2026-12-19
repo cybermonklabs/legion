@@ -16,9 +16,14 @@ import (
 // ErrNestedAcquire reports a second connection requested under a held mark.
 var ErrNestedAcquire = errors.New("this caller already holds a connection of the pool: a second one would deadlock it")
 
+// holding is a caller's mark. slot records that the caller holds a slot of a write limit (Dispatch
+// store's WithWriteLimiter), from the begin or the acquire that took it until the transaction ends
+// or the connection is released, so a begin or an acquire under the mark meanwhile takes no second
+// one (HoldsWriteSlot, MarkWriteSlot).
 type holding struct {
 	connection atomic.Bool
 	wrote      atomic.Bool
+	slot       atomic.Bool
 }
 type holdingKey struct{}
 
@@ -89,6 +94,24 @@ func OpenXidWindow(ctx context.Context) bool {
 	}
 	state.wrote.Store(true)
 	return true
+}
+
+// HoldsWriteSlot reports whether ctx's mark records a write slot its caller holds (MarkWriteSlot).
+func HoldsWriteSlot(ctx context.Context) bool {
+	state, ok := ctx.Value(holdingKey{}).(*holding)
+	return ok && state.slot.Load()
+}
+
+// MarkWriteSlot records on ctx's mark that its caller holds a write slot, and answers the release
+// that clears the record, which is safe to call more than once. A context with no mark records
+// nothing, and its release does nothing.
+func MarkWriteSlot(ctx context.Context) func() {
+	state, ok := ctx.Value(holdingKey{}).(*holding)
+	if !ok {
+		return func() {}
+	}
+	state.slot.Store(true)
+	return sync.OnceFunc(func() { state.slot.Store(false) })
 }
 
 var loggedSites sync.Map

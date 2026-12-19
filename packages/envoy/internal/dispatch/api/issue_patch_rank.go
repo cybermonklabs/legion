@@ -21,8 +21,11 @@ const rankMoveAttempts = 3
 // writeIssue is the PATCH's write core (writeIssueAttempt), run again where a move must start
 // over: a move between equal neighbours after a rank key it tried was held, once the attempt has
 // rolled back and the key has been waited for alone (boardrank.WaitKey), and any move after its
-// placement changed under its locks. The request's context bounds the attempts; a held key alone
-// never answers an error.
+// placement changed under its locks. The request's context bounds the attempts, and the caller's
+// write-request bound ends each wait for a rank key, the one WaitKey waits and the rank lock an
+// ordinary move takes (boardrank.Lock), as it ends the owner locks' (store.BoundCallerLockWait):
+// a held key answers no error before that bound, and past it the move is answered 503
+// DOC_SERVICE_UNAVAILABLE with nothing changed.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {

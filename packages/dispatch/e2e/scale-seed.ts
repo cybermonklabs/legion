@@ -162,6 +162,13 @@ export async function tenAtATime<T>(
   return answered;
 }
 
+/** `count` requests, each sent once the one before it is answered, in the order of its index. */
+async function oneAtATime<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
+  const answered: T[] = [];
+  for (let index = 0; index < count; index += 1) answered.push(await send(index));
+  return answered;
+}
+
 /** A generated document of `blocks` paragraphs, each one block. */
 function generatedDocument(number: number, blocks: number): string {
   const paragraphs = Array.from(
@@ -294,6 +301,25 @@ async function writeCopy(): Promise<string> {
       name: "plan.md",
     }),
   ]);
+  // A create of a document or a file of this issue holds the issue's owner lock until it commits
+  // (`requireOpenOwnerStatus`, packages/envoy/internal/dispatch/api/artifacts.go), so the server
+  // runs them one after another however many are sent. Sent ten at once, the last waits behind
+  // nine and, on a busy runner, past the 45 s a caller's write has for its locks and its document
+  // work (`docs.WriteRequestBound`), which answers it 503 DOC_SERVICE_UNAVAILABLE. So each is sent
+  // once the one before it is answered, and none beside the other writes below.
+  await oneAtATime(COPY.documents, (index) =>
+    createIssueArtifact(key, {
+      content: generatedDocument(index + 1, SMALL_DOCUMENT_BLOCKS),
+      name: `record-${String(index + 1).padStart(2, "0")}.md`,
+    })
+  );
+  await oneAtATime(COPY.files, (index) =>
+    uploadIssueFile(key, {
+      bytes: FIGURE_BYTES,
+      contentType: "image/png",
+      name: `figure-${String(index + 1).padStart(2, "0")}.png`,
+    })
+  );
   await Promise.all([
     tenAtATime(FLOORS.children, (index) =>
       createIssue({
@@ -301,19 +327,6 @@ async function writeCopy(): Promise<string> {
         parent: key,
         project: PROJECT,
         title: `Child ${index + 1} of ${copyOf}`,
-      })
-    ),
-    tenAtATime(COPY.documents, (index) =>
-      createIssueArtifact(key, {
-        content: generatedDocument(index + 1, SMALL_DOCUMENT_BLOCKS),
-        name: `record-${String(index + 1).padStart(2, "0")}.md`,
-      })
-    ),
-    tenAtATime(COPY.files, (index) =>
-      uploadIssueFile(key, {
-        bytes: FIGURE_BYTES,
-        contentType: "image/png",
-        name: `figure-${String(index + 1).padStart(2, "0")}.png`,
       })
     ),
     tenAtATime(COPY.asks, async (index) => {
