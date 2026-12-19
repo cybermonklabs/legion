@@ -31,10 +31,15 @@ var ciRecordWriters = []struct {
 	{regexp.MustCompile(`^internal/dispatch/store/migrations/20261219054623_ci_check_runs\.(up|down)\.sql$`), ciRecordTables},
 }
 
-// ciRecordWrite finds each write in a statement: an insert, an update, a delete, a copy or a
-// truncate, with the table it names (a truncate's whole list of them).
-var ciRecordWrite = regexp.MustCompile(`\b(?:insert into|update|delete from|copy|truncate)\s+(?:(?:table|only)\s+)*` +
-	`((?:public\.)?[a-z_][a-z0-9_]*(?:\s*,\s*(?:public\.)?[a-z_][a-z0-9_]*)*)`)
+// ciRecordWrite finds each write in a statement: an insert, an update, a delete, a merge, a copy or
+// a truncate, with the table it names (a truncate's whole list of them), each name bare or quoted
+// and with or without its schema.
+var ciRecordWrite = regexp.MustCompile(`\b(?:insert into|update|delete from|merge into|copy|truncate)\s+(?:(?:table|only)\s+)*` +
+	`(` + ciRecordName + `(?:\s*,\s*` + ciRecordName + `)*)`)
+
+// ciRecordName is one table name as a statement spells it: an identifier, quoted or not, after an
+// optional schema, quoted or not.
+const ciRecordName = `(?:"?public"?\.)?"?[a-z_][a-z0-9_]*"?`
 
 // ciRecordWritesIn is each table of ciRecordTables that statement writes (ciRecordWrite), or the
 // table a statement that is nothing but its name stands for, as the identifier a pgx CopyFrom
@@ -46,7 +51,8 @@ func ciRecordWritesIn(statement string) []string {
 	}
 	for _, match := range ciRecordWrite.FindAllStringSubmatch(statement, -1) {
 		for _, name := range strings.Split(match[1], ",") {
-			if table := strings.TrimPrefix(strings.TrimSpace(name), "public."); slices.Contains(ciRecordTables, table) {
+			name = strings.ReplaceAll(strings.TrimSpace(name), `"`, "")
+			if table := strings.TrimPrefix(name, "public."); slices.Contains(ciRecordTables, table) {
 				tables = append(tables, table)
 			}
 		}
@@ -135,12 +141,18 @@ func TestARepairIsWrittenOnlyThroughTheLane(t *testing.T) {
 func TestTheCIRecordWriterGuardSeesAPlantedWriter(t *testing.T) {
 	t.Parallel()
 	for statement, want := range map[string][]string{
-		"update ci_check_runs set gone = true where check_run_id = $1":                             {"ci_check_runs"},
-		"insert into public.ci_event_parked (stream_epoch) values ($1)":                            {"ci_event_parked"},
-		"delete from ci_event_gaps where stream_epoch = $1":                                        {"ci_event_gaps"},
-		"truncate table ci_event_positions, ci_event_projections":                                  {"ci_event_positions", "ci_event_projections"},
-		"copy ci_check_runs from stdin":                                                            {"ci_check_runs"},
-		"ci_check_runs":                                                                            {"ci_check_runs"},
+		"update ci_check_runs set gone = true where check_run_id = $1":                                       {"ci_check_runs"},
+		"insert into public.ci_event_parked (stream_epoch) values ($1)":                                      {"ci_event_parked"},
+		"delete from ci_event_gaps where stream_epoch = $1":                                                  {"ci_event_gaps"},
+		"truncate table ci_event_positions, ci_event_projections":                                            {"ci_event_positions", "ci_event_projections"},
+		"copy ci_check_runs from stdin":                                                                      {"ci_check_runs"},
+		"merge into ci_check_runs using src on false when not matched then insert (check_run_id) values (1)": {"ci_check_runs"},
+		`update "ci_check_runs" set gone = true`:                                                             {"ci_check_runs"},
+		`insert into public."ci_event_gaps" (stream_epoch) values ($1)`:                                      {"ci_event_gaps"},
+		`delete from "public"."ci_event_parked" where stream_epoch = $1`:                                     {"ci_event_parked"},
+		`truncate "ci_event_positions", public."ci_event_projections"`:                                       {"ci_event_positions", "ci_event_projections"},
+		`merge into "ci_check_runs_archive" using src on false when matched then delete`:                     nil,
+		"ci_check_runs": {"ci_check_runs"},
 		"select * from ci_check_runs where check_run_id = $1 for update":                           nil,
 		"insert into ci_check_runs_archive (x) values (1)":                                         nil,
 		"ci_check_runs is the record of check runs":                                                nil,

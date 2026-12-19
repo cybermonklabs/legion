@@ -169,6 +169,7 @@ type storedRun struct {
 	ReadStatus                          *int32
 	ReadPhase                           *string
 	ReadBoundary, ReadBoundaryEpoch     *int64
+	ReadBoundaryAt                      *time.Time
 	StreamSeq, StreamEpoch              int64
 	Delivery                            string
 }
@@ -179,8 +180,8 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	rows, err := pool.Query(t.Context(), `select check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
 		check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
 		unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
-		last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, stream_seq,
-		stream_epoch, delivery from ci_check_runs where check_run_id = $1`, id)
+		last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
+		stream_seq, stream_epoch, delivery from ci_check_runs where check_run_id = $1`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,10 +197,25 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 		&r.CheckSuiteID, &r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle,
 		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
-		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.StreamSeq, &r.StreamEpoch, &r.Delivery); err != nil {
+		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery); err != nil {
 		t.Fatal(err)
 	}
 	return r, true
+}
+
+// markerOf is the marker envelope (contracts.GithubCIMarkerEnvelope) the listener publishes for the
+// delivery body when the lane cannot take it whole, at (testEpoch, seq), published at(seq).
+func markerOf(t *testing.T, body []byte, seq uint64) Message {
+	t.Helper()
+	decoded := map[string]any{}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	guid := fmt.Sprintf("delivery-%d", seq)
+	envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded},
+		2_000_000, "past the hub's max payload of 1048576 bytes")
+	return Message{Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
+		PublishedAt: at(seq), ID: guid, Envelope: envelope}
 }
 
 // mustStored is run id's row; the test fails where the record holds none.

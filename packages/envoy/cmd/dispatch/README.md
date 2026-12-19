@@ -1338,21 +1338,23 @@ Dispatch keeps one row a check run in `ci_check_runs`, keyed by GitHub's check-r
 Only the CI-lane intake's `check_run` handler writes it (`cievents.CheckRunHandler`, effect `ci_check_run`, version 1), from the GitHub deliveries the listener publishes on the CI lane and the repair and backfill answers Dispatch publishes there.
 
 - **The run's state** (name, App id and slug, suite id, status, conclusion, start and completion times, URL, output title and summary) moves only where `cievidence.CompareRun` says the incoming state is newer, computed in Go on the row read `for update`, so the record holds the source's order of a run's states, never their arrival order.
-  A repair answer is ordered as a read answer with its boundary, the stream's last (epoch, sequence) when the read began: it settles a completed state taken at or before that boundary, and a completion published at or before the boundary of the read answer the record holds is one that read saw.
+  A repair answer is ordered as a read answer with its boundary, the stream's last (epoch, sequence) when the read began: it settles a completed state last observed at or before that boundary, never one a delivery published after it began holds (D19), and a completion published at or before the boundary of the read answer the record holds is one that read saw.
   Two completed states that differ leave the run `unresolved`, with `unresolved_at` the publish time of the message that unsettled it, until a read answer settles it.
   A payload's explicit `null` clears a stored value; a member it does not carry keeps it.
-  The output's title and summary are cut together to 2,000 characters (`cievidence.CutOutput`), and every string loses its U+0000 bytes and any tail that is not UTF-8 before it is written, so such a body is stored, never parked.
-- **The stream position** (`stream_epoch`, `stream_seq`) and `delivery` (the message's claim: a delivery's `X-GitHub-Delivery`, a repair answer's message id) are those of the message whose state the row holds: the insert, or a newer state.
-  A read answer of the same observation records its read (the read facts below, and `last_message_at`) and changes nothing else: not the state, the position, the claim or the read boundary.
-  A replay keeps the parked message's own position.
-  An older or equal delivery leaves them; a differing completion or a marker moves them to the later position, so a read settles the run only once it began after every message the row took.
+  The output's title and summary are cut together to 2,000 characters (`cievidence.CutOutput`), and every string loses its U+0000 bytes before it is written, so such a body is stored, never parked.
+  A byte that is not UTF-8 reaches the handler already written as U+FFFD by Go's JSON decoding, and is stored as that character.
+- **The stream position** (`stream_epoch`, `stream_seq`) is where the run's state was last observed: the position of the newest delivery that gave or confirmed it (a replay keeps the parked message's own), or the boundary of the read answer it was taken from; while the run is `body_omitted`, never before the marker's.
+  `delivery` is the claim of the message that set it (a delivery's `X-GitHub-Delivery`, a repair answer's message id).
+  A delivery of the state the row holds takes its later position, not its state, so a read settles the run only once it began after the state's last delivery; an older delivery leaves the position, and a differing completion or a marker moves it to the later one.
+  A read answer of the same observation records its read (the read facts below, `last_message_at`, and its read point where it is the newer read) and changes nothing else: not the state, the position or the claim.
   The epoch is the stream's created time in microseconds (`bus.StreamEpoch`), carried as that integer everywhere, and positions compare epoch first.
-- **Locks.** Before a batch's first savepoint the handler locks the rows of every run the batch names, `for update`, in `check_run_id` order (`cievents.Handler.Lock`), so two transactions that share runs take their locks in one order and never deadlock; each message's apply then reads its row under that lock.
+- **Locks.** Before a batch's first savepoint the handler locks the rows of every run the batch names that the record holds, `for update`, in `check_run_id` order (`cievents.Handler.Lock`), so two transactions that share those runs take their locks in one order and do not deadlock on them; each message's apply then reads its row under that lock.
+  A run neither record holds yet has no row to lock: two transactions that insert it can still meet at its unique key, where Postgres ends one with a deadlock error, which the intake treats as transient and applies again.
 - **The read facts.** `read_at`, `read_status` and `read_phase` are the read time, GitHub's HTTP status and the phase (`object` or `token`) of the newest repair answer of the run; an answer the intake parked is recorded with status 0 (`cievents.RecordParkedRead`).
-  `read_boundary` and `read_boundary_epoch` are the boundary of the read answer the run's state was taken from, and null while the state is a delivery's.
+  The read point, `read_boundary`, `read_boundary_epoch` and `read_boundary_at`, is the boundary and the read time of the newest read answer that took the run's state or found it equal, null until one does; a read with no body moves `read_at` alone, so two read answers are ordered by their own read times.
   `first_stored_at` is the publish time of the message that inserted the row, of any source; `first_delivery_at` and `last_delivery_at` move only for GitHub deliveries, never for a repair or backfill answer; `last_message_at` is the newest message of any source.
 - **Marks.** A marker envelope (`contracts.GithubCIMarker`, a delivery whose body the lane left out) stores the run `body_omitted`; a run the record lacks is stored as its id, repository and head alone.
-  A read answer with a body, of a read that began after the row's position, clears it.
+  A read answer with a body, of a read that began at or after the marker's position, clears it.
   GitHub's 404 or 410 to a read of the run itself (phase `object`) marks it `gone`; a 404 while minting the installation's token does not.
   A GitHub delivery of the run, or a 200 answer to a read of it, clears `gone`.
   A read answer with no body, of a run the record lacks, writes nothing in this release.

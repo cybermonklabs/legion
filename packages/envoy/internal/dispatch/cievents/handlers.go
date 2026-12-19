@@ -58,8 +58,8 @@ type Handler struct {
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	Rederive     func(ctx context.Context, pool *store.Pool) error // nil where the version derives nothing from rows
 	// Lock, where set, takes the row locks of a batch's messages of the handler's kind once, before
-	// the batch's first savepoint, so the rows two batches share are locked in one order and the
-	// batches never deadlock (plan W2-E1 Step 3). nil where Apply's own locks are enough.
+	// the batch's first savepoint, so two batches take the locks of the rows they share in one order
+	// and do not deadlock on them (plan W2-E1 Step 3). nil where Apply's own locks are enough.
 	Lock func(ctx context.Context, tx pgx.Tx, msgs []Message) error
 }
 

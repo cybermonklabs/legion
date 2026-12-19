@@ -36,15 +36,18 @@
 --   read_at, read_status, read_phase
 --                        the read time, GitHub's HTTP status (0 for an answer the intake parked)
 --                        and the phase (object or token) of the newest repair answer of the run.
---   read_boundary, read_boundary_epoch
---                        the boundary of the read answer the run's state was taken from (the
---                        stream's last sequence and epoch when that read began), null while the
---                        state is a delivery's.
+--   read_boundary, read_boundary_epoch, read_boundary_at
+--                        the run's read point: the boundary (the stream's last sequence and epoch
+--                        when the read began) and the read time of the newest read answer that took
+--                        the run's state or found it equal, null until one does. A read with no body
+--                        moves read_at alone.
 --   stream_seq, stream_epoch
---                        the stream position of the message whose state the row holds (a replay
---                        keeps the parked message's own).
---   delivery             the claim of that message: a delivery's X-GitHub-Delivery, a repair
---                        answer's message id.
+--                        the stream position at which the run's state was last observed: the
+--                        position of the newest delivery that gave or confirmed it (a replay keeps
+--                        the parked message's own), or the boundary of the read answer it was taken
+--                        from; a marker's position while the run is body_omitted.
+--   delivery             the claim of the message that set that position: a delivery's
+--                        X-GitHub-Delivery, a repair answer's message id.
 --
 -- ci_event_positions: the intake's position on each durable, one row per worker.
 -- ci_event_projections: the version of each kind's handler whose Rederive has run.
@@ -88,6 +91,7 @@ create table ci_check_runs (
     read_phase text,
     read_boundary bigint,
     read_boundary_epoch bigint,
+    read_boundary_at timestamptz,
     stream_seq bigint not null,
     stream_epoch bigint not null,
     delivery text not null
