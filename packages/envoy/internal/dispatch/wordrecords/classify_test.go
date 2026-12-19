@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	// The records model speaks anthropic-messages, whose SDK a binary links by this import, as
+	// cmd/dispatch does (writing_settings.go).
+	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testwait"

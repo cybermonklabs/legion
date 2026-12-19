@@ -43,6 +43,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
