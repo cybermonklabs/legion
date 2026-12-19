@@ -31,6 +31,9 @@ COPY packages/envoy/internal/dpopproof/*.go ./internal/dpopproof/
 COPY packages/envoy/internal/googleidentity/*.go ./internal/googleidentity/
 COPY packages/envoy/internal/oauthrefusal/*.go ./internal/oauthrefusal/
 COPY packages/envoy/internal/fold/*.go ./internal/fold/
+COPY packages/envoy/internal/cipher/githubname/*.go ./internal/cipher/githubname/
+COPY packages/envoy/internal/cipher/proof/*.go ./internal/cipher/proof/
+COPY packages/envoy/internal/cipher/record/*.go ./internal/cipher/record/
 COPY packages/envoy/natsurl/*.go ./natsurl/
 COPY packages/envoy/internal/oidc/*.go ./internal/oidc/
 COPY packages/envoy/internal/redirects/*.go ./internal/redirects/
