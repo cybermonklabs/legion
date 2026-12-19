@@ -51,7 +51,9 @@ func unreadAttesterTask() Task {
 
 // unreadAttester: a done and t passed; with t's run where ran.
 func unreadAttester(ran bool) State {
-	s := State{Attests: true, Tasks: []Task{ownHeadReadA(), unreadAttesterTask()}}
+	s := State{Attests: true, Tasks: []Task{ownHeadReadA(), unreadAttesterTask()},
+		Evidence: []Attestation{{Task: "a", Attester: "t", Position: 1, SourceHead: "head-a",
+			ReadHead: "head-t", Verdict: VerdictPass}}}
 	if ran {
 		s.Runs = []Run{{Task: "t", Place: 1, Role: Tester, Claim: "tester-t", Entry: 1, Given: true}}
 	}
@@ -89,7 +91,9 @@ func unreadThroughAttester(state TaskState) State {
 		{ID: "i", Line: ownHeadReadStep, At: 1, State: state, PassedHead: "head-i"},
 		{ID: "n", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "tester", Attests: true}}, At: 1, State: TaskDone,
 			Needs: []string{"i"}, PassedHead: "head-n"},
-		unreadTImpl()}}
+		unreadTImpl()},
+		Evidence: []Attestation{{Task: "i", Attester: "n", Position: 1, SourceHead: "head-i",
+			ReadHead: "head-n", Verdict: VerdictPass}}}
 }
 
 func TestUnreadReturnTable(t *testing.T) {
