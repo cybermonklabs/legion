@@ -82,33 +82,47 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+<<<<<<< e0f43d3fbcdb7f0f83ce4add177d26c56487e1e4
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
 	// reply names yet, and marks nothing.
+=======
+	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
+	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
+	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
+	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
+	// too (seenAskStatement, seenIssueStatement).
+>>>>>>> 7eae7cd2e9dd0fd11b4323b541d81dc3ed2a1006
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             12,
-		"bearer-get-ask":             10,
+		"cookie-get-ask":             13,
+		"bearer-get-ask":             11,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
+		"cookie-post-answer":         36,
+		"cookie-post-comment":        35,
 		expertPressSendName:          36,
+<<<<<<< e0f43d3fbcdb7f0f83ce4add177d26c56487e1e4
 		expertPressBlockAnswer:       49,
 		expertPressBlockAnswerChange: 55,
 		expertPressAskReply:          36,
+=======
+		expertPressBlockAnswer:       50,
+		expertPressBlockAnswerChange: 55,
+		expertPressAskReply:          37,
+>>>>>>> 7eae7cd2e9dd0fd11b4323b541d81dc3ed2a1006
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             10,
-		"bearer-get-ask":             8,
+		"cookie-get-ask":             11,
+		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         11,
-		"cookie-post-comment":        10,
+		"cookie-post-answer":         12,
+		"cookie-post-comment":        11,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 20,
-		expertPressAskReply:          11,
+		expertPressBlockAnswer:       17,
+		expertPressBlockAnswerChange: 21,
+		expertPressAskReply:          12,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {

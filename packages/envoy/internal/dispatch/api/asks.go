@@ -1390,8 +1390,10 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 }
 
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
-// ask.* event payloads, it carries WaitingOn for an open ask.
+// ask.* event payloads, it carries WaitingOn for an open ask. An ask its request's caller does not
+// read (hidesID) answers pgx.ErrNoRows, as an id no ask has, reading nothing.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
+<<<<<<< e0f43d3fbcdb7f0f83ce4add177d26c56487e1e4
 	return s.loadAskFor(ctx, q, nil, id)
 }
 
@@ -1402,6 +1404,11 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 // reads no scope, as a write's read does. An ask no event opened is refused
 // (missingAskOpenedEvent).
 func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Actor, id string) (model.Ask, error) {
+=======
+	if hidesID(ctx, id) {
+		return model.Ask{}, pgx.ErrNoRows
+	}
+>>>>>>> 7eae7cd2e9dd0fd11b4323b541d81dc3ed2a1006
 	var openedEventID *int64
 	var scope *string
 	arguments, extra, scopeColumn := []any{id}, []any{&openedEventID}, ``
