@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -536,7 +537,7 @@ func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	// is the 300 ms line, 0.3 s.
 	log := `time=2026-12-01T12:00:00Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=100` + "\n" +
 		`time=2026-12-01T12:00:01Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=300` + "\n"
-	byFamily, err := requestLineP95ByFamily(strings.NewReader(log))
+	byFamily, _, err := requestLineP95ByFamily(strings.NewReader(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,6 +553,85 @@ func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	}
 	if !strings.Contains(m.Reason, "request-line p95") {
 		t.Errorf("series.agreement names the request lines' p95 beside the series': %q", m.Reason)
+	}
+}
+
+// TestJudgeReadsJSONRequestLines: a pod log holding text request lines, JSON request lines and the
+// previous-token warning gives the same count and p95 per family as the text-only log of the same
+// requests; a line of neither form, a JSON line cut short and a request line that lacks its status
+// are counted unread, and judge-input carries that count into the report.
+func TestJudgeReadsJSONRequestLines(t *testing.T) {
+	textLine := func(i int, route string, ms int) string {
+		return fmt.Sprintf(`time=2026-12-01T12:00:%02dZ level=INFO msg="dispatch: request" method=GET route=%s path=/x caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent=x status=200 elapsed_ms=%d bytes=10 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0`, i, route, ms)
+	}
+	jsonLine := func(i int, route string, ms int) string {
+		return fmt.Sprintf(`{"time":"2026-12-01T12:00:%02dZ","severity":"INFO","message":"dispatch: request","method":"GET","route":%q,"path":"/x","caller_kind":"shared-token","caller":"","host":"h:8766","address":"192.0.2.1","peer":"192.0.2.1","user_agent":"x","status":200,"elapsed_ms":%d,"bytes":10,"db_ms":1,"db_calls":1,"db_wait_ms":0,"roster_wait_ms":0}`, i, route, ms)
+	}
+	requests := []struct {
+		route string
+		ms    int
+	}{
+		{"/api/v1/issues/{key}", 100}, {"/api/v1/issues/{key}", 200}, {"/api/v1/issues/{key}", 300},
+		{"/api/v1/issues/{key}", 400}, {"/api/v1/search", 1500}, {"/api/v1/search", 900},
+	}
+	var textLog, mixedLog strings.Builder
+	mixedLog.WriteString(`time=2026-12-01T11:59:59Z level=INFO msg="dispatch: listening" addr=127.0.0.1:8080` + "\n")
+	for i, r := range requests {
+		textLog.WriteString(textLine(i, r.route, r.ms) + "\n")
+		if i%2 == 1 {
+			mixedLog.WriteString(jsonLine(i, r.route, r.ms) + "\n")
+		} else {
+			mixedLog.WriteString(textLine(i, r.route, r.ms) + "\n")
+		}
+	}
+	mixedLog.WriteString(`time=2026-12-01T12:00:09Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami` + "\n")
+	read := func(log string) (map[routeFamily][]int64, int) {
+		t.Helper()
+		rl := requestLines{byFamily: map[routeFamily][]int64{}}
+		unread, err := rl.read(strings.NewReader(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ms := range rl.byFamily {
+			slices.Sort(ms)
+		}
+		return rl.byFamily, unread
+	}
+	text, textUnread := read(textLog.String())
+	mixed, mixedUnread := read(mixedLog.String())
+	for _, family := range []routeFamily{familyIssueRead, familySearch} {
+		if !slices.Equal(mixed[family], text[family]) || len(mixed[family]) == 0 {
+			t.Errorf("%s: the mixed log read %v ms, the text log %v", family, mixed[family], text[family])
+		}
+	}
+	if got, want := requestLineP95OfFamilies(mixed), requestLineP95OfFamilies(text); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the mixed log's p95 %v, the text log's %v", got, want)
+	}
+	if textUnread != 0 || mixedUnread != 0 {
+		t.Errorf("unread lines: %d of the text log, %d of the mixed log, want none", textUnread, mixedUnread)
+	}
+
+	cut := jsonLine(10, "/api/v1/issues/{key}", 5)
+	broken := cut[:len(cut)/2] + "\n" +
+		`time=2026-12-01T12:00:11Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} elapsed_ms=5` + "\n" +
+		"panic: runtime error: index out of range\n"
+	if byFamily, unread := read(broken); unread != 3 || len(byFamily) != 0 {
+		t.Errorf("the broken lines read %v, %d unread; want none read and 3 unread", byFamily, unread)
+	}
+	dir := judgeInputFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "final-metrics-pod-b.log"), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := readAssembledInput(t, dir)
+	if j.RequestLinesUnread != 3 {
+		t.Errorf("judge-input.json's request_lines_unread is %d, want 3", j.RequestLinesUnread)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), measureRequestLinesUnread); m.Gated || m.Value == nil || *m.Value != 3 {
+		t.Errorf("the report's %s is %+v, want an ungated 3", measureRequestLinesUnread, m)
 	}
 }
 
@@ -1295,7 +1375,7 @@ func TestTheArtifactsRouteIsReportedAndNotJudgedAlone(t *testing.T) {
 	lines := `time=2026-12-01T12:00:00Z level=INFO msg="dispatch: request" method=GET route=/api/v1/projects/{key}/artifacts path=/api/v1/projects/BET/artifacts status=200 elapsed_ms=900 bytes=478261` + "\n" +
 		`time=2026-12-01T12:00:01Z level=INFO msg="dispatch: request" method=GET route=/api/v1/projects/{key}/artifacts path=/api/v1/projects/ACME/artifacts status=200 elapsed_ms=90 bytes=1200` + "\n"
 	rl := requestLines{byFamily: map[routeFamily][]int64{}}
-	if err := rl.read(strings.NewReader(lines)); err != nil {
+	if _, err := rl.read(strings.NewReader(lines)); err != nil {
 		t.Fatal(err)
 	}
 	if rl.artifactsLargest == nil || *rl.artifactsLargest != 478261 {

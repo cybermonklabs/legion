@@ -5,6 +5,7 @@ import {
   isAgentStreamPiCardId,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
+import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
@@ -1157,15 +1158,22 @@ export class MainReference {
 /**
  * The lines of Dispatch's log that refuse or fail what a session or a view asked: every error,
  * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx.
+ * A request's line, in either form the server writes it (`dispatchRequestLine`), is judged by its
+ * `status` member alone, so a value it quotes, such as a user agent, refuses nothing.
  */
 export function dispatchLogRefusals(log: string): string[] {
-  const lines = log.split("\n");
-  return lines.filter(
-    (line) =>
+  return log.split("\n").filter((line) => {
+    const request = dispatchRequestLine(line);
+    if (request !== undefined) {
+      const status = requestNumber(request.status);
+      return status !== undefined && status >= 400 && status < 600;
+    }
+    return (
       line.includes("level=ERROR") ||
       (line.includes("level=WARN") && /agent|frame|stream/i.test(line)) ||
       /\bstatus=[45]\d\d\b/.test(line)
-  );
+    );
+  });
 }
 
 /** What a page recorded of its browser errors and of its history support probe, for its session. */

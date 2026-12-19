@@ -859,7 +859,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		s.writeHandlerError(w, r, err)
 		return 0, false
 	}
-	s.publish(r.Context(), events...)
+	s.publish(r.Context(), s.deps.Events.Now(), events...)
 	return updated, true
 }
 
@@ -1362,6 +1362,6 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		s.writeHandlerError(w, r, err)
 		return 0, false
 	}
-	s.publish(r.Context(), events...)
+	s.publish(r.Context(), s.deps.Events.Now(), events...)
 	return changed, true
 }

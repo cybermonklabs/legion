@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
@@ -482,12 +483,16 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
 	kept := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
+	registry := metrics.New()
+	rig.broker.TimeDelivery(events.NewLiveDelivery(registry, nil))
+	rig.broker.Committed(rig.broker.Now(), kept)
 	claimed := make(chan error, 1)
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
 	})
 	deps := rig.publisherOn(publisher)
 	deps.clock = roleRigNow
+	deps.SendTimes = NewSendTimes(registry)
 	outbox := holding(t, deps)
 	outbox.scan(context.Background(), unfenced{})
 
@@ -497,6 +502,13 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	if publishedAt(t, rig.database, kept.ID) == nil {
 		attempts, failure, _ := eventState(t, rig.database, kept.ID)
 		t.Fatalf("the kept event was not published: attempt_count %d, publish_error %v", attempts, failure)
+	}
+	// The copy reached two destinations: the role's kept lane, and the holder through the
+	// outbox's own handover, which is a forward to the holder like any other.
+	for _, want := range []string{sendRoleKept, sendRoleForward} {
+		if count, _, _ := sendSeries(t, registry, want, "+Inf"); count != 1 {
+			t.Fatalf("destination %s observed %v sends of the kept event, want 1", want, count)
+		}
 	}
 	keptKey := fmt.Sprintf("dispatch-%d", kept.ID)
 	handed := handedNow(t, recv, "the copy kept for a role claimed under the keep")

@@ -2345,7 +2345,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	issueCounts := map[string]int{}
 	missing := false
 
-	first := &pgx.Batch{}
+	first := &store.Batch{}
 	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2432,7 +2432,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return issueRead{}, err
 		}
 	}
-	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
+	if err := first.Send(ctx, s.deps.Store.Pool).Close(); err != nil {
 		return issueRead{}, err
 	}
 	if missing {
@@ -2454,7 +2454,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 // details with their rewrites (queueAskReadDetails). An issue with no artifact and no open ask
 // names nothing, so it queues nothing and sends no batch.
 func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	listed := artifactPointers(read.artifacts)
 	var applyArtifacts func()
 	if artifacts == issueArtifactsWithHeads {
@@ -2467,7 +2467,7 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, s.deps.Store.Pool).Close(); err != nil {
 		return err
 	}
 	applyArtifacts()

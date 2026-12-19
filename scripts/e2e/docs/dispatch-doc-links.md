@@ -79,6 +79,7 @@ Everything goes in `--out`.
 - `run.stdout` and `run.stderr`
 
   the e2e run's output; `run.stderr` holds the stack's server log, with each request's access-log line.
+  The summary reads that line by its members' names in either form the built tree's server writes it: the JSON object whose `message` is `dispatch: request`, or, for a tree older than that form, slog's text line whose `msg` is.
 
 - `install.log`
 

@@ -130,9 +130,11 @@ const (
 
 // The units of a measure's value and limit.
 const (
-	unitSeconds = "s"
-	unitRatio   = "ratio"
-	unitCount   = "count"
+	unitSeconds        = "s"
+	unitRatio          = "ratio"
+	unitCount          = "count"
+	unitBytes          = "bytes"
+	unitSendsPerSecond = "sends/s"
 )
 
 // The ids of the measures whose id names no family, route or probe line. Each id is stable: a
@@ -155,6 +157,14 @@ const (
 	measureRouteIDFormat   = "route.%s %s.%s"  // method, pattern, statistic: route.GET /api/v1/issues/{key}.p99
 	measureProbeIDFormat   = "probe.%s.leaks"  // family: probe.events.leaks
 	measureAgreementFormat = "series.agreement.%s.p95"
+	// The room series at their sampled peak (sampledPeakMeasures), and the request lines of the
+	// pods' logs the judge could not read.
+	measureRoomsPeak             = "rooms.sampled_peak"
+	measureSocketsPeakFormat     = "sockets.%s.sampled_peak" // kind: sockets.live.sampled_peak
+	measureDocumentEditorsPeak   = "document_editors.sampled_peak"
+	measureRoomResidentBytesPeak = "room_resident_bytes.sampled_peak"
+	measureRoomSyncSendsPeak     = "room_sync_sends.sampled_peak"
+	measureRequestLinesUnread    = "request_lines.unread"
 )
 
 // measure is one named measure of the run.

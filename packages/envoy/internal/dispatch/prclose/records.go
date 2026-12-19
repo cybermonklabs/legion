@@ -333,6 +333,6 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	c.broker.Publish(event)
+	c.broker.Publish(c.broker.Now(), event)
 	return true, nil
 }

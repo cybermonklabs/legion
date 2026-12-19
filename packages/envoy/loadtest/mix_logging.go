@@ -45,8 +45,9 @@ type loggingPacing struct {
 var loggingQuota = loggingPacing{every: time.Minute / loggingPerMinute, retry: 10 * time.Second}
 
 // requestFilter is the request lines of the view: the Dispatch container's lines whose message is
-// the request line's, matched whole (accesslog.Message).
-const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" textPayload:"msg=\"dispatch: request\""`
+// the request line's, matched whole (accesslog.Message), in either form (mix_line.go): msg in the
+// text form's textPayload, or message in the JSON form's jsonPayload.
+const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" (textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")`
 
 // logEntryFilter selects the same container's log_entry_count series in Cloud Monitoring.
 const logEntryFilter = `metric.type="logging.googleapis.com/log_entry_count" AND resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"`
@@ -59,15 +60,20 @@ func timeFilter(from, to time.Time) string {
 	return fmt.Sprintf(`timestamp>=%q timestamp<%q`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 }
 
-// routeFilter is the filter's clause of one route's request lines: the line's method and route
-// side by side, as its fixed field order writes them (accesslog's write), and the route alone for
-// a mount that takes every method.
+// routeFilter is the filter's clause of one route's request lines, in either form: in the text
+// form the line's method and route side by side, as its fixed field order writes them
+// (accesslog's write), and in the JSON form the two members; the route alone for a mount that
+// takes every method. The two members are grouped, since the query language binds OR tighter than
+// the juxtaposition that ANDs them, and the clause is one term in parentheses wherever a filter
+// puts it.
 func routeFilter(method, route string) string {
 	text := "route=" + route + " "
+	members := "jsonPayload.route=" + strconv.Quote(route)
 	if method != "" {
 		text = "method=" + method + " " + text
+		members = "jsonPayload.method=" + strconv.Quote(method) + " " + members
 	}
-	return "textPayload:" + strconv.Quote(text)
+	return "(textPayload:" + strconv.Quote(text) + " OR (" + members + "))"
 }
 
 // loggingReader reads entries from the views at most once each pacing.every, and counts what it

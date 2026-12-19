@@ -196,3 +196,48 @@ func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
 	var unset *Counter
 	unset.Declare(declared...)
 }
+
+// A gauge group's scrape writes every gauge of the group from one call of its function, so the
+// values of one scrape all come from the reading that call made, here the call's own number in
+// each value: gauges read one call apiece would carry three different numbers. Where the function
+// answers false the scrape names each gauge and writes no sample of any; a read of one gauge of the
+// group by name (Text) also calls the function once and writes that gauge alone.
+func TestOptionalGaugeGroupRendersOneCall(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	var known atomic.Bool
+	r := New()
+	r.NewOptionalGaugeGroupFunc(
+		[]string{"envoy_test_first", "envoy_test_second", "envoy_test_third"},
+		[]string{"First reading", "Second reading", "Third reading"},
+		func() ([]int64, bool) {
+			n := calls.Add(1)
+			return []int64{n, 10 * n, 100 * n}, known.Load()
+		})
+	const header = "# HELP envoy_test_first First reading\n# TYPE envoy_test_first gauge\n"
+	const second = "# HELP envoy_test_second Second reading\n# TYPE envoy_test_second gauge\n"
+	const third = "# HELP envoy_test_third Third reading\n# TYPE envoy_test_third gauge\n"
+
+	if body := scrape(t, r); body != header+second+third {
+		t.Fatalf("a scrape the function answers false for reads %q, want the three gauges named with no sample", body)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the scrape called the group's function %d times, want once", n)
+	}
+
+	known.Store(true)
+	want := header + "envoy_test_first 2\n" + second + "envoy_test_second 20\n" + third + "envoy_test_third 200\n"
+	if body := scrape(t, r); body != want {
+		t.Fatalf("a scrape the function answers reads %q, want %q: every value from its second call", body, want)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("two scrapes called the group's function %d times, want twice", n)
+	}
+
+	if body := string(r.Text("envoy_test_second")); body != second+"envoy_test_second 30\n" {
+		t.Fatalf("the text of one gauge of the group reads %q, want that gauge alone from the third call", body)
+	}
+	if n := calls.Load(); n != 3 {
+		t.Fatalf("the read of one gauge by name brought the calls to %d, want 3", n)
+	}
+}

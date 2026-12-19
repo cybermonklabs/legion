@@ -140,7 +140,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	return renamed, true
 }
 

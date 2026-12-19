@@ -56,11 +56,11 @@ type unreadHead struct {
 // pull_request_heads_open_stale, and its order sorts them rather than reading them in an index's
 // order. Neither reads a head the pass gave up for good (ci_gave_up_sha, giveUp), nor a row that
 // another row of its pull request wins over across the case spellings of its repository
-// (authoritativeRow), so a second spelling of one name takes no place of the $2 a pass takes up.
+// (authoritativeRow), so a second spelling of one name takes no place of the $5 a pass takes up.
 //
 // In both, a head is taken up only once its event is $1 seconds old (UnreadGrace), so its own
 // check runs' webhooks have reached the listener first. The heads the pass waits on (waits.go),
-// named by the arrays $3, $4 and $5, are left out, so a head waiting holds no place of the $2 a
+// named by the arrays $2, $3 and $4, are left out, so a head waiting holds no place of the $5 a
 // pass takes up. Of the heads the pass has not read, the newest event comes first, beside either
 // listener, so a head just pushed is read at the next pass however many heads older events left
 // unread: a new process, which waits on no head yet, reads the heads pushed since the heads the
@@ -70,26 +70,36 @@ type unreadHead struct {
 // has not read, the one read longest ago first, so a round of passes reaches each head before it
 // reads one again. Beside a listener that marks records those arrays are empty and every read_at
 // is null.
+//
+// owedHeadsQuery reads the heads unreadHeadsQuery would take up, with the same $1 to $4, as one
+// set with no order and no limit (readOwed).
 const (
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
-	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
-	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha`
-	headsQueryOrder = `
+	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen
+	headsQueryOrder = headsDue + `
+	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
+	limit $5`
+	unreadHeadsQuery = headsQuerySelect + headsUnread + headsQueryOrder
+	openHeadsQuery   = headsQuerySelect + headsQueryOrder
+
+	headsOpen = `
+	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
+	  and ` + authoritativeRow
+	headsUnread = ` and h.ci_read_sha is distinct from h.head_sha`
+	headsDue    = `
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
-		select 1 from unnest($3::text[], $4::bigint[], $5::text[]) as w(repo, number, sha)
-		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)
-	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
-	limit $2`
-)
+		select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
+		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)`
 
-// unreadHeadsQuery and openHeadsQuery are the two reads of the heads (above).
-const (
-	unreadHeadsQuery = headsQuerySelect + ` and h.ci_read_sha is distinct from h.head_sha and ` + authoritativeRow + headsQueryOrder
-	openHeadsQuery   = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
+	owedHeads = `
+	from pull_request_heads h` + headsOpen + headsUnread + headsDue
+	owedHeadsQuery = `
+	select now(), (select min(h.event_at)` + owedHeads + `),
+	  (select count(*)` + owedHeads + ` and h.event_at is null)`
 )
 
 // authoritativeRow is the condition that row h of pull_request_heads is the one row of its pull
@@ -104,32 +114,56 @@ const authoritativeRow = `not exists (select 1 from pull_request_heads c
 // unreadHeads reads at most limit heads for the pass to take up, whose event is at least grace
 // old: the open heads an event left unread for CI (unreadHeadsQuery), and with stamped every open
 // head, those a pass stamped included (openHeadsQuery), the newest event first. It leaves out the
-// heads the pass waits on at now beside a listener that marks records or not (marks), and beside
-// the older listener takes the heads it read before after the rest. It answers how many heads it
-// left out.
-func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, now time.Time, marks, stamped bool) ([]unreadHead, int, error) {
-	pending := r.waitingHeads(now, marks)
-	held := len(pending.waitRepos)
+// heads the pass waits on (pending), and beside the older listener takes the heads it read before
+// after the rest.
+func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, pending pendingHeads, stamped bool) ([]unreadHead, error) {
 	query := unreadHeadsQuery
 	if stamped {
 		query = openHeadsQuery
 	}
-	rows, err := r.Pool.Query(ctx, query, grace.Seconds(), limit,
-		pending.waitRepos, pending.waitNumbers, pending.waitSHAs,
+	rows, err := r.Pool.Query(ctx, query, grace.Seconds(),
+		pending.waitRepos, pending.waitNumbers, pending.waitSHAs, limit,
 		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes)
 	if err != nil {
-		return nil, held, err
+		return nil, err
 	}
 	defer rows.Close()
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
 		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt); err != nil {
-			return nil, held, err
+			return nil, err
 		}
 		heads = append(heads, head)
 	}
-	return heads, held, rows.Err()
+	return heads, rows.Err()
+}
+
+// owedRead is what a pass's read of the heads it owes a CI read answered (readOwed): when it
+// answered, on the database's clock, the oldest event of the owed heads that have one, nil where
+// none has, and how many owed heads have no event, whose age is not known.
+type owedRead struct {
+	readAt  time.Time
+	oldest  *time.Time
+	undated int
+}
+
+// readOwed reads the heads the pass owes a CI read (owedHeadsQuery): those unreadHeadsQuery would
+// take up, whose event is at least grace old, less the heads the pass waits on (pending), in one
+// statement with no order and no limit, since the pass's own read takes at most UnreadPerPass
+// heads, the newest first, and its page need not hold the oldest. It keeps what the read answered
+// in c, which endPass writes into the pass's row. A read that fails keeps nothing, so the row reads
+// as not measured rather than as nothing owed, and is named at WARN.
+func (r *Reconciler) readOwed(ctx context.Context, grace time.Duration, pending pendingHeads, c *counts) {
+	var owed owedRead
+	if err := r.Pool.QueryRow(ctx, owedHeadsQuery, grace.Seconds(), pending.waitRepos, pending.waitNumbers, pending.waitSHAs).
+		Scan(&owed.readAt, &owed.oldest, &owed.undated); err != nil {
+		if !r.cutShort(ctx, c) {
+			r.Logger.Warn("ci reconcile read no oldest owed head", "error", err)
+		}
+		return
+	}
+	c.owed = &owed
 }
 
 // stampRead marks head taken up: its row's ci_read_sha becomes the head it was taken up at, and
@@ -739,7 +773,8 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.report(&c, at, time.Since(started))
 }
 
-// headsToTakeUp reads the heads one pass takes up (unreadHeads), at most UnreadPerPass of them. It
+// headsToTakeUp reads what the pass owes a CI read (readOwed) and then the heads one pass takes up
+// (unreadHeads), at most UnreadPerPass of them, both leaving out the same heads it waits on. It
 // chooses them by the listener the pass runs beside once its read of the marks ended
 // (counts.marks), and with stamped, beside the older listener where this process knows which
 // listener ran in the last MarkWindow, it takes up the stamped open heads too (openHeadsQuery). A
@@ -752,8 +787,10 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // states.
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
 	r.forgetGivenUp(r.clock())
-	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
-	c.held = held
+	pending := r.waitingHeads(r.clock(), c.marks)
+	c.held = len(pending.waitRepos)
+	r.readOwed(ctx, UnreadGrace, pending, c)
+	heads, err := r.unreadHeads(ctx, UnreadGrace, r.perPass(), pending, stamped)
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile read no unread heads", "error", err)

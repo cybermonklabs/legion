@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -22,11 +23,21 @@ var projectOwnerActor = model.Actor{Kind: "system", ID: "envoy-dispatch project-
 // gives a project with no owner to DISPATCH_PROJECT_OWNER_FALLBACK's full member.
 var projectOwnerFallbackActor = model.Actor{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}
 
-// giveOwnerlessProject is the boot's giver (projectowners.EnsureProjectOwners): project key goes to owner when
-// it still has no owner, with the project.access_changed event and project_access_changes record
-// `envoy-dispatch project-owner` writes, under projectOwnerFallbackActor (access.GiveOwnerless).
-func giveOwnerlessProject(ctx context.Context, tx pgx.Tx, key, owner string) error {
-	return access.GiveOwnerless(ctx, tx, events.NewBroker(), key, owner, projectOwnerFallbackActor)
+// giveOwnerlessProject is the boot's giver (projectowners.EnsureProjectOwners) on broker, the
+// server's own: project key goes to owner when it still has no owner, with the
+// project.access_changed event and project_access_changes record `envoy-dispatch project-owner`
+// writes, under projectOwnerFallbackActor (access.GiveOwnerless). Once the grant's transaction has
+// committed, its event is recorded as committed on broker (events.Broker.Committed): counted, and
+// stamped with that moment for the outbox's send of it, which starts after the boot. No subscriber
+// is sent it.
+func giveOwnerlessProject(broker *events.Broker) projectowners.OwnerGiver {
+	return func(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
+		event, err := access.GiveOwnerless(ctx, tx, broker, key, owner, projectOwnerFallbackActor)
+		if err != nil || event.ID == 0 {
+			return nil, err
+		}
+		return func() { broker.Committed(broker.Now(), event) }, nil
+	}
 }
 
 // projectOwnerUsage is what `envoy-dispatch project-owner` prints for arguments it cannot take.

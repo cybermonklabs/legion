@@ -4,8 +4,6 @@ package refs
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -26,7 +24,7 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor) err
 }
 
 // QueueBacklinkCounts queues the backlink counts for a viewer.
-func QueueBacklinkCounts(ctx context.Context, batch *pgx.Batch, who model.Actor) error { // allowed: a viewer read through a batch the census records
+func QueueBacklinkCounts(ctx context.Context, batch *store.Batch, who model.Actor) error { // allowed: a viewer read through a batch the census records
 	return nil
 }
 
@@ -77,7 +75,7 @@ func PlantedRead(ctx context.Context, q store.Queryer) error { // want `^storere
 }
 
 // QueueOwed queues a statement in a batch and takes no acting person.
-func QueueOwed(batch *pgx.Batch) error { // want `^storereads: QueueOwed reads the store and takes no acting person`
+func QueueOwed(batch *store.Batch) error { // want `^storereads: QueueOwed reads the store and takes no acting person`
 	return nil
 }
 

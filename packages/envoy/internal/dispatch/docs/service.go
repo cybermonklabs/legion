@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -169,6 +170,10 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// Metrics is the registry the service registers its rooms' series on (roomMetrics.register):
+	// cmd/dispatch's, which /metrics serves. Nil registers none, as most of this package's tests
+	// build their services.
+	Metrics *metrics.Registry
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
 	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
@@ -383,6 +388,12 @@ type Service struct {
 	// pause armed there (PauseAfterCommit) and before the publish releases the fork. Nil outside
 	// tests; tests use it to read the write and its room as the publish finds them.
 	beforePublish func(write *liveWrite)
+	// afterCommit runs once a ledger's transaction has committed (Ledger.CommitReading), before
+	// the ledger publishes its room changes and its events. Nil outside tests
+	// (AfterCommitForTest); tests hold a write there, between the commit its events are stamped
+	// with (Ledger.CommittedAt) and their publish. It is atomic because a test sets it once the
+	// service has written the test's own setup, while the service's background writers commit.
+	afterCommit atomic.Pointer[func()]
 	// afterSettleAuthorsTake runs after a settlement has bounded the in-flight credits it lists
 	// and before it reads the tree it will version. Nil outside tests; tests use it to edit the
 	// room in that window.
@@ -707,6 +718,9 @@ type Service struct {
 	// reported its unload keeps its own; two ended rooms that unload out of order each end the
 	// other's, and the total is exact once both have run (roomUnloaded).
 	residentBytes atomic.Int64
+	// metered counts the document sockets and holds the series the service registered on
+	// Deps.Metrics (room_metrics.go).
+	metered roomMetrics
 	// appendFigures counts what the rooms' browser append transactions did (room_appends.go), for
 	// the room figures, as settlementWakeups counts the wakes of the waits for a room's appends
 	// (settlementWoke).
@@ -1235,6 +1249,7 @@ func New(deps Deps) *Service {
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
+	service.metered.register(deps.Metrics, service)
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
@@ -1257,11 +1272,12 @@ func New(deps Deps) *Service {
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}
-	// The store tells the queue of every append it commits and every load it reads; a store that
-	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
-	// it wraps.
+	// The store tells the queue of every append it commits and every load it reads, and counts the
+	// room-sync announcements its own transactions commit; a store that wraps a PgVersioned - a
+	// test's, to fail or hold one of its calls - does both through the one it wraps.
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
+	persist.pgVersioned().roomSyncSends.Store(service.metered.syncSends)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
@@ -1394,8 +1410,9 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 //   - ResidentRooms, the rooms ygo holds (the loads among reserveRoom's places), RoomRecords, the
 //     room records the service keeps, and Connections, the browsers registered on them and the
 //     sockets that reserved a connection while they are admitted (reserveConnection's count);
-//   - PendingUpdates, the updates the rooms' persistence has yet to take, PendingUpdateBytes, the
-//     bytes of the updates the rooms' queues hold, and DurableAppends, the appends not landed;
+//   - PendingUpdates, the updates the rooms' persistence has yet to take, LargestAppendQueue, the
+//     most of them one room holds, PendingUpdateBytes, the bytes of the updates the rooms' queues
+//     hold, and DurableAppends, the appends not landed;
 //   - AppendBatches, AppendedUpdates and AppendRoundTrips, what the rooms' browser append
 //     transactions committed and the round trips they sent, and BatchSizes, how many committed
 //     batches stored how many updates, by bucket ("1", "2", "3-4", ... "129-256");
@@ -1412,6 +1429,7 @@ type RoomFigures struct {
 	RoomRecords        int               `json:"room_records"`
 	Connections        int64             `json:"connections"`
 	PendingUpdates     int               `json:"pending_updates"`
+	LargestAppendQueue int               `json:"largest_append_queue"`
 	PendingUpdateBytes int               `json:"pending_update_bytes"`
 	DurableAppends     int64             `json:"durable_appends"`
 	AppendBatches      uint64            `json:"append_batches"`
@@ -1477,6 +1495,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		if !state.released {
 			figures.RoomRecords++
 			figures.PendingUpdates += state.pendingUpdates
+			figures.LargestAppendQueue = max(figures.LargestAppendQueue, state.pendingUpdates)
 			figures.PendingUpdateBytes += state.queuedBytes
 			figures.DurableAppends += state.durableAppends.Load()
 		}
@@ -2339,7 +2358,8 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // reports whether it took any in, for a caller whose commit fails to fail the room, which cannot
 // tell then whether it holds what its cursor says (Ledger.fail). Once the commit has released the
 // room's state, the last version it appended is noted to the compaction queue
-// (noteStoredUpdates).
+// (noteStoredUpdates). The moment the commit returned is ledger's (Ledger.CommittedAt), which the
+// settlement publishes its events with.
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
@@ -2353,9 +2373,15 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+	if err := s.commitConsuming(ctx, tx, captures, func(err error, committedAt time.Time) {
+		ledger.committedAt = committedAt
+		if ended != nil {
+			ended(err)
+		}
+	}); err != nil {
 		return advanced, err
 	}
+	ledger.countRoomSyncSends()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
@@ -2701,19 +2727,19 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return lockDocumentRoom(ctx, tx, room)
 	}
 	var previous string
-	wait := &pgx.Batch{}
+	wait := &store.Batch{}
 	wait.Queue(`savepoint shutdown_settlement_lock`)
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
+	err := wait.Send(ctx, tx).Close()
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
+		undo := &store.Batch{}
 		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
 		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
+		if err := undo.Send(ctx, tx).Close(); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
@@ -2721,10 +2747,10 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
+	restore := &store.Batch{}
 	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
 	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if err := restore.Send(ctx, tx).Close(); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	return nil

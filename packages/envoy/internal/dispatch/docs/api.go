@@ -70,6 +70,9 @@ type API interface {
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
+	// CountRoomSyncSends counts what AnnounceDocumentRemoved handed a route whose transaction no
+	// ledger knows, once that transaction has committed.
+	CountRoomSyncSends(sent RoomSyncSends)
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
 }

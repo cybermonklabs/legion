@@ -227,7 +227,7 @@ type appendGate struct {
 // bounds the rows it reads to those an interrupted prune's recovery leaves, for the re-read a
 // batch makes once its first read found a checkpoint and queued that recovery's deletes with its
 // own writes (appendRoomTx); nil reads every stored row.
-func queueAppendGate(b *pgx.Batch, room string, ceiling *int64) *appendGate {
+func queueAppendGate(b *store.Batch, room string, ceiling *int64) *appendGate {
 	gate := &appendGate{room: room}
 	b.Queue(appendGateStatement, room, ceiling).QueryRow(gate.scan)
 	return gate

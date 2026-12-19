@@ -264,7 +264,7 @@ export function pressExamples(
             timestamp: stamp(at + serverMs),
             insertId: `press-${step}-${n}`,
             jsonPayload: {
-              msg: "dispatch: request",
+              message: "dispatch: request",
               caller: user,
               caller_kind: "user",
               method,
@@ -322,7 +322,7 @@ export function allSteps() {
     requests.push(
       required(
         projectRequest({
-          msg: "dispatch: request",
+          message: "dispatch: request",
           method: "POST",
           elapsed_ms: 20,
           status: 200,
@@ -492,7 +492,7 @@ export function fixtureAccessFilters(from: string, to: string) {
     `((${clauses.join(" OR ")}) AND ${term("method", method)} AND ${term("caller_kind", caller)} AND (${term("status", String(status))} OR jsonPayload.status=${status})${extra})`;
   const prefix =
     `resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND timestamp >= "${from}" AND timestamp < "${to}" AND ` +
-    '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND';
+    '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.message="dispatch: request") AND';
   const firstScreen = match(
     [ROUTES.inbox, ROUTES.replies, ROUTES.live]
       .map(route)
@@ -565,6 +565,33 @@ export function requestText(n: number): string {
   return `time=${stamp(window.from + n)} level=INFO msg="dispatch: request" method=GET route=${ROUTES.inbox} path=${ROUTES.inbox} caller_kind=user caller=${login} address=203.0.113.5 user_agent="test method=POST secret-example" status=200 elapsed_ms=${n} db_ms=3 web_build=${build}`;
 }
 
+/** The members the server writes as numbers in its JSON access line. */
+const numericMembers: Record<string, true> = {
+  status: true,
+  elapsed_ms: true,
+  bytes: true,
+  db_ms: true,
+  db_calls: true,
+  db_wait_ms: true,
+  roster_wait_ms: true,
+};
+
+/** One `key=value` field of a slog text line, its value whole where slog quoted it. */
+const slogField = /(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g;
+
+/** The JSON line the server writes now (logging.NewCloudHandler) for `line`, an access line in
+ *  slog's text form (`requestText`): its level as `severity`, its message as `message`, and each
+ *  other field a member of its own, a timing, a count or a status as a number. */
+export function requestJSON(line: string): string {
+  const members: Record<string, unknown> = {};
+  for (const [, key = "", raw = ""] of line.matchAll(slogField)) {
+    const value: unknown = raw.startsWith('"') ? JSON.parse(raw) : raw;
+    const name = key === "level" ? "severity" : key === "msg" ? "message" : key;
+    members[name] = Object.hasOwn(numericMembers, name) ? Number(value) : value;
+  }
+  return JSON.stringify(members);
+}
+
 export const deliveryParts = [
   "Send request entry to accept request entry",
   "Send request entry to stream store",
@@ -602,7 +629,7 @@ export function deliveryLogs(
     insertId: `send-${n}`,
     timestamp: stamp(at + 150),
     jsonPayload: {
-      msg: "dispatch: request",
+      message: "dispatch: request",
       route: ROUTES.sendV2,
       path: `/api/v2/agents/${session}/messages`,
       method: "POST",
@@ -620,7 +647,7 @@ export function deliveryLogs(
     insertId: `accept-${n}`,
     timestamp: stamp(at + 69 + 3 * n).replace(/Z$/, "500000Z"),
     jsonPayload: {
-      msg: "dispatch: request",
+      message: "dispatch: request",
       route: ROUTES.accept,
       path: `/api/v1/messages/${message}/deliveries/1/accept`,
       method: "POST",
@@ -652,6 +679,8 @@ export function deliveryLogs(
   return [send, accept, listener] as const;
 }
 
+/** The slog text line of the line `jsonPayload` holds, its time `timestamp`: slog's text handler
+ *  names the message `msg`, which the server's JSON line names `message`. */
 export function slogLine({
   timestamp,
   jsonPayload,
@@ -661,6 +690,6 @@ export function slogLine({
 }): string {
   return Object.entries({ time: timestamp, ...jsonPayload })
     .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .map(([key, value]) => `${key === "message" ? "msg" : key}=${JSON.stringify(value)}`)
     .join(" ");
 }

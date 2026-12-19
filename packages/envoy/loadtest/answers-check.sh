@@ -4,12 +4,12 @@
 # c-answers of dispatch://INFRA-7159).
 #
 #   answers-check.sh -h | --help
-#   answers-check.sh --issue <KEY> [--table <file>] [--findings-version <n>]
+#   answers-check.sh --issue <KEY> [--table <file>] [--version <n>] [--findings-version <n>]
 #                    [--proposals-version <n>]
 #
 # The table is one JSON array of rows, each
 #   {"entry", "parent_answer", "answer", "evidence", "holders": [<link>...],
-#    "rejected_by": <link or null>}.
+#    "rejected_by": <link or null>, "why_different": <text, read under --version>}.
 # By default it is the `answers` array of the newest `implement` handoff of the issue
 # (`dispatch handoff-read --issue <KEY> --phase implement` prints a header line and then the JSON
 # body; the body's `answers` array is the table). With --table <file> the array is read from that
@@ -19,9 +19,9 @@
 # The ids are every entry id of the issue's findings document at version 3 and proposals document
 # at version 2 (`dispatch doc-read --issue <KEY> --artifact findings-md --version 3`, and
 # `--artifact proposals-md --version 2`): each heading line `### <id>: ...` whose id starts `F-` or
-# `P-`. --findings-version <n> and --proposals-version <n> (each a positive whole number) read
-# other versions. Each id must have exactly one row; a row whose entry is in neither document is
-# refused.
+# `P-`. --version <n> reads version n of both, and --findings-version <n> and --proposals-version
+# <n> read another version of their one document, over --version; each is a positive whole number.
+# Each id must have exactly one row; a row whose entry is in neither document is refused.
 #
 # Each row: `answer` and `evidence` are not empty; a rejected answer (its `answer` or
 # `parent_answer` begins "reject") must carry `rejected_by`, a `dispatch://<KEY>/comment/<uuid>`
@@ -37,10 +37,20 @@
 #     --version <n>`) must hold a heading `### <id>: ...`.
 # Each read is made once per key, artifact and version.
 #
+# With --version given, a row says why it differs: one whose `answer` does not start with the word
+# its `parent_answer` starts with (compared without case), or one with a holder that names an issue
+# other than KEY, must carry a non-empty `why_different`. Without --version that rule is off, so a
+# table written before the column existed is checked as it was. The rule reads words, not proofs:
+# an answer that keeps its parent's first word and drops part of what the parent promises passes
+# it. So with --version it also names, on one line before its summary, each row it passed that has
+# no `why_different`: a reader checks each such row against its parent's whole proof.
+#
 # It prints one line per id (`<id>: ok` or `<id>: <what is wrong>`), then any extra-row line, then
-# `answers-check: <n> ids, <m> wrong`. It exits 0 only when nothing is wrong, 1 when a row is
-# wrong, and 2 on a usage error or a failed read (which it names). It reads Dispatch only through
-# the `dispatch` command, writes nothing, and puts nothing a credential holds on a command line.
+# with --version the rows to read (`answers-check: no why_different, so read each against its
+# parent's whole proof: <id>...`), then `answers-check: <n> ids, <m> wrong`. It exits 0 only when
+# nothing is wrong, 1 when a row is wrong, and 2 on a usage error or a failed read (which it
+# names). It reads Dispatch only through the `dispatch` command, writes nothing, and puts nothing
+# a credential holds on a command line.
 set -uo pipefail
 
 prog=answers-check
@@ -48,7 +58,7 @@ prog=answers-check
 # usage MSG: a usage error. It names the fault and the command line, and exits 2.
 usage() {
   printf '%s: %s\n' "$prog" "$1" >&2
-  printf 'Usage: %s --issue <KEY> [--table <file>] [--findings-version <n>] [--proposals-version <n>]\n' "$prog" >&2
+  printf 'Usage: %s --issue <KEY> [--table <file>] [--version <n>] [--findings-version <n>] [--proposals-version <n>]\n' "$prog" >&2
   exit 2
 }
 
@@ -63,16 +73,22 @@ table_file=
 have_table=false
 findings_version=3
 proposals_version=2
+version=
+version_given=false
+findings_given=false
+proposals_given=false
 while [ $# -gt 0 ]; do
   case $1 in
     --issue) [ $# -ge 2 ] || usage "--issue needs a value"; issue=$2; shift 2 ;;
     --issue=*) issue=${1#--issue=}; shift ;;
     --table) [ $# -ge 2 ] || usage "--table needs a value"; table_file=$2; have_table=true; shift 2 ;;
     --table=*) table_file=${1#--table=}; have_table=true; shift ;;
-    --findings-version) [ $# -ge 2 ] || usage "--findings-version needs a value"; findings_version=$2; shift 2 ;;
-    --findings-version=*) findings_version=${1#--findings-version=}; shift ;;
-    --proposals-version) [ $# -ge 2 ] || usage "--proposals-version needs a value"; proposals_version=$2; shift 2 ;;
-    --proposals-version=*) proposals_version=${1#--proposals-version=}; shift ;;
+    --version) [ $# -ge 2 ] || usage "--version needs a value"; version=$2; version_given=true; shift 2 ;;
+    --version=*) version=${1#--version=}; version_given=true; shift ;;
+    --findings-version) [ $# -ge 2 ] || usage "--findings-version needs a value"; findings_version=$2; findings_given=true; shift 2 ;;
+    --findings-version=*) findings_version=${1#--findings-version=}; findings_given=true; shift ;;
+    --proposals-version) [ $# -ge 2 ] || usage "--proposals-version needs a value"; proposals_version=$2; proposals_given=true; shift 2 ;;
+    --proposals-version=*) proposals_version=${1#--proposals-version=}; proposals_given=true; shift ;;
     -h | --help)
       sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'
       exit 0
@@ -81,6 +97,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$issue" ] || usage "--issue <KEY> is required"
+if "$version_given"; then
+  [[ $version =~ ^[1-9][0-9]*$ ]] || usage "--version must be a positive whole number, not '$version'"
+  "$findings_given" || findings_version=$version
+  "$proposals_given" || proposals_version=$version
+fi
 [[ $findings_version =~ ^[1-9][0-9]*$ ]] ||
   usage "--findings-version must be a positive whole number, not '$findings_version'"
 [[ $proposals_version =~ ^[1-9][0-9]*$ ]] ||
@@ -220,12 +241,20 @@ check_holder() {
   REASON="holder $holder is of no known form"
 }
 
+# first_word TEXT: set WORD to TEXT's first run of letters and digits, lowercased (empty for none).
+first_word() {
+  WORD=
+  if [[ ${1,,} =~ ^[^[:alnum:]]*([[:alnum:]]+) ]]; then
+    WORD=${BASH_REMATCH[1]}
+  fi
+}
+
 # ---- per-id checks --------------------------------------------------------------------------
 
 # row_problems ID: append the faults of the single row of ID to the global problems array (none
 # means the row is good).
 row_problems() {
-  local idx=${row_index[$1]} answer evidence parent rejected_by holder
+  local idx=${row_index[$1]} answer evidence parent rejected_by holder why answer_word key
   answer=$(jq -r ".[$idx].answer // \"\"" <<<"$table_json")
   evidence=$(jq -r ".[$idx].evidence // \"\"" <<<"$table_json")
   parent=$(jq -r ".[$idx].parent_answer // \"\"" <<<"$table_json")
@@ -246,10 +275,28 @@ row_problems() {
     check_holder "$holder"
     [ -z "$REASON" ] || problems+=("$REASON")
   done < <(jq -r ".[$idx].holders[]? // empty" <<<"$table_json")
+  if "$version_given"; then
+    why=$(jq -r ".[$idx].why_different // \"\"" <<<"$table_json")
+    if [ -z "${why//[[:space:]]/}" ]; then
+      NO_WHY=true
+      first_word "$answer"
+      answer_word=$WORD
+      first_word "$parent"
+      if [ -n "$WORD" ] && [ "$answer_word" != "$WORD" ]; then
+        problems+=("answer '$answer_word' does not start with its parent_answer's '$WORD', and the row has no why_different")
+      fi
+      while IFS= read -r holder; do
+        [[ $holder =~ ^dispatch://([A-Z0-9][A-Z0-9-]*)/ ]] || continue
+        key=${BASH_REMATCH[1]}
+        [ "$key" = "$issue" ] || problems+=("holder $holder names $key, not $issue, and the row has no why_different")
+      done < <(jq -r ".[$idx].holders[]? // empty" <<<"$table_json")
+    fi
+  fi
 }
 
 n=${#doc_ids[@]}
 wrong=0
+unread=()
 
 for id in "${doc_ids[@]}"; do
   count=${row_count[$id]:-0}
@@ -264,9 +311,11 @@ for id in "${doc_ids[@]}"; do
     continue
   fi
   problems=()
+  NO_WHY=false
   row_problems "$id"
   if [ "${#problems[@]}" -eq 0 ]; then
     printf '%s: ok\n' "$id"
+    ! "$NO_WHY" || unread+=("$id")
   else
     printf -v joined '%s; ' "${problems[@]}"
     printf '%s: %s\n' "$id" "${joined%; }"
@@ -285,6 +334,9 @@ for idx in "${noentry[@]}"; do
   wrong=$(( wrong + 1 ))
 done
 
+if [ "${#unread[@]}" -ne 0 ]; then
+  printf "%s: no why_different, so read each against its parent's whole proof: %s\n" "$prog" "${unread[*]}"
+fi
 printf '%s: %d ids, %d wrong\n' "$prog" "$n" "$wrong"
 [ "$wrong" -eq 0 ] || exit 1
 exit 0

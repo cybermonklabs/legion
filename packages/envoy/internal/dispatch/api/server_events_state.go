@@ -14,6 +14,11 @@ type serverEventState struct {
 	// register, which must not touch the Store.
 	horizonOnce  sync.Once
 	eventHorizon *events.Horizon
+	// horizonObserver is the goroutine that observes eventHorizon on a cadence of its own
+	// (observeHorizon) until lifetime ends, which waitBackground waits out. It is not detached
+	// work: it runs for the server's whole life, and the quiet wait of this package's tests reads
+	// detached work running as a writer beside a measurement.
+	horizonObserver sync.WaitGroup
 	// bootMark closes once the server's boot mark has been taken (takeBootMark), which the marks
 	// in eventMarks begin with; nil on a server with no Store.
 	bootMark chan struct{}

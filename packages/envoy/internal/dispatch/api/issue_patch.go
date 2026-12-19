@@ -1284,7 +1284,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// the commit itself: migration 20261101181500's trigger notifies, and each process closes its
 	// rooms of the issue's documents so their browsers reconnect with the scope the issue now
 	// allows.
-	s.publish(ctx, appendedEvents(appended...)...)
+	s.publish(ctx, ledger.CommittedAt(), appendedEvents(appended...)...)
 	if input.ExternalLinks != nil {
 		// After the commit, never inside it (delivery.Attributor.LeaveLinkedHeadsUnread), and on
 		// the context that outlives the client, so a client that goes away does not cost the mark.

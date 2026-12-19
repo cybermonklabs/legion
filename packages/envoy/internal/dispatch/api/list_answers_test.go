@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -193,9 +193,8 @@ func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
 			t.Fatalf("status %d timing ID %q is not a canonical v4 UUID", response.Code, values[0])
 		}
 		ids[i] = values[0]
-		fields := strings.Fields(lines[i])
-		if !slices.Contains(fields, fmt.Sprintf("status=%d", response.Code)) ||
-			!slices.Contains(fields, "request_id="+ids[i]) {
+		if accesslogtest.Field(lines[i], "status") != fmt.Sprint(response.Code) ||
+			accesslogtest.Field(lines[i], "request_id") != ids[i] {
 			t.Errorf("status %d timing ID %q does not match access-log line: %s", response.Code, ids[i], lines[i])
 		}
 	}

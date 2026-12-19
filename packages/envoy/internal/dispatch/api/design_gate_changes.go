@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // designGateRecord is an issue's design-gate record as its readers read it: its gates without the
@@ -29,7 +30,7 @@ type designGateRecord struct {
 // write that reads it first takes no transaction id for it.
 func readDesignGateRecord(ctx context.Context, tx pgx.Tx, issue string) (designGateRecord, error) {
 	var record designGateRecord
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(issueDesignGatesStatement, issue, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
 		gates, err := scanIssueDesignGates(rows)
 		record.gates = gates
@@ -41,7 +42,7 @@ func readDesignGateRecord(ctx context.Context, tx pgx.Tx, issue string) (designG
 		}
 		return nil
 	})
-	return record, tx.SendBatch(ctx, batch).Close()
+	return record, batch.Send(ctx, tx).Close()
 }
 
 // equal reports whether a reader reads record and other alike. Both sets are in

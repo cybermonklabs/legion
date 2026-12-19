@@ -224,7 +224,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), s.deps.Events.Now(), event)
 	WriteJSON(w, http.StatusOK, message)
 }
 
@@ -341,7 +341,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), appended...)
+	s.publish(r.Context(), s.deps.Events.Now(), appended...)
 	WriteJSON(w, http.StatusOK, message)
 }
 

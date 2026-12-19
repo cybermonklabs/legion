@@ -1,0 +1,32 @@
+[
+  {
+    "insertId": "ywirl040pc60gmxt",
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "container_name": "envoy-broker",
+        "namespace_name": "dispatch",
+        "project_id": "example-project"
+      }
+    },
+    "severity": "INFO",
+    "jsonPayload": {
+      "command": [
+        "command-redacted",
+        "command-redacted"
+      ],
+      "enrollment": "enrollment-redacted",
+      "grant": "grant-redacted",
+      "message": "broker: released a grant",
+      "names": [
+        "names-redacted"
+      ],
+      "reason": "reason-redacted",
+      "request": "request-redacted",
+      "time": "2026-12-18T17:20:13.714266849Z"
+    },
+    "timestamp": "2026-12-18T17:20:13.714694089Z",
+    "receiveTimestamp": "2026-12-18T17:20:14.655054569Z"
+  }
+]

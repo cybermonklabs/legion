@@ -312,7 +312,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
+	s.publish(r.Context(), s.deps.Events.Now(), events...)
 	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

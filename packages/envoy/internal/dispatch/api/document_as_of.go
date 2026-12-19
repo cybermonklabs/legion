@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Documents at a cut. The document routes run their present statements under the cut, and the
@@ -62,7 +63,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 	var token *string
 	var typeless bool
 	var texts map[string]string
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(versionAtTheCutStatement, artifactID).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&number, &markdown, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -82,7 +83,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 			return rows.Err()
 		})
 	}
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, s.deps.Store.Pool).Close(); err != nil {
 		return "", nil, nil, err
 	}
 	if typeless {

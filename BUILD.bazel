@@ -1182,6 +1182,7 @@ filegroup(
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:all_files",
         "//packages/envoy/internal/pgmigrate/gitfs:all_files",
         "//packages/envoy/internal/pgmigrate/pgmigratetest:all_files",
+        "//packages/envoy/internal/pgtrace:all_files",
         "//packages/envoy/internal/principal:all_files",
         "//packages/envoy/internal/procgroup:all_files",
         "//packages/envoy/internal/ratelimit:all_files",

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -89,12 +91,18 @@ const apiTestParallelism = 8
 // harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
 // rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
 // cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
-// binary that the walks of the list of terms share (removeCountedWalkBuild).
+// binary that the walks of the list of terms share (removeCountedWalkBuild). The access line of a
+// server built with no logger of its own goes to io.Discard unless a test installs an output of its
+// own (accesslog.SetOutput). The benchmarks that discard the default logger to keep the line out of
+// what they time (question_map_bench_test.go, write_bound_bench_test.go) also run as copies in
+// trees of earlier commits, where the line went through the default logger, so they cannot call
+// SetOutput; this keeps the line out of their time at this head too.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	accesslog.SetOutput(io.Discard)
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
@@ -401,9 +409,16 @@ type testServerOptions struct {
 	// mention's send waits for the earlier events of its owner the outbox still owes its session.
 	// False is the deployment with no outbox, which every test that runs none is.
 	outboxPublishes bool
-	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
-	// none, as every test that reads no gauge leaves it.
+	// metrics is the registry the server adds its held-send gauges and its instruments to
+	// (Deps.Metrics), and the document service its room series (docs.Deps.Metrics); nil is none,
+	// as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
+	// horizonClock is Deps.HorizonClock: what the server's event horizon stamps its observations
+	// and reads its lag on, and what its 5 s observation ticks on. Nil is the real clock.
+	horizonClock clock.Clock
+	// documentRoomIdle is the document service's docs.Deps.RoomIdleTimeout: how long a room no
+	// socket holds stays resident. Zero keeps the service's minute.
+	documentRoomIdle time.Duration
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
@@ -602,7 +617,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks, Metrics: options.metrics,
+		RoomIdleTimeout: options.documentRoomIdle,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -705,6 +721,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}

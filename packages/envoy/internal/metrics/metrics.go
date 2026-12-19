@@ -1,8 +1,8 @@
 // Package metrics provides minimal Prometheus-compatible metrics without
 // third-party dependencies. It supports counters (with labels), histograms
 // (with labels and configurable buckets), gauges, gauge functions evaluated at
-// scrape time, and labelled gauge sets whose series a function computes at
-// scrape time.
+// scrape time, groups of gauges one function call computes at scrape time, and
+// labelled gauge sets whose series a function computes at scrape time.
 package metrics
 
 import (
@@ -47,12 +47,13 @@ var LimitBuckets = []float64{
 
 // Registry collects metrics and serves them in Prometheus text exposition format.
 type Registry struct {
-	mu         sync.RWMutex
-	counters   []*Counter
-	histograms []*Histogram
-	gauges     []*Gauge
-	gaugeFuncs []*GaugeFunc
-	gaugeSets  []*gaugeSet
+	mu          sync.RWMutex
+	counters    []*Counter
+	histograms  []*Histogram
+	gauges      []*Gauge
+	gaugeFuncs  []*GaugeFunc
+	gaugeSets   []*gaugeSet
+	gaugeGroups []*gaugeGroup
 }
 
 // New creates an empty metrics registry.
@@ -293,6 +294,28 @@ func (r *Registry) NewOptionalGaugeFunc(name, help string, fn func() (int64, boo
 	r.mu.Unlock()
 }
 
+// gaugeGroup is gauges whose values one call of fn computes on each scrape.
+type gaugeGroup struct {
+	names []string
+	helps []string
+	fn    func() ([]int64, bool)
+}
+
+// NewOptionalGaugeGroupFunc registers one gauge for each of names, with the help of the same
+// index, whose values one call of fn computes on each scrape: value i is names[i]'s, so every
+// gauge of the group comes from the same reading of what fn reads, where gauges registered one by
+// one would each read it at its own moment of the scrape and could pair one reading's value with
+// the next one's. Where fn reports false the scrape writes no sample of any of them. fn answers
+// one value for each name.
+func (r *Registry) NewOptionalGaugeGroupFunc(names, helps []string, fn func() ([]int64, bool)) {
+	if len(names) != len(helps) {
+		panic(fmt.Sprintf("metrics: a gauge group of %d names has %d helps", len(names), len(helps)))
+	}
+	r.mu.Lock()
+	r.gaugeGroups = append(r.gaugeGroups, &gaugeGroup{names: slices.Clone(names), helps: slices.Clone(helps), fn: fn})
+	r.mu.Unlock()
+}
+
 // ---------------------------------------------------------------------------
 // Gauge set
 // ---------------------------------------------------------------------------
@@ -373,7 +396,7 @@ func (r *Registry) Text(names ...string) []byte {
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
-	gaugeFuncs, gaugeSets := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets)
+	gaugeFuncs, gaugeSets, gaugeGroups := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -443,6 +466,22 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		sort.Strings(lines)
 		for _, line := range lines {
 			w.WriteString(line)
+		}
+	}
+
+	for _, gg := range gaugeGroups {
+		if !slices.ContainsFunc(gg.names, keep) {
+			continue
+		}
+		values, ok := gg.fn()
+		for i, name := range gg.names {
+			if !keep(name) {
+				continue
+			}
+			writeType(&w, name, gg.helps[i], "gauge")
+			if ok {
+				fmt.Fprintf(&w, "%s %d\n", name, values[i])
+			}
 		}
 	}
 	return w.Bytes()

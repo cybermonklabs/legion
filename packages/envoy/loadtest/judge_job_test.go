@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -55,10 +56,14 @@ func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
 	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	histObs(delta, liveDeliveryMetric, map[string]string{"path": "socket"}, slices.Repeat([]float64{0.1}, 10)...)
 	histObs(delta, liveDeliveryMetric, map[string]string{"path": "bus"}, slices.Repeat([]float64{0.1}, 10)...)
+	rooms, editors, resident, sends := 5.0, 3.0, 5000.0, 10.0
+	peaks := &sampledPeaks{Rooms: &rooms, Sockets: map[string]float64{"live": 4, "document": 6},
+		DocumentEditors: &editors, RoomResidentBytes: &resident, RoomSyncSendsPerSecond: &sends}
 	j := judgeInputJSON{
 		Run:                reportRun{RunID: "tenfold", Window: reportWindow{From: winStart, To: windowEnd}},
 		Window:             windowSeries{Delta: delta},
 		CPUMinutesExpected: 2,
+		SampledPeaks:       peaks,
 	}
 
 	src := t.TempDir()
@@ -103,6 +108,9 @@ func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
 	if got.DiskWriteOps == nil || *got.DiskWriteOps != 110 {
 		t.Errorf("disk_write_ops = %v, want the window sum 110", got.DiskWriteOps)
 	}
+	if !reflect.DeepEqual(got.SampledPeaks, peaks) {
+		t.Errorf("sampled_peaks after the disk operations were written = %+v, want the %+v the step wrote", got.SampledPeaks, peaks)
+	}
 
 	var rep report
 	if rpb, err := os.ReadFile(filepath.Join(step, reportFile)); err != nil {
@@ -115,6 +123,9 @@ func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
 	}
 	if v := measureValueOf(t, rep.Measures, "db.disk.write_ops"); v != 110 {
 		t.Errorf("db.disk.write_ops = %g, want 110", v)
+	}
+	if v := measureValueOf(t, rep.Measures, measureRoomsPeak); v != 5 {
+		t.Errorf("%s = %g, want the 5 the step wrote", measureRoomsPeak, v)
 	}
 	if v := measureValueOf(t, rep.Measures, measureDBCPUP95); v != 0.5 {
 		t.Errorf("db.cpu.p95_1m = %g, want the 0.5 the fake CPU gave", v)

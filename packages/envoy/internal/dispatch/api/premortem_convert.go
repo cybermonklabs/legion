@@ -76,6 +76,9 @@ type PremortemReport struct {
 	Risks            []PremortemRisk `json:"risks"`
 	// Summary says in one sentence what the call did.
 	Summary string `json:"summary"`
+	// sends is the retirement's announcement of the document's removal, which the route counts
+	// once its transaction has committed; the command's process holds no counter.
+	sends docs.RoomSyncSends
 }
 
 // PremortemDocument is the document a conversion reads and retires: its address, its id, the
@@ -792,15 +795,15 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	}
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
-	convert := func(q pgx.Tx) (model.Event, error) {
+	convert := func(q pgx.Tx) (docs.Retirement, error) {
 		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
 		if err != nil {
-			return model.Event{}, err
+			return docs.Retirement{}, err
 		}
 		if _, err := writeReasoningNodes(ctx, q, reasoningWrite{
 			reasoningCaller: reasoningCaller{proving: proving, recorded: recorded}, issue: key, at: at, nodes: nodes,
 		}); err != nil {
-			return model.Event{}, err
+			return docs.Retirement{}, err
 		}
 		return retired, nil
 	}
@@ -825,10 +828,10 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	if err != nil {
 		return PremortemReport{}, nil, refusedPrevention(err, document, preventions)
 	}
-	report.Lens.Address, report.Document.MovedTo = &lens, &lens
+	report.Lens.Address, report.Document.MovedTo, report.sends = &lens, &lens, retired.Sends
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
-	return report, []model.Event{retired}, nil
+	return report, []model.Event{retired.Event}, nil
 }
 
 // retireConvertedDocument retires source, the document of the issue key the conversion writes the
@@ -839,20 +842,19 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 // writeReasoningPointer at graphstore.NoEvent, so the readers of a move (graphstore.MovedTo: GET
 // /api/v1/references?to= and refs.Closure) answer the document's old address with the lens. Then
 // it retires the document through docs.RetireDocument, the one retire path, whose reason names the
-// lens, "converted into the pre-mortem lens <lens>", and answers the document.retired event that
-// retirement appended.
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
+// lens, "converted into the pre-mortem lens <lens>", and answers that retirement.
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
 	if err := writeReasoningPointer(ctx, tx, reasoningPointer{issue: key, action: pointerAppend, pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
-		return model.Event{}, err
+		return docs.Retirement{}, err
 	}
 	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
 	if err != nil {
-		return model.Event{}, fmt.Errorf("retire %s: %w", source.address, err)
+		return docs.Retirement{}, fmt.Errorf("retire %s: %w", source.address, err)
 	}
-	return retirement.Event, nil
+	return retirement, nil
 }
 
 // refusedPrevention is err as the entry of the map it refuses, where err is the store's refusal of
@@ -1022,7 +1024,8 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, events...)
+	s.publish(ctx, s.deps.Events.Now(), events...)
+	s.deps.Docs.CountRoomSyncSends(report.sends)
 	// The report reads its lens's verdict and its risks' texts where they stand, as a write's own
 	// answer does. A conversion that wrote them then stores their trees behind its commit, so for a
 	// caller that asked for the trees the store finds those readings in the process's cache

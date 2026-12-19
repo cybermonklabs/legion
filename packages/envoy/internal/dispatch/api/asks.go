@@ -186,14 +186,18 @@ func (readBack askReadBack) read(ctx context.Context, q queryer, id string) erro
 // commit commits the transaction ledger joined, running readBack where there is one between its
 // write phase and its commit (docs.Ledger.CommitReading): the writes such a route answers are
 // queued on the ledger, so the rows readBack reads are there only once the write phase has run
-// them, and a read that fails still rolls them back.
-func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
+// them, and a read that fails still rolls them back. It answers the moment the commit returned
+// (docs.Ledger.CommittedAt), which the route publishes its events with.
+func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) (time.Time, error) {
+	var err error
 	if readBack == nil {
-		return ledger.Commit(ctx)
+		err = ledger.Commit(ctx)
+	} else {
+		err = ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return readBack(ctx, tx, id)
+		})
 	}
-	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return readBack(ctx, tx, id)
-	})
+	return ledger.CommittedAt(), err
 }
 
 // openAsk opens the question ask input asks on owner, once the route has read its body: the ask's
@@ -443,12 +447,13 @@ func (s *server) openAsk(
 	appended = append(appended, event)
 	// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
 	// and the commit (askReadBack).
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	committedAt, err := readBack.commit(r.Context(), ledger, ask.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
 	ask.OpenedEventID = &event.ID
-	s.publish(r.Context(), appendedEvents(appended...)...)
+	s.publish(r.Context(), committedAt, appendedEvents(appended...)...)
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
 	// The related-item check. An ask on an issue searches that issue's project and, normally, rides its check's
 	// result on the issue's own advice; one on an unlinked project document searches the
@@ -638,11 +643,12 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	committedAt, err := readBack.commit(r.Context(), ledger, ask.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	s.publish(r.Context(), *event)
+	s.publish(r.Context(), committedAt, *event)
 	// The question and options this edit replaced are stored beside the new ones: the row holds
 	// only what the ask says now, and every read of the ask's history (askEditReads) is shown the
 	// previous wording, which no other write would ever store.

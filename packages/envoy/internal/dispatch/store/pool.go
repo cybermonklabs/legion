@@ -76,6 +76,9 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
+	// counted is every pool PoolConnectionsMetric reads beside the shared pool, in the order each
+	// came: each separate pool as openSeparateLocked opens it, and each pool handed to Track.
+	counted []*countedPool
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
@@ -346,7 +349,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, applicationName); err != nil {
+	if err := setApplicationName(ctx, conn, applicationName); err != nil {
 		// Bounded, so a connection that went half-open between its dial and this statement
 		// cannot hold the caller in its Terminate.
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -355,6 +358,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 		return nil, fmt.Errorf("name the connection %s: %w", applicationName, err)
 	}
 	return conn, nil
+}
+
+// setApplicationName sets application_name on conn. Kept as a named free function rather than a
+// method of *Pool so the statement timer attributes this setup statement to store.setApplicationName
+// instead of skipping it with *Pool's forwarding methods.
+func setApplicationName(ctx context.Context, conn *pgx.Conn, applicationName string) error {
+	_, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, applicationName)
+	return err
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
@@ -984,6 +995,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 		return nil, fmt.Errorf("open %s pool: %w", name, err)
 	}
 	*field = opened
+	p.counted = append(p.counted, &countedPool{name: name, pool: opened})
 	return opened, nil
 }
 
@@ -1242,9 +1254,20 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
 // would wrap it, is what b's Close returns when the statement is the first of b's to fail. One
 // helper for every caller that pipelines statements, so a batch's statements report their errors
-// alike.
-func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
-	b.Queue(sql, args...).Fn = func(results pgx.BatchResults) error {
+// alike. The statement's owner is QueueExec's caller.
+func QueueExec(b *Batch, what, sql string, args ...any) {
+	queueExec(b, queueOwner{pc: callerPC(1)}, what, sql, args)
+}
+
+// QueueExecOwned is QueueExec for a statement whose owner is owner, the program counter of the
+// call that took the statement in, recorded where a writer gathered it before this queue
+// (docs's append plan).
+func QueueExecOwned(b *Batch, owner uintptr, what, sql string, args ...any) {
+	queueExec(b, queueOwner{pc: owner}, what, sql, args)
+}
+
+func queueExec(b *Batch, owner queueOwner, what, sql string, args []any) {
+	b.queue(owner, sql, args).Fn = func(results pgx.BatchResults) error {
 		if _, err := results.Exec(); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}

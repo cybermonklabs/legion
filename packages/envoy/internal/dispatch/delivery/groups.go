@@ -155,8 +155,8 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 // request's sessions, the members it checks), each of which ran under the session groups' own lock
 // (lockSessionGroups) before it, so the write holds the change log's lock for its writes, one round
 // trip, and its commit alone.
-func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
-	batch := &pgx.Batch{}
+func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*store.Batch)) (SessionGroup, error) {
+	batch := &store.Batch{}
 	queueLockChanges(batch)
 	queue(batch)
 	var group SessionGroup
@@ -165,7 +165,7 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 		group, err = scanSessionGroup(row)
 		return err
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, tx).Close(); err != nil {
 		return SessionGroup{}, err
 	}
 	return group, nil
@@ -279,7 +279,7 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	// later write of it stamps its time under the lock, after this transaction commits, or later
 	// in this same transaction, so no later version holds an earlier time.
 	id := uuid.NewString()
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
+	return writeSessionGroup(ctx, tx, id, func(batch *store.Batch) {
 		batch.Queue(`
 			insert into delivery_session_groups (id, name, created_by, updated_by) values ($1::uuid, $2, $3, $3)
 		`, id, name, actorJSON)
@@ -364,7 +364,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	// overwrote. The floor, the stored value, keeps a clock that stepped back from moving the
 	// column backwards, as issueUpdatedNow does for an issue (api/issue_patch.go); the step past it
 	// keeps two versions of a group from tying, which a reader comparing them could not order.
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
+	return writeSessionGroup(ctx, tx, id, func(batch *store.Batch) {
 		batch.Queue(`
 			update delivery_session_groups
 			set name = $2, updated_by = $3,
@@ -392,7 +392,7 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return err
 	}
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	queueLockChanges(batch)
 	batch.Queue(`delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(new(string))
@@ -401,5 +401,5 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 		}
 		return err
 	})
-	return tx.SendBatch(ctx, batch).Close()
+	return batch.Send(ctx, tx).Close()
 }

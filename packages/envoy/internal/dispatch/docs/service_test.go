@@ -6032,7 +6032,7 @@ func TestIssueReopenRestoresLiveWrites(t *testing.T) {
 		t.Fatalf("reopen document issue: %v", err)
 	}
 	service.issueOpenChanged(context.Background(), "DOC-1")
-	service.events.Publish(model.Event{IssueKey: new("DOC-1"), Type: "issue.closed"})
+	service.events.Publish(service.events.Now(), model.Event{IssueKey: new("DOC-1"), Type: "issue.closed"})
 	if got := service.events.SubscriberCount(); got != 0 {
 		t.Fatalf("stale issue.closed event gained %d subscriptions, want none", got)
 	}

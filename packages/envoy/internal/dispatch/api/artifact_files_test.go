@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,9 +54,8 @@ func (s *clientClosingFileStore) closed(ctx context.Context) error {
 // which a client still reading takes for the failure it is.
 func requireClosedByClient(t *testing.T, logged *logBuffer, response *httptest.ResponseRecorder, method, route string) {
 	t.Helper()
-	lines := routeLines(t, logged, method, route)
-	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
-		t.Errorf("request lines %q, want one with status=%d", lines, accesslog.StatusClientClosed)
+	if lines := routeLines(t, logged, method, route); !oneLineReads(lines, accesslog.StatusClientClosed) {
+		t.Errorf("request lines %q, want one with status %d", lines, accesslog.StatusClientClosed)
 	}
 	if faults := errorLines(logged); len(faults) != 0 {
 		t.Errorf("a request its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))

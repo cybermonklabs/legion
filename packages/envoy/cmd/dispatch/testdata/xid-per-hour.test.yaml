@@ -1,0 +1,119 @@
+# `promtool test rules` of xid-per-hour.rules.yaml, run with the promtool of the Prometheus v3.9.1
+# release. Each input is an hour or two of one-minute scrapes of envoy_dispatch_db_xid_next from
+# Dispatch processes (pod), each serving the same cluster-wide counter.
+rule_files:
+  - xid-per-hour.rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Two processes reading a steady 600 ids a minute: the hour used 36,000, not the 72,000 a sum
+  # over the processes would give.
+  - interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_db_xid_next{pod="a"}'
+        values: '0+600x60'
+      - series: 'envoy_dispatch_db_xid_next{pod="b"}'
+        values: '0+600x60'
+    promql_expr_test:
+      - expr: dispatch:xid_per_hour
+        eval_time: 1h
+        exp_samples:
+          - labels: 'dispatch:xid_per_hour'
+            value: 36000
+
+  # A burst of 10,000 ids in the hour's first minute, then 600 a minute: the whole hour is 45,400,
+  # the burst included, where delta(...[1h]) gives 36,000.
+  - interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_db_xid_next{pod="a"}'
+        values: '1000 11000+600x59'
+      - series: 'envoy_dispatch_db_xid_next{pod="b"}'
+        values: '1000 11000+600x59'
+    promql_expr_test:
+      - expr: dispatch:xid_per_hour
+        eval_time: 1h
+        exp_samples:
+          - labels: 'dispatch:xid_per_hour'
+            value: 45400
+
+  # A rollout: processes a and b read the first half hour and c and d, which replace them, the
+  # second, so no process read both of the hour's ends. The hour used 36,000.
+  - interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_db_xid_next{pod="a"}'
+        values: '0+600x30'
+      - series: 'envoy_dispatch_db_xid_next{pod="b"}'
+        values: '0+600x30'
+      - series: 'envoy_dispatch_db_xid_next{pod="c"}'
+        values: '_x31 18600+600x29'
+      - series: 'envoy_dispatch_db_xid_next{pod="d"}'
+        values: '_x31 18600+600x29'
+    promql_expr_test:
+      - expr: dispatch:xid_per_hour
+        eval_time: 1h
+        exp_samples:
+          - labels: 'dispatch:xid_per_hour'
+            value: 36000
+
+  # The sampler reads at 20 s past each minute and the scrape runs at 10 s past it, so each scraped
+  # value carries a read 50 s older than the scrape: time 0 here is a scrape, and the read time
+  # each sample carries is 50 s before its scrape. A burst of 10,000 ids lands after the read the
+  # hour's end carries and before the next read: the hour ending at 1h counts 36,000 without it
+  # and its window ends at that read, 3,550 s; the hour ending at 2h counts it once, 36,000 and
+  # the burst, from the read 3,550 s to the read 7,150 s.
+  - interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_db_xid_next{pod="a"}'
+        values: '0+600x60 46600+600x60'
+      - series: 'envoy_dispatch_db_xid_next{pod="b"}'
+        values: '0+600x60 46600+600x60'
+      - series: 'envoy_dispatch_db_sampled_at_seconds{pod="a"}'
+        values: '-50+60x121'
+      - series: 'envoy_dispatch_db_sampled_at_seconds{pod="b"}'
+        values: '-50+60x121'
+    promql_expr_test:
+      - expr: dispatch:xid_per_hour
+        eval_time: 1h
+        exp_samples:
+          - labels: 'dispatch:xid_per_hour'
+            value: 36000
+      - expr: dispatch:xid_window_end_seconds
+        eval_time: 1h
+        exp_samples:
+          - labels: 'dispatch:xid_window_end_seconds'
+            value: 3550
+      - expr: dispatch:xid_per_hour
+        eval_time: 2h
+        exp_samples:
+          - labels: 'dispatch:xid_per_hour'
+            value: 46000
+      - expr: dispatch:xid_window_start_seconds
+        eval_time: 2h
+        exp_samples:
+          - labels: 'dispatch:xid_window_start_seconds'
+            value: 3550
+      - expr: dispatch:xid_window_end_seconds
+        eval_time: 2h
+        exp_samples:
+          - labels: 'dispatch:xid_window_end_seconds'
+            value: 7150
+
+  # Process a was assigned the larger id and read its clock earlier than process b: the window ends
+  # at a's read, 1000, the read the count stands on, not b's later 1005.
+  - interval: 1m
+    input_series:
+      - series: 'envoy_dispatch_db_xid_next{pod="a"}'
+        values: '101x5'
+      - series: 'envoy_dispatch_db_xid_next{pod="b"}'
+        values: '100x5'
+      - series: 'envoy_dispatch_db_sampled_at_seconds{pod="a"}'
+        values: '1000x5'
+      - series: 'envoy_dispatch_db_sampled_at_seconds{pod="b"}'
+        values: '1005x5'
+    promql_expr_test:
+      - expr: dispatch:xid_window_end_seconds
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dispatch:xid_window_end_seconds'
+            value: 1000

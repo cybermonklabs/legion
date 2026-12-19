@@ -38,11 +38,11 @@ import (
 //                            address's -pods record ({address, start_time, ended, final_log,
 //                            unstamped}: cluster.sh's record of each Dispatch pod it saw) for the
 //                            edges the scrapes do not hold.
-//   - final-metrics-<pod>.log  each Dispatch pod's log the run followed (slog text): its process's
-//                            final metrics (cmd/dispatch's writeFinalMetrics), named by a record's
-//                            final_log and read by readFinalMetricsLog, and its request lines, which
-//                            this command reads for request_line_p95 so the Job need not ship these
-//                            logs to the issue pod.
+//   - final-metrics-<pod>.log  each Dispatch pod's log the run followed: its process's final
+//                            metrics (cmd/dispatch's writeFinalMetrics, slog text), named by a
+//                            record's final_log and read by readFinalMetricsLog, and its request
+//                            lines in either form (mix_line.go), which this command reads for
+//                            request_line_p95 so the Job need not ship these logs to the issue pod.
 //   - the mix document       the mix the run drove (mix-<day>.json, -mix): the families it drove
 //                            and the routes of more than 1,000 requests a day in its source day.
 //   - pg-statements.json     the window's ranked statements, statements_partial and the lock waits
@@ -182,7 +182,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	requestLineP95, artifactsLargest, err := readStepRequestLines(step)
+	requestLineP95, artifactsLargest, unread, err := readStepRequestLines(step)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -218,6 +218,8 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		LockWaits:             lockWaits,
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
+		RequestLinesUnread:    unread,
+		SampledPeaks:          sampledPeaksOf(procs),
 		ArtifactsLargestBytes: artifactsLargest,
 		Fleet:                 fleet,
 		Copy:                  copyFacts,
@@ -540,30 +542,33 @@ func readStepFleet(step string) (*reportFleet, error) {
 
 // readStepRequestLines reads the copy's own request lines from the Dispatch pods' logs the run
 // followed (final-metrics-<pod>.log, which hold the pods' request lines as well as their final
-// metrics) into each family's p95 and the artifacts listing's largest answer; nil for each when
-// the step holds no such log. judge-input writes them into judge-input.json so the Job need not
-// ship those logs to the issue pod.
-func readStepRequestLines(step string) (map[routeFamily]float64, *int64, error) {
+// metrics) into each family's p95 and the artifacts listing's largest answer, nil for each when
+// the step holds no such log, and counts the lines of those logs it could not read
+// (requestLines.read). judge-input writes them into judge-input.json so the Job need not ship those
+// logs to the issue pod.
+func readStepRequestLines(step string) (map[routeFamily]float64, *int64, int, error) {
 	logs, err := filepath.Glob(filepath.Join(step, "final-metrics-*.log"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if len(logs) == 0 {
-		return nil, nil, nil
+		return nil, nil, 0, nil
 	}
 	rl := requestLines{byFamily: map[routeFamily][]int64{}}
+	unread := 0
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("the copy's request lines: %w", err)
+			return nil, nil, 0, fmt.Errorf("the copy's request lines: %w", err)
 		}
-		err = rl.read(f)
+		n, err := rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, 0, fmt.Errorf("%s: %w", path, err)
 		}
+		unread += n
 	}
-	return requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest, nil
+	return requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest, unread, nil
 }
 
 // replayEntries are the run's per-entry offered/sent/answered/dropped counts, from summary.json's

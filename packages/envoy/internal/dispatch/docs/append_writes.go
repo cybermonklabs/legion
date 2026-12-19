@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -147,6 +148,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := plan.send(ctx, tx); err != nil {
 		return 0, 0, err
 	}
+	if plan.announcesChange() {
+		noteDocumentChanges(ctx, tx, 1)
+	}
 	// A queued statement writes nothing until the write phase runs, so the history its queue
 	// leaves is recorded for the reads of this transaction that follow it (pendingRoom): a later
 	// append of the same document in the same transaction goes after this one, and a read of the
@@ -222,17 +226,36 @@ const appendUpdatesJoinedStatement = `
 // A writer with one statement to make gathers it here too, so that statement is queued by the
 // same helper the append queues it through and cannot be queued without what the helper records
 // beside it (queueAskAuthors, queuePendingAuthors): it sends a plan of one.
+//
+// A statement takes its owner, the function that put it in the plan (writeStatement.owner), as it
+// enters: the plan is sent after that function has returned.
 type appendPlan struct {
 	statements []writeStatement
 	last       persistence.Version
 }
 
+// newAppendPlan is a plan whose first statement is first, which its caller owns, and whose last
+// version is last.
+func newAppendPlan(last persistence.Version, first writeStatement) appendPlan {
+	first.owner = callerPC()
+	return appendPlan{statements: []writeStatement{first}, last: last}
+}
+
 func (p *appendPlan) queue(what, sql string, args ...any) {
-	p.add(writeStatement{sql: sql, args: args, what: what})
+	p.statements = append(p.statements, writeStatement{sql: sql, args: args, what: what, owner: callerPC()})
 }
 
 func (p *appendPlan) add(statement writeStatement) {
+	statement.owner = callerPC()
 	p.statements = append(p.statements, statement)
+}
+
+// callerPC is the program counter of the call to the function that calls it. It reads one frame
+// and no name.
+func callerPC() uintptr {
+	var pc [1]uintptr
+	runtime.Callers(3, pc[:])
+	return pc[0]
 }
 
 // send puts every statement of the plan on the transaction's write phase, in the order it queued
@@ -329,7 +352,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		insert.args = []any{room, versions, contents, classes, folds}
 		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
-	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
+	plan := newAppendPlan(persistence.Version(last), insert)
 	// A guarded part's markers are stored with its row. A landing moves the bytes it landed out of
 	// the guarded rows and drops their markers, reading those rows through reads, under the same
 	// durable room lock as this append (landedGuardRewrites).
@@ -374,11 +397,13 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 // writeStatement is one statement of a durable write, with the words its error is wrapped in. A
 // caller runs it in its own transaction (exec), puts it on that transaction's write phase (write,
 // queueWrite), or queues it into a batch it sends itself (queue), so one SQL serves a write made
-// any of those ways.
+// any of those ways. owner is the program counter of the call that put it in an append plan
+// (appendPlan), which names it once queued.
 type writeStatement struct {
-	sql  string
-	args []any
-	what string
+	sql   string
+	args  []any
+	what  string
+	owner uintptr
 }
 
 func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
@@ -393,11 +418,11 @@ func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
-	b.Queue(s.what, s.sql, s.args...)
+	b.QueueOwned(s.owner, s.what, s.sql, s.args...)
 }
 
-// queue queues the statement into b (store.QueueExec); its error, wrapped as exec wraps it, is
-// what b's Close returns when the statement is the first of b's to fail.
-func (s writeStatement) queue(b *pgx.Batch) {
-	store.QueueExec(b, s.what, s.sql, s.args...)
+// queue queues the statement into b (store.QueueExecOwned); its error, wrapped as exec wraps it,
+// is what b's Close returns when the statement is the first of b's to fail.
+func (s writeStatement) queue(b *store.Batch) {
+	store.QueueExecOwned(b, s.owner, s.what, s.sql, s.args...)
 }

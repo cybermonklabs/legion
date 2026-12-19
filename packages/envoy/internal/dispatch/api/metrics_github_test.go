@@ -99,3 +99,85 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 		}
 	}
 }
+
+// R1's GitHub calls by installation are the calls GitHub charges: sum by (installation) of
+// envoy_dispatch_github_requests_total{status_class!="error"}. A charged call with an installation
+// token adds 1 there under its installation; a 304 and a GET /rate_limit with the same token cost
+// nothing and add nothing to any series; a call refused before GitHub answers is counted only under
+// status_class="error", so it adds nothing to the sum either.
+func TestGitHubCallsCountOnlyChargedCalls(t *testing.T) {
+	t.Parallel()
+	registry, counter := metrics.New(), githubrate.NewCounter()
+	RegisterGitHubCalls(registry, counter)
+	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Resource", githubrate.Core)
+		if r.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}})
+	refused := httptest.NewServer(http.NotFoundHandler())
+	refused.Close()
+	counter.Register("ghs_charged", "202")
+	client := &http.Client{Transport: counter.Transport(nil)}
+	call := func(base, path, etag string) error {
+		request, err := http.NewRequestWithContext(githubrate.WithCaller(context.Background(), "api"), http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer ghs_charged")
+		if etag != "" {
+			request.Header.Set("If-None-Match", etag)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		return response.Body.Close()
+	}
+	charged := func() (sum, errors int64) {
+		t.Helper()
+		scraped := httptest.NewRecorder()
+		registry.Handler().ServeHTTP(scraped, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		for line := range strings.SplitSeq(scraped.Body.String(), "\n") {
+			labels, value, ok := strings.Cut(strings.TrimPrefix(line, GitHubRequestsMetric+"{"), "} ")
+			if !ok || !strings.HasPrefix(line, GitHubRequestsMetric+"{") || !strings.Contains(labels, `installation="202"`) {
+				continue
+			}
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("%s: the count is no integer: %v", line, err)
+			}
+			if strings.Contains(labels, `status_class="error"`) {
+				errors += n
+			} else {
+				sum += n
+			}
+		}
+		return sum, errors
+	}
+
+	if err := call(github.URL, "/repos/acme/widgets/pulls/1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if sum, errors := charged(); sum != 1 || errors != 0 {
+		t.Fatalf("after one charged call the installation's charged sum is %d and its error count %d, want 1 and 0", sum, errors)
+	}
+	if err := call(github.URL, "/repos/acme/widgets/pulls/1", `"etag-1"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(github.URL, "/rate_limit", ""); err != nil {
+		t.Fatal(err)
+	}
+	if sum, errors := charged(); sum != 1 || errors != 0 {
+		t.Errorf("a 304 and a GET /rate_limit moved the installation's charged sum to %d and its error count to %d, want 1 and 0", sum, errors)
+	}
+	if err := call(refused.URL, "/repos/acme/widgets/pulls/1", ""); err == nil {
+		t.Fatal("a call to a closed listener got an answer")
+	}
+	if sum, errors := charged(); sum != 1 || errors != 1 {
+		t.Errorf("a refused call left the installation's charged sum at %d and its error count at %d, want 1 and 1", sum, errors)
+	}
+}

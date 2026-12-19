@@ -67,7 +67,8 @@ const (
 var PassOutcomes = []PassState{outcomeComplete, outcomeDeadline, outcomeRateLimit, outcomeCancelled}
 
 // insertPass opens a pass's row. The counts and the outcome are left null: a pass that has not
-// ended has counted nothing, and a zero would read as a pass that found nothing to do.
+// ended has counted nothing, and a zero would read as a pass that found nothing to do. So are the
+// three columns of what it owes a CI read, which it reads as it takes its heads up.
 const insertPass = `
 	insert into ci_reconcile_passes (instance, started_at) values ($1, now())
 	returning id`
@@ -78,6 +79,13 @@ const insertPass = `
 // answered 304, the heads read over REST and the cursor -- belong to the open pull request listing
 // that release walked, and are left null: the release before this one still writes them while the
 // two serve side by side (cmd/dispatch/README.md, "Two builds at once"), and no answer reads them.
+//
+// It also writes what the pass's read of the heads it owes a CI read answered (readOwed), which
+// every process's database sampler serves (store.DBSampler): owed_read_at, when the read answered,
+// null where the pass ended before it; oldest_owed_event_at, the oldest event of the dated heads
+// owed, null where none was; and owed_undated, how many owed heads had no event, null where there
+// was no read. A pass a limit or an unbound CI record writer ended before its heads leaves all
+// three null, which the sampler reads as not measured rather than as nothing owed.
 const updatePass = `
 	update ci_reconcile_passes set
 		ended_at = now(),
@@ -85,7 +93,10 @@ const updatePass = `
 		rest_requests = $3,
 		records = $4,
 		heads = $5,
-		heads_known = $6
+		heads_known = $6,
+		owed_read_at = $7,
+		oldest_owed_event_at = $8,
+		owed_undated = $9
 	where id = $1`
 
 // prunePasses deletes the rows past PassRetention. It runs with the pass that ends rather than on
@@ -166,8 +177,13 @@ func (r *Reconciler) endPass(id int64, c *counts, at *stop, cancelled bool) {
 	// of one row by its primary key answers at once on a connection that works.
 	ctx, done := duty.LeaseCall()
 	defer done()
+	var owedReadAt, oldestOwed *time.Time
+	var owedUndated *int
+	if c.owed != nil {
+		owedReadAt, oldestOwed, owedUndated = &c.owed.readAt, c.owed.oldest, &c.owed.undated
+	}
 	if _, err := r.Pool.Exec(ctx, updatePass, id, string(passOutcome(c, at, cancelled)),
-		c.restRequests, c.records, c.heads, c.unread); err != nil {
+		c.restRequests, c.records, c.heads, c.unread, owedReadAt, oldestOwed, owedUndated); err != nil {
 		r.Logger.Warn("ci reconcile pass recorded no end", "pass", id, "error", err)
 	}
 	if _, err := r.Pool.Exec(ctx, prunePasses, PassRetention.Seconds()); err != nil {

@@ -124,7 +124,7 @@ func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*
 }
 
 // queue queues the reads in b.
-func (r *blockWriteReads) queue(b *pgx.Batch) {
+func (r *blockWriteReads) queue(b *store.Batch) {
 	processes.QueueLive(b, &r.live)
 	if r.ledger.liveWriteFor(r.room) == nil {
 		r.members = &roomMembersRead{}

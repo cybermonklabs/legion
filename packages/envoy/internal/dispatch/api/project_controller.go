@@ -201,6 +201,6 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if err := tx.Commit(ctx); err != nil {
 		return projectControllerRecord{}, err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, s.deps.Events.Now(), event)
 	return stored, nil
 }

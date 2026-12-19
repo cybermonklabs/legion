@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgtrace"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -115,6 +117,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	statementRegistry  *metrics.Registry
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -141,21 +144,31 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	}
 }
 
+// ObservingStatements enables per-statement timing into registry before Open sends its first
+// statement (its reachability ping), so boot statements — the ping, the migration run, and the
+// rename read — are observed from the start.
+func ObservingStatements(registry *metrics.Registry) OpenOption {
+	return func(options *openOptions) {
+		options.statementRegistry = registry
+	}
+}
+
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
 // PoolConfig's, so every connection it opens scans timestamptz in UTC and carries sessionSettings,
 // as every connection opened from Pool.Config does; each also adds each statement and each wait
-// for a connection a request makes to that request's access-log line (requestTimer), gives back a
-// large statement's encoded arguments when it returns to its pool (argumentReleaser), and times
-// every wait for one of its connections under the pool's name once ObserveAcquires is called
-// (poolTracer, SharedPoolName). The pools Pool.separate copies from its configuration do all
-// five, each under its own name, and inherit MaxConnIdleTime and HealthCheckPeriod when
-// WithMaxConnIdleTime sets them. A URL holding an "@" after its user part, where a password
-// holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything
-// connects (pgdsn.Refusal), and every failure to parse, open or reach the database is named
-// without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse
-// answers too), since Dispatch logs it.
+// for a connection a request makes to that request's access-log line (requestTimer), times each
+// statement into StatementDurationMetric once ObserveStatements or ObservingStatements is given a
+// registry (statementTimer), gives back a large statement's encoded arguments when it returns to
+// its pool (argumentReleaser), and times every wait for one of its connections under the pool's
+// name once ObserveAcquires is called (poolTracer, SharedPoolName). The pools Pool.separate copies
+// from its configuration do all six, each under its own name, and inherit MaxConnIdleTime and
+// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
+// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
+// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the
+// database is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and
+// ConnConfig's parse answers too), since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
@@ -174,12 +187,31 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	database, err := open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.statementRegistry)
+	if err != nil {
+		return nil, err
+	}
+	// The ping is Open's own statement, so the statement timer names it by Open, as it names
+	// every statement by the function that sends it.
+	pool := database.Pool.pool
+	pingConn, err := pool.Acquire(ctx)
+	if err != nil {
+		pool.Close()
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	err = pgtrace.Untraced(ctx, pingConn.Conn(), "-- ping", pingConn.Conn().Ping)
+	pingConn.Release()
+	if err != nil {
+		pool.Close()
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	return database, nil
 }
 
-// open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+// open is Open with each pool PoolSizes names at sizes, idle retirement applied before the shared
+// pool is created when maxConnIdleTime is positive, and every statement timed into
+// statementRegistry from the first when it is not nil. It sends no statement; Open pings.
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, statementRegistry *metrics.Registry) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -206,11 +238,11 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	wrapped := &Pool{pool: pool, sizes: sizes}
+	if statementRegistry != nil {
+		wrapped.ObserveStatements(statementRegistry)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	return &Store{Pool: wrapped}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
@@ -254,6 +286,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	}
 	config.AfterConnect = scanTimestampsInUTC
 	applySessionSettings(config.ConnConfig)
+	config.ConnConfig.Tracer = withStatementTime(config.ConnConfig.Tracer)
 	return config, nil
 }
 

@@ -1140,7 +1140,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 		return read, nil
 	}
 	scan := parameters.countScan()
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	for _, setting := range scan {
 		store.QueueExec(batch, "set the capped count's settings", setting)
 	}
@@ -1151,7 +1151,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 	if len(scan) > 0 {
 		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, tx).Close(); err != nil {
 		return searchBM25Read{}, err
 	}
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {

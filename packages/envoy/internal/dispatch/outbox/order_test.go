@@ -1876,9 +1876,11 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	}
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
 	publisher := &recordingPublisher{failTopic: roleTopic}
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher}))
+	formerRegistry, former := publishedCounter()
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, EventsPublished: former}))
 	// Another process holds the hold now.
-	holdRow(t, database, uuid.New())
+	newHolder := uuid.New()
+	holdRow(t, database, newHolder)
 
 	end := outbox.scan(ctx, unfenced{})
 	if !end.fenced {
@@ -1886,6 +1888,18 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	}
 	if publishedAt(t, database, done.ID) == nil {
 		t.Fatal("the event that reached every destination was not marked published")
+	}
+	// The fenced record still moved the event to published, which needs no hold, so it is its
+	// count; the new holder's later record of the same event moves nothing and counts nothing.
+	if got := publishedTotal(t, formerRegistry); got != 1 {
+		t.Fatalf("the former holder's record counted %v events published, want the 1 it closed", got)
+	}
+	laterRegistry, later := publishedCounter()
+	if _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: later}, []outcome{{id: done.ID, state: published}}, newHolder, graphWrite{}); err != nil {
+		t.Fatalf("the new holder's record of the published event: %v", err)
+	}
+	if got := publishedTotal(t, laterRegistry); got != 0 {
+		t.Fatalf("the new holder's record of an event already published counted %v, want 0", got)
 	}
 	for _, event := range []model.Event{failing, behind} {
 		var attempts int

@@ -120,7 +120,7 @@ const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
 // queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
 // statements queued after it run under it in the batch's one round trip.
-func queueLockChanges(batch *pgx.Batch) {
+func queueLockChanges(batch *store.Batch) {
 	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
 }
 

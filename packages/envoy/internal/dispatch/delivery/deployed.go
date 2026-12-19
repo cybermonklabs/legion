@@ -55,6 +55,9 @@ type shippedPullRequest struct {
 // rolls back the event it appended. A failed row ends the pass with its error: the rows before it
 // stay written, and the rest wait for the next call. The event uses IssueDeployedEventPayload and
 // DeployedEventActor. The marker uses the database's now() because readers only check for null.
+// Under the intake, each pull request's commit is one sample of the message it handles, taken as
+// that commit returns (projectionCommitted), so a later pull request's write that stalls is charged
+// to no earlier sample, and one committed before a later error is still observed.
 func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings DeliverySettings, broker *events.Broker) (int, error) {
 	shipped, err := listUnrecordedShipped(ctx, pool, settings.DeployRepo)
 	if err != nil {
@@ -163,6 +166,8 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
-	broker.Publish(event)
+	committedAt := broker.Now()
+	projectionCommitted(ctx, projectionDeployedEvents, committedAt)
+	broker.Publish(committedAt, event)
 	return true, nil
 }

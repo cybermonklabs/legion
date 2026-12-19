@@ -606,6 +606,6 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	s.publish(ctx, receipt)
+	s.publish(ctx, s.deps.Events.Now(), receipt)
 	return true, nil
 }

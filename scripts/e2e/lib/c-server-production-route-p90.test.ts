@@ -7,9 +7,10 @@ import { shellQuote } from "./script-functions";
 
 // c-server-production-route-p90.py, the production check's read of Dispatch's request log, run as
 // the real script under python3 with a stand-in gcloud first on PATH. For each route's query the
-// stand-in prints the entries the row gives that route, picked by the route's text at the end of
-// the query, and writes each argument vector it was given, so a row reads what the script
-// printed, its exit status and what it asked gcloud for. No row reads a real log.
+// stand-in prints, as `gcloud logging read --format=json` does, the entries Logging makes of the
+// lines the row gives that route, picked by the route's terms at the end of the query, and writes
+// each argument vector it was given, so a row reads what the script printed, its exit status and
+// what it asked gcloud for. No row reads a real log.
 
 const script = join(import.meta.dir, "..", "c-server-production-route-p90.py");
 const scratch = temporaryDirectories("route-p90-test");
@@ -54,13 +55,57 @@ function head(index: number): string {
   return printf("%-26s %-11s %s %s:", ...fields(index));
 }
 
-/** A request-log entry of routes[index] that carries only the keys given. */
-function entry(index: number, keys: Record<string, number | string>): string {
+/** The two forms of an access line: `text`, slog's text line, which a build before the JSON line
+ *  wrote and a rollback writes again, and `json`, the JSON object the server writes now
+ *  (logging.NewCloudHandler). */
+type Encoding = "text" | "json";
+
+/** A request-log line of routes[index] that carries only the keys given, in `encoding`, text unless
+ *  given. */
+function entry(
+  index: number,
+  keys: Record<string, number | string>,
+  encoding: Encoding = "text"
+): string {
   const [, method, route, web] = routes[index];
-  const words = [`method=${method}`, `route=${route}`, "status=200"];
+  if (encoding === "json") {
+    return JSON.stringify({
+      severity: "INFO",
+      message: "dispatch: request",
+      method,
+      route,
+      status: 200,
+      ...keys,
+      ...(web ? { web_build: "test" } : {}),
+    });
+  }
+  const words = ['msg="dispatch: request"', `method=${method}`, `route=${route}`, "status=200"];
   for (const [key, value] of Object.entries(keys)) words.push(`${key}=${value}`);
   if (web) words.push("web_build=test");
   return words.join(" ");
+}
+
+/** The entry Logging makes of `line`, a line the server wrote: a JSON object is a structured entry,
+ *  its severity the entry's own and every other member its jsonPayload's, and any other line an
+ *  entry whose textPayload is the line. */
+function logged(line: string): Record<string, unknown> {
+  if (!line.startsWith("{")) return { textPayload: line };
+  const { severity, ...jsonPayload } = JSON.parse(line) as Record<string, unknown>;
+  return { severity, jsonPayload };
+}
+
+/** The term of the script's filter for an access line whose `member` is `value`, in either form. */
+function term(member: string, value: string): string {
+  return `(textPayload:" ${member}=${value} " OR jsonPayload.${member}="${value}")`;
+}
+
+/** The term of the script's filter for a line of the web app's, one that carries web_build. */
+const webTerm = ' AND (textPayload:" web_build=" OR jsonPayload.web_build:*)';
+
+/** The terms that end the query of routes[index]. */
+function routeTerms(index: number): string {
+  const [, method, route, web] = routes[index];
+  return `${term("method", method)} AND ${term("route", route)}${web ? webTerm : ""}`;
 }
 
 /** Every key the script reads. */
@@ -90,10 +135,10 @@ type Read = readonly string[] | { readonly error: string };
 
 /**
  * Runs the script with `args` (the window's START and END unless given) and `environment`, with a
- * stand-in gcloud first on PATH, which does `entries[i]` for the query of routes[i] (prints nothing
- * for a route `entries` does not hold) and writes each argument vector it was given, each argument
- * on a line and a blank line after it. Answers the exit status, the printed lines, the error output
- * and those argument vectors.
+ * stand-in gcloud first on PATH, which does `entries[i]` for the query of routes[i] (prints an
+ * empty list for a route `entries` does not hold) and writes each argument vector it was given,
+ * each argument on a line and a blank line after it. Answers the exit status, the printed lines,
+ * the error output and those argument vectors.
  */
 function run(
   entries: Record<number, Read>,
@@ -103,15 +148,15 @@ function run(
   const dir = scratch();
   const log = join(dir, "gcloud.args");
   writeFileSync(log, "");
-  const cases = routes.map(([, method, route, web], index) => {
+  const cases = routes.map((_, index) => {
     const read = entries[index] ?? [];
     const canned = join(dir, `route-${index}`);
-    const ending = `method=${method} route=${route} "${web ? ' AND textPayload:"web_build="' : ""}`;
+    const ending = routeTerms(index);
     if ("error" in read) {
       writeFileSync(canned, read.error);
       return `  *${shellQuote(ending)}) cat ${shellQuote(canned)} >&2; exit 1 ;;`;
     }
-    writeFileSync(canned, read.map((line) => `${line}\n`).join(""));
+    writeFileSync(canned, JSON.stringify(read.map(logged)));
     return `  *${shellQuote(ending)}) cat ${shellQuote(canned)} ;;`;
   });
   writeFileSync(
@@ -245,31 +290,90 @@ test("a column that no line carries prints n/a", () => {
   expect(r.code).toBe(0);
 });
 
-test("a route whose lines carry every key prints the line of the earlier format, and each read asks for its route's window in LOGGING_PROJECT", () => {
+/** The forms of a route's lines a row reads, each with the label its row names: the text lines of
+ *  the build before the JSON line, this build's JSON lines, and a window across the rollout that
+ *  holds both, every other line in each. */
+const encodings = [
+  ["the text lines of the build before", "text"],
+  ["the JSON lines the server writes now", "json"],
+  ["a window that holds both", "both"],
+] as const;
+
+/** The form of the line at `place` of a row's lines in `encoding`. */
+function formAt(encoding: Encoding | "both", place: number): Encoding {
+  if (encoding !== "both") return encoding;
+  return place % 2 === 0 ? "text" : "json";
+}
+
+/** 41 lines of routes[0] that carry every key, in `encoding`, whose line is the earlier format's
+ *  `n=41 p50=210 p90=370 p99=410 | db_ms p90=37 db_wait_ms p90=74 db_calls p90=111 |
+ *  over 100 ms: 31`. */
+function everyKey(encoding: Encoding | "both"): string[] {
   const lines = [];
   for (let i = 41; i >= 1; i--) {
-    lines.push(entry(0, { elapsed_ms: 10 * i, db_ms: i, db_wait_ms: 2 * i, db_calls: 3 * i }));
+    lines.push(
+      entry(
+        0,
+        { elapsed_ms: 10 * i, db_ms: i, db_wait_ms: 2 * i, db_calls: 3 * i },
+        formAt(encoding, i)
+      )
+    );
   }
-  const r = run({ 0: lines });
+  return lines;
+}
+
+for (const [label, encoding] of encodings) {
+  test(`a route whose lines carry every key prints the line of the earlier format, and each read asks for its route's window in LOGGING_PROJECT: ${label}`, () => {
+    const r = run({ 0: everyKey(encoding) });
+    expect(r.err).toBe("");
+    expect(r.out).toEqual([
+      printf(windowFormat, start, end),
+      printf(routeFormat, ...fields(0), 41, 210, 370, 410, 37, 74, 111, 31),
+      ...[1, 2, 3, 4, 5].map((index) => printf(pendingFormat, ...fields(index), 0)),
+    ]);
+    expect(r.code).toBe(0);
+    expect(r.calls).toEqual(
+      routes.map((_, index) => [
+        "logging",
+        "read",
+        'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" ' +
+          `AND timestamp>="${start}" AND timestamp<"${end}" ` +
+          'AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.message="dispatch: request") ' +
+          `AND ${routeTerms(index)}`,
+        `--project=${project}`,
+        "--limit=200000",
+        "--format=json",
+      ])
+    );
+  });
+}
+
+// The filter can hand back lines it matched in another field, as a quoted user agent, so a route's
+// lines are those whose own members name its method and route, and for the web app web_build.
+test("a route counts only the lines whose own members are its method and route, read by name in either form: no line of another route, method or message, no web app line without web_build, and no field inside a quoted user agent", () => {
+  const r = run({
+    0: [
+      ...everyKey("both"),
+      entry(1, every, "json"),
+      entry(1, every),
+      entry(5, every, "json"),
+      entry(5, every),
+      'msg="dispatch: request used the previous shared token" method=GET route=/api/v1/asks/{id} elapsed_ms=9000 web_build=test',
+      JSON.stringify({
+        severity: "WARNING",
+        message: "dispatch: request used the previous shared token",
+        method: "GET",
+        route: "/api/v1/asks/{id}",
+        elapsed_ms: 9000,
+        web_build: "test",
+      }),
+      'msg="dispatch: request" method=GET route=/api/v1/asks/{id} user_agent="x elapsed_ms=9000 db_ms=9000" status=200 web_build=test',
+      entry(0, { user_agent: "x elapsed_ms=9000 db_ms=9000" }, "json"),
+    ],
+  });
   expect(r.err).toBe("");
-  expect(r.out).toEqual([
-    printf(windowFormat, start, end),
-    printf(routeFormat, ...fields(0), 41, 210, 370, 410, 37, 74, 111, 31),
-    ...[1, 2, 3, 4, 5].map((index) => printf(pendingFormat, ...fields(index), 0)),
-  ]);
+  expect(r.out[1]).toBe(printf(routeFormat, ...fields(0), 41, 210, 370, 410, 37, 74, 111, 31));
   expect(r.code).toBe(0);
-  expect(r.calls).toEqual(
-    routes.map(([, method, route, web]) => [
-      "logging",
-      "read",
-      'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" ' +
-        `AND timestamp>="${start}" AND timestamp<"${end}" AND textPayload:"method=${method} route=${route} "` +
-        (web ? ' AND textPayload:"web_build="' : ""),
-      `--project=${project}`,
-      "--limit=200000",
-      "--format=value(textPayload)",
-    ])
-  );
 });
 
 test("a route with fewer than 20 lines that carry elapsed_ms is pending, and one with 20 is not", () => {
@@ -286,14 +390,19 @@ test("a route with fewer than 20 lines that carry elapsed_ms is pending, and one
   expect(r.code).toBe(0);
 });
 
-test("a line whose elapsed_ms holds no number is not counted", () => {
-  const r = run({
-    0: [...Array<string>(19).fill(entry(0, every)), entry(0, { elapsed_ms: "", db_ms: 1 })],
+for (const encoding of ["text", "json"] as const) {
+  test(`a line whose elapsed_ms holds no number is not counted: a ${encoding} line`, () => {
+    const r = run({
+      0: [
+        ...Array<string>(19).fill(entry(0, every, encoding)),
+        entry(0, { elapsed_ms: "", db_ms: 1 }, encoding),
+      ],
+    });
+    expect(r.err).toBe("");
+    expect(r.out[1]).toBe(printf(pendingFormat, ...fields(0), 19));
+    expect(r.code).toBe(0);
   });
-  expect(r.err).toBe("");
-  expect(r.out[1]).toBe(printf(pendingFormat, ...fields(0), 19));
-  expect(r.code).toBe(0);
-});
+}
 
 for (const [state, environment] of [
   ["unset", {}],

@@ -477,16 +477,124 @@ func groupByProcess(address string, scrapes []processScrape) []dispatchProcess {
 }
 
 // reducedScrapeSeries is a scrape's series cut to what the judge reads from every scrape: the
-// outbox-oldest-unsent gauge outboxOldestUnsentMax scans and the *_count series groupByProcess
-// sums, the bulky buckets and sums dropped. sampleWindow reads the full series only at each
-// process's first and last good scrape, which the scraper keeps whole.
+// outbox-oldest-unsent gauge outboxOldestUnsentMax scans, the room series sampledPeaksOf scans and
+// the *_count series groupByProcess sums, the bulky buckets and sums dropped. sampleWindow reads
+// the full series only at each process's first and last good scrape, which the scraper keeps whole.
 func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for key, v := range series {
-		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric {
+		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric || roomPeakSeries[name] {
 			out[key] = v
 		}
 	}
+	return out
+}
+
+// The room series the report gives at their sampled peak, the server's own names: four gauges of
+// one process, sockets by kind, and the room-sync sends, a counter by channel.
+const (
+	roomsMetric             = "envoy_dispatch_rooms"
+	socketsMetric           = "envoy_dispatch_sockets"
+	documentEditorsMetric   = "envoy_dispatch_document_editors"
+	roomResidentBytesMetric = "envoy_dispatch_room_resident_bytes"
+	roomSyncSendsMetric     = "envoy_dispatch_room_sync_sends_total"
+)
+
+var roomPeakSeries = map[string]bool{
+	roomsMetric: true, socketsMetric: true, documentEditorsMetric: true, roomResidentBytesMetric: true, roomSyncSendsMetric: true,
+}
+
+// sampledPeaks are the room series at their sampled peak: the greatest value one process reported
+// in one scrape of the window and the drain, judgeScrapeInterval apart, so a peak that rose and
+// fell between two scrapes is not seen. A value no scrape held is absent.
+type sampledPeaks struct {
+	Rooms *float64 `json:"rooms,omitempty"`
+	// Sockets is envoy_dispatch_sockets by its kind label.
+	Sockets           map[string]float64 `json:"sockets,omitempty"`
+	DocumentEditors   *float64           `json:"document_editors,omitempty"`
+	RoomResidentBytes *float64           `json:"room_resident_bytes,omitempty"`
+	// RoomSyncSendsPerSecond is the highest rate of the room-sync sends, every channel summed,
+	// between two good scrapes of one process with none between them.
+	RoomSyncSendsPerSecond *float64 `json:"room_sync_sends_per_second,omitempty"`
+}
+
+// sampledPeaksOf is the sampled peaks of procs' scrapes, nil where no scrape held a room series.
+func sampledPeaksOf(procs []dispatchProcess) *sampledPeaks {
+	var peaks sampledPeaks
+	seen := false
+	peak := func(at **float64, v float64) {
+		if *at == nil || v > **at {
+			*at = &v
+		}
+		seen = true
+	}
+	for _, p := range procs {
+		var lastSends float64
+		var lastAt time.Time
+		hadSends := false
+		for _, s := range p.Scrapes {
+			if s.Series == nil {
+				continue
+			}
+			var sends float64
+			hasSends := false
+			for key, v := range s.Series {
+				name, labels := splitMetricKey(key)
+				switch name {
+				case roomsMetric:
+					peak(&peaks.Rooms, v)
+				case documentEditorsMetric:
+					peak(&peaks.DocumentEditors, v)
+				case roomResidentBytesMetric:
+					peak(&peaks.RoomResidentBytes, v)
+				case socketsMetric:
+					if peaks.Sockets == nil {
+						peaks.Sockets = map[string]float64{}
+					}
+					if old, ok := peaks.Sockets[labels["kind"]]; !ok || v > old {
+						peaks.Sockets[labels["kind"]] = v
+					}
+					seen = true
+				case roomSyncSendsMetric:
+					sends += v
+					hasSends = true
+				}
+			}
+			if hasSends && hadSends && s.At.After(lastAt) && sends >= lastSends {
+				peak(&peaks.RoomSyncSendsPerSecond, (sends-lastSends)/s.At.Sub(lastAt).Seconds())
+			}
+			lastSends, lastAt, hadSends = sends, s.At, hasSends
+		}
+	}
+	if !seen {
+		return nil
+	}
+	return &peaks
+}
+
+// sampledPeakMeasures are the report's ungated measures of peaks, each named a sampled peak.
+func sampledPeakMeasures(peaks *sampledPeaks) []measure {
+	if peaks == nil {
+		return nil
+	}
+	const gauge = "sampled peak: the greatest value one process reported in one of its scrapes"
+	var out []measure
+	add := func(id string, v *float64, unit, reason string) {
+		if v != nil {
+			m := diagnostic(id, *v, unit)
+			m.Reason = reason
+			out = append(out, m)
+		}
+	}
+	add(measureRoomsPeak, peaks.Rooms, unitCount, gauge)
+	for _, kind := range slices.Sorted(maps.Keys(peaks.Sockets)) {
+		v := peaks.Sockets[kind]
+		add(fmt.Sprintf(measureSocketsPeakFormat, kind), &v, unitCount, gauge)
+	}
+	add(measureDocumentEditorsPeak, peaks.DocumentEditors, unitCount, gauge)
+	add(measureRoomResidentBytesPeak, peaks.RoomResidentBytes, unitBytes, gauge)
+	add(measureRoomSyncSendsPeak, peaks.RoomSyncSendsPerSecond, unitSendsPerSecond,
+		"sampled peak: the highest rate of one process between two of its scrapes, every channel summed")
 	return out
 }
 

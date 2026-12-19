@@ -93,7 +93,7 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	runSender(t, probe, send)
 	const probeID = -1
 	testwait.Until(t, "the framing process to hear a probe stamp on its LISTEN", func() (bool, bool) {
-		probe.committed([]int64{probeID})
+		probe.committed(fake.Now(), []int64{probeID})
 		framing.mu.Lock()
 		_, heard := framing.stamps[probeID]
 		framing.mu.Unlock()
@@ -107,7 +107,7 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 		return send(ctx, payloads)
 	})
 	const id = 41
-	committing.committed([]int64{id})
+	committing.committed(fake.Now(), []int64{id})
 	fake.Advance(100 * time.Millisecond)
 	framing.Delivered(DeliveredSocket, id, framing.Now())
 	if waiting := framing.Waiting(); waiting != 1 {
@@ -237,23 +237,29 @@ func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {
 	}
 }
 
-// The broker stamps every event of one Publish with the moment it was handed them, the commit's,
-// and queues one stamp for the sender; a broker given no timer stamps nothing and sends nothing.
+// The broker stamps every event of one Publish with the commit time it is handed, the moment the
+// writer's commit returned, not the later moment of the call, and queues one stamp for the sender;
+// a broker given no timer stamps nothing and sends nothing.
 func TestTheBrokerStampsEachCommitItPublishes(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
 	d := NewLiveDelivery(metrics.New(), fake)
 	broker := NewBroker()
-	broker.Publish(eventWithID(1))
+	broker.Publish(fake.Now(), eventWithID(1))
 	broker.TimeDelivery(d)
-	broker.Publish(eventWithID(2), eventWithID(3))
+	committedAt := broker.Now()
+	fake.Advance(3 * time.Second)
+	broker.Publish(committedAt, eventWithID(2), eventWithID(3))
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, stamped := d.stamps[1]; stamped {
 		t.Fatal("an event published before the broker was given its timer is stamped")
 	}
-	if len(d.outgoing) != 1 || len(d.outgoing[0].ids) != 2 || !d.outgoing[0].at.Equal(fake.Now()) {
-		t.Fatalf("the queued stamps are %+v, want one of events 2 and 3 at the commit's moment", d.outgoing)
+	if len(d.outgoing) != 1 || len(d.outgoing[0].ids) != 2 || !d.outgoing[0].at.Equal(committedAt) {
+		t.Fatalf("the queued stamps are %+v, want one of events 2 and 3 at the commit's moment %v", d.outgoing, committedAt)
+	}
+	if stamp := d.stamps[2]; !stamp.Equal(committedAt) {
+		t.Fatalf("event 2 is stamped %v, want its commit's moment %v and not the publish's 3 s later", stamp, committedAt)
 	}
 }
 

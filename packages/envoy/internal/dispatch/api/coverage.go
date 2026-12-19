@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -113,12 +114,12 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	if err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	states := make(map[string]string, len(requirements))
 	served := map[string]servingCounts{}
 	queueRequirementStates(batch, who, specRefKey, requirements, states)
 	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, append([]string{issueKey}, descendants...), served)
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, q).Close(); err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
 	for index := range requirements {
@@ -163,7 +164,7 @@ var requirementStatesQuery = `
 // id once the batch is read. A requirement that query answers no row for reads live: one the store
 // holds no row of, as every read of a node answers one (refs.StoredStateAndVisibility), and one
 // the predicate hides from who, so who is told nothing of the state of a node they may not see.
-func queueRequirementStates(b *pgx.Batch, who model.Actor, refKey string, requirements []displaymodel.RequirementCoverage, states map[string]string) {
+func queueRequirementStates(b *store.Batch, who model.Actor, refKey string, requirements []displaymodel.RequirementCoverage, states map[string]string) {
 	prefix := refKey + "#"
 	ids := make([]string, len(requirements))
 	for index, requirement := range requirements {
@@ -393,7 +394,7 @@ type servingCounts struct {
 // planning a read against 0.5 ms of execution. Started from the requirements, it is kept once a
 // connection's reads average about five requirements, and requirementStatesQuery's once they
 // average about eight (measured on that shape).
-func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues []string, served map[string]servingCounts) {
+func queueServingBlockCounts(b *store.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues []string, served map[string]servingCounts) {
 	blockIDs := make([]string, len(requirements))
 	for index, requirement := range requirements {
 		blockIDs[index] = requirement.BlockID

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -263,7 +265,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
+	if lines := accessLines(t, logged); len(lines) != 1 || accesslogtest.Field(lines[0], "status") != strconv.Itoa(accesslog.StatusClientClosed) {
 		t.Errorf("request lines %q, want one with status=%d", lines, accesslog.StatusClientClosed)
 	}
 	if closed, failures := handlerErrorLines(logged); len(failures) != 0 || len(closed) == 0 {
@@ -455,7 +457,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		if response.Body.Len() != 0 {
 			t.Errorf("%v: answered %q, want no answer for a request a member's panic ended", panicked, response.Body.String())
 		}
-		if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], "aborted=true") || !strings.Contains(lines[0], " status=500 ") || strings.Contains(lines[0], "query-marker") {
+		if lines := accessLines(t, logged); len(lines) != 1 || accesslogtest.Field(lines[0], "aborted") != "true" ||
+			accesslogtest.Field(lines[0], "status") != "500" || strings.Contains(lines[0], "query-marker") {
 			t.Errorf("%v: request lines %q, want one marked aborted=true with status=500 and no member query", panicked, lines)
 		}
 	}
@@ -538,39 +541,28 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	lines := accessLines(t, logged)
 	var members, requests []string
 	for _, line := range lines {
-		if strings.Contains(line, " member_of=") {
+		if accesslogtest.Field(line, "member_of") != "" {
 			members = append(members, line)
 		} else {
 			requests = append(requests, line)
 		}
 	}
-	if len(requests) != 1 || !strings.Contains(requests[0], " route=/api/v2/reference-reads ") || !strings.Contains(requests[0], " status=200 ") {
+	if len(requests) != 1 || accesslogtest.Field(requests[0], "route") != "/api/v2/reference-reads" || accesslogtest.Field(requests[0], "status") != "200" {
 		t.Fatalf("request lines %q, want the read of several's one line with status=200", requests)
 	}
 	if len(members) != 1 {
 		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
 	}
-	for _, want := range []string{
-		" method=GET ",
-		" route=/api/v1/comments/{id} ",
-		" path=/api/v1/comments/busy ",
-		" status=503 ",
-		" elapsed_ms=",
-		" member_of=/api/v2/reference-reads",
-	} {
-		if !strings.Contains(members[0], want) {
-			t.Errorf("member line %q does not carry %q", members[0], want)
-		}
+	carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy", "status=503",
+		"member_of=/api/v2/reference-reads")
+	if _, err := strconv.ParseInt(accesslogtest.Field(members[0], "elapsed_ms"), 10, 64); err != nil {
+		t.Errorf("member line %q carries no elapsed_ms: %v", members[0], err)
 	}
-	for _, want := range []string{" caller_kind=session ", " caller=session-of-the-reads ", " user_agent=reference-reads-test/1 "} {
-		if !strings.Contains(requests[0], want) {
-			t.Errorf("request line %q does not carry %q", requests[0], want)
-		}
-		if !strings.Contains(members[0], want) {
-			t.Errorf("member line %q does not carry %q, which the request's line carries", members[0], want)
-		}
+	for _, want := range []string{"caller_kind=session", "caller=session-of-the-reads", "user_agent=reference-reads-test/1"} {
+		carries(t, requests[0], want)
+		carries(t, members[0], want)
 	}
-	if strings.Contains(members[0], "view=full") || strings.Contains(members[0], " db_ms=") {
+	if strings.Contains(members[0], "view=full") || accesslogtest.Field(members[0], "db_ms") != "" {
 		t.Errorf("member line %q carries the read's query or a store time, which stays on the request's line", members[0])
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
@@ -135,7 +136,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 // A completed pass that lends nothing clears the rows; a failed or incomplete pass keeps the
 // last completed pass's rows. passAt is the completion time, supplied only by finishPass.
 func storeStackLending(ctx context.Context, tx pgx.Tx, repo string, lending []deliveryrank.StackLending, passAt time.Time) error {
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
 	for _, l := range lending {
 		batch.Queue(`insert into merge_window_stack_lending
@@ -143,7 +144,7 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, repo string, lending []de
 			values ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
 	}
-	return tx.SendBatch(ctx, batch).Close()
+	return batch.Send(ctx, tx).Close()
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or

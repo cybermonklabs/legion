@@ -4,6 +4,7 @@ go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "lines.go",
         "metrics.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
@@ -13,6 +14,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
     ],
@@ -23,6 +25,7 @@ go_test(
     srcs = [
         "accesslog_test.go",
         "github_calls_test.go",
+        "lines_test.go",
         "metrics_test.go",
     ],
     embed = [":accesslog"],
@@ -37,6 +40,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
     ],
 )

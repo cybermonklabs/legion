@@ -199,7 +199,7 @@ type HeldAnswerRead struct {
 
 // QueueHeldAnswer queues in b the read PlanSettle makes of the ask askID: its row and what its
 // node holds of the answer, unlocked (readHeldAnswer).
-func QueueHeldAnswer(b *pgx.Batch, askID string) *HeldAnswerRead {
+func QueueHeldAnswer(b *store.Batch, askID string) *HeldAnswerRead {
 	read := &HeldAnswerRead{askID: askID}
 	b.Queue(heldAnswerStatement(false), heldAnswerArguments(askID)...).QueryRow(func(row pgx.Row) error {
 		var err error

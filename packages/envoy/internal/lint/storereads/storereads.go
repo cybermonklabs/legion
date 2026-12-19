@@ -6,7 +6,7 @@
 // predicate.
 //
 // A read of the store is an exported function or method of a non-test file of refs that takes the
-// store.Queryer it reads on, or the *pgx.Batch it queues its statement in. One that takes a
+// store.Queryer it reads on, or the *store.Batch it queues its statement in. One that takes a
 // model.Actor beside it, or a *model.Actor where nil is no person, reads the graph for a viewer,
 // unless writerSigned names it: the census runs a viewer read against Postgres and holds every
 // statement it issues to the predicates of the visibility registry (visibility.go), so a viewer
@@ -28,7 +28,7 @@
 //     a node learns its reader from anywhere but its argument.
 //
 // A parameter's type is read as it is written (model.Actor, *model.Actor, store.Queryer,
-// *pgx.Batch), and a method is named by its receiver's type and its own name. The censuses are a
+// *store.Batch), and a method is named by its receiver's type and its own name. The censuses are a
 // test file's, so the rule is judged in the pass of package refs whose files hold its test files,
 // and reads the package's non-test files as the source; the package's plain pass reports nothing.
 // The Postgres half of the census, which runs each viewer read and reads its statements, stays a
@@ -164,7 +164,7 @@ func judgeNode(pass *analysis.Pass, source []*ast.File, reads []read) {
 }
 
 // storeReads is every exported function and method of the non-test files that takes a
-// store.Queryer or a *pgx.Batch, each a viewer read where it also takes a model.Actor or a
+// store.Queryer or a *store.Batch, each a viewer read where it also takes a model.Actor or a
 // *model.Actor and signed does not name it.
 func storeReads(source []*ast.File, signed []string) []read {
 	var reads []read
@@ -179,7 +179,7 @@ func storeReads(source []*ast.File, signed []string) []read {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "store.Queryer", "*pgx.Batch":
+				case "store.Queryer", "*store.Batch":
 					queries = true
 				}
 			}

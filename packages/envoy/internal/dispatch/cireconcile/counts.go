@@ -78,6 +78,10 @@ type counts struct {
 	// head's own parts and spelled `owner/repo#number` for the line alone (report).
 	firstHead headName
 	lastHead  headName
+	// owed is what the pass's read of the heads it owes a CI read answered (readOwed), nil where
+	// the pass ended before that read or the read failed. The pass's row keeps it (endPass) and its
+	// line does not.
+	owed *owedRead
 }
 
 // headName is one head as the pass's line names it: the repository in the casing GitHub itself

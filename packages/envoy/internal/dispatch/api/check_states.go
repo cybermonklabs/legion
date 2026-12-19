@@ -502,9 +502,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if published, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
 			return false, err
 		}
-		for _, event := range published {
-			c.events.Publish(event)
-		}
+		c.events.Publish(c.events.Now(), published...)
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", len(published))
 	if err := c.pool.QueryRow(ctx, `select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())`, issue).Scan(&more); err != nil {

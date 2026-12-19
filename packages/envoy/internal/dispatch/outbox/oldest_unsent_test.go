@@ -272,11 +272,13 @@ func TestABusPublishIsTimedFromCommitToItsAck(t *testing.T) {
 			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
 		},
 	})
-	broker.Publish(event)
+	broker.Publish(broker.Now(), event)
 	publisher := &recordingPublisher{failTopic: "notifications.agent.planner"}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
 	defer stop()
-	waitFor(t, "the first attempt, failing on the author route", func() bool { return len(publisher.all()) == 1 })
+	// The first attempt reaches both of the issue's subjects and fails on the author route, as
+	// TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails finds of the same event.
+	waitFor(t, "the first attempt, failing on the author route", func() bool { return len(publisher.all()) == 2 })
 	if count, _ := busSeries(t, registry); count != 0 {
 		t.Fatalf("a failed attempt observed %d bus deliveries, want none", count)
 	}

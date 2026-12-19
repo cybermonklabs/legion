@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // StoreType is one type of the store that declares no block type - an issue, a comment, a lens, a
@@ -43,12 +44,12 @@ func StoreTypesIn(ctx context.Context, tx pgx.Tx) ([]StoreType, error) {
 	var attributeNodes, supertags []graphstore.Node
 	var ties map[string][]string
 	options := func() []graphstore.AttributeReadOption { return schemaReadOptions(version) }
-	batch := &pgx.Batch{}
+	batch := &store.Batch{}
 	queueSchemaVersion(batch, &version)
 	graphstore.QueueNodesOfKind[AttributeAttributes](batch, KindAttribute, &attributeNodes, options)
 	graphstore.QueueNodesOfKind[SupertagAttributes](batch, KindSupertag, &supertags, options)
 	queueAttributeTies(batch, &ties)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := batch.Send(ctx, tx).Close(); err != nil {
 		return nil, err
 	}
 	attributes := heldAttributes(attributeNodes)
@@ -75,7 +76,7 @@ func StoreTypesIn(ctx context.Context, tx pgx.Tx) ([]StoreType, error) {
 // queueAttributeTies queues on batch the read of, for each supertag, the attribute nodes its
 // current `attribute_of` tuples come from, in one read over graph_tuples_as_of_in for every
 // supertag at once, and sets ties to it once the batch's results are read.
-func queueAttributeTies(batch *pgx.Batch, ties *map[string][]string) {
+func queueAttributeTies(batch *store.Batch, ties *map[string][]string) {
 	batch.Queue(`
 		select newest.to_id, newest.from_id from (
 			`+graphstore.CurrentTupleRead(`t.to_id, t.from_kind, t.from_id`, `t.to_id, t.from_id, t.asserted`,

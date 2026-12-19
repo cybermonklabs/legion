@@ -383,7 +383,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	if err := ledger.Commit(ctx); err != nil {
 		return IssueAskRepair{}, err
 	}
-	s.publish(ctx, appendedEvents(events...)...)
+	s.publish(ctx, ledger.CommittedAt(), appendedEvents(events...)...)
 	if opened != nil {
 		*opened = restored
 	}

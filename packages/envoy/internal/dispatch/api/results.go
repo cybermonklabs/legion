@@ -198,7 +198,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		readThrough = request.linkedCommitRepo
 	}
 	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
-	s.publish(r.Context(), written.event)
+	s.publish(r.Context(), written.committedAt, written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
@@ -526,14 +526,16 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 const checkContendedRetryAfter = 1
 
 // recordedCheckResult is what one results write produces: the row it wrote, the event it
-// appended, the check as the transaction that wrote them saw it, and the role it read for the
-// row with the reason it took none. That check is not the one the route resolved when a redo
-// made the resolution again, so the pull-request body line is written from this one.
+// appended, the check as the transaction that wrote them saw it, the role it read for the row with
+// the reason it took none, and the moment its commit returned, which the route publishes the event
+// with after its read-through. That check is not the one the route resolved when a redo made the
+// resolution again, so the pull-request body line is written from this one.
 type recordedCheckResult struct {
-	result displaymodel.CheckResult
-	event  model.Event
-	check  resolvedCheck
-	role   resultRole
+	result      displaymodel.CheckResult
+	event       model.Event
+	check       resolvedCheck
+	role        resultRole
+	committedAt time.Time
 }
 
 // recordResultWithFreshWords records one result against the check as the transaction that writes
@@ -703,11 +705,13 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
+	committedAt := s.deps.Events.Now()
 	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
-		role:   role,
+		result:      result,
+		event:       event,
+		check:       resolvedCheck{checkBlockRef: check, checkResolution: resolved},
+		role:        role,
+		committedAt: committedAt,
 	}, indexed, nil
 }
 

@@ -79,7 +79,7 @@ Each item below names a subtest, then what it requires.
 - `c-l-record …` — one `GET /auth/whoami` to each Host (`a`, `b`, `B.EXAMPLE.TEST`, `b.example.test.`, `b.example.test:443`, `b.example.test:8443`, `old`, `other` and the cluster's), then a browser sign-in at `b`
 
   each `dispatch: request` line names its request's `Host` as the request wrote it;
-  the callback's line names the person, `host=b.example.test`, the browser's user agent and 302, and it is the one line written while the callback was served that names the person
+  the callback's line names the person, the `host` `b.example.test`, the browser's user agent and 302, and it is the one line written while the callback was served that names the person
 
 - `c-l-served (3) …` — `GET /auth/start` at Host `b`, the issuer's authorization of the `redirect_uri` it names, and the callback
 

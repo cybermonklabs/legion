@@ -38,6 +38,11 @@ func (startup *startupState) startOutbox() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	// Each send that reached a destination, from its event's commit, by the destination's kind,
+	// and each event a batch's record closed: the unique messages beside the sends that carried them.
+	outboxSendTimes := outbox.NewSendTimes(met)
+	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
+		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
 	if natsClient != nil {
 		outboxPool, err := database.Pool.Outbox()
 		if err != nil {
@@ -59,6 +64,8 @@ func (startup *startupState) startOutbox() {
 		}
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.SendTimes = outboxSendTimes
+		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
 		outboxPublisher = outbox.New(deps)
 		outboxStopped = make(chan struct{})

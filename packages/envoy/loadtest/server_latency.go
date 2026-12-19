@@ -14,8 +14,10 @@ import (
 )
 
 // loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
-// step's dispatch.log: the one line each served request writes, msg="dispatch: request"
-// (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch installs it.
+// step's dispatch.log: the one line each served request writes (internal/dispatch/accesslog,
+// recorder.write), in either form (mix_line.go): the JSON object logging.NewCloudHandler writes,
+// "message":"dispatch: request", as cmd/dispatch installs it, or slog's text form,
+// msg="dispatch: request", which an older build wrote.
 //
 //	loadgen server-latency --log <dispatch.log> --from <RFC 3339> [--to <RFC 3339>] [--routes <file>]
 //	  [--scheduled <summary.json>]
@@ -48,10 +50,13 @@ const (
 	slowRequestMs     = 1000
 )
 
-// requestLineMarker is the request line's msg field, quotes and all, so that a message that starts
-// with the same words (the previous-shared-token warning, "dispatch: request closed by its client")
-// is no request line.
-const requestLineMarker = `msg="dispatch: request"`
+// requestLineMarker and jsonRequestLineMarker are the request line's message in the text and the
+// JSON form, quotes and all, so that a message that starts with the same words (the
+// previous-shared-token warning, "dispatch: request closed by its client") is no request line.
+const (
+	requestLineMarker     = `msg="dispatch: request"`
+	jsonRequestLineMarker = `"message":"dispatch: request"`
+)
 
 // routeKey is a request line's method and route pattern, which the reduction groups by.
 type routeKey struct{ method, route string }
@@ -67,8 +72,12 @@ type latencyLine struct {
 	dbMs      int64
 }
 
-// isRequestLine reports whether line carries the request line's msg field whole.
+// isRequestLine reports whether line carries the request line's message whole: a line of the JSON
+// form its message member, any other its msg field.
 func isRequestLine(line string) bool {
+	if strings.HasPrefix(strings.TrimSpace(line), "{") {
+		return strings.Contains(line, jsonRequestLineMarker)
+	}
 	for rest := line; ; {
 		i := strings.Index(rest, requestLineMarker)
 		if i < 0 {
@@ -122,6 +131,25 @@ func clipField(s string) string {
 	return s
 }
 
+// eachLatencyField calls fn with each field of a request line in either form: each member of the
+// JSON form, its value unquoted (quoted false), or each key=value field of the text form
+// (eachField).
+func eachLatencyField(line string, fn func(key, value string, quoted bool) error) error {
+	if !strings.HasPrefix(strings.TrimSpace(line), "{") {
+		return eachField(line, fn)
+	}
+	fields, err := parseLineFields(line)
+	if err != nil {
+		return err
+	}
+	for _, field := range fields {
+		if err := fn(field.Key, field.Value, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // latencyLineFields are the fields parseLatencyLine reads, each one's bit in its mask its index.
 var latencyLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
@@ -131,7 +159,7 @@ var latencyLineFields = [...]string{"time", "method", "route", "status", "elapse
 func parseLatencyLine(line string) (latencyLine, error) {
 	var r latencyLine
 	var have uint8
-	err := eachField(line, func(key, value string, quoted bool) error {
+	err := eachLatencyField(line, func(key, value string, quoted bool) error {
 		field := slices.Index(latencyLineFields[:], key)
 		if field < 0 {
 			return nil

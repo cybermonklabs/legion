@@ -180,6 +180,8 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 // be remembered without starting a new interval for its existing results. A deploy of a new build
 // owes its deploy.recorded events (fanned_out_at null), which the fan-out worker appends after the
 // commit; the first deploys a repository records, and a rerun of the current build, owe none.
+// Under the intake, a commit that wrote at least one row is one sample of the message it handles,
+// taken as the commit returns (projectionCommitted).
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -260,5 +262,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
+	projectionCommitted(ctx, projectionProductionDeploys, time.Now())
 	return len(candidates), nil
 }

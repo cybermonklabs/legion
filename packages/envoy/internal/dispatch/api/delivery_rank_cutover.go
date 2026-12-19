@@ -124,12 +124,12 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, nil
 	}
 	var previous string
-	bound := &pgx.Batch{}
+	bound := &store.Batch{}
 	bound.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	bound.Queue(`select set_config('lock_timeout', $1, true)`, deliveryRankCutoverLockWait)
-	if err := tx.SendBatch(ctx, bound).Close(); err != nil {
+	if err := bound.Send(ctx, tx).Close(); err != nil {
 		return nil, fmt.Errorf("bound the delivery rank cutover's lock waits: %w", err)
 	}
 	defer func() {
@@ -198,9 +198,10 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("append the project.updated events of the delivery rank cutover: %w", err)
 	}
 	return func() {
+		at := s.deps.Events.Now()
 		slog.Info("dispatch: made the delivery rank cutover: one board order across projects",
 			"stored", stored.RowsAffected(), "inserted", inserted.RowsAffected(), "events", len(appended))
-		s.publish(ctx, appended...)
+		s.publish(ctx, at, appended...)
 	}, nil
 }
 

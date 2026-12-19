@@ -624,10 +624,11 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
+	committedAt, err := readBack.commit(ctx, ledger, ask.ID)
+	if err != nil {
 		return model.Ask{}, err
 	}
-	s.publish(ctx, appendedEvents(events...)...)
+	s.publish(ctx, committedAt, appendedEvents(events...)...)
 	// Publishing stores the trees of the texts the transition wrote: the ask event carries the
 	// answer's text and the resolution's reason whole, each held to the event's bound before the
 	// transaction opened.
@@ -816,7 +817,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	var blockProject string
 	var now time.Time
 	opened := make(map[string]int64, 1)
-	b := &pgx.Batch{}
+	b := &store.Batch{}
 	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name`+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
 		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName)...)
@@ -826,7 +827,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	if err := ledger.QueueAskReads(b, canonical); err != nil {
 		return model.Ask{}, nil, "", err
 	}
-	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+	if err := b.Send(ctx, tx).Close(); err != nil {
 		return model.Ask{}, nil, "", err
 	}
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {

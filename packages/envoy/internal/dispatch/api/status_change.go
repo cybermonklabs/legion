@@ -837,7 +837,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	if err := ledger.Commit(ctx); err != nil {
 		return err
 	}
-	s.publish(ctx, appendedEvents(commented)...)
+	s.publish(ctx, ledger.CommittedAt(), appendedEvents(commented)...)
 	// stored is the comment's body as its row holds it (queueIssueComment), read in the body mode.
 	s.storeBodyDisplayTrees(ctx, run.key, stored)
 	return nil

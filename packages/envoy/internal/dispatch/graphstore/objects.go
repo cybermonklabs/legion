@@ -206,7 +206,7 @@ func ScopeOf(ctx context.Context, q store.Queryer, issueKey, artifactID *string)
 
 // QueueScopeOf queues ScopeOf's read in b, for a caller that sends it with other reads in one
 // round trip. Once the caller has sent b, project and parties hold what ScopeOf answers.
-func QueueScopeOf(b *pgx.Batch, issueKey, artifactID *string, project *string, parties *[]string) {
+func QueueScopeOf(b *store.Batch, issueKey, artifactID *string, project *string, parties *[]string) {
 	b.Queue(`select `+scopeRead, issueKey, artifactID).QueryRow(func(row pgx.Row) error {
 		var err error
 		*project, *parties, err = scanScope(row)

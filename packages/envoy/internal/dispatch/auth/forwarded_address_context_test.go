@@ -30,8 +30,11 @@ const (
 // A consumer that read the header for itself would key every caller behind the proxy on the
 // forwarding rule's address, the rightmost entry.
 func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
+	// The default logger writes the previous-token line with slog's msg; the access line is the
+	// Cloud handler's, under message (accesslog.SetOutput). Both go to logged.
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	t.Cleanup(accesslog.SetOutput(&logged))
 	trusted := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	// resolved is a request for path from the trusted proxy as the middleware hands it on.
 	resolved := func(t *testing.T, path string) *http.Request {
@@ -45,10 +48,11 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 		}
 		return request.WithContext(auth.WithForwardedAddress(request.Context(), address))
 	}
-	// loggedAddress is the address of the line message names that the log holds past before lines.
-	loggedAddress := func(t *testing.T, before int, message string) any {
+	// loggedAddress is the address of the line whose member key is message that the log holds past
+	// before lines.
+	loggedAddress := func(t *testing.T, before int, key, message string) any {
 		t.Helper()
-		line, found := logtest.LineWhere(logtest.JSONLines(t, logged.String())[before:], func(line map[string]any) bool { return line["msg"] == message })
+		line, found := logtest.LineWhere(logtest.JSONLines(t, logged.String())[before:], func(line map[string]any) bool { return line[key] == message })
 		if !found {
 			t.Fatalf("no %q line in the log:\n%s", message, logged.String())
 		}
@@ -62,7 +66,7 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 		{"the access log's address", func(t *testing.T) any {
 			before := len(logtest.JSONLines(t, logged.String()))
 			accesslog.HandlerFunc("/api/v1/whoami", func(http.ResponseWriter, *http.Request) {})(httptest.NewRecorder(), resolved(t, "/api/v1/whoami"))
-			return loggedAddress(t, before, accesslog.Message)
+			return loggedAddress(t, before, "message", accesslog.Message)
 		}},
 		{"the previous-token line's address", func(t *testing.T) any {
 			tokens, err := auth.ParseSharedAgentTokens("new-token old-token")
@@ -73,7 +77,7 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 			if !auth.MatchesSharedAgentToken(resolved(t, "/api/v1/whoami"), "old-token", tokens) {
 				t.Fatal("the previous shared token was refused")
 			}
-			return loggedAddress(t, before, "dispatch: request authenticated with a previous shared agent token")
+			return loggedAddress(t, before, "msg", "dispatch: request authenticated with a previous shared agent token")
 		}},
 		{"the broker token limit's key", func(t *testing.T) any {
 			return auth.ForwardedAddress(resolved(t, "/api/v1/whoami"))
