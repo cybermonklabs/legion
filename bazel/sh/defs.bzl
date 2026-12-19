@@ -528,6 +528,8 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    if kwargs.get("services"):
+        fail("%s: a step runs in the checkout outside the sandbox, so it takes no services" % name)
     public_tags = test_tags(tags, cacheable = cacheable)
     if go_program:
         env_inherit = go_program_inherit("step_test //%s:%s" % (native.package_name(), name), kwargs.pop("env_inherit", None), "external" in public_tags)
