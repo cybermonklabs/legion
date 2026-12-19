@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -65,7 +66,12 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // That wait keeps the main connection open for final settlement. The stop cancels
 // the original reply subscription and may forward M1 again under the same message
 // id. Settlement must finish within production's 2-second stop budget, whose
-// forward/keep share is about 875 ms, before the main client drains.
+// forward/keep share is about 875 ms, before the main client drains. That share runs on the
+// listener's clock, the wall clock in this binary, and the run's proxy and server, in this test
+// process, answer the read of A's session record and the forward once more that spend it: a loaded
+// machine can answer them after the share has run out, and the stop then ends M1 under its rule
+// (R8), stop_unknown with one ERROR line and no forward once more. Both ends of M1 are proven on a
+// held clock by TestAPinnedMessageAtTheStopIsForwardedOrEndsUnderTheStopRuleByItsShare.
 //
 // M1's forward and M2's claim read each have a window of 2 s in a production build: the role
 // lane's forward window (listenerLaneForwardTimeout) and the bound of a read of a role's claim
@@ -76,7 +82,12 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 //
 //   - M1 reached the holder, and the listener logged its forward after its signal: the shutdown
 //     kept the main connection open for final settlement, including a possible
-//     re-forward under the same message id, before draining that connection.
+//     re-forward under the same message id, before draining that connection. Or, where the
+//     listener's log shows M1's share of the stop's budget ran out first, the stop rule ended M1:
+//     one line that it was not kept, naming M1, stop_unknown and the share's deadline
+//     (shareOfTheStopRanOut), and no forward of M1 after the signal. Any other stop_unknown, such as
+//     one from a main connection drained before M1's end, is no such end. M1 both forwarded and
+//     ended under the stop rule fails, and so does M1 stored twice on A's agent subject.
 //   - B's session relay did not give M2 back before the signal, which it logs when its claim read
 //     ends unanswered: the read stood at the proxy when the signal came, so the run held M2
 //     across it. The read's window outlasts the test binary, so a give-back before the signal is
@@ -114,6 +125,9 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // see is a shutdown path that holds such a forward before its publish, behind a lock say, until
 // its window ends: that hold would carry the mark. A change to the shutdown path or to
 // bus.Client.StartRequestStoredWithin is read against this test for that case.
+//
+// M1's stop rule line, where the M1 verdict takes it as the budget's end, is not counted either:
+// it is the one ERROR line R8 gives a message the stop could neither forward nor keep in its share.
 func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
 	binary := heldWindowsListenerBinary(t)
@@ -231,9 +245,24 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				holderTook = append(holderTook, eventIDOf((<-taken).Data))
 			}
 			forwarded := logRecords(afterSignal, "listener role forwarded", func(record map[string]any) bool { return record["event_id"] == m1.EventID })
-			if !slices.Contains(holderTook, m1.EventID) || forwarded == 0 {
+			unkept := logRecords(afterSignal, roleHeldUnkeptLine, func(record map[string]any) bool { return record["event_id"] == m1.EventID })
+			budgetEnded := forwarded == 0 && unkept == 1 && logRecords(afterSignal, roleHeldUnkeptLine, func(record map[string]any) bool {
+				return shareOfTheStopRanOut(record, m1.EventID)
+			}) == 1
+			if !budgetEnded && (!slices.Contains(holderTook, m1.EventID) || forwarded == 0) {
 				t.Fatalf("run %d: M1 (%s), a role forward in flight at the signal, did not reach its holder through the shutdown: the holder took %v, and the listener logged %d forwards of M1 after its signal:\n%s",
 					run, m1.EventID, holderTook, forwarded, afterSignal)
+			}
+			if forwarded > 0 && unkept > 0 {
+				t.Fatalf("run %d: M1 (%s) was both forwarded and ended under the stop rule after the signal: the listener logged %d forwards of M1 and %d lines that it was not kept:\n%s",
+					run, m1.EventID, forwarded, unkept, afterSignal)
+			}
+			if copies := storedCopiesOf(t, js, contracts.LegacyAgentSubject(holderSession), m1.EventID); copies > 1 {
+				t.Fatalf("run %d: A's agent subject holds %d copies of M1 (%s), want at most one: the shutdown delivered M1 more than once:\n%s",
+					run, copies, m1.EventID, afterSignal)
+			}
+			if budgetEnded {
+				t.Logf("run %d: M1 (%s) ended under the stop rule, its share of the stop's budget having run out before its forward once more was answered", run, m1.EventID)
 			}
 			gaveBack := logRecords(output[:signal], "listener session relay gave a role message back to the server: its role's claim could not be read", func(record map[string]any) bool {
 				return record["event_id"] == m2.EventID
@@ -274,7 +303,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				if signal >= 0 && lineStart > signal {
 					side = "after the signal"
 				}
-				if heldForAWindowEndedBeforePublish(line) {
+				if heldForAWindowEndedBeforePublish(line) || budgetEnded && budgetEndLine(line, m1.EventID) {
 					t.Logf("run %d: not counted, %s: %s", run, side, line)
 					continue
 				}
@@ -307,6 +336,49 @@ func heldForAWindowEndedBeforePublish(line string) bool {
 		WindowEndedBeforePublish bool   `json:"window_ended_before_publish"`
 	}
 	return json.Unmarshal([]byte(line), &record) == nil && record.Msg == roleHeldLine && record.WindowEndedBeforePublish
+}
+
+// shareOfTheStopRanOut reports whether record, a stop rule line (roleHeldUnkeptLine), ends eventID
+// at the stop at ERROR as stop_unknown because its share of the stop's budget ran out: its error is
+// that share's deadline, or the share was too short for a forward once more (errStopLeftNoForward).
+func shareOfTheStopRanOut(record map[string]any, eventID string) bool {
+	cause, _ := record["error"].(string)
+	return record["event_id"] == eventID && record["level"] == "ERROR" && record["delivery_status"] == roleStopUnknownStatus &&
+		record["reason"] == string(roleKeptAtShutdown) &&
+		(strings.Contains(cause, context.DeadlineExceeded.Error()) || record["no_forward"] == errStopLeftNoForward.Error())
+}
+
+// budgetEndLine reports whether line is the listener's JSON record of the stop rule's end of
+// eventID once its share of the stop's budget ran out (shareOfTheStopRanOut).
+func budgetEndLine(line, eventID string) bool {
+	var record map[string]any
+	return json.Unmarshal([]byte(line), &record) == nil && record["msg"] == roleHeldUnkeptLine && shareOfTheStopRanOut(record, eventID)
+}
+
+// storedCopiesOf is how many of the messages the stream holds on subject carry eventID's envelope:
+// the copies a session consumer filtered on subject hands its session.
+func storedCopiesOf(t *testing.T, js natsgo.JetStreamContext, subject, eventID string) int {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatalf("read how many messages the stream holds on %s: %v", subject, err)
+	}
+	reader, err := js.SubscribeSync(subject, natsgo.OrderedConsumer(), natsgo.DeliverAll())
+	if err != nil {
+		t.Fatalf("read the messages the stream holds on %s: %v", subject, err)
+	}
+	defer func() { _ = reader.Unsubscribe() }()
+	copies := 0
+	for range info.State.Subjects[subject] {
+		msg, err := reader.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the messages the stream holds on %s: %v", subject, err)
+		}
+		if eventIDOf(msg.Data) == eventID {
+			copies++
+		}
+	}
+	return copies
 }
 
 // outputAroundSignal is the listener's output from the first JSON line whose time is no more than
