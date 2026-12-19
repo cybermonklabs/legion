@@ -238,10 +238,12 @@ export async function designFindings(
               `${nameOf(element)}: ${missed.length} of 8 presses on its ${pressSquare} px square miss it`
             );
           }
-          // Its own drawn box, on every pixel row and in three columns, each in from its side by
-          // its corner radius: a press there lands on the control, unless a box drawn over it
-          // holds the point (the sticky foot a list scrolls under), never on another control's
-          // press square, its `::after`, which reaches past that control's own box over this one.
+          // Its own drawn box, on every whole pixel row - where the browser's hit test lands, so a
+          // press half a pixel above the box's foot is never read at the neighbour's edge - and in
+          // three columns, each in from its side by its corner radius: a press there lands on the
+          // control, unless a box drawn over it holds the point (the sticky foot a list scrolls
+          // under), never on another control's press square, its `::after`, which reaches past
+          // that control's own box over this one.
           const radius = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
           const inset = Math.min(Math.max(radius, 2), box.width / 2);
           const holds = (at: Element, x: number, y: number) => {
@@ -249,7 +251,7 @@ export async function designFindings(
             return x >= held.left && x <= held.right && y >= held.top && y <= held.bottom;
           };
           const taken = new Map<Element, number>();
-          for (let y = Math.ceil(box.top) + 0.5; y < box.bottom - 0.25; y += 1) {
+          for (let y = Math.ceil(box.top); y < box.bottom; y += 1) {
             for (const x of [box.left + inset, box.left + box.width / 2, box.right - inset]) {
               const hit = document.elementFromPoint(x, y);
               if (hit === null || element.contains(hit)) continue;
