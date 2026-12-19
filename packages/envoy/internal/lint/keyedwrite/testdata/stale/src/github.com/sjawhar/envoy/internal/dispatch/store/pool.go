@@ -60,21 +60,23 @@ func (p *Pool) WaitForOwnerRows(ctx context.Context) error { return waitForOwner
 
 func waitForOwnerRows(ctx context.Context, p *Pool) error { return p.Begin(ctx) }
 
-type rerunRows struct{}
+// The failover reruns each send their caller's statement again on the pool, an effect, so the
+// program summary keeps them as the census names them.
+type rerunRows struct{ pool *pgxpool.Pool }
 
-func (*rerunRows) Next() bool { return false }
+func (r *rerunRows) Next() bool { return r.pool.Query(context.Background(), "select 1") == nil }
 
-type rerunRow struct{}
+type rerunRow struct{ pool *pgxpool.Pool }
 
-func (rerunRow) Scan(dest ...any) error { return nil }
+func (r rerunRow) Scan(dest ...any) error { return r.pool.QueryRow(context.Background(), "select 1") }
 
-type rerunBatch struct{}
+type rerunBatch struct{ pool *pgxpool.Pool }
 
-func (*rerunBatch) Exec() error     { return nil }
-func (*rerunBatch) Query() error    { return nil }
-func (*rerunBatch) QueryRow() error { return nil }
-func (*rerunBatch) Close() error    { return nil }
+func (b *rerunBatch) Exec() error     { return b.pool.SendBatch(context.Background(), nil) }
+func (b *rerunBatch) Query() error    { return b.pool.SendBatch(context.Background(), nil) }
+func (b *rerunBatch) QueryRow() error { return b.pool.SendBatch(context.Background(), nil) }
+func (b *rerunBatch) Close() error    { return b.pool.SendBatch(context.Background(), nil) }
 
-type rerunBatchRow struct{}
+type rerunBatchRow struct{ pool *pgxpool.Pool }
 
-func (rerunBatchRow) Scan(dest ...any) error { return nil }
+func (r rerunBatchRow) Scan(dest ...any) error { return r.pool.SendBatch(context.Background(), nil) }
