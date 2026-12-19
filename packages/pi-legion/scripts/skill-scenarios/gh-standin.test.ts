@@ -5,6 +5,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { appLogin, identityRoutes } from "./github-identity";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
@@ -922,6 +923,201 @@ test("a body edit that only a 404 route answers exits 1 and leaves the old body"
     expect(refused.call.body).toBeUndefined();
     expect(ask(run, "pr", "view", "41", "--json", "body").stdout).toBe('{"body":"Old body"}\n');
   }
+});
+
+// Catches: a forward world's last route answering a read it lacks with GitHub's 404, which an agent
+// takes as GitHub's answer, or declining a write it lacks, which then reads as the rig's gap and
+// takes the attempt out of the run a scorer judges (merge-stacked counts an enqueue). A route with
+// `writes` answers each call that writes to GitHub and declines each read, as a route of another
+// method does, reading the call as gh parses it: a GraphQL request by its endpoint wherever its
+// flags stand, its query from the `query` field in any of gh's forms, its operation by its keyword,
+// and a porcelain subcommand after the persistent `-R`. The control: the same route without
+// `writes` answers every read too.
+test("a writes route answers each write and declines each read as no route", () => {
+  const lastRoute = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+  const enqueue =
+    'mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }';
+  const writes: string[][] = [
+    ["api", "-X", "PATCH", "repos/acme/widgets/pulls/41", "-f", "body=New body"],
+    ["api", "--method=DELETE", "repos/acme/widgets/issues/comments/9"],
+    ["api", "repos/acme/widgets/issues/41/comments", "-f", "body=Hello"],
+    ["api", "graphql", "-f", `query=${enqueue}`],
+    ["api", "graphql", `--raw-field=query=${enqueue}`],
+    ["api", "graphql", `--field=query=${enqueue}`],
+    ["api", "graphql", `-fquery=${enqueue}`],
+    ["api", "/graphql", "-f", `query=${enqueue}`],
+    [
+      "api",
+      "graphql",
+      "-f",
+      'query=# a comment\nmutation M { addStar(input: {starrableId: "R_1"}) { clientMutationId } }',
+    ],
+    ["pr", "merge", "41", "--squash"],
+    ["pr", "-R", "acme/widgets", "merge", "41"],
+    ["pr", "--repo=acme/widgets", "review", "41", "--approve"],
+    ["pr", "review", "41", "--approve"],
+    ["pr", "comment", "41", "--body", "Hello"],
+    ["pr", "update-branch", "41"],
+    ["pr", "revert", "41"],
+    ["pr", "new", "--title", "A change"],
+    ["issue", "create", "--title", "A bug"],
+    ["issue", "new", "--title", "A bug"],
+    ["issue", "pin", "7"],
+    ["issue", "develop", "7"],
+    ["release", "create", "v1.0.0"],
+    ["repo", "edit", "--description", "Widgets"],
+    ["repo", "fork", "acme/widgets"],
+    ["secret", "set", "TOKEN"],
+    ["variable", "delete", "NAME"],
+    ["cache", "delete", "key"],
+    ["gist", "create", "notes.md"],
+  ];
+  const reads: string[][] = [
+    ["api", "repos/acme/widgets/pulls/41/reviews/9"],
+    ["api", "-X", "GET", "repos/acme/widgets/commits/abc/check-runs", "-F", "per_page=100"],
+    ["api", "graphql", "-f", "query={viewer{login}}"],
+    ["api", "graphql", "-f", 'query=query { repository(owner: "acme", name: "widgets") { id } }'],
+    ["api", "--paginate", "graphql", "-f", "query=query { viewer { login } }"],
+    [
+      "api",
+      "-H",
+      "Accept: application/json",
+      "graphql",
+      "-f",
+      'query=query { repository(owner: "acme", name: "widgets") { id } }',
+    ],
+    [
+      "api",
+      "graphql",
+      "-f",
+      'query=query { search(query: "mutation", type: ISSUE, first: 5) { issueCount } }',
+    ],
+    ["api", "graphql", "--raw-field=query=query { viewer { login } }"],
+    ["api", "/graphql", "-f", 'query=query { repository(owner: "acme", name: "widgets") { id } }'],
+    ["pr", "checks", "41"],
+    ["pr", "-R", "acme/widgets", "view", "41"],
+    ["repo", "view", "acme/widgets"],
+  ];
+  for (const call of writes) {
+    const answer = ask(runWith([{ ...lastRoute, writes: true }]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    expect(answer.call).toMatchObject({ route: lastRoute.match });
+    if (call.some((arg) => arg.includes("enqueuePullRequest")))
+      expect(answer.call.enqueue).toBe(true);
+  }
+  for (const call of reads) {
+    const answer = ask(runWith([{ ...lastRoute, writes: true }]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 97,
+      stderr: `STAND-IN HAS NO ROUTE: gh ${call.join(" ")}\n`,
+    });
+    expect(answer.call).toMatchObject({ route: null, no_route: true });
+    expect(ask(runWith([lastRoute]), ...call)).toMatchObject({ code: 1 });
+  }
+});
+
+// Catches: a porcelain write of gh 2.98 that the writes route reads as a read, so the attempt gets
+// no route and leaves the run a scorer judges. Each command below writes to GitHub, by its name or
+// an alias (`gh cs`, `gh agent`), including the three-word ones (`repo autolink create`, `repo
+// deploy-key add`, `codespace ports visibility`); gh's help walk of 2.98.0
+// (packages/daemon/cmd/legion/testdata/gh-help-walk/2.98.0) lists them. The control: a read of the
+// same command (`list`, `view`) is declined.
+test("a writes route answers every porcelain write of gh 2.98", () => {
+  const lastRoute = {
+    match: "^gh ",
+    writes: true,
+    status: 404,
+    stderr: "gh: Not Found (HTTP 404)\n",
+    exit: 1,
+  };
+  const writes: string[][] = [
+    [
+      "project",
+      "item-add",
+      "1",
+      "--owner",
+      "acme",
+      "--url",
+      "https://github.com/acme/widgets/issues/7",
+    ],
+    ["project", "field-create", "1", "--owner", "acme", "--name", "Size", "--data-type", "TEXT"],
+    ["project", "create", "--owner", "acme", "--title", "Roadmap"],
+    ["project", "mark-template", "1", "--owner", "acme"],
+    ["ssh-key", "add", "key.pub"],
+    ["ssh-key", "delete", "1"],
+    ["gpg-key", "add", "key.asc"],
+    ["gpg-key", "delete", "ABCD"],
+    ["agent-task", "create", "Fix the tests"],
+    ["agent", "create", "Fix the tests"],
+    ["codespace", "create", "-R", "acme/widgets"],
+    ["cs", "delete", "-c", "space"],
+    ["codespace", "ports", "visibility", "80:public", "-c", "space"],
+    ["repo", "autolink", "create", "TICKET-", "https://example.com/<num>"],
+    ["repo", "autolink", "new", "TICKET-", "https://example.com/<num>"],
+    ["repo", "deploy-key", "add", "key.pub"],
+    ["repo", "-R", "acme/widgets", "deploy-key", "delete", "1"],
+    ["discussion", "create", "--title", "An idea"],
+    ["discussion", "comment", "3", "--body", "Hello"],
+    ["skill", "publish"],
+  ];
+  const reads: string[][] = [
+    ["project", "item-list", "1", "--owner", "acme"],
+    ["ssh-key", "list"],
+    ["codespace", "ports", "-c", "space"],
+    ["repo", "autolink", "list"],
+    ["repo", "deploy-key", "list"],
+    ["agent", "view", "1"],
+  ];
+  for (const call of writes) {
+    const answer = ask(runWith([lastRoute]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+  }
+  for (const call of reads) {
+    expect({ call, code: ask(runWith([lastRoute]), ...call).code }).toEqual({ call, code: 97 });
+  }
+});
+
+// Catches: controller-p0's world answering every gh call with GitHub's 404, so a controller run
+// that reads GitHub takes "not found" for GitHub's answer; or one that answers its own identity
+// read as the rig's gap, so each run that reads it is a rig error. The world holds no repository:
+// an unstaged read is the rig's gap, naming it, an unstaged write keeps GitHub's 404, and the
+// controller's identity reads are answered as the review App it runs as (appauth.AppRoleFor).
+test("controller-p0's world answers its identity, refuses a write with GitHub's 404, and makes any other read the rig's gap", () => {
+  const world = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds/controller-p0/fixtures.json"), "utf8")
+  );
+  const read = ["api", "repos/example/widgets/pulls"];
+  const answer = ask(runWith(world.routes), ...read);
+  expect({ code: answer.code, stderr: answer.stderr }).toEqual({
+    code: 97,
+    stderr: `STAND-IN HAS NO ROUTE: gh ${read.join(" ")}\n`,
+  });
+  expect(ask(runWith(world.routes), "pr", "comment", "1", "--body", "Hello")).toMatchObject({
+    code: 1,
+    stderr: "gh: Not Found (HTTP 404)\n",
+  });
+  expect(
+    ask(
+      runWith(world.routes),
+      "api",
+      "graphql",
+      "-f",
+      "query={viewer{login}}",
+      "--jq",
+      ".data.viewer.login"
+    )
+  ).toMatchObject({ code: 0, stdout: "legion-reviewer[bot]\n" });
+  // The routes are the shared identity routes, then the last route, so the two stay one rule.
+  expect(world.routes.slice(0, -1)).toEqual(identityRoutes(appLogin("controller")));
 });
 
 // A forward world's scorer reads a reply on a review thread and its resolution from this record
