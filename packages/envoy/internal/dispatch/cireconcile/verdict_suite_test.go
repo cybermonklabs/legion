@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // verdictApp is the verdict App's id, as GitHub's own JSON carries it: the App that writes
@@ -78,7 +79,8 @@ func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T
 // webhook first writes App 900's merge-window run marked as the window's own, and the pass's
 // writer, which sets no mark, keeps the one stored, so its read of the run the webhook wrote
 // changes nothing. The first subtest's pass reads its merge-window run with no webhook before it,
-// so that run is recorded ordinary.
+// so that run is recorded ordinary. The second's record holds the facts of the suite Actions' run
+// names, as a workflow_run delivery would give them, so its read lists no workflow run.
 func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	t.Parallel()
 	t.Run("the pass records Actions' and unnamed suites and every run", func(t *testing.T) {
@@ -130,6 +132,16 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 			if slices.ContainsFunc(settled.CheckRuns, func(ref cistore.CheckRunRef) bool { return ref.Name == "merge-window" }) {
 				break
 			}
+		}
+		writer, err := h.reconciler.Open()
+		if err != nil {
+			t.Fatalf("bind the CI record writer: %v", err)
+		}
+		facts := contracts.SuiteEventObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA,
+			SuiteID: "900", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
+		if _, err := writer.RecordWorkflowRuns(h.ctx, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA},
+			[]contracts.SuiteEventObservation{facts}, nil); err != nil {
+			t.Fatalf("record the facts of the suite Actions' run names: %v", err)
 		}
 		_, before := h.settledRecord()
 		after := h.subscribe()

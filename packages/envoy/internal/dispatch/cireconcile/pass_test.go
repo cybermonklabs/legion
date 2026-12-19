@@ -74,11 +74,11 @@ type failingWriter struct {
 	Writer
 
 	mu sync.Mutex
-	// records is how many more calls of RecordRuns fail before the writes land again.
+	// records is how many more calls of RecordHeadRuns fail before the writes land again.
 	records int
 }
 
-func (w *failingWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
 	w.mu.Lock()
 	failing := w.records > 0
 	if failing {
@@ -88,7 +88,7 @@ func (w *failingWriter) RecordRuns(ctx context.Context, observations []contracts
 	if failing {
 		return false, errors.New("the CI record store refused the write")
 	}
-	return w.Writer.RecordRuns(ctx, observations)
+	return w.Writer.RecordHeadRuns(ctx, head, observations)
 }
 
 // failWrites makes the pass and the verify loop bind a writer whose first records writes of check

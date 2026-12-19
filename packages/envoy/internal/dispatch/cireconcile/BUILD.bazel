@@ -65,6 +65,7 @@ go_test(
         "verify_unmarked_stop_test.go",
         "verify_watch_test.go",
         "waits_backoff_test.go",
+        "whole_read_test.go",
     ],
     embed = [":cireconcile"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
