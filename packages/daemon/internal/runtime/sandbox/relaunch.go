@@ -311,6 +311,22 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"scheduledFor", liveness.scheduledFor.Round(time.Second), "startBound", liveness.bound, "claim", spec.Claim)
 		live = false
 	}
+	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
+	// another repository than this launch's is not live for it either: the issue's repository moved
+	// while the pod set up. No role has run in such a pod, so it holds no role's work and no process
+	// an update round could ask first; kept, it would go on filling the clone of a repository the
+	// issue no longer names, from that repository's cache, which may never become ready. It is
+	// replaced as a pod that never started is, naming nothing displaced, and the pod in its place is
+	// built from this launch, so it fills the issue's repository from that repository's cache. A pod
+	// past its launchers whose repository moved is its update round's to replace (podupdate's
+	// repositoryReason), since its roles' work is on its disk.
+	if live && beforeLaunchers(pod) && !l.spec.Repository.IsZero() {
+		if from, named := fetchRepository(pod); named && !sameRepository(from, l.spec.Repository) {
+			r.log.Warn("sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's",
+				"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
+			live = false
+		}
+	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
 	installing := l.spec.Plugins != nil
 	// A kept volume on which an init container failed for a cause local to it is reset: the launch
@@ -1318,12 +1334,24 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 // move; from then on, the boot timeout from the last moment it saw the pod provisioning, never past
 // the boot timeout plus ProvisionBound from the first (launcherDeadline). A pod that never
 // provisions waits its start bound alone, and the failure names that bound.
+//
+// Provisioning extends the deadline only while the repository cache that fills the pod's clone
+// (fetchCache) is not failing (RepositoryCache's cacheFailing: its container waits on one of
+// cacheFailures, or its pod failed). workspace-init waits for that cache to be ready before it
+// fills anything (workspace.CacheWaitTimeout), and the kubelet restarts it into the same wait
+// (initRestartGrace), so a pod whose cache crash-loops — on a repository whose objects the cache
+// cannot fetch, say — would otherwise be waited on for the whole ProvisionBound at each try of the
+// claim, the launch holding the machine that runs it and the pod's launch turn all the while. A
+// crash-looping container runs for a moment between its back-offs, so once the wait sees the cache
+// failing it reads it so until it sees the cache ready; the wait then gives up at the boot timeout
+// after the last moment it saw the pod provisioning from a cache it had not seen failing, and says
+// so. A cache the runtime does not know, or one only starting or cloning, ends nothing early.
 func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration) (bool, time.Time, error) {
 	what := "role launcher " + string(loc.Claim)
 	began := r.clock.Now()
 	deadline := began.Add(start)
 	var first time.Time
-	ended := false
+	ended, cacheFailed := false, false
 	// await's own budget is only a backstop (launcherBackstop). The check below runs at every
 	// informer event and recheckInterval after each check began (await), and it ends the wait
 	// before it extends the deadline, so the pod is first seen provisioning within the start bound
@@ -1351,13 +1379,24 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 		}
 		now := r.clock.Now()
 		if !now.Before(deadline) {
-			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, r.stillFetching(view.pod))
+			fetching := r.stillFetching(view.pod)
+			if fetching != "" && cacheFailed {
+				fetching += "; the wait gave the pod no more time once that cache was seen failing"
+			}
+			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)
 		}
 		if provisioning(view.pod) {
 			if first.IsZero() {
 				first = now
 			}
-			deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
+			if cache, found := r.fetchCache(view.pod); found && cache.State == cacheFailing {
+				cacheFailed = true
+			} else if found && cache.Ready {
+				cacheFailed = false
+			}
+			if !cacheFailed {
+				deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
+			}
 		}
 		return false, nil
 	})

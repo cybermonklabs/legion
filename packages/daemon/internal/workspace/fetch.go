@@ -623,12 +623,15 @@ const CachePoll = 10 * time.Second
 // failures (launch_failure_limit, 3 by default), so a first fill that finishes within
 // CacheFetchTimeout never ends a claim failed. The cost is that a waiting pod holds its node
 // reservation, and its launch the issue's lifecycle lane, for up to the whole wait. That happens
-// while a first fill runs, and also whenever the cache never becomes ready: a cache in a crash
-// loop (a refused token, GitHub down), one whose pod cannot be scheduled or whose volume does not
-// bind, or a first fill that runs past CacheFetchTimeout and starts again from nothing. Nothing
-// cuts the wait short then (the daemon describes the cache only once the fetch has failed), so
-// each launch spends 130 minutes rather than 40 before its fetch fails, and a claim takes about
-// three times as long to reach its launch_failure_limit.
+// while a first fill runs, and also whenever the cache never becomes ready. A cache whose
+// container the kubelet reports failing (a crash loop: a refused token, GitHub down, a repository
+// whose object format the cache cannot fetch) ends its pod's launch sooner: the daemon's wait for
+// the pod's launcher gives the pod no more time once it sees that cache failing, and gives up at
+// worker_boot_timeout_seconds (sandbox's awaitRoleLauncher). Nothing cuts the wait short for a
+// cache whose pod cannot be scheduled or whose volume does not bind, or for a first fill that runs
+// past CacheFetchTimeout and starts again from nothing, so each such launch spends 130 minutes
+// rather than 40 before its fetch fails, and a claim takes about three times as long to reach its
+// launch_failure_limit.
 const CacheWaitTimeout = CacheFetchTimeout + 10*time.Minute
 
 // FetchBudget is the issue-pod fill's clocked budget: CacheWaitTimeout for a narrowed cache to

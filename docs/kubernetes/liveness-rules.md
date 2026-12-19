@@ -33,6 +33,15 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   sighting.
   A pod that provisions for twenty minutes is one launch, not a launch failure per boot timeout,
   and a launcher that has not connected after provisioning ended still fails the launch.
+  A running sighting extends nothing once the wait has seen the repository cache that fills the
+  pod's clone `failing` (its container waiting on `CrashLoopBackOff` or another failure reason of
+  the kubelet's), until it sees that cache `ready`: `workspace-init` fills nothing while the cache
+  fails, so the launch fails `worker_boot_timeout_seconds` after its last other running sighting
+  and names the cache (`awaitRoleLauncher`, `internal/runtime/sandbox/relaunch.go`).
+  Its claim's launch budget then runs out within minutes, and the claim fails.
+  A launch that finds the issue's pod still before its launchers and filling a clone of another
+  repository than the launch's replaces that pod, since no role has run in it, and the pod in its
+  place fills the issue's repository from that repository's cache.
 
 - The wait runs inside whatever asked for the launch, and a start row asks from the outbox, on the issue's own lifecycle lane:
   only that issue's later lifecycle rows — its stops, suspensions and later starts

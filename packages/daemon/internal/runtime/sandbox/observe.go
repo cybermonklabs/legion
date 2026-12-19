@@ -563,6 +563,17 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	return state
 }
 
+// fetchCache is the repository cache that fills pod's clone, as RepositoryCache reads it: the
+// cache of the repository workspace-init names (fetchRepository). False for a pod whose
+// workspace-init names none, and for a repository whose cache the runtime does not know.
+func (r *Runtime) fetchCache(pod *corev1.Pod) (CacheStatus, bool) {
+	repo, ok := fetchRepository(pod)
+	if !ok {
+		return CacheStatus{}, false
+	}
+	return r.RepositoryCache(repo)
+}
+
 // fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;
 // false for a pod whose workspace-init names none that parses.
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
