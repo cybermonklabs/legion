@@ -1139,6 +1139,29 @@ test("a name joining the page draws no reader of the names already in it", async
   }
 });
 
+// While a full-list reader is open, every state comes from the full list, so no page sends both
+// reads (the module's own rule). A full-list reader drawn in the same commit as a new name counts
+// itself as that commit lands, before the name's reader draws again: the name reads no chunk.
+test("a new name drawn in the commit that opens the full list asks no states read", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  try {
+    await view.show(<Reader name="a" sessions={["s-1"]} />);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Reader name="b" sessions={["s-2"]} />
+        <FullReader />
+      </>
+    );
+    await tick(0);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(view.fullReads.length).toBe(1);
+  } finally {
+    view.end();
+  }
+});
+
 // Every body cites sessions by their titles (`useCachedAgentText`, `useAgentText`), and a page
 // draws hundreds of bodies: a states read that moves only a state leaves every title as it was
 // and draws none of them again, while one that renames a session draws them with its new title.

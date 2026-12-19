@@ -179,9 +179,11 @@ function useStatesReads(
       }
       for (const chunk of chunks) {
         if (reads.has(chunk)) continue;
+        // A full-list reader counted in this commit tells the page before this reader draws
+        // again with `enabled` off, so the page is asked here too: no page sends both reads.
         const observer = new QueryObserver(client, {
           ...agentStatesQuery(chunk),
-          enabled,
+          enabled: enabled && !page.full.any(),
           notifyOnChangeProps: [],
           refetchOnMount: false,
           retryOnMount: false,
