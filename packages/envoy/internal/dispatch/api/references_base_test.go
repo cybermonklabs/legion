@@ -20,8 +20,8 @@ import (
 )
 
 // referencesAtBase is where TestReferencesWithoutTheNewRouteAnswerAsTheBase's answers are
-// committed, from this package's directory: the answers the routes gave at commit 3161ca6b.
-var referencesAtBase = filepath.Join("testdata", "references-at-3161ca6b")
+// committed, from this package's directory: the answers the routes gave at commit 62547fb3.
+var referencesAtBase = filepath.Join("testdata", "references-at-62547fb3")
 
 // referencesBaseEpoch is the instant before the seed's first write: write n of the seed holds
 // the instant n minutes after it (stampSeedWrite). referencesBaseUnstamped is after every such
@@ -80,8 +80,8 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 }
 
 // TestReferencesWithoutTheNewRouteAnswerAsTheBase holds the four routes that read a node's links
-// through refs' readEdgeRows to the answers they gave at commit 3161ca6b, which
-// testdata/references-at-3161ca6b holds: GET /api/v1/references and GET /api/v2/references of an
+// through refs' readEdgeRows to the answers they gave at commit 62547fb3, which
+// testdata/references-at-62547fb3 holds: GET /api/v1/references and GET /api/v2/references of an
 // issue, each without and with `Dispatch-Trees: 1`, and GET /api/v1/artifacts/{id}/references and
 // GET /api/v2/artifacts/{id}/references of a document that cites the issue. Each answer's body is
 // the file's, byte for byte: the file is the body indented, and the comparison reads it compacted
@@ -282,7 +282,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	}
 }
 
-// referencesBaseCapture is the command that writes testdata/references-at-3161ca6b, run in
-// packages/envoy of a checkout of commit 3161ca6b with this file copied into the package: the
+// referencesBaseCapture is the command that writes testdata/references-at-62547fb3, run in
+// packages/envoy of a checkout of commit 62547fb3 with this file copied into the package: the
 // answers are the base's, which only the base's code gives.
 const referencesBaseCapture = "go test ./internal/dispatch/api/ -run '^TestReferencesWithoutTheNewRouteAnswerAsTheBase$' -update -count=1"
