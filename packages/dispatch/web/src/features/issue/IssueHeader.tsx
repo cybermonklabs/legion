@@ -240,6 +240,10 @@ export function IssueHeader({
       drafts.onIssueSettled(error);
     },
     onSuccess: (next, input) => {
+      if (input.parent !== undefined) {
+        const until = performance.now() + 50;
+        while (performance.now() < until) {}
+      }
       if (next === null) {
         if (input.route !== undefined) {
           setRouteUnread({ route: input.route ?? "", seq: issue.last_seq });
