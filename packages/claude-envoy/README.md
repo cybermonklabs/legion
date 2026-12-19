@@ -485,7 +485,9 @@ and does not register.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
   through the file it last opened at the rollout's path, so a rollout moved away while the
   session runs, as a farm's archiver moves each rollout an hour untouched, still tells it:
-  Codex keeps appending to the file it opened.
+  Codex keeps appending to the file it opened. "Load earlier turns" reads that file too.
+  Another file that takes the path's place is read on from after the last line read, or whole
+  where it does not hold that line.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.

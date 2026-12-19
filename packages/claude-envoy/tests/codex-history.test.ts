@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
+import { open, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -212,6 +212,10 @@ function viewer() {
       follower = following
       await following.read()
     },
+    /** Waits until the follower has read what is in its rollout now. */
+    async read(): Promise<void> {
+      await follower?.read()
+    },
     async watch(session = SESSION): Promise<void> {
       nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
       await until(`a viewer watches ${session}`, () =>
@@ -405,6 +409,38 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
     const all = [...older(pages), ...rows(replay.frames)]
     expect(all.map(keyOf)).toEqual([...live.keys()])
     expect(all.map(shown)).toEqual([...live.values()])
+    expect(host.warnings).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
+
+// The farm's hourly archiver moves a rollout an hour untouched away from its path while its
+// session runs, and the follower reads on through the file it opened. The rows before the replay
+// are past what the live view's ring holds, so a page reads them from the rollout.
+test("pages the older rows of a rollout that left its path from the file the follower holds", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const inbox = join(directory, "inbox")
+  await writeFile(
+    path,
+    rollout([
+      ...kinds,
+      ...LARGE.map((name, index) => large(name, index)),
+      ...padding(450, LARGE.length),
+    ]),
+  )
+  await keepDeliveries(inbox)
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, inbox)
+    const live = shownByKey(host.frames())
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    await rm(path)
+    const pages = await host.pages(replay.earlier)
+    const all = [...older(pages), ...rows(replay.frames)]
+    expect(all.map(keyOf)).toEqual([...live.keys()])
     expect(host.warnings).toEqual([])
   } finally {
     await host.stop()
@@ -614,6 +650,9 @@ test.each(changes)(
       const replay = await host.ask<AgentStreamReplay>(replayRequest)
       if (typeof replay.earlier !== "string") throw new Error("the replay named no cursor")
       await change(path)
+      // A page reads through the file the follower reads, the one the index names, so a
+      // replacement is the follower's to see first.
+      await host.read()
       host.send(historyRequest(replay.earlier), "_INBOX.changed")
       const refusal = await until("the page's refusal", () =>
         host.warnings.find((warning) => warning.includes("was refused")),

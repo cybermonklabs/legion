@@ -1051,6 +1051,56 @@ describe("followTranscript", () => {
     }
   })
 
+  // A copy of the rollout put back at its path, made before Codex wrote the start of its next
+  // line: the follower had read past the copy's end, inside that line.
+  test("reads a copy put back at its path on from after the last line it handed over", async () => {
+    const path = join(directory, "put-back.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      writeSync(writer, "thi")
+      await follower.read()
+      writeFileSync(path, "first\nsecond\n")
+      await follower.read()
+      appendFileSync(path, "third\n")
+      await follower.read()
+      expect(lines).toEqual(["first", "second", "third"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // Codex 0.172.0's rollout recorder reopens the path to append after a write fails, which makes
+  // a file of new lines alone where the rollout left. Its first line is as long as the last line
+  // handed over, and the file is longer than what was read before it.
+  test("reads whole a new file at its path that holds only new lines", async () => {
+    const path = join(directory, "reopened.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      const fresh = ["fresh!", "a new line longer than every byte read before it"]
+      writeFileSync(path, `${fresh.join("\n")}\n`)
+      await follower.read()
+      expect(lines).toEqual(["first", "second", ...fresh])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
   test("releases pending reads when stopped before the file exists", async () => {
     const lines: string[] = []
     const follower = followTranscript(join(directory, "stopped-before-read.jsonl"), (line) =>

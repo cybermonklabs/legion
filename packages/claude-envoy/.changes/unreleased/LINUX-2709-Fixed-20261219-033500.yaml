@@ -6,7 +6,13 @@ body: |-
   so from then on it refused every message with "the Codex transcript is still being read" and the
   message was sent again without end, while the session stayed live. The plugin now keeps the
   rollout it last opened and reads on from it while nothing is at the path, so the turn state, the
-  takes and the live view follow the session as before.
+  takes, the live view and "Load earlier turns" follow the session; before, a page of earlier
+  turns got no answer once the rollout had moved. Another file that takes the path's place is
+  read on from after the last line the plugin had read, or whole where it does not hold that line,
+  so a copy put back there is not read twice and a file Codex makes there after a failed write is
+  read whole. A copy put back at the path while Codex still appends to the moved file is the one
+  case left: the plugin moves to the copy and misses the later lines Codex writes to the moved
+  file, which only a person restoring a copy by hand brings about.
 time: 2026-12-19T03:35:00Z
 custom:
     Issue: LINUX-2709
