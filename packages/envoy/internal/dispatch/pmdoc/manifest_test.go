@@ -1485,6 +1485,45 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 	}
 }
 
+// A page's update is held to the bound a write sets a plan task's size within (docs'
+// insertedMembershipCheck), through SetOutsideBound: where this build creates size, it reports
+// 0, 10001 and 20000, counts a document may hold that no write sets, and not 1 or 10000, which a
+// write sets, nor a value no document holds (the string "90m", 1.5), a removal (nil), another
+// attribute or a node that is no typed block. Its refusal names size and the bound. A build before
+// the raise sets any count, so there it reports none.
+func TestSetOutsideBoundReportsTheCountsNoWriteSetsASizeTo(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest of the build before the raise.
+	cases := []struct {
+		node, key string
+		value     any
+		outside   bool
+	}{
+		{"plan_task", "size", float64(0), true}, {"plan_task", "size", float64(10001), true},
+		{"plan_task", "size", float64(20000), true}, {"plan_task", "size", float64(1), false},
+		{"plan_task", "size", float64(10000), false}, {"plan_task", "size", "90m", false},
+		{"plan_task", "size", 1.5, false}, {"plan_task", "size", nil, false},
+		{"plan_task", "steps", "implementer", false}, {"paragraph", "size", float64(0), false},
+	}
+	for _, row := range cases {
+		if count, outside := SetOutsideBound(row.node, row.key, row.value); outside != row.outside || outside && count != row.value {
+			t.Errorf("SetOutsideBound(%q, %q, %#v) = %v, %t; want %t", row.node, row.key, row.value, count, outside, row.outside)
+		}
+	}
+	if err := SetOutsideBoundRefusal("plan_task", "size"); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), `typed block "plan_task" attribute "size": attribute "size" `+minutesAttributeRule) {
+		t.Errorf("SetOutsideBoundRefusal = %v, want ErrSchema naming size and the bound", err)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	for _, row := range cases {
+		if _, outside := SetOutsideBound(row.node, row.key, row.value); outside {
+			t.Errorf("the build before the raise: SetOutsideBound(%q, %q, %#v) reports a count outside the bound, want none", row.node, row.key, row.value)
+		}
+	}
+}
+
 // A manifest compiles from its own words alone: init compiles the embedded one before any manifest
 // is installed, and Install compiles the store's while another is installed. A `minutes` default
 // no document can hold (heldMinutesValue) is refused as the writer refuses such a value

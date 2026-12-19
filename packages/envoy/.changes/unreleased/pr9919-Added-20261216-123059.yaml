@@ -23,6 +23,9 @@ body: |-
   refused whenever it reaches a process of this release.
   A count a write sets or changes must be a whole number of minutes from 1 to 10000, and a count
   a document already holds outside that range is kept where the write gives it again, or removed.
+  A page's Yjs update is held to the same bound: the room refuses one that sets or changes a size
+  outside 1 to 10000, and takes such a count on a task that held it when the room loaded, as a
+  move writes it again, until a write changes or removes that task's count.
   Dispatch's renderer version moves from 10 to 12: a text read renders again a version a build of
   16 to 18 stored with `size="90m"`, and answers `size="90"`, which a write built on the read
   gives again.
