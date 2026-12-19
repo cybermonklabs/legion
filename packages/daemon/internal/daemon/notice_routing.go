@@ -38,8 +38,8 @@ const noticeOrigin = "daemon"
 
 // markedNotice is a controller notice as the outbox publishes it:
 // the notice, with `"origin": "daemon"`, its class (record.NoticeClass), and `key`, the outbox key
-// it was published under (record.OutboxKey), at the payload's top level. The class is `wake` or
-// `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
+// it was published under (record.OutboxPublishKey), at the payload's top level. The class is
+// `wake` or `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
 // logged as undelivered (controllerNotice). The controller's plugin shows the delivery to the
 // session as Envoy delivered it, mark included; the mark proves nothing, since a session can write
 // the same shape, and the daemon's read of a published notice (api's controllerNoticeRead) answers

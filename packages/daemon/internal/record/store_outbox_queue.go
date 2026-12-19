@@ -107,30 +107,21 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
-// Enqueue inserts row (enqueue) with row.CreatedAt as its created_at, or the column's now() where
-// row.CreatedAt is zero, so a caller that dates the row by its own clock, as
-// NameUndeliveredHookPrompt dates the message whose window it reads again, keeps that date.
+// Enqueue inserts row as EnqueueID does.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	_, err := s.EnqueueID(ctx, tx, row)
+	return err
+}
+
+// EnqueueID inserts row and answers its id. It refuses a payload that is not JSON, writes row with
+// row.CreatedAt as its created_at, the column's own now() where row.CreatedAt is zero, and hands the
+// row to noticelog.Queued, which logs a notice once tx's transaction commits. A task_branch row
+// first takes the kept heads off the rows of its task it is newer than (supersedeTaskBranchHeads).
+func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
 		createdAt = &row.CreatedAt
 	}
-	_, err := s.enqueue(ctx, tx, row, createdAt)
-	return err
-}
-
-// EnqueueID inserts row (enqueue) and answers its id. It passes no created_at, whatever
-// row.CreatedAt holds, so the row takes the column's now().
-func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
-	return s.enqueue(ctx, tx, row, nil)
-}
-
-// enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
-// that is not JSON, writes row with createdAt as its created_at, the column's own now() where
-// createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
-// notice once tx's transaction commits. A task_branch row first takes the kept heads off the rows
-// of its task it is newer than (supersedeTaskBranchHeads).
-func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}

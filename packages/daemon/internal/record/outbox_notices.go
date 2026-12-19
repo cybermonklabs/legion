@@ -1,6 +1,7 @@
 package record
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -754,9 +755,10 @@ type CatchUpIssue struct {
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
-// Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
-// a re-held copy goes under the key of the row it copies, and without ResendOf. The account of
-// the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
+// Published is the notice the runner publishes for outbox row id, and the key the daemon keeps its
+// marks of that publish under (OutboxKey): a re-held copy goes out without ResendOf, and its marks
+// are those of the row it copies. The account of the wake pacing goes out with neither
+// (WithPacingOf): it is the daemon's own bookkeeping of the
 // row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
 // wakeRan writes it to the log instead). A re-held copy carries only what the publish carried:
 // the daemon's exceptionNotice decodes the listener's report into a notice and puts nothing back,
@@ -773,6 +775,14 @@ func (n Notice) Published(id int64) (Notice, string) {
 	copied := n.ResendOf
 	n.ResendOf = 0
 	return n, OutboxKey(copied)
+}
+
+// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey): a
+// re-held copy goes out under the key of the row it copies, so a session that did get the first
+// forward recognises the copy. The copy's row keeps the created_at of the row it copies (the
+// daemon's reholdNotice), since that row is gone by the time its copy runs.
+func (n Notice) PublishKey(row OutboxRow) string {
+	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
 // WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the

@@ -77,9 +77,9 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 		Body: "the round 3 findings" + legionFooter("ses-reviewer", capPromptHead)}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the third request for changes = %+v, %v", result.Refusal, err)
 	}
-	// keyOf is the key each role's cap_prompt row publishes under (record.OutboxKey), so each topic's
-	// publishes are told apart by the row that made them.
-	rows, err := pool.Query(ctx, `select payload->>'role', id from outbox where issue = 'LEGION-208' and kind = $1`, string(record.OutboxKindCapPrompt))
+	// keyOf is the key each role's cap_prompt row publishes under (record.OutboxPublishKey), so each
+	// topic's publishes are told apart by the row that made them.
+	rows, err := pool.Query(ctx, `select payload->>'role', id, created_at from outbox where issue = 'LEGION-208' and kind = $1`, string(record.OutboxKindCapPrompt))
 	if err != nil {
 		t.Fatalf("read the cap's prompt rows: %v", err)
 	}
@@ -87,8 +87,9 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	if _, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
 		var role string
 		var id int64
-		err := row.Scan(&role, &id)
-		keyOf[claim.Role(role)] = record.OutboxKey(id)
+		var createdAt time.Time
+		err := row.Scan(&role, &id, &createdAt)
+		keyOf[claim.Role(role)] = record.OutboxPublishKey(id, createdAt)
 		return struct{}{}, err
 	}); err != nil {
 		t.Fatalf("scan the cap's prompt rows: %v", err)
