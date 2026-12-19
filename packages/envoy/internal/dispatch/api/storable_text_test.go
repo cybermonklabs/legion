@@ -144,6 +144,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		envoyURL: nulListener(t).URL, settle: time.Hour,
 	})
 	f := newNulFixture(t, handler)
+	probeNulHoldRecords(t, database)
 	// The mention's attempt commits with its delivery intent and the outbox's relay sends it
 	// (dispatch://INFRA-7343), writing its comment.delivery event then; it must land before the
 	// rows below compare the tables around each refusal.
