@@ -666,7 +666,7 @@ func TestALimitTellsAWaitOnATaskBranchAndALaterWaitOfItsRole(t *testing.T) {
 		t.Fatalf("after the later start began waiting the controller was told %d pod-wait-held notices (%+v), want two: the start on the task branch and the later start", len(notices), notices)
 	}
 	later := notices[1]
-	if later.Role != checkerRole || !strings.Contains(later.Reason, "was made before the deployment defined checker, and without `legion working-copy`, so only") ||
+	if later.Role != checkerRole || !strings.Contains(later.Reason, "was made before the deployment defined checker, and without `legion working-copy`. Only the update round of the pod ends this wait.") ||
 		!strings.Contains(later.Reason, "pod_update_max_open_rounds (1)") {
 		t.Errorf("the second notice is of %q and reads %q, want the checker's later start on the issue's own branch, under the limit", later.Role, later.Reason)
 	}
