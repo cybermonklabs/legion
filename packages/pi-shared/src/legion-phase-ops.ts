@@ -504,7 +504,8 @@ export function legionToolDescription(host: {
     "The daemon refuses " +
     "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record is the one you named for your previous phase: " +
     "write this phase's handoff), HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
-    "completing), " +
+    "completing), HANDOFF_JOIN_WAITING (your task waits for its join, so its step has no run until the join ends and this " +
+    "completion is of a run from before the join; nothing was recorded: end this turn without completing), " +
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +

@@ -3724,6 +3724,30 @@ func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *
 		token, role, issue, worker)}
 }
 
+// JoinWaitingCode is the code of JoinWaiting's refusal.
+const JoinWaitingCode = "HANDOFF_JOIN_WAITING"
+
+// JoinWaiting is the 409 HANDOFF_JOIN_WAITING refusal of a completion of task of issue (task ""
+// names no task, and the words name the issue alone) whose step waits for the join of its task's
+// needs (record.StepWaitJoin). Such a step has no run of the current join: every run the record
+// holds at it is from before the join, a run a rejoin ended or the run of a task that was stopped,
+// removed by one version of the plan and given again by the next, so no report of one may move the
+// task. Taken, such a report would move the task out of its join wait before the join ends. One
+// judge answers it, the workflow's handoff under the fact's lock, for a report it judges current
+// (workflow's Engine.handoff), whatever the step's type and whether the plan attests, and leaves the
+// completion's key unspent; the completion route leaves a join wait to it and writes nothing first
+// (api's readAttestation). A report the workflow does not judge current is judged as before, and
+// the late review of a step that waits for its attestation is untouched. LEGION,
+// which owns the daemon's cutover (INFRA-3570), ruled so at 2026-12-19 18:27:35Z (INFRA-6532).
+func JoinWaiting(issue, task string) *Refusal {
+	work := issue
+	if task != "" {
+		work = fmt.Sprintf("task %s of %s", task, issue)
+	}
+	return &Refusal{Status: 409, Code: JoinWaitingCode, Message: work +
+		" waits for its join, so its step has no run until the join ends: this completion is of a run from before the join, and it reports no step that stands. Nothing was recorded; end this turn without completing"}
+}
+
 // NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
 // whose plan holds no task the completion is of: the run its claim runs, or last ran, at the
 // issue's generation (record.Store.RunOfClaim) is of no task of the plan, or the claim runs none

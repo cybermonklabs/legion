@@ -361,6 +361,19 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			reported = s.walk.steps()[own-1]
 		}
 	}
+	// A step that waits for its join has no run of the current join: every run the record holds at
+	// it is from before the join, the run a rejoin ended (rejoinAttester's) or the run of a task
+	// that was stopped, removed by one version of the plan and given again by the next. So a report
+	// judged current here is of no step that stands, and taken it would move the task out of its
+	// join wait before the join ends. It is refused, unspent, before any other judge below reads it,
+	// whatever the step's type and whether the plan attests (intake.JoinWaiting: LEGION's ruling of
+	// 2026-12-19 18:27:35Z, INFRA-6532). This is the one judge: the route leaves a join wait to it
+	// and writes nothing for the completion before it (api's readAttestation). A report not judged
+	// current is judged as before (pastCompletion), and the owner's stop writes no wait, so a
+	// stopped task's late report is still the stop's (lateReport).
+	if current && s.walk.Wait == record.StepWaitJoin {
+		return intake.Result{Refusal: intake.JoinWaiting(issue.Key, s.walk.Task), Unspent: true}, nil
+	}
 	var late *intake.Refusal
 	if !current {
 		var now *intake.Refusal

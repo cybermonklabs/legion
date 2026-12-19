@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Daemon API entry 20261219184927 (`join-waiting`): a worker's current completion of a task whose
+  step waits for its join is refused `409 HANDOFF_JOIN_WAITING` and changes nothing; its key stays
+  unspent. Such a step has no run until the join ends, so the completion is of a run from before the
+  join: a run a rejoin ended, or the run of a task that was stopped, removed by one version of the
+  plan and given again by the next. Before, at a step that attests nothing (a planner's) or on a plan
+  that does not attest, such a completion was taken and moved the task out of its join wait before
+  the join ended: the task went on with no joined head, or was joined again with its pass counted
+  twice. At an attesting or an implementation step of a plan that attests, the same completion is now
+  answered `HANDOFF_JOIN_WAITING` rather than `ATTESTATION_WAITING`, and a completion of a step the
+  task already left is answered as any such completion (`HANDOFF_NOT_CURRENT_PHASE`). A stopped
+  task's late completion is still refused `TASK_STOPPED`.
+time: 2026-12-19T18:50:52Z
+custom:
+    Issue: INFRA-6532

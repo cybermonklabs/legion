@@ -2488,6 +2488,13 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+- **A worker's completion refused `HANDOFF_JOIN_WAITING`.** The worker's task waits for the join
+  of its needs: a rejoin sent it back to join again, or its owner stopped it and the plan gave it
+  again. Its step has no run until the join ends, so the completion is of a run from before the
+  join, and nothing is recorded; the completion's key stays unspent. The refusal names the task and
+  the issue and ends `Nothing was recorded; end this turn without completing`. The worker ends the
+  turn; the step's next task comes when the join ends. A completion of a step the task already
+  left is answered `HANDOFF_NOT_CURRENT_PHASE` instead, as above.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

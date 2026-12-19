@@ -747,6 +747,14 @@ Legion uses GitHub's own review mechanisms rather than labels:
   names no commit, and so is any while the record holds no pull request for the issue. A
   completion is refused whatever head it names when the entry the phase stands on was raised by a
   move back, which asks for that phase's work to be done again.
+- **A completion while its task waits for its join** is refused (`HANDOFF_JOIN_WAITING`) and
+  changes nothing; its key stays unspent. A step that waits for the join of its task's needs has no
+  run until that join ends, so a completion of it is of a run from before the join: a run a rejoin
+  ended, or the run of a task that was stopped, removed from the plan and given again. The workflow
+  refuses such a completion wherever the issue stands at the step it reports, whatever the step's
+  type and whether the plan attests; a completion of a step the task already left is answered as
+  the item above says. The worker ends its turn without completing, and the step's next task comes
+  once the join ends.
 - **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
   For an open pull request, the head must match the completion's commit.
   An eligible recorded merge of the change's own pull request can permit completion.
