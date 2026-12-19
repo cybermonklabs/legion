@@ -661,12 +661,12 @@ test("dispatch inbox lists a thread the reader was mentioned in, the page's own 
     const elsewhere = await createIssue({ project: "CORE", title: "Bob's mention" }, { login: "bob" });
     const mention = await createComment(
       elsewhere.key,
-      { body: "[@Alice](dispatch://person/alice@example.com), can you check the flag name?" },
+      { body: "[@Alice](dispatch://person/alice), can you check the flag name?" },
       { login: "bob" }
     );
     await sql(
       `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
-       select 'alice@example.com', c.id, 'comment', i.project_key, i.key, c.created_at - interval '1 minute', c.created_at, c.id
+       select 'alice', c.id, 'comment', i.project_key, i.key, c.created_at - interval '1 minute', c.created_at, c.id
        from comments c join issues i on i.key = c.issue_key where c.id = '${mention.id}'`
     );
 
@@ -686,7 +686,7 @@ test("dispatch inbox lists a thread the reader was mentioned in, the page's own 
       elsewhere.key,
       "comment",
       mentionRow.subject,
-      "user bob@example.com",
+      "user bob",
       expect.stringMatching(relativeAge),
       mentionRow.ref,
     ]);
