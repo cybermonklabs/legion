@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { frameAndTasks } from "../../__tests__/frames";
 import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
@@ -649,11 +650,6 @@ test("a second chunk failure while the reload waits for the save asks for no sec
   }
 });
 
-/** Every promise step a reload behind an answered save takes, so a page that would reload has. */
-async function settleTurns(): Promise<void> {
-  for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
-}
-
 // A reader who follows a link while the reload waits for the save is leaving the page, and the
 // reload must not replace their navigation: nothing reloads, and the tab's budget is as it was, so
 // the page they come back to can still recover from the same failure.
@@ -669,7 +665,7 @@ test("a link followed while the reload waits for the save is not replaced by the
     window.dispatchEvent(new Event("beforeunload"));
 
     save.answer({ unsaved: [] });
-    await settleTurns();
+    await frameAndTasks();
     expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
     window.dispatchEvent(new Event("pagehide"));
     expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
@@ -697,7 +693,7 @@ test("a page left before the reload's wait for the save settles spends none of t
     expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
 
     save.answer({ unsaved: [] });
-    await settleTurns();
+    await frameAndTasks();
     expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
     expect(storedChunkReloads()).toBeNull();
   } finally {
@@ -1721,7 +1717,7 @@ test("a reload given up for a navigation that did not happen is asked again once
     expect(save.asked()).toBe(1);
     window.dispatchEvent(new Event("beforeunload"));
     save.answer({ unsaved: [] });
-    await settleTurns();
+    await frameAndTasks();
     expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));

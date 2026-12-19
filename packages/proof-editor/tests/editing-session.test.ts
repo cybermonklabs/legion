@@ -512,7 +512,10 @@ test("an entry stays while the connection reports the edit is still not saved", 
   connection.changed();
   await until("the session reads the connection's answer again", () => connection.asked === 2);
   connection.answer({ unsaved: [entry("still refused")] });
-  for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+  await span(
+    50,
+    "the session shows what the connection's answers say, and this row answers nothing else"
+  );
 
   expect(textsOf(unsavedInputOf(artifact))).toEqual(["still refused"]);
 });
