@@ -6,7 +6,7 @@
 # cmd/dispatch/startup_delivery.go), since a process of the release before would write a moved row
 # back under the fork; once only this build lives, it runs. It checks the wiring as well as the
 # rule, which no Go test of the delivery package can: a server whose startup names no build commit
-# moves beside the older build and fails row `guard`.
+# compares the empty commit with its own stamped process, so it never moves and fails row `control`.
 #
 #   1. The new server (NEW_SERVER_BIN) learns acme-upstream/widgets#7 read via acme/fork (setup).
 #   2. The old server (OLD_SERVER_BIN, the release before, another commit) starts beside it.
@@ -19,8 +19,8 @@
 # Inputs: DATABASE_URL (an empty local database), NEW_SERVER_BIN and OLD_SERVER_BIN (two binaries of
 # two commits, each stamped with its own), and optionally ROLL_EVIDENCE_DIR. Exit 0 only when every
 # check passes. Its negative control is NEW_SERVER_BIN built from this head with the startup's
-# `.ServesBuild(buildCommit)` dropped: row `guard` then reads pull request 8 moved while the old
-# server lives.
+# `.ServesBuild(buildCommit)` dropped: row `control` then reads pull request 8 still under the fork
+# 90 s after the old server stopped.
 
 set -euo pipefail
 set +x

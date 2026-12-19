@@ -804,8 +804,9 @@ build`. Row `control`: once the old server stops, the row moves to `acme-upstrea
 90 s, read via `acme/fork`. It checks the startup's wiring of the fleet rule as well as the rule
 (`processes.EveryLiveServes`, `delivery.Reconcile.ServesBuild`), which no Go test of the delivery
 package can: its negative control, a new server built from this head with
-`cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, moves the row while the
-old server lives and fails row `guard`. Its inputs are `DATABASE_URL`, `NEW_SERVER_BIN`,
+`cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, compares an empty commit
+with its own stamped process, never moves the row, and fails row `control`. Its inputs are
+`DATABASE_URL`, `NEW_SERVER_BIN`,
 `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
 
 ```bash
