@@ -498,10 +498,10 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 // cannot observe. A read sent alone that cannot run in the census's transaction, such as EXPLAIN,
 // runs as sent through Query and QueryRow alike: cause bare. So does each item of a bare batch
 // holding an item that is neither a read nor runs in a transaction, which goes out as a pipeline.
-// A statement whose census transaction cannot begin, a read at a cut that fails, a cut batch's
-// failed statement and the one after it, which it kept from running, and a store transaction's
-// Query that fails: cause failed. A select, which the census's transaction holds, is observed and
-// reported as nothing.
+// A statement whose census transaction cannot begin, a read at a cut that fails, a write at a cut,
+// which its bind refuses through QueryRow and Exec alike, a cut batch's failed statement and the
+// one after it, which it kept from running, and a store transaction's Query that fails: cause
+// failed. A select, which the census's transaction holds, is observed and reported as nothing.
 func TestTheCensusIsToldWhyItObservedNothingOfAStatementOfThePool(t *testing.T) {
 	// Not parallel: it installs a census of its own as the process's (classCensus), which every
 	// pool reads; the package's parallel tests start only after the tests that are not.
@@ -576,6 +576,9 @@ func TestTheCensusIsToldWhyItObservedNothingOfAStatementOfThePool(t *testing.T) 
 	if err := database.Pool.QueryRow(atCut, "update census_no_such_table set id = 10").Scan(); err == nil {
 		t.Errorf("a write at a cut answered, want its bind's refusal")
 	}
+	if _, err := database.Pool.Exec(atCut, "delete from census_no_such_table"); err == nil {
+		t.Errorf("a delete at a cut answered, want its bind's refusal")
+	}
 	var cutBatch pgx.Batch
 	cutBatch.Queue("select 7 from census_no_such_table")
 	cutBatch.Queue("select 8 as kept_at_cut")
@@ -602,6 +605,7 @@ func TestTheCensusIsToldWhyItObservedNothingOfAStatementOfThePool(t *testing.T) 
 		"select 5 as begin_timed_out":             txrecord.UnobservedFailed,
 		"select 6 from census_no_such_table":      txrecord.UnobservedFailed,
 		"update census_no_such_table set id = 10": txrecord.UnobservedFailed,
+		"delete from census_no_such_table":        txrecord.UnobservedFailed,
 		"select 7 from census_no_such_table":      txrecord.UnobservedFailed, "select 8 as kept_at_cut": txrecord.UnobservedFailed,
 		"select 9 from census_no_such_table": txrecord.UnobservedFailed,
 	}); !maps.Equal(log.unobserved, want) {
