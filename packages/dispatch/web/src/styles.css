@@ -1036,7 +1036,10 @@ html:has([data-issue-page]) {
      room in the layout. It is drawn under every row (`z-index: -1`, in the stacking context of the
      panel that holds the list, which `AnchoredPanel` draws fixed at a z-index of its own), so
      where two rows meet a press lands on the row drawn there and never on the square of the one
-     beside it, and the square reaches past the list's first and last rows onto the panel's inset. */
+     beside it, and the square reaches past the list's first and last rows onto the panel's inset.
+     A row inside a sticky box - the Clear foot (`FieldClear`) - paints its square in that box's
+     own stacking context, where `z-index: -1` does not put it under the rows before it; so the
+     foot holds the square's full height in its own padding, 4 px above its button and 4 px under. */
   .field-control:not([hidden])::after {
     content: "";
     position: absolute;

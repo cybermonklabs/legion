@@ -761,13 +761,6 @@ registerText(
   PRIMARY_BUTTON_DISABLED_BG
 );
 
-/** `secondaryButtonHoverBorder` and `secondaryButtonDisabledText` for a box a button draws inside
- *  itself, as the priorities' trigger draws its "+" square inside its hit area: keyed to the
- *  button, which carries `group`, since `refused:` tests the element it is on and the box is
- *  never `disabled` or refused itself. */
-export const secondaryButtonGroupHoverBorder = "group-not-refused:group-hover:border-accent";
-export const secondaryButtonGroupDisabledText = "group-refused:text-ink-disabled";
-
 /** The split button (`components/SplitButton.tsx`): one control in two halves, its
  *  action and the chevron that opens the card's other actions, with a thin rule between them.
  *  While the action can be pressed the control is the primary fill with a light rule; while it

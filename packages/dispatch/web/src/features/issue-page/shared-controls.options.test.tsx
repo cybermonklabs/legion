@@ -1512,10 +1512,10 @@ test("the priorities' trigger is the one control height, which its siblings in D
       );
       expect(classOf(trigger)).not.toContain("max-md:h-9");
       if (surface === "outside") {
-        // Outside, it is the square its "+" needs, the `group` its hover keys, and on a phone,
-        // after a chip, it stands 8 px after it (`PRIORITY_TRIGGER_AFTER_CHIP`).
+        // Outside, it is the square its "+" needs, and on a phone, after a chip, it stands 8 px
+        // after it (`PRIORITY_TRIGGER_AFTER_CHIP`).
         expect(classOf(trigger)).toEqual(
-          expect.arrayContaining(["group", "w-7", "pointer-coarse:w-9", "justify-center", "px-0"])
+          expect.arrayContaining(["w-7", "pointer-coarse:w-9", "justify-center", "px-0"])
         );
         expect(trigger.getAttribute("class")).toContain(PRIORITY_TRIGGER_AFTER_CHIP);
       }

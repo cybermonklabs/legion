@@ -83,18 +83,17 @@ const chipColours: Record<ChipLook, string> = {
 /** `Chip`'s own colours inside `NoTooltips`, the page's: at rest its hairline, its paper and its
  *  muted words, the words in its failed red where the chip warns; selected, filled with its ink,
  *  or with the page's colour for an ask urgency, the colours `list/urgency-words.ts`'s
- *  `PAGE_URGENCY_ACCENT` gives an ask: blocking the failed red, high the waiting orange (in its
- *  darker `page-waiting-text`, which the page's paper words are registered on), med the
- *  questions' blue and low the hairline grey, each under words `theme/classes.ts` registers on
- *  it. No hover colour: `controlHoverBorder`'s sky is none of the page's. */
+ *  `PAGE_URGENCY_ACCENT` gives an ask: blocking the failed red and every other urgency the
+ *  hairline grey, each under words `theme/classes.ts` registers on it. No hover colour:
+ *  `controlHoverBorder`'s sky is none of the page's. */
 const pageChipColours: Record<ChipLook, string> = {
   resting: `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
   warning: `${pageHairBorder} ${pagePaperBg} ${pageFailedText}`,
   neutral: `${pageInkFill} ${pageInkBorder}`,
   blocking: "border-page-failed bg-page-failed text-page-paper",
-  high: "border-page-waiting-text bg-page-waiting-text text-page-paper",
+  high: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
   low: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
-  med: "border-page-question bg-page-question text-page-paper",
+  med: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
 };
 
 /** The type, room, focus ring and forced-colours mark the page's pill and its ghost switch

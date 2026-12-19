@@ -27,6 +27,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
+import { dsMinHeight } from "./design-controls";
 import { usePageWords } from "./tooltips";
 
 export type PillTone = "label" | "selected-label" | "status";
@@ -215,7 +216,7 @@ export function approvalPillClassName(
 ): string {
   const height =
     size === "control"
-      ? "ds-control min-h-7 py-1 pointer-coarse:min-h-9"
+      ? `ds-control ${dsMinHeight} py-1`
       : size === "compact"
         ? "min-h-6 py-0 leading-[18px]"
         : "py-1";

@@ -7,10 +7,10 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControl, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -300,8 +300,8 @@ export function IssuePriorityLine({
       // in the page's own colours, with no fill until the pointer is on it.
       triggerClassName={
         page === null
-          ? `${dsGhostControl} group w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
-          : `ds-control inline-flex h-7 shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none pointer-coarse:h-9 ${addWords === null ? "" : "-ml-2 "}${pageMutedText} ${pageRowHoverBg} hover:text-page-ink`
+          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
       }
     >
       {page === null ? (

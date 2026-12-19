@@ -425,9 +425,12 @@ export function FieldFailure({
  * A multi-pick's Clear, a quiet row on the choices' grid under a rule (the panels design, 4.4);
  * in a popover it sticks to the foot of the list's box, on the panel's ground, over the panel's
  * 4 px inset (`-bottom-1`), and takes that inset as its own bottom padding in place of the
- * panel's (`pb-1`, `-mb-1`): the button stands 4 px above the box's foot, scrolled or not, so its
- * 44 px press square with a finger (`field-control`) stays inside the box that clips it. The
- * button takes the props the list gives it (its held press).
+ * panel's (`pb-1`, `-mb-1`). It takes 4 px above its button as it takes 4 px under it (`pt-1`):
+ * a sticky box paints its rows in a stacking context of its own, so the `-z-1` that puts another
+ * row's press square under its neighbours does not reach past the foot. With a finger the
+ * button's 44 px square (`field-control`) stands inside its own foot, never over the choice above
+ * it nor outside the box that clips it. The button takes the props the list gives it (its held
+ * press).
  */
 export function FieldClear({
   footRef,
@@ -442,7 +445,7 @@ export function FieldClear({
   const tooltips = useTooltips();
   return (
     <div
-      className={`border-t ${tooltips ? borderDefault : pageHairBorder} ${sticky ? `sticky -bottom-1 -mb-1 pb-1 ${tooltips ? card : ON_PAGE.panel}` : ""}`}
+      className={`border-t ${tooltips ? borderDefault : pageHairBorder} ${sticky ? `sticky -bottom-1 -mb-1 pt-1 pb-1 ${tooltips ? card : ON_PAGE.panel}` : ""}`}
       ref={footRef}
     >
       <button

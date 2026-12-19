@@ -8,7 +8,6 @@ import {
   dsRedText,
   pageFailedText,
   pagePaperBg,
-  pageStateText,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
@@ -18,8 +17,9 @@ import {
   surfaceBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
+import { dsHeight } from "../design-controls";
 import { usePageWords, useTooltips } from "../tooltips";
-import { askUrgency, URGENCY_BADGES, URGENCY_LABELS } from "./urgency-words";
+import { askUrgency, URGENCY_LABELS } from "./urgency-words";
 
 /** The notch inside `NoTooltips` stands on the page's paper, separate from `main`'s ground so
  *  the page colour-pair test reads each branch against its own background. */
@@ -27,12 +27,13 @@ const ON_PAGE = {
   notch: pagePaperBg,
 } as const;
 
-/** The urgency notch's words inside `NoTooltips`, matching `PAGE_URGENCY_ACCENT` on the paper. */
+/** The urgency notch's words inside `NoTooltips`, on the paper: Blocking in the failed red, High in
+ *  the page's ink, Medium and Low quiet, as the row's words are (`ROW_TONES`). */
 const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
   blocking: pageFailedText,
-  high: pageStateText.waiting,
+  high: pageInkText,
   low: pageQuietText,
-  med: "text-page-question",
+  med: pageQuietText,
 };
 
 /** The colour of each urgency's word in a row: Blocking in red, High in the ink, Medium and Low
@@ -73,7 +74,7 @@ export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode
   return (
     <span
       aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
-      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold pointer-coarse:h-9 ${tone}`}
+      className={`inline-flex ${dsHeight} shrink-0 items-center text-xs font-semibold ${tone}`}
       data-ask-urgency={urgency}
       data-list-part="urgency"
       data-list-form="head"
@@ -125,7 +126,7 @@ export function UrgencyNotch({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   if (!hasUrgencyNotch(ask, inBlock)) return null;
   const urgency = askUrgency(ask.urgency);
-  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_BADGES[urgency].text}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
+  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${ROW_TONES[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
   const notch = (
     <span
       aria-hidden="true"
