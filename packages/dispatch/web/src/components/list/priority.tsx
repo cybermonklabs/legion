@@ -431,7 +431,7 @@ export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNo
       data-list-form="badge"
     >
       <span
-        className={`${badgeSelectBadge} shrink-0 ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
+        className={`inline-flex shrink-0 items-center rounded-sm px-1 text-xs leading-5 font-semibold whitespace-nowrap ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
       >
         P{priority.level}
       </span>

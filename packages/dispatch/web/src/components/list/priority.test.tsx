@@ -848,6 +848,21 @@ test("every priority level's tag and badge are drawn in the one grey", () => {
   expect({ badge: [...drawn.badge], tag: [...drawn.tag] }).toEqual({ badge: [grey], tag: [grey] });
 });
 
+test("the priority tag and reference badge use the same level-chip classes", () => {
+  const priority = issuePriority({ ...details, priority: 1 });
+  const tag = render(<PriorityTag priority={priority} />);
+  const badge = render(<PriorityBadge priority={priority} />);
+  try {
+    const tagChip = tag.container.querySelector('[data-list-form="tag"]');
+    const badgeChip = badge.container.querySelector('[data-list-form="badge"] > span');
+    if (tagChip === null || badgeChip === null) throw new Error("Priority chip is missing");
+    expect([...badgeChip.classList].sort()).toEqual([...tagChip.classList].sort());
+  } finally {
+    tag.unmount();
+    badge.unmount();
+  }
+});
+
 // With every level grey, an unset priority drawn as a grey tag that says "Priority" read as a
 // value beside P1 (the fresh readings of #10136's shots). It says "No priority" in the muted
 // grey, on no fill, so only a level wears the tag.
