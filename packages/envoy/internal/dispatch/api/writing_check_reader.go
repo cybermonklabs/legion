@@ -336,14 +336,14 @@ func newAskReader(ctx context.Context, q queryer, r *http.Request, input createA
 	return askWaitingOnPerson(ctx, q, documentOwner(id), askedOf)
 }
 
-// answeredText is a text a write answers: its author's login when a person wrote it, and the
+// repliedText is a text a write answers: its author's login when a person wrote it, and the
 // reader of the issue or document it is on.
-type answeredText struct {
+type repliedText struct {
 	author, owner string
 }
 
 // reader is a reply's reader: the person it answers, else whoever reads the text's owner.
-func (t answeredText) reader() string {
+func (t repliedText) reader() string {
 	if t.author != "" {
 		return t.author
 	}
@@ -352,7 +352,7 @@ func (t answeredText) reader() string {
 
 // answeredAsk is an ask a write answers, with the person it waits on.
 type answeredAsk struct {
-	answeredText
+	repliedText
 	waitsOn string
 }
 
@@ -413,7 +413,7 @@ func readAnsweredAsk(ctx context.Context, q queryer, id string) (answeredAsk, er
 
 // answeredComment is a comment a write answers, with what the comment itself answers.
 type answeredComment struct {
-	answeredText
+	repliedText
 	answers, askID *string
 }
 
@@ -444,24 +444,24 @@ func readAnsweredComment(ctx context.Context, q queryer, id string) (answeredCom
 
 // newCommentReader is readerComment: the person whose comment or ask the new comment answers,
 // else the reader of the issue {key} or the document {id} it is written on. The read of what it
-// answers names that reader too (answeredText.owner): a reply is written on the issue or the
+// answers names that reader too (repliedText.owner): a reply is written on the issue or the
 // document of what it answers, and the write refuses any other, so a second read is made only
 // where the first named no one.
 func newCommentReader(ctx context.Context, q queryer, r *http.Request, input commentInput) (string, error) {
-	var answered answeredText
+	var answered repliedText
 	switch {
 	case input.ReplyTo != nil:
 		comment, err := readAnsweredComment(ctx, q, *input.ReplyTo)
 		if err != nil {
 			return "", err
 		}
-		answered = comment.answeredText
+		answered = comment.repliedText
 	case input.AskID != nil:
 		ask, err := readAnsweredAsk(ctx, q, *input.AskID)
 		if err != nil {
 			return "", err
 		}
-		answered = ask.answeredText
+		answered = ask.repliedText
 	}
 	if reader := answered.reader(); reader != "" {
 		return reader, nil
@@ -528,11 +528,11 @@ func editedMessageReader(ctx context.Context, q queryer, id string) (string, err
 // readAnsweredMessage reads a message a write answers. Its owner is the reader of its issue, and
 // for a message on no issue, which is a direct conversation, the person who opened the
 // conversation: nobody where a session opened it.
-func readAnsweredMessage(ctx context.Context, q queryer, id string) (answeredText, error) {
+func readAnsweredMessage(ctx context.Context, q queryer, id string) (repliedText, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return answeredText{}, nil
+		return repliedText{}, nil
 	}
-	var message answeredText
+	var message repliedText
 	var kind, author string
 	var issueKey *string
 	err := q.QueryRow(ctx, `
@@ -542,10 +542,10 @@ func readAnsweredMessage(ctx context.Context, q queryer, id string) (answeredTex
 		left join projects p on p.key = i.project_key
 		where m.id = $1`, id).Scan(&kind, &author, &issueKey, &message.owner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return answeredText{}, nil
+		return repliedText{}, nil
 	}
 	if err != nil {
-		return answeredText{}, fmt.Errorf("read the reader of message %s: %w", id, err)
+		return repliedText{}, fmt.Errorf("read the reader of message %s: %w", id, err)
 	}
 	message.author = personLogin(kind, author)
 	if issueKey != nil || message.author != "" {
@@ -556,7 +556,7 @@ func readAnsweredMessage(ctx context.Context, q queryer, id string) (answeredTex
 		from messages m join thread t on t.id = m.id
 		where t.in_reply_to is null`, id).Scan(&kind, &author)
 	if err != nil {
-		return answeredText{}, fmt.Errorf("read the person who opened the conversation of message %s: %w", id, err)
+		return repliedText{}, fmt.Errorf("read the person who opened the conversation of message %s: %w", id, err)
 	}
 	message.owner = personLogin(kind, author)
 	return message, nil
