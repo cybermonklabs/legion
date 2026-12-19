@@ -743,7 +743,9 @@ notice goes onto its issue page with one alert at most once:
 With `no_escalation_after_take` (no move after Envoy's receipt) and `exactly_one_on_expiry` (no take
 after a move on the dead letter or at the bound), each notice reaches exactly one of its two places,
 but for the two-clock case LEGION kept (`Cores.Notice.ExactlyOne`). Clause 1 is clause 3 of the
-earlier `upgrade_notice_never_to_controller`, for every notice. -/
+earlier `upgrade_notice_never_to_controller`, for every notice. The runner writes the issue page for
+an issue Dispatch has; for one it does not have, Dispatch refuses the post for good, and the alert
+alone carries the notice (`State.lean`'s runner contract). -/
 def MovedOnOnce (step : StepFn) : Prop :=
   (∀ l s e n, Unique s → (Effect.issue n ∈ (step l s e).2 ∨ Effect.alert n ∈ (step l s e).2) →
     kindOf s e n ≠ none ∧ find n (step l s e).1.notices = none ∧
