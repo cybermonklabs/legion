@@ -29,6 +29,7 @@ go_test(
         "notice_bodies_test.go",
         "outage_test.go",
         "role_claim_test.go",
+        "role_read_wire_test.go",
     ],
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
@@ -52,6 +53,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/wirecheck",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/testcheckout",
     ],
 )
