@@ -42,7 +42,7 @@ The `c-no-setting` steps run the releases before this change beside the branch (
   `build-dispatch-build.sh` also refuses a commit older than `legion-envoy-v30.11.0`.
   Every migration file that commit holds must be at `HEAD` with byte-identical text.
   A migration `HEAD` adds after it, this change's own and `main`'s later ones such as `20261217064910_drop_search_items_bm25_counts`, is a version that release does not hold, and its migration runner leaves that row as it is (`pgmigrate.Reconcile`).
-  A release refuses a database whose recorded migration has different text (`packages/envoy/cmd/dispatch/README.md`, "The limit").
+  A release refuses a database whose recorded migration has different text (`pgmigrate`'s documentation, `packages/envoy/internal/pgmigrate/doc.go`, "Limits of identity checking and the versions command").
   `c-no-setting-new-project-earlier` starts the earlier process after the branch migrates the database.
   `packages/envoy/scripts/build-dispatch-build.sh --commit <it>` builds it, with its web app and `dispatch` command, the directory `c-no-setting-two-builds` hands the two-build test; it runs `bun install` in the archive.
   `DELIVERY_RANK_EARLIER_DISPATCH_BUILD` names a directory the script wrote for that commit, which it then leaves as it is, so a second run builds nothing.
