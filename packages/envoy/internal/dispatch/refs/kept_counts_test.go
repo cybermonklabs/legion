@@ -159,7 +159,7 @@ func (w *keptWorld) inTx(replica bool, text string, args ...string) {
 }
 
 // settle runs both workers' units, one by one, until neither has work, each reading what is
-// left to fill at once.
+// left to fill at once. Then every count names an ask (requireCountsNameAsks).
 func (w *keptWorld) settle() {
 	w.t.Helper()
 	for range 500 {
@@ -173,10 +173,32 @@ func (w *keptWorld) settle() {
 			worked = worked || did
 		}
 		if !worked {
+			w.requireCountsNameAsks()
 			return
 		}
 	}
 	w.t.Fatal("the workers still had work after 500 units")
+}
+
+// requireCountsNameAsks holds every row of backlink_counts to a target that is an ask: the id of
+// a row of asks, or of one of the world's asks a case deleted, whose count stays since the worker
+// never deletes one. A pending row's own key, a document block's node id among them, is no ask.
+func (w *keptWorld) requireCountsNameAsks() {
+	w.t.Helper()
+	rows, err := w.pools[0].Query(w.ctx, `
+		select c.target_kind || ' ' || c.target_id from backlink_counts c
+		where not exists (select 1 from asks a where a.id::text = c.target_id) and not (c.target_id = any($1))
+		order by 1`, []string{w.ids.ask, w.ids.other, w.ids.bare, w.ids.source})
+	if err != nil {
+		w.t.Fatalf("read the counts of targets that are no ask: %v", err)
+	}
+	strays, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		w.t.Fatalf("read the counts of targets that are no ask: %v", err)
+	}
+	if len(strays) > 0 {
+		w.t.Fatalf("the workers stored counts of targets that are no ask: %v", strays)
+	}
 }
 
 // kept is the count of ids each reader reads through pool, with the checks skip names left out.
@@ -288,6 +310,70 @@ func (w *keptWorld) change(skip keptChecks, apply func()) {
 	w.settle()
 	w.requireAsLive("after the workers count the change")
 	w.requireStored(w.ids.ask, "after the workers count the change")
+}
+
+// unchanged runs a change of something the count does not read: it leaves no mark and no pending
+// row, and the world's ask's stored row is still one a read answers.
+func (w *keptWorld) unchanged(when string, apply func()) {
+	w.t.Helper()
+	apply()
+	var marks, pending int
+	if err := w.pools[0].QueryRow(w.ctx, `select (select count(*) from backlink_marks), (select count(*) from backlink_pending)`).Scan(&marks, &pending); err != nil {
+		w.t.Fatalf("read the marks after %s: %v", when, err)
+	}
+	if marks+pending > 0 {
+		w.t.Fatalf("after %s, %d marks and %d pending rows stand: %s", when, marks, pending, w.state())
+	}
+	w.requireStored(w.ids.ask, "after "+when)
+}
+
+// requireReached holds a read of ask, now, to taking it for marked: a mark of it stands, or the
+// pending rows reach it as the read expands them itself (keptPendingRead).
+func (w *keptWorld) requireReached(ask, when string) {
+	w.t.Helper()
+	var reached bool
+	if err := w.pools[0].QueryRow(w.ctx, `with `+keptPendingRead+`
+		select exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = $1)
+			or exists (select 1 from pending_reached r where r.ask = $1)`, ask).Scan(&reached); err != nil {
+		w.t.Fatalf("read whether ask %s is marked %s: %v", ask, when, err)
+	}
+	if !reached {
+		w.t.Fatalf("%s, no mark of ask %s stands and no pending row reaches it: %s", when, ask, w.state())
+	}
+}
+
+// liveOfEach is the live count of ask for each of the world's readers, on the first process.
+func (w *keptWorld) liveOfEach(ask string) []int {
+	w.t.Helper()
+	counts := make([]int, len(w.readers))
+	for i, who := range w.readers {
+		counts[i] = w.live(w.pools[0], who, []string{ask})[ask]
+	}
+	return counts
+}
+
+// narrowTrigger makes the marking trigger name of table again from its definition as narrow
+// rewrites it, in mode A, and has both workers trust the triggers and functions as they then
+// stand (their manifest), as a build whose migration narrowed the trigger would.
+func (w *keptWorld) narrowTrigger(table, name string, narrow func(definition string) string) {
+	w.t.Helper()
+	var definition string
+	if err := w.pools[0].QueryRow(w.ctx, `select pg_get_triggerdef(t.oid) from pg_trigger t where t.tgrelid = $1::regclass and t.tgname = $2`,
+		table, name).Scan(&definition); err != nil {
+		w.t.Fatalf("read the trigger %s: %v", name, err)
+	}
+	narrowed := narrow(definition)
+	if narrowed == definition {
+		w.t.Fatalf("the trigger %s was not narrowed: %s", name, definition)
+	}
+	w.exec(`drop trigger ` + name + ` on ` + table)
+	w.exec(narrowed)
+	w.exec(`alter table ` + table + ` enable always trigger ` + name)
+	var manifest string
+	if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
+		w.t.Fatalf("read the manifest of the narrowed triggers: %v", err)
+	}
+	w.workers[0].manifest, w.workers[1].manifest = manifest, manifest
 }
 
 // asWorker runs the statements as the worker does, in one transaction that may change the
