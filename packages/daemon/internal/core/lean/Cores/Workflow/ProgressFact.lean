@@ -13,7 +13,7 @@ defect. So the guarantee over a fact is stated in two parts: the invariant after
 next move for every open task where the fact's result is not excluded.
 
 The start state keeps `KeptAll` (`ProgressKeptAll.lean`) and each fact meets `FactLoads`; every fact keeps `KeptAll`
-(`factOf_keptAll`), so its result does, and there three of the excluded configurations hold of nothing
+(`factOf_keptAll`), so its result does, and there four of the excluded configurations hold of nothing
 (`excluded_of_stated`): the guarantee states only `Close.StatedExcluded`, and the close (`close_progress`) reads the
 result's `Kept` and all of `Close.Excluded`. The copy's settle fixpoint (LEGION 2026-12-18 01:41Z), its stale-evidence
 rerun (07:39Z), the decisions of 08:34Z on #10082, the rerun of the done attesters (15:08Z), the merge's gate on main

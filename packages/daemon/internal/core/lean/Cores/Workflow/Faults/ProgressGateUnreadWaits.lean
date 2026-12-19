@@ -223,7 +223,7 @@ theorem before_kept : Progress.Kept before :=
 
 /-- `before` keeps every invariant of the evidence and the plan (`KeptAll`), decided. -/
 theorem before_keptAll : Progress.KeptAll before :=
-  ⟨before_kept, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  ⟨before_kept, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- Before the fact `m` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
@@ -254,7 +254,7 @@ sorted, no act inside its close, and its result's lines
 of the shape. -/
 theorem acts_loads : Progress.FactLoads stepWith before acts 100 [] :=
   ⟨acts_okN stepWith (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
-    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
+    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel, ⟨by decide +kernel, trivial⟩, trivial⟩
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: it waits for attestation, so it is
 neither idle nor waiting for its agent or a join; no run of it stands in the generation, so no read is due; `a` is done
@@ -287,7 +287,7 @@ theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
   exact refute_excluded_of before_inv before_keptAll (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) acts_loads
-    ⟨planted_excluded.mergeAtClosedPull, planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
+    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
     hout hm hf hn
 
 /-- The control: the copy's step meets the same fact's contract, and returns `m` to its implementation step, running

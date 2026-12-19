@@ -484,6 +484,8 @@ theorem KeepsPQ.rememberHeldRetroAgent {task : String} (h : KeepsPQ a x ex) :
 theorem KeepsPQ.removeAgentWait {i : Nat} (h : KeepsPQ a x ex) : KeepsPQ a (removeAgentWait x i) ex :=
   KeepsPQ.upd h rfl rfl rfl
 
+theorem rows_removeAgentWait {i : Nat} : (removeAgentWait x i).s.rows = x.s.rows := rfl
+
 theorem KeepsPQ.mootAgentWait {i : Nat} {by_ : Core.Withdrawal} (h : KeepsPQ a x ex) :
     KeepsPQ a (mootAgentWait x i by_) ex := by
   unfold Workflow.mootAgentWait
@@ -584,7 +586,14 @@ macro "pq_field" : tactic => `(tactic| first
 macro "pq_rows" : tactic => `(tactic| first
   | rfl
   | (simp only [rows_ite, rows_emit, rows_owe, rows_mootOwed, rows_closeOwed, rows_forgetRunningAgent,
-      rows_rememberRunningAgent, rows_tellEnded, rows_mootAgentTask, ite_self]; done))
+      rows_rememberRunningAgent, rows_tellEnded, rows_mootAgentTask, rows_removeAgentWait, ite_self]; done))
+
+/-- A task of the walk written with its wait ended, read in a stepping of the same rows: not `MergerDone` where the
+walk reads it. -/
+theorem nmd_putWait {a x y : Stepping} {ex : List String} {i : Nat} (h : KeepsPQ a x ex)
+    (hp : a.s.pullRequest.state = "") (hid : (x.s.tasks.getD i default).id ∉ ex) (hr : y.s.rows = x.s.rows) :
+    ¬ MergerDone y.s { x.s.tasks.getD i default with wait := "" } :=
+  nmd_congr (h.nmd_getD i hp hid) hr rfl rfl rfl rfl
 
 /-- Closes a side goal of `KeepsPQ.put` (`¬ MergerDone` of the written task, its id not in the exception list) or of
 `KeepsPQ.row` (no task the walk reads stands running at the merge whose row the write completes). Each alternative
@@ -604,6 +613,7 @@ macro "pq_side" : tactic => `(tactic| first
   | (apply absurd_mem_cons; assumption)
   | (apply enteredRow_absurd; assumption)
   | (intro hst; refine absurd hst.1 ?_; dsimp only; decide)
+  | (apply nmd_putWait <;> first | assumption | pq_rows)
   | assumption)
 
 set_option hygiene false in
@@ -1156,7 +1166,7 @@ theorem KeepsPQ.enterReadyEntered {e : String} {T : Task} {step : LineStep} {cla
   all_goals exact ht
 
 /-- `holdsStart` of a task whose id the walk excepts: its write of the task keeps the exception. -/
-theorem KeepsPQ.holdsStart {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : KeepsPQ a x (t.id :: ex))
+theorem KeepsPQ.holdsStartX {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : KeepsPQ a x (t.id :: ex))
     (ht : EnterPN a t) : KeepsPQP a (t.id :: ex) (Workflow.holdsStart x t mb c n) := by
   have hti : TaskPN a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.pn.index]; exact ht
   ok_unfold [Workflow.holdsStart]
@@ -1164,6 +1174,19 @@ theorem KeepsPQ.holdsStart {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h 
   all_goals first
     | exact hti
     | exact TaskPN.congr hti rfl rfl
+
+/-- `holdsStart` of a task the walk reads as not `MergerDone`: a hold writes it in a state that does not run, and the
+clear of its retro notices writes it with its id, place, state and line. -/
+theorem KeepsPQ.holdsStart {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : KeepsPQ a x ex)
+    (ht : EnterPN a t) (hD : a.s.pullRequest.state = "" → t.id ∉ ex → ¬ MergerDone x.s t) :
+    KeepsPQP a ex (Workflow.holdsStart x t mb c n) := by
+  have hti : TaskPN a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.pn.index]; exact ht
+  ok_unfold [Workflow.holdsStart]
+  repeat' kq_step
+  all_goals first
+    | exact hti
+    | exact TaskPN.congr hti rfl rfl
+    | exact KeepsPQ.put h rfl rfl rfl (TaskPN.congr hti rfl rfl) fun hp hid => hD hp hid
 
 /-- What `holdsStart` answers: a hold of the task, by `holdRetro` or `awaitChildren`, or none, with the task's retro
 notices cleared or not. -/
@@ -1205,7 +1228,7 @@ theorem KeepsPQ.enter {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Not
     (ht : EnterPN a t) : KeepsPQ a (Workflow.enter x t mb c r n) ex := by
   have h0 : KeepsPQ a (Workflow.forgetRunningAgent x t.id) (t.id :: ex) := h.forgetRunningAgent
   have hH : KeepsPQ a (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2 (t.id :: ex) :=
-    KeepsPQ.holdsStart h0 ht
+    KeepsPQ.holdsStartX h0 ht
   ok_unfold [Workflow.enter]
   dsimp only
   rcases holdsStart_cases (Workflow.forgetRunningAgent x t.id) t mb c n with ⟨h1, hh⟩ | h1

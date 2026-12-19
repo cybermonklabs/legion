@@ -12,10 +12,12 @@ every fact, unconditionally, and a next move for every open task where the fact'
 
 The start state keeps, beside the invariant `Inv`, the invariants of the evidence and the plan every fact keeps
 (`KeptAll`, `ProgressKeptAll.lean`: `Kept`, `Heads.HeadsKept` or the ended state `Heads.EndedState`, `Heads.StartsKept`,
-`SelfFrame`), and each fact reads the loader's and the events' contracts beside its contract `FactActs` (`FactLoads`; a
-run's, `FactsLoads`). With them three of the excluded configurations hold of no state a fact leaves, so the guarantee
-states only the rest (`Close.StatedExcluded`):
+`SelfFrame`, `PullKept`), and each fact reads the loader's and the events' contracts beside its contract `FactActs`
+(`FactLoads`; a run's, `FactsLoads`). With them four of the excluded configurations hold of no state a fact leaves, so
+the guarantee states only the rest (`Close.StatedExcluded`):
 
+- `mergeAtClosedPull` (`Close.MergeAtClosedPull`, a merge at rest on a pull request the record does not hold) by
+  `noMergeAtClosedPull_of_pullKept` (`ProgressPullKept.lean`);
 - `headsRecorded` (`Close.HeadsRecorded`, a pass at no head) by `Heads.headsRecorded_of_keptOrEnded`
   (`ProgressHeads.lean`);
 - `ownAttestationStale` and `failedAtHead` (an attester that implements holds stale or failed evidence of itself) by

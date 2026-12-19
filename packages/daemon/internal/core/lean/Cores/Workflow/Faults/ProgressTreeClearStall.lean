@@ -199,7 +199,7 @@ theorem refutes_of (W : State → State → List (String × Int64) → List (Str
   intro h
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
   exact hn ((h (fun _ => True) ghBefore acts 101 [] before_inv hK (acts_ok W hW) hL).2
-    ⟨planted_excluded.mergeAtClosedPull, planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
+    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
     (fun _ _ _ => trivial) hout mergingM ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old clear, for every invariant of the evidence

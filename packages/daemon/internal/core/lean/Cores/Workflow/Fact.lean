@@ -929,14 +929,22 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`:519-531`, `closeRemovedPullRequests` `:564-597`); the plan's roles are the version's (`:535`). A passed task's line
   does not change: `mergeMovedToPassed` (`plan_given.go:394-415`, refused at `:354-355`) refuses a version whose sink
   is a task that does not merge now and whose steps passed. Not over an issue whose tasks ended: the named gap
-  `VersionOverEnded` (Go accepts it today). -/
+  `VersionOverEnded` (Go accepts it today). A version writes no step row: it keeps or deletes rows (`DeleteTasks`,
+  `plan_given.go:528-531`, `record/plan.go:1630`), and `PutPlan` (`record/plan.go:878-975`) and `PutPlanRoles`
+  (`plan_given.go:535-536`) write the plan's tables alone (INFRA-6532, `Faults/ProgressReplanRow.lean`). A started task
+  whose line the version changes stands within its line: a version changes a running task only in its text
+  (`compareVersion`, `plan_given.go:322-357`; `RunningChange`, `plan/blocks.go:474-498`), its line only in its tail
+  (the retro and the merge, `mergeMovedToPassed`), so its place stays a place of its line (INFRA-6532,
+  `Faults/ProgressReplanBeyond.lean`). -/
   | replan (s : State) (tasks : List Task) (rows : List Row) (planRoles : List String) : s.lingers = false →
       ¬ VersionOverEnded s →
       (∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
         (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) →
       (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → Unstarted t') →
-      (tasks.map (·.id)).Nodup → RowsOnLines s tasks rows →
+      (tasks.map (·.id)).Nodup → RowsOnLines s tasks rows → (∀ w ∈ rows, w ∈ s.rows) →
+      (∀ t ∈ s.tasks, ¬ Unstarted t → ∀ t' ∈ tasks, t'.id = t.id → t'.line ≠ t.line →
+        t.«at» ≤ Int64.ofNat t.line.length) →
       EngineWrite s { s with tasks, rows, planRoles } [] []
   /-- G23, W5 (replacing `readmitFresh`). A new generation with no plan rows: a re-admission that carries nothing
   (`readmit`, `admit/admit.go:2242-2345, 2486-2500`), a next change (`StartNextChange`,

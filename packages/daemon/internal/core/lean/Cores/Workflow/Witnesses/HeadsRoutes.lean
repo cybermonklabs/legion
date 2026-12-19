@@ -92,7 +92,8 @@ theorem r1 :
   refine ⟨by heads_inv_dec rankR, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before1 tasks1 before1.rows before1.planRoles (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (fun _ h => h) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -130,7 +131,8 @@ theorem r3 :
   refine ⟨by heads_inv_dec rank3, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before3 tasks3 before3.rows before3.planRoles (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (fun _ h => h) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rank3, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -324,12 +326,15 @@ theorem versionOverEnded_route_breaks :
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) ∧
       (∀ t' ∈ versionTasks, (∀ t ∈ ended.tasks, t.id = t'.id → Unstarted t) → Unstarted t') ∧
       (versionTasks.map (·.id)).Nodup ∧ RowsOnLines ended versionTasks ended.rows ∧
+      (∀ w ∈ ended.rows, w ∈ ended.rows) ∧
+      (∀ t ∈ ended.tasks, ¬ Unstarted t → ∀ t' ∈ versionTasks, t'.id = t.id → t'.line ≠ t.line →
+        t.«at» ≤ Int64.ofNat t.line.length) ∧
       Contract afterVersion ∧ ¬ HeadsKept afterVersion ∧ ¬ EndedState afterVersion ∧
       ReadyAt afterVersion 4 ∧ (joined.tasks.getD 4 default).wait = WaitJoin ∧
       (joinInputs joined.tasks (joined.tasks.getD 4 default)).2 = false := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
+    by decide +kernel, by decide +kernel, fun _ h => h, by decide +kernel, ?_, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
   unfold Contract
   refine ⟨?_, ?_, ?_, ⟨rankW, ?_⟩, ?_⟩ <;> decide +kernel
 

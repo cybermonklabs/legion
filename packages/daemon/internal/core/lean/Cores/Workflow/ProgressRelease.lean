@@ -1083,11 +1083,12 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     rw [hT, List.mem_singleton] at hu
     subst hu
     exact absurd huid.symm (hid t ht)
-  refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows,
-    fun hm => hid _ hm rfl⟩
-  rw [hT, List.mem_singleton] at ht
-  subst ht
-  exact (hnu ⟨rfl, rfl, rfl⟩).elim
+  refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows
+    (fun w hw => absurd hw List.not_mem_nil) (fun t ht hnu => ?_), fun hm => hid _ hm rfl⟩
+  all_goals
+    rw [hT, List.mem_singleton] at ht
+    subst ht
+    exact (hnu ⟨rfl, rfl, rfl⟩).elim
 
 /--
 info: 'Workflow.Progress.owed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
