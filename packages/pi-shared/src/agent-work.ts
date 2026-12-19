@@ -50,7 +50,10 @@ export function settledCallStatus(
  * call's own (`AgentWork.result`); where none did, `own`, read as a call with no result
  * (`settledCallStatus`), `incomplete` in place of an open status once the subagent has ended
  * (`childEnded`), as the call that never returned reads on the page. `work` is what the subagent's
- * own records say of the work its calls started.
+ * own records say of the work its calls started. Claude Code and Oh My Pi give a subagent's call
+ * work only from its result, so there the two branches agree; Codex links a subagent's own task
+ * from the call's record before its output, where the answered branch alone keeps the card as the
+ * page reads it.
  */
 export function cardCallStatus<T>(
   work: AgentWork<T>,

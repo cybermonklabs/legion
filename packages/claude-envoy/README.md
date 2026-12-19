@@ -1047,6 +1047,7 @@ Each subagent is followed in its own rollout (`src/codex/codex-subagents.ts`), w
 A subagent's own subagents are followed the same way, each listed under the subagent's call that started it.
 The plugin maps those records, and each `exec_command` whose output says its process runs on, in a rollout that keeps every command's record, to pi-shared's `AgentWork`, which derives each subagent's state and the status of each call that started work; a `send_message_to_thread` or `wait_threads` result lists only a task the session or one of its subagents started.
 A call with no result reads incomplete once its turn ended: the rollout's `task_complete` or `turn_aborted`, or the end of the earlier Codex process that wrote it, read also in a session taken up later; a row that comes while a call runs ends no turn.
+A call a person's stop cut reads incomplete: Codex 0.171.0 marks it only by its output's fixed words (`aborted by user after <s>s`, an `exec_command`'s `Wall time: <s> seconds` then `aborted by user`, `aborted before dispatch`), so a result whose whole output is those words reads so.
 Once a subagent has ended, a call of its own with no result reads incomplete on its card and on its page.
 A picture carries a cursor for its bytes.
 
