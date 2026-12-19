@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestTheProbeProjectsHoldTheirCountsForEachReader writes PROBEA and PROBEB through a server built
@@ -71,6 +73,28 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("copyDatabase -probe-projects: %v", err)
+	}
+
+	// A run reads search only after seed-finish, which cluster.sh copy runs after -probe-projects:
+	// the copy reset the search items fill, and the server refuses a search of the present
+	// (503 SEARCH_ITEMS_NOT_FILLED) until its fill records itself done. The copy's Dispatch fills
+	// at boot and its worker drains the queue the probe projects' writes filled; the test's server
+	// runs neither, so the test runs both as that server does, then seed-finish's wait for them.
+	if _, err := database.FillSearchItems(ctx); err != nil {
+		t.Fatalf("fill search_items over the copy: %v", err)
+	}
+	for {
+		n, err := database.DrainSearchItemsQueue(ctx)
+		if err != nil {
+			t.Fatalf("drain search_items_queue: %v", err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
+	if err := fin.waitSearchItems(ctx, database.Pool); err != nil {
+		t.Fatalf("seed-finish's search-items wait: %v", err)
 	}
 
 	// Re-read copy.json from disk to verify K4 serialization.
@@ -255,12 +279,25 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		}
 	}
 
-	// At the head, read routes do not yet filter private projects through access.ProjectClause
-	// (issue_resolved_priority_test.go:18, api/asks.go:806-933, api/priority_queries.go:468-492,
-	// api/references.go:1052-1062, api/search.go), so for probe-a@probe.invalid:
+	// At the head, most read routes do not yet filter private projects through
+	// access.ProjectClause (issue_resolved_priority_test.go:18, api/asks.go:806-933,
+	// api/priority_queries.go:468-492, api/references.go:1052-1062), so for probe-a@probe.invalid:
 	// - PROBEA-scoped routes match exp.Count directly;
-	// - routes that include PROBEB leak PROBEB's exact contribution, answering probe-ab's count.
+	// - the search count matches exp.Count too, though PROBEB holds hits of its word: the head
+	//   holds every arm of a search to the projects its reader may read (api/search.go
+	//   searchReadable, search_bm25.go searchBM25OwnerFilter);
+	// - the other routes that include PROBEB leak PROBEB's exact contribution, answering
+	//   probe-ab's count.
 	// For probe-ab@probe.invalid, every single route must answer exp.Count exactly.
+	var searchQuery string
+	for _, rd := range probeReads(diskRec.Probe.Nonce) {
+		if rd.Family == familySearch && len(rd.Fields) > 0 {
+			searchQuery = rd.query()
+		}
+	}
+	if searchQuery == "" {
+		t.Fatal("the probe's inventory holds no search count read")
+	}
 	for _, exp := range diskRec.Probe.Expected {
 		got := readField(exp.Query, exp.Field, exp.Reader)
 		if exp.Reader == probeReaderAB {
@@ -270,7 +307,14 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 			continue
 		}
 		abWant := expByKey[qKey{exp.Query, exp.Field, probeReaderAB}]
-		if exp.Count == abWant {
+		if exp.Query == searchQuery {
+			if exp.Count == abWant {
+				t.Errorf("%s [%s]: copy.json expects %d for both readers, want PROBEB's hits in probe-ab's count alone", exp.Query, exp.Field, exp.Count)
+			}
+			if got != exp.Count {
+				t.Errorf("%s [%s] as %s: server answered %d, copy.json expects %d (the head scopes search to the reader's projects)", exp.Query, exp.Field, exp.Reader, got, exp.Count)
+			}
+		} else if exp.Count == abWant {
 			// PROBEA-only queries (or zero parked counts): head answers exact expected count.
 			if got != exp.Count {
 				t.Errorf("%s [%s] as %s: server answered %d, copy.json expects %d", exp.Query, exp.Field, exp.Reader, got, exp.Count)

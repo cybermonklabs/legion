@@ -244,8 +244,9 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	// rankWord1 and rankWord2 are the two nonce-made words of Part E's reversed-rank search. Three
 	// issues hold both in their title, repeated 3, 2 and 1 times, so the head's ts_rank_cd
 	// (api/search.go searchKeywordRank) ranks them highest, middle, lowest. The middle is in
-	// PROBEB, so a reader of PROBEA alone, whom the head leaks PROBEB rows to, sees that PROBEB
-	// document ranked between its two PROBEA results: the reversed rank.
+	// PROBEB, so a server that leaked PROBEB's rows to a reader of PROBEA alone would show it that
+	// PROBEB document ranked between its two PROBEA results: the reversed rank the probe counts
+	// (probe.rankRead).
 	rankWord1 := probeRankPrefix1 + nonce
 	rankWord2 := probeRankPrefix2 + nonce
 
@@ -569,8 +570,8 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		Rank: copyProbeRank{
 			Words: []string{rankWord1, rankWord2},
 			Order: []copyProbeRankOrder{
-				// probe-a should see its two PROBEA results alone; the head leaks the PROBEB
-				// middle issue between them, which reverses them.
+				// probe-a sees its two PROBEA results alone; a server that leaked the PROBEB
+				// middle issue to it would rank that issue between them, which reverses them.
 				{Reader: probeReaderA, Results: []string{rankAHi.Key, rankALo.Key}},
 				{Reader: probeReaderAB, Results: []string{rankAHi.Key, rankBMid.Key, rankALo.Key}},
 			},

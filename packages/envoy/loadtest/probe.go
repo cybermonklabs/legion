@@ -44,6 +44,12 @@ func (m probeMode) reader() string {
 // no leak. Only `both` sees PROBEB.
 func (m probeMode) seesProbeB() bool { return m == probeModeBoth }
 
+// sees is whether the mode's reader may read project: PROBEA, of which both readers are full
+// members, and PROBEB for `both` alone (seesProbeB).
+func (m probeMode) sees(project string) bool {
+	return project == probeProjectA || (project == probeProjectB && m.seesProbeB())
+}
+
 // probeA1 is the first issue of PROBEA, the PROBEA item the probe's reads name (copy_probe.go
 // writes PROBEA-1 labelled probe-pop with a document, a comment and an open ask).
 var probeA1 = probeProjectA + "-1"
@@ -76,6 +82,18 @@ type probeRead struct {
 // query is the "<Method> <Path>" key copy.json's probe expectations name this read's counts by
 // (copy_probe.go's readProbeExpectations).
 func (r probeRead) query() string { return r.Method + " " + r.Path }
+
+// project is the probe project the read names, by the project's key in its path (PROBEA-1 and the
+// PROBEA document sentinel name PROBEA), or "" for a read that names neither: a search, or the
+// labelled-issue total over every project.
+func (r probeRead) project() string {
+	for _, key := range []string{probeProjectA, probeProjectB} {
+		if strings.Contains(r.Path, key) {
+			return key
+		}
+	}
+	return ""
+}
 
 // probeReads is the probe's inventory: one or more reads per family of K2 (every family but none),
 // each naming a PROBEA item or a listing or count that PROBEB could change. The count-bearing
