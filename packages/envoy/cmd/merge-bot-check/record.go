@@ -43,6 +43,8 @@ type ruleset struct {
 		Type       string `json:"type"`
 		Parameters struct {
 			RequiredChecks      []requiredCheck `json:"required_status_checks"`
+			StrictPolicy        *bool           `json:"strict_required_status_checks_policy"`
+			AllowedMergeMethods []string        `json:"allowed_merge_methods"`
 			MaxBuild            *int            `json:"max_entries_to_build"`
 			MaxMerge            *int            `json:"max_entries_to_merge"`
 			GroupingStrategy    *string         `json:"grouping_strategy"`
