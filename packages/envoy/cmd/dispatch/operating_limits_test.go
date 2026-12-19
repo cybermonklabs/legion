@@ -99,11 +99,12 @@ func TestOperatingLimitsRefusesAnArgument(t *testing.T) {
 	}
 }
 
-// Each pool's operating-limits row equals the constant its package sets (a pool's size, or the
+// Each pool's operating-limits row answers the constant its package sets (a pool's size, or the
 // connections the registry, the HNSW freeze and the listeners hold), and the rows sum to
-// cmd/dispatch's connectionsPerProcess row: a constant changed without its row, or that row
-// changed without the constants, fails here. TestDeclaredPurposePoolsSumToConnectionsPerProcess
-// holds connectionsPerProcess to the Purposes the server opens.
+// cmd/dispatch's connectionsPerProcess row: a row removed, renamed or built from another value, or
+// a connectionsPerProcess row that the listed constants do not sum to, fails here.
+// TestDeclaredPurposePoolsSumToConnectionsPerProcess holds connectionsPerProcess to the Purposes it
+// lists and to the registry's, the HNSW freeze's and the listeners' connections.
 func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
 	rows := make(map[[2]string]string)

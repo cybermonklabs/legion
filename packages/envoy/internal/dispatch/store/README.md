@@ -247,11 +247,11 @@ Each fill logs `dispatch: the <entity> history fill began`, `… is waiting for 
 A statement outside a range's write that fails, as on a database it cannot reach, ends `FillHistory` with its error, and `RunHistoryFills` logs it at ERROR and tries again 30 s later.
 
 **Each purpose pool is declared outside `store`.**
-A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long.
+A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long; the server process registry's pool, which `processes` opens with no `Purpose`, is not one.
 A `Purpose` holds its name, its size, the floor a test process's connection budget keeps it at, the `application_name` its connections give `pg_stat_activity`, and any session settings its connections take; the package that sets each number argues it beside it, and every purpose pool opens through a `PurposePool`, the one way `store` opens one.
 `SharedPurpose`, `store`'s own, is the one `Purpose` that names no purpose pool: it names the shared pool, which `Open` opens.
 Its user declares most purpose pools: the document store its three, `events` the horizon's, `outbox` its own, `texttreefill` the display tree fill's; `processes` declares the health probe's beside its size, which `cmd/dispatch` probes through, and `cmd/dispatch` declares the lease pool and the listener pool over the numbers `duty` and `pglisten` argue.
-`api` and `docs` each declare a listener pool and a horizon pool of their own where their caller passes them none, as a `cmd/dispatch` subcommand does; a serving process passes them its own.
+`docs` declares a listener pool and opens a horizon pool of its own where its caller passes it no `Dedicated` dial and no `Horizon`, as `cmd/dispatch`'s gated document service does, and `api` does the same where its caller passes no `Listen` and no `Horizon`, as only tests do; a serving process passes both its own.
 A `PurposePool` opens at its first `Open`, from a copy of the shared pool's configuration, so its connections keep the shared pool's tracer and its session settings; its `Stat` opens nothing, and its owner closes it (`Close`): the caller that made it, or the one it hands the pool to, as `cmd/dispatch` hands the lease pool to `LeaseCallers`.
 `Pool` holds none, and no method of it opens, returns or reports one.
 A purpose pool that its user does not wrap in a `Pool` (`NewPool`) is outside the nested-acquire guard (`poolguard.ErrNestedAcquire`): a connection that belongs to no caller of the shared pool cannot close the cycle the guard prevents.

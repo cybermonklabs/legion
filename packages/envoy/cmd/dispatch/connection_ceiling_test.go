@@ -280,16 +280,15 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 	return value
 }
 
-// The server's connection count is the sum of what each pool's Purpose declares
-// (connectionsPerProcess): each purpose pool the server opens and holds is counted once among the
-// pools it sums (budgetedPools), the health probe's aside, and the sum is their Sizes, as their
-// Purposes declare them, beside the health probe's pool, the registry's, the HNSW freeze's
-// connection and the listeners' handed-off connections, so a pool that connectionsPerProcess leaves
-// out or counts twice fails here, also one of the same size as another; the listener pool only
-// dials what it hands off. And the counts testlimits states for the test suites and envoy-infra,
-// which this binary may not import, are held to the server's own: the connections one process
-// opens, with the test hooks' listener, and the fewest a connection budget may give it
-// (minBudget).
+// The server's connection count (connectionsPerProcess) is the sum of the Sizes the Purposes of the
+// pools it holds declare, beside the registry's pool, the HNSW freeze's connection and the
+// listeners' handed-off connections; the listener pool holds none, and only dials what it hands
+// off. Each purpose pool this test lists is counted once among the pools connectionsPerProcess
+// sums (budgetedPools), the health probe's aside, so a listed pool that it leaves out or counts
+// twice fails here, also one of the same size as another. And the counts testlimits states for the
+// test suites and envoy-infra, which this binary may not import, are held to the server's own: the
+// connections one process opens, with the test hooks' listener, and the fewest a connection budget
+// may give it (minBudget).
 func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
 	counted := map[string]int{}

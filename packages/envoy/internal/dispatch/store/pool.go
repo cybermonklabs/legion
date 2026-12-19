@@ -50,9 +50,10 @@ func logRefusal() {
 // statement under a context that carries a cut to that cut, and refuses each connection that the
 // pool hands out under it, the ones Hijack and Dedicated dial beside it among them
 // (contextChecker). Each exported method that sends a statement or hands out a connection runs the
-// nested-acquire guard before it calls its Conn, so a held connection is refused as
-// poolguard.ErrNestedAcquire whatever a decorator would do, and the refusal names the method's
-// caller (logRefusal).
+// nested-acquire guard before it calls its Conn, so a held connection is refused whatever a
+// decorator would do: each answers poolguard.ErrNestedAcquire but AcquireAllIdle, which then hands
+// out none, and the first refusal at each call site logs a stack that names the caller
+// (logRefusal).
 //
 // Pool names no feature. It holds no purpose pool, and no method of it opens, returns or reports
 // one: each purpose pool is declared outside store (Purpose) and opened beside this pool through a
@@ -793,8 +794,9 @@ func (p *LeasePool) detachStoppedPasses() {
 	}
 }
 
-// Close closes the shared pool and returns once every connection in use has come back. It closes
-// no purpose pool: each is closed by its owner (PurposePool.Close).
+// Close closes the pgx pool the Pool serves, the shared pool or a purpose pool's
+// (WithSameDecorators), and returns once every connection in use has come back. A purpose pool's
+// owner closes it through its PurposePool (PurposePool.Close), never through a Pool that serves it.
 func (p *Pool) Close() { p.conn.Close() }
 
 // Config returns a copy of the pool's configuration.
