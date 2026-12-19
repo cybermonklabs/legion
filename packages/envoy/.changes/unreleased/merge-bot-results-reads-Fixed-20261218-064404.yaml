@@ -16,7 +16,8 @@ body: |-
   The window's snapshot of a pull request now carries the contexts of the commit statuses at its
   checks' head. Each bot step that read issues' results for the window's judgements logs
   `dispatch: merge bot: read the issues' results` with its reads, its failed reads, and `ci_heads`,
-  the heads a listing would have listed. The read at a staging conclusion is not counted.
+  the heads a listing would have listed. Neither the read when a staging run ends nor the landing's
+  read again before each merge is counted.
 time: 2026-12-18T06:44:04Z
 custom:
     Issue: INFRA-3663
