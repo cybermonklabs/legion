@@ -157,12 +157,17 @@ read's answer takes a task with a run, `EngineWrite.readAnswer`). -/
 def InputsJ (a : Bool) (s : State) : Prop :=
   ∀ u ∈ s.tasks, Reads a u → u.joinedHead = "" → u.joinedInputs = []
 
-/-- A task the field reads, carried unmerged from an ended change (`endedUnmerged`) with no joined head, has no run: the
-change that carries it clears the runs (`VersionRules.openChange`), and no run is added for a task with no joined head
-that does not run its step. The settle's rerun of a done attester (`rerunDone`) takes such a task back to its first
-attesting place, so no run of it stands there (ProgressProof 2026-12-19, for `RunJ`). -/
-def CarriedJ (a : Bool) (s : State) : Prop :=
-  ∀ u ∈ s.tasks, Reads a u → u.joinedHead = "" → u.endedUnmerged = true → ∀ r ∈ s.runs, r.task ≠ u.id
+/-- A done task the field reads with no joined head has no run. -/
+def DoneNoRun (s : State) : Prop :=
+  ∀ u ∈ s.tasks, Reads s.attests u → u.joinedHead = "" → isDone u = true → ∀ r ∈ s.runs, r.task ≠ u.id
+
+/-- What the settle's rerun of the done attesters reads (`rerunDone`, `rerunsDone`): the issue out of the workflow, or
+an ended state (`Heads.EndedState`: out of the workflow or a task verifying), where the rerun takes no task; or a done
+task the field reads with no joined head has no run (`DoneNoRun`), so the rerun, which takes it back to its first
+attesting place, finds no run of it there. The end of every task leaves an ended state (an old run of a task stopped
+and added again by a version may stand past its place then), and the next change that leaves it clears the runs
+(`VersionRules.openChange`). ProgressProof 2026-12-19, for `RunJ`. -/
+def RerunSafe (s : State) : Prop := s.outOfWorkflow = true ∨ Heads.EndedState s ∨ DoneNoRun s
 
 /-- **The invariant.** Every task with no implementer has a need (the plan contract); a task with a run at or before
 its place has a joined head where the field reads it; every task keeps `JGt`; one the field reads with no joined head
@@ -172,12 +177,11 @@ contract: the core's pull-request event moves only a task standing at an impleme
 not read); each step that implements stands at a step place (`Rows.ImplementsAtSteps`, a copy of `Rows.Contract`'s,
 which `Inv` carries: no retro implements, so a line walked beside its merge implements where the line does,
 `runStarted`); a task the field reads with a passed head has a joined head (`PassedJ`: the merge gate's wait,
-`EngineWrite.waitAttest`, takes a task with a passed head); and one carried unmerged with no joined head has no run
-(`CarriedJ`). -/
+`EngineWrite.waitAttest`, takes a task with a passed head); and the settle's rerun is safe (`RerunSafe`). -/
 def JoinedHeadKept (s : State) : Prop :=
   (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ (∀ u ∈ s.tasks, JGt s.attests u) ∧
     InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ (∀ u ∈ s.tasks, Rows.ImplementsAtSteps u) ∧
-    PassedJ s.attests s ∧ CarriedJ s.attests s
+    PassedJ s.attests s ∧ RerunSafe s
 
 /-! The invariant decides on a concrete state (`LastAccept` by its index form), so a witness or a planted fault decides
 it with `decide +kernel`. -/
@@ -187,7 +191,8 @@ noncomputable instance (a : Bool) (u : Task) : Decidable (JGt a u) := by unfold 
 noncomputable instance (a : Bool) (s : State) : Decidable (RunJ a s) := by unfold RunJ; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (InputsJ a s) := by unfold InputsJ; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (PassedJ a s) := by unfold PassedJ; infer_instance
-noncomputable instance (a : Bool) (s : State) : Decidable (CarriedJ a s) := by unfold CarriedJ; infer_instance
+noncomputable instance (s : State) : Decidable (DoneNoRun s) := by unfold DoneNoRun; infer_instance
+noncomputable instance (s : State) : Decidable (RerunSafe s) := by unfold RerunSafe Heads.EndedState; infer_instance
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 noncomputable instance (s : State) : Decidable (JoinedHeadKept s) := by unfold JoinedHeadKept; infer_instance
 
