@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   A search of the present whose query writes an operator (a quoted phrase, an `OR`, a `-word`) and
-  whose conditions leave out every item the search keeps now answers the items that hold its words,
-  marked `query.broadened: true`, instead of nothing. `websearch_to_tsquery` requires every word
+  whose conditions leave out every item the search keeps now drops those conditions and answers by
+  its words, marked `query.broadened: true`, instead of nothing. `websearch_to_tsquery` requires every word
   written beside an operator, so a pasted paragraph that quotes a phrase no item holds matched no
   item at all. When the bm25 read of such a query answers no candidate of any kind, it runs once
   more over the query's words as plain words, any of them matching and BM25 ranking them, with no
@@ -19,7 +19,10 @@ body: |-
   item meets, a query of plain words and a query of conditions alone (`the -ferry`) run the one
   read they ran before, and answer as before. A search at a past time is unchanged and answers
   `broadened: false`: its keyword legs require each word of every query. The search bar marks no
-  operator form in use on a broadened answer and says under its hits that no item met them.
+  operator form in use on a broadened answer and says under its hits that no item met the
+  conditions, so they were dropped. A second read Postgres ends at its bound writes one warning,
+  `dispatch search: broadened read ended at its bound`, naming the search's record and the timeout
+  the read had, and none of the query's words.
 time: 2026-12-19T07:09:22Z
 custom:
   Issue: INFRA-8556

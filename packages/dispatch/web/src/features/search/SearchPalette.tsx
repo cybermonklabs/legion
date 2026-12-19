@@ -684,9 +684,9 @@ function PaletteDialog({
   // What search made of the words, read from its own answer rather than parsed a second time
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
   // neither, so the bar marks no operator and says nothing about meaning search. An answer the
-  // search broadened (no item met the phrase, the -word or the OR as written, so it holds the items
-  // with any of the words) marks no form in use, since none held its hits back, and says so under
-  // the hits instead.
+  // search broadened (no item met the phrase, the -word or the OR as written, so it dropped those
+  // conditions) marks no form in use, since none held its hits back, and says so under the hits
+  // instead.
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;

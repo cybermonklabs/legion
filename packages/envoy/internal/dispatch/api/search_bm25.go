@@ -1254,6 +1254,13 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 // releases on both paths it answers by, so the search's transaction holds no subtransaction then.
 const searchBM25BroadenedSavepoint = "search_broadened_read"
 
+// searchBroadenedReadEndedLine is the warning readBM25Broadened writes where Postgres ended the
+// second read at its bound and the search answered the first read's answer: the search's record
+// shows that answer as an ordinary empty read, so this line is what counts how often the half the
+// second read is given is too little. It names the record, the search's key and the timeout the
+// read had, never the query's words.
+const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
+
 // readBM25Broadened runs the second read of readBM25: the read of parameters in tx with the query
 // read as broadened reads it, on the path searchBM25PathFor chooses for that reading (it writes no
 // condition, so it may read wide), under bound, inside a savepoint. It answers the second read's
@@ -1261,11 +1268,11 @@ const searchBM25BroadenedSavepoint = "search_broadened_read"
 // answer, where it found none, so an operator query whose words no item holds answers as it did
 // with no second read. A second read that Postgres ends at bound, while the search's own context
 // still runs, would abort the transaction and with it the answer the first read gave: the read rolls
-// back to the savepoint instead and answers first, so the search answers what it would have with no
-// second read rather than 503 SEARCH_TIMEOUT. The savepoint is released on both paths; any other
-// failure is the search's, whose transaction its caller rolls back. The statement timeout set
-// inside the savepoint goes with it on the rollback, and readBM25 sets the timeout after the read in
-// either case.
+// back to the savepoint instead, writes searchBroadenedReadEndedLine and answers first, so the search
+// answers what it would have with no second read rather than 503 SEARCH_TIMEOUT. The savepoint is
+// released on both paths; any other failure is the search's, whose transaction its caller rolls
+// back. The statement timeout set inside the savepoint goes with it on the rollback, and readBM25
+// sets the timeout after the read in either case.
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
 	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 		return searchBM25Read{path: first.path}, err
@@ -1278,6 +1285,8 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
 			return searchBM25Read{path: first.path}, err
 		}
+		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", searchTraceOf(ctx).recordID(),
+			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.logKey)
 		return first, nil
 	}
 	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {

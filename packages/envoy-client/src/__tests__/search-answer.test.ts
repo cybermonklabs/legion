@@ -497,10 +497,10 @@ describe("searchAnswer: a count that stopped at its cap", () => {
 });
 
 describe("searchAnswer: a broadened answer", () => {
-  // Where no item met the phrase, the -word or the OR a query writes, Dispatch answers the items
-  // that hold any of its words and says so (query.broadened): the text says it on its own line
-  // under the count, and the details carry the flag, so neither a person nor an agent reads the
-  // hits as meeting the operators. An answer that is not broadened carries neither.
+  // Where no item met the phrase, the -word or the OR a query writes, Dispatch drops those
+  // conditions, reads the words as plain words, and says so (query.broadened): the text says it on
+  // its own line under the count, and the details carry the flag, so neither a person nor an agent
+  // reads the hits as meeting the operators. An answer that is not broadened carries neither.
   test("says no item met the operators, under the count, and carries broadened in the details", () => {
     const search: SearchResponse = {
       ...fakeSearchResponse([hit], { took_ms: 9 }),
@@ -515,7 +515,7 @@ describe("searchAnswer: a broadened answer", () => {
 
     expect(text.split("\n")).toEqual([
       '1 result for ""astrolabe drift"" (9 ms)',
-      "No item met the phrase, -word or OR as written, so these are the items that hold any of the words.",
+      "No item met the phrase, -word or OR as written, so those conditions were dropped.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
     expect(details.broadened).toBe(true);
@@ -534,14 +534,14 @@ describe("searchAnswer: a broadened answer", () => {
   });
 
   // An agent reads what a search means from the tool's description, before it reads any answer: the
-  // description says that where no item meets the operators the search answers by the words, and
-  // quotes the line such an answer prints, so the agent knows that line when it sees it.
+  // description says that where no item meets the operators the search drops them, and quotes the
+  // line such an answer prints, so the agent knows that line when it sees it.
   test("the dispatch_search description says so and quotes the line a broadened answer prints", () => {
     const description =
       dispatchToolSpecs.find((spec) => spec.name === "dispatch_search")?.description ?? "";
 
     expect(description).toContain(
-      "Where no item meets that, the search answers the items that hold any of the query's words instead"
+      "Where no item meets that, the search drops those conditions and reads the query's words as plain words"
     );
     expect(description).toContain(SEARCH_BROADENED_NOTICE);
   });

@@ -7,8 +7,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -59,6 +62,13 @@ func newFallbackWorld(t *testing.T, options testServerOptions) *fallbackWorld {
 	t.Helper()
 	recorder := &storetest.StatementRecorder{}
 	options.tracer = recorder
+	return newFallbackWorldTraced(t, options, recorder)
+}
+
+// newFallbackWorldTraced is the fallback world on a server whose pool options.tracer traces, which
+// passes each statement on to recorder.
+func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *storetest.StatementRecorder) *fallbackWorld {
+	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "FALL", "Harbour pilot roster", "")
 	return &fallbackWorld{
@@ -68,6 +78,21 @@ func newFallbackWorld(t *testing.T, options testServerOptions) *fallbackWorld {
 		decoy:  searchComment(t, handler, issue.Key, "alice", "Spring tide floods the slipway."),
 		galley: searchComment(t, handler, issue.Key, "alice", "Bread rises in the warm galley."),
 	}
+}
+
+// firstReadDelay is a statement recorder that waits delay before the first bm25 read it sees is
+// sent, so the search that makes the read spends a known part of its bound before its second read.
+type firstReadDelay struct {
+	*storetest.StatementRecorder
+	delay   time.Duration
+	delayed atomic.Bool
+}
+
+func (d *firstReadDelay) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, searchBM25ReadMark) && d.delayed.CompareAndSwap(false, true) {
+		time.Sleep(d.delay)
+	}
+	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 // fallbackSearch is one search of the fallback world as alice: its answer, its record, how many
@@ -103,9 +128,18 @@ func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
 // requireSecondReadWithinTheBound fails t unless search, between its two bm25 reads, set the
 // statement timeout once, to at most half of bound: half of what the first read, which takes some
 // milliseconds, left of the search's one bound, so the second read takes no bound of its own and the
-// statements after it keep the other half. The recorder traces the whole pool, so the server's
-// background work can run a statement between the two as well; only the settings are read.
+// statements after it keep the other half.
 func requireSecondReadWithinTheBound(t *testing.T, search fallbackSearch, bound time.Duration) {
+	t.Helper()
+	if timeout := secondReadTimeout(t, search); timeout < 1 || timeout > bound.Milliseconds()/2 {
+		t.Fatalf("the search set the statement timeout to %d ms between its two reads, want at most half the bound, %d ms", timeout, bound.Milliseconds()/2)
+	}
+}
+
+// secondReadTimeout is the statement timeout, in milliseconds, that search set between its two bm25
+// reads; it fails t unless search set it once there. The recorder traces the whole pool, so the
+// server's background work can run a statement between the two as well; only the settings are read.
+func secondReadTimeout(t *testing.T, search fallbackSearch) int64 {
 	t.Helper()
 	const setting = "set local statement_timeout = "
 	var settings []int64
@@ -118,10 +152,10 @@ func requireSecondReadWithinTheBound(t *testing.T, search fallbackSearch, bound 
 			settings = append(settings, milliseconds)
 		}
 	}
-	if len(settings) != 1 || settings[0] < 1 || settings[0] > bound.Milliseconds()/2 {
-		t.Fatalf("the search set the statement timeout to %v ms between its two reads (of %q), want once, to at most half the bound, %d ms",
-			settings, search.between, bound.Milliseconds()/2)
+	if len(settings) != 1 {
+		t.Fatalf("the search set the statement timeout to %v ms between its two reads (of %q), want it set once", settings, search.between)
 	}
+	return settings[0]
 }
 
 // requireRecordedAsAnswered fails t unless the search's record holds what its answer holds: each
@@ -153,7 +187,9 @@ func requireRecordedAsAnswered(t *testing.T, what string, search fallbackSearch)
 // hits to no condition either, since the broadened reading has none: the comment of eight words,
 // which the meaning list holds first and the body list second, then leads, as a hit two lists hold
 // leads one that one list holds (searchBM25FusedSQL), and the comment of every word but the
-// phrase's follows it.
+// phrase's follows it. An issue that holds none of the query's words but stands near the query in
+// meaning is among the hits too, so a broadened answer says the conditions were dropped, not that
+// each hit holds a word (SEARCH_BROADENED_NOTICE).
 func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *testing.T) {
 	t.Parallel()
 	q := fallbackParagraph(fallbackAbsentPhrase)
@@ -164,13 +200,16 @@ func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *tes
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			options := testServerOptions{}
-			embedder := &fakeEmbedder{vectors: map[string][]float32{q: queryVector()}}
+			const fogTitle, fogSpec = "Fog horn calibration", "Routine upkeep notes."
+			embedder := &fakeEmbedder{vectors: map[string][]float32{q: queryVector(), issueEmbeddingText(fogTitle, fogSpec): angledVector(0.8, 4)}}
 			if row.meaning {
 				options.embedder = embedder
 			}
 			w := newFallbackWorld(t, options)
 			query := url.Values{"q": {q}}
+			var meaningOnly string
 			if row.meaning {
+				meaningOnly = createSearchIssue(t, w.handler, "FALL", fogTitle, fogSpec)
 				embedWindowsAs(t, w.database, embedder, "comment_block", "comment/"+w.near, angledVector(0.9, 3))
 				processAllPending(t, w.database, embedder)
 			} else {
@@ -199,6 +238,9 @@ func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *tes
 			}
 			if searchPlaceOf(answer, "comment", w.galley) >= 0 {
 				t.Fatalf("results = %v, want nothing of the comment %s, which holds no word of the query", searchRowsOf(answer), w.galley)
+			}
+			if row.meaning && searchPlaceOf(answer, "issue", meaningOnly) < 0 {
+				t.Fatalf("results = %v, want the issue %s, which holds no word of the query but stands near it in meaning", searchRowsOf(answer), meaningOnly)
 			}
 			if !answer.Query.Broadened || !slices.Equal(answer.Query.Operators, []string{contracts.SearchOperatorPhrase}) {
 				t.Fatalf("query = %+v, want broadened, and the phrase it read named", answer.Query)
@@ -269,6 +311,30 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 	}
 }
 
+// The second read takes half of what the first read left of the search's one bound, not half of the
+// bound: a first read that is slow leaves the second read less, and the count and the page keep the
+// other half of what is left. The first read here waits a quarter of the bound before it is sent
+// (firstReadDelay), so the second read's timeout is at most half of the three quarters left, and
+// at least that less a few seconds of other work.
+func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementRecorder{}
+	delay := &firstReadDelay{StatementRecorder: recorder}
+	w := newFallbackWorldTraced(t, testServerOptions{tracer: delay}, recorder)
+	bound := w.served.statementBound()
+	delay.delay = bound / 4
+	search := w.search(t, keywords(fallbackParagraph(fallbackAbsentPhrase)))
+	if search.reads != 2 || !search.answer.Query.Broadened {
+		t.Fatalf("the search made %d bm25 reads and answered broadened %t, want 2 and true", search.reads, search.answer.Query.Broadened)
+	}
+	most := (bound - delay.delay).Milliseconds() / 2
+	least := most - (3*time.Second).Milliseconds()/2
+	if timeout := secondReadTimeout(t, search); timeout < least || timeout > most {
+		t.Fatalf("the second read's timeout is %d ms, want half of what the first read, which waited %s, left of the %s bound: between %d and %d ms",
+			timeout, delay.delay, bound, least, most)
+	}
+}
+
 // A second read that runs past the bound it is given leaves the search the first read's answer: the
 // read rolls back to the savepoint it opened before the second read and releases it, and answers
 // the first read's empty candidates, not broadened, with no error, so the search answers what it
@@ -277,11 +343,16 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 // the second read scores each candidate's whole text. With a bound it can finish in, it answers the
 // items that hold the words, broadened. On both paths the transaction holds no open subtransaction
 // afterwards (Postgres refuses pg_export_snapshot in one), and the count and the page statement run
-// on in it.
+// on in it. Only the read its bound ended writes a warning, naming the search's record and the
+// timeout the read had, and none of the query's words, so a person can count how often the half
+// the second read is given is too little.
+//
+// Not parallel: it swaps the process-wide logger (captureLog).
 func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
-	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
-	ctx := t.Context()
+	logged := captureLog(t)
+	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
+	ctx := withSearchTrace(t.Context(), &searchTrace{id: recordID})
 	createSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	drainSearchItems(t, ctx, w.database)
 	parameters := searchParameters{text: fallbackParagraph(fallbackAbsentPhrase), limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -289,11 +360,13 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 		name      string
 		bound     time.Duration
 		broadened bool
+		warned    bool
 	}{
-		{"within its bound", time.Minute, true},
-		{"past its bound", time.Millisecond, false},
+		{"within its bound", time.Minute, true, false},
+		{"past its bound", time.Millisecond, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			before := len(logged.String())
 			tx, err := w.served.beginKeywordRead(ctx, parameters, time.Minute)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
@@ -305,6 +378,20 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 			}
 			if read.broadened != row.broadened || (len(read.ids) > 0) != row.broadened {
 				t.Fatalf("the read answered %v, broadened %t; want broadened %t, with candidates only where broadened", read.ids, read.broadened, row.broadened)
+			}
+			var warnings []string
+			for line := range strings.Lines(logged.String()[before:]) {
+				if strings.Contains(line, "dispatch search: broadened read ended at its bound") {
+					warnings = append(warnings, line)
+				}
+			}
+			if !row.warned && len(warnings) != 0 {
+				t.Fatalf("the read wrote %q, want no warning: its second read finished", warnings)
+			}
+			if row.warned && (len(warnings) != 1 || !strings.Contains(warnings[0], "level=WARN") ||
+				!strings.Contains(warnings[0], "search_id="+recordID) || !strings.Contains(warnings[0], "timeout_ms=1 ") ||
+				strings.Contains(warnings[0], "lighthouse") || strings.Contains(warnings[0], "quillfeather")) {
+				t.Fatalf("the read wrote %q, want one warning naming the record %s and the 1 ms timeout, and no word of the query", warnings, recordID)
 			}
 			// The statements after the read run under a bound of their own here: the tiny bound
 			// left them none.

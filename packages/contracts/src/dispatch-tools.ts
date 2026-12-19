@@ -3560,7 +3560,7 @@ export const dispatchToolSpecs = [
       "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
       "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
       "Postgres's websearch_to_tsquery matches, so its other words are then required too. Where no item meets that, " +
-      "the search answers the items that hold any of the query's words instead, an item holding an excluded word or the phrase's words apart among them, " +
+      "the search drops those conditions and reads the query's words as plain words, so a keyword hit may hold an excluded word or the phrase's words apart, " +
       `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
       "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +

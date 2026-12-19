@@ -204,9 +204,10 @@ export function searchAnswer(
     reachable < total || search.total_capped === true
       ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
       : undefined;
-  // Where no item met the phrase, the -word or the OR the query writes, Dispatch answered the items
-  // that hold any of its words (`query.broadened`): the text says so beside any other note, and
-  // the details carry the flag, so no reader takes the hits for items that meet the operators.
+  // Where no item met the phrase, the -word or the OR the query writes, Dispatch dropped those
+  // conditions and read the words as plain words (`query.broadened`): the text says so beside any
+  // other note, and the details carry the flag, so no reader takes the hits for items that meet the
+  // operators.
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const notes = [
     ...(degraded === undefined ? [] : [degraded]),

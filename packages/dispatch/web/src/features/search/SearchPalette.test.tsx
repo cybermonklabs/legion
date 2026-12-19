@@ -2093,8 +2093,8 @@ test("the operator forms are offered, and the answer says which the query uses",
 });
 
 // An answer the search broadened (no item met the phrase, the -word or the OR as written, so it
-// shows items holding any of the words) marks no form in use, since none held the hits back, and
-// says what it did under the hits instead.
+// dropped those conditions) marks no form in use, since none held the hits back, and says what it
+// did under the hits instead.
 test("a broadened answer marks no form in use and says no item met them", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
@@ -2111,7 +2111,7 @@ test("a broadened answer marks no form in use and says no item met them", async 
       forms.querySelector(`[data-operator="${name}"]`)?.getAttribute("data-in-use");
 
     expect(line.textContent).toBe(
-      "No item met the phrase, -word or OR as written, so these are the items that hold any of the words."
+      "No item met the phrase, -word or OR as written, so those conditions were dropped."
     );
     expect(inUse("phrase")).toBe("false");
     expect(inUse("exclude")).toBe("false");
