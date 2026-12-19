@@ -31,7 +31,7 @@ import { type Browser, type BrowserContext, type CDPSession, expect, type Page }
 import { type DocWire, installDocWire, updateOf, type WireFrame } from "../witness/doc-wire";
 import { frameOf, manifestOf, schemaQuery } from "../witness/room-probe";
 import { pendingIn, treeOf } from "../witness/shadow";
-import { buildContext, expectPageBuild } from "./builds";
+import { expectPageBuild, headContext } from "./builds";
 import type { DrawingFixture } from "./fixtures";
 import { holdsForm, placeCaretInTask, readStep, type StepReading } from "./keys";
 import { openLiveDocument } from "./mounts";
@@ -142,7 +142,7 @@ export async function seededEditor(
   await createProject({ key: PROJECT, name: "Drawing" });
   const seeded = await seedDocument(fixture, PROJECT, "hook");
   evidence.add({ seed: seeded });
-  const context = await buildContext(browser, "a");
+  const context = await headContext(browser);
   try {
     const head = await context.newPage();
     const ids = blockIdsOf(fixture.tree);
@@ -445,7 +445,7 @@ export async function runRemoteText(
   editor: SeededEditor,
   evidence: RowEvidence
 ): Promise<void> {
-  const context = await buildContext(browser, "a", undefined, "bob");
+  const context = await headContext(browser, "bob");
   try {
     const peer = await context.newPage();
     const wire = await installDocWire(peer, "peer-a");

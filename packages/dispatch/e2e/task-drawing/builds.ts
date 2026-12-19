@@ -16,7 +16,7 @@
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-import { baseUrl, devSignInError, devSignInPath } from "../api";
+import { baseUrl } from "../api";
 import {
   type DispatchProcess,
   entryChunkOf,
@@ -28,28 +28,11 @@ import { type Browser, type BrowserContext, expect, type Page } from "../test";
 import { signIn } from "../users";
 import { formInputOf, htmlOccurrences, type TreePath, withoutCommentAt } from "./trees";
 
-/** A context signed in as `login` whose every request, page and socket goes to `build` at
- *  `origin`, the suite's round-robin proxy unless a caller names another. */
-export async function buildContext(
-  browser: Browser,
-  build: DispatchProcess,
-  origin = baseUrl,
-  login = "alice"
-): Promise<BrowserContext> {
-  const context =
-    origin === baseUrl ? await browser.newContext() : await browser.newContext({ baseURL: origin });
-  await context.addCookies([{ name: processPinCookie, url: origin, value: build }]);
-  if (origin === baseUrl) {
-    await signIn(context, login);
-  } else {
-    // Another origin's database must issue its own session, not reuse the suite's cached cookie.
-    const response = await context.request.get(devSignInPath(login), { maxRedirects: 0 });
-    if (response.status() !== 302) {
-      const error = devSignInError(login, response.status(), await response.text());
-      await context.close();
-      throw error;
-    }
-  }
+/** A context signed in as `login`, whose every request, page and socket goes to Dispatch A. */
+export async function headContext(browser: Browser, login = "alice"): Promise<BrowserContext> {
+  const context = await browser.newContext();
+  await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
+  await signIn(context, login);
   return context;
 }
 

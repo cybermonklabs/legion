@@ -6,8 +6,8 @@
 import type { DispatchProcess } from "../harness-processes";
 import type { Browser, BrowserContext, Page } from "../test";
 import {
-  buildContext,
   expectPageBuild,
+  headContext,
   type ReferenceTaken,
   type ReferenceTarget,
   serveReference,
@@ -27,9 +27,9 @@ export async function openBuilds(
   targets: readonly ReferenceTarget[],
   words: readonly string[]
 ): Promise<Builds> {
-  const head = await buildContext(browser, "a");
+  const head = await headContext(browser);
   await probeContext(head, words);
-  const reference = await buildContext(browser, "a");
+  const reference = await headContext(browser);
   const taken = await serveReference(reference, targets);
   return { head, reference, taken };
 }
