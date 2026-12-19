@@ -406,8 +406,10 @@ export function createDocumentConnection({
     doc.destroy();
     throw new Error("Dispatch document provider did not create awareness.");
   }
-  // The provider applies each message it receives in a transaction of its own origin.
-  series = new AnswerSeries(doc, provider);
+  // The provider applies each message it receives in a transaction of its own origin. The series
+  // reads the sync's answer as a format cleanup it records ends, so it is made first: its
+  // listener of that end runs before the sync's clears the answer.
+  series = new AnswerSeries(doc, provider, () => sync?.mayCollect() ?? true);
   sync = startPendingSync({
     artifactId,
     doc,

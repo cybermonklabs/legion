@@ -16,6 +16,7 @@ import {
   blockIdBefore,
   entryBefore,
   forEachDeletedStruct,
+  gaveBlockId,
   inlineKey,
   isCarryContainer,
   lastValue,
@@ -134,7 +135,8 @@ export class ReplacedUnits {
 
   /**
    * Whether this transaction deleted `type`, which was visible before it, and no earlier message
-   * of an answer the page cannot read in one frame brought its copy (`copiedEarlier`).
+   * of an answer the page cannot read in one frame brought its copy outside this reading
+   * (`copiedEarlier`).
    */
   replaced(type: Y.XmlElement): boolean {
     const item = type._item;
@@ -145,8 +147,10 @@ export class ReplacedUnits {
   /**
    * Whether `type`, or an element this transaction deleted that holds it, has a live twin whose
    * element or `blockId` entry an earlier message of an answer the page cannot read in one frame
-   * added: read alone, this transaction names no replacer, so the plan carries nothing for it, as
-   * at `main`, rather than read every character of the page's as one the copy's writer never had.
+   * added, and this reading did not: it names no replacer of that element, so the plan carries
+   * nothing for it, as at `main`, rather than read every character of the page's as one the copy's
+   * writer never had. A twin this transaction gave the block id is a copy of its own, though its
+   * element stood before (a header-row promotion), so only its entry counts then.
    */
   private copiedEarlier(type: Y.XmlElement): boolean {
     const copied = this.earlierCopy;
@@ -159,9 +163,13 @@ export class ReplacedUnits {
       if (item === null || !item.deleted || !shownBefore(this.reading, item)) break;
       const blockId = this.blockIdBefore(current);
       const twin = blockId === undefined ? undefined : this.twin(blockId, current);
-      const entry = twin?._map.get(BLOCK_ID_ATTR);
-      found =
-        (twin?._item != null && copied(twin._item.id)) || (entry !== undefined && copied(entry.id));
+      if (blockId !== undefined && twin !== undefined) {
+        const entry = twin._map.get(BLOCK_ID_ATTR);
+        const copies = gaveBlockId(this.reading.transaction, twin, blockId)
+          ? [entry]
+          : [entry, twin._item];
+        found = copies.some((copy) => copy != null && !this.fresh(copy) && copied(copy.id));
+      }
       current = item.parent;
     }
     this.copiedEarlierCache.set(type, found);

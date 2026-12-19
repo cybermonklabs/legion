@@ -22,12 +22,15 @@
  *
  * From the page's SyncStep1 until a marker, the page records what each message of the connection
  * added up to the answer's SyncStep2, or, where the socket closes first, up to the SyncStep2 of
- * the next connection's answer (`unmarkedCopies`): a message read alone that deletes an element
- * whose copy one of them brought plans no carry for it, as at `main`, since that message names
- * no replacer and reads every letter of the page's as one the copy's writer never had. A copy
- * that a live message brings after the SyncStep2 reads as ever. The record ends at the next
- * marker or at the next SyncStep1 of the page after that SyncStep2; one whose socket closed
- * before its SyncStep2 answers through the end of the series that marker begins
+ * the next connection's answer (`unmarkedCopies`): the carry plans no carry for an element whose
+ * copy one of them brought, where its reading does not hold that copy, as at `main`, since such a
+ * reading names no replacer and reads every letter of the page's as one the copy's writer never
+ * had. A copy that a live message brings after the SyncStep2 reads as ever. The record ends at the
+ * next marker or at the next SyncStep1 of the page after that SyncStep2. One whose socket closed
+ * before its SyncStep2 goes on into the next connection's record, apart from what that socket's
+ * messages add, so a marker that then comes ends theirs, which came before it as live frames, and
+ * the dropped record answers through the end of the series that marker begins, or, where that
+ * series' socket closes before its last part, waits with what that close keeps and ends with it
  * (`droppedCopies`).
  *
  * A series whose socket closes before its last part keeps what it recorded for the next marked
@@ -36,9 +39,10 @@
  * marker, at the page's close, and at the SyncStep2 of an answer that came with no marker, which
  * drops it, so no later marked series begins with what an older answer kept. The next series'
  * end drops what it began with, but for its socket's close before its last part, which keeps what
- * that series recorded, the kept set included, for the series after. A message read alone that
- * deletes an element whose copy the kept set brought plans no carry for it either, while the set
- * waits and through the series that begins with it (`droppedCopies`).
+ * that series recorded, the kept set included, for the series after. The carry plans no carry
+ * either for an element whose copy the kept set, or a message of the series that begins with it,
+ * brought, where its reading does not hold that copy, while the set waits and through that
+ * series (`droppedCopies`).
  *
  * After a remote transaction that changed a text with formatting, Yjs runs a format cleanup of
  * its own: a local transaction with no origin, begun once every `afterTransaction` listener has
@@ -50,7 +54,8 @@
  * Yjs collects deleted content only as the transaction that deleted it ends, and not that of a
  * message of the series other than its last, nor that of the format cleanup it records with such
  * a message (`mayCollect`), since a later message reads it; the series collects that content
- * itself where it ends, but for what a socket's close keeps.
+ * itself where it ends, but for what a socket's close keeps, and for a format cleanup the pending
+ * sync keeps until the server answers it, which the sync lets go then.
  */
 
 import * as Y from "yjs";
@@ -62,47 +67,62 @@ interface Clocks {
   to: number;
 }
 
+/** What messages added, by client. */
+type Added = Map<number, Clocks[]>;
+
 /**
- * What a series recorded: what its messages added and deleted, and how many were applied. The
+ * What a series recorded: what its messages added and deleted, how many were applied, and which
+ * of those deletes are of a format cleanup the pending sync keeps until the server answers it. The
  * series that begins with a kept set records on in that set's record, which nothing else holds
  * then.
  */
 interface Recorded {
-  readonly added: Map<number, Clocks[]>;
+  readonly added: Added;
   readonly deletes: Y.Transaction["deleteSet"][];
+  readonly syncKeeps: Set<Y.Transaction["deleteSet"]>;
   messages: number;
 }
 
 /**
- * A running series: the socket it came on; whether it began with a kept set; what the messages of
- * an answer that came with no marker added before their socket closed, where this series' marker
- * came after them; what it recorded, the kept set included; and whether a message of it is being
- * applied, a part or the last part.
+ * What a series whose socket closed before its last part leaves the next marked series: what it
+ * recorded, where a message of it was applied, and what each answer it answers for added, its own
+ * record's included.
+ */
+interface Kept {
+  readonly recorded: Recorded | undefined;
+  readonly dropped: readonly Added[];
+}
+
+/**
+ * A running series: the socket it came on; what each answer whose socket closed before its last
+ * part, and that this series answers for, added, the kept set it began with among them, which its
+ * own messages extend; what it recorded, the kept set included; and whether a message of it is
+ * being applied, a part or the last part.
  */
 interface Running {
   readonly socket: unknown;
-  readonly continuesKept: boolean;
-  readonly droppedUnmarked: Map<number, Clocks[]> | undefined;
+  readonly dropped: readonly Added[];
   readonly recorded: Recorded;
   applying: "no" | "part" | "last";
 }
 
 /**
  * The messages of the connection since the page's SyncStep1 while no marker came: the socket the
- * SyncStep1 went out on; what they added up to the answer's SyncStep2, or across a socket that
- * closed before it; whether this record goes on from one whose socket closed so; whether that
- * SyncStep2 has been applied; and whether the socket closed before it.
+ * SyncStep1 went out on; what they added up to the answer's SyncStep2; what the messages of each
+ * earlier answer with no marker that this record goes on from added, whose sockets each closed
+ * before its SyncStep2; whether that SyncStep2 has been applied; and whether the socket closed
+ * before it.
  */
 interface Unmarked {
   readonly socket: unknown;
-  readonly added: Map<number, Clocks[]>;
-  readonly continuesDropped: boolean;
+  readonly added: Added;
+  readonly earlier: readonly Added[];
   ended: boolean;
   dropped: boolean;
 }
 
 /** Records into `added` the clocks `transaction` added. */
-function recordAdded(added: Map<number, Clocks[]>, transaction: Y.Transaction): void {
+function recordAdded(added: Added, transaction: Y.Transaction): void {
   for (const [client, to] of transaction.afterState) {
     const from = transaction.beforeState.get(client) ?? 0;
     if (to <= from) continue;
@@ -120,11 +140,9 @@ function recordAdded(added: Map<number, Clocks[]>, transaction: Y.Transaction): 
  */
 function addedIn(
   transaction: Y.Transaction,
-  records: readonly (Map<number, Clocks[]> | undefined)[]
+  records: readonly Added[]
 ): ((id: ItemId) => boolean) | undefined {
-  const held = records.filter(
-    (added): added is Map<number, Clocks[]> => added !== undefined && added.size > 0
-  );
+  const held = records.filter((added) => added.size > 0);
   if (held.length === 0) return undefined;
   return ({ client, clock }) =>
     clock < (transaction.beforeState.get(client) ?? 0) &&
@@ -160,8 +178,8 @@ export interface AnswerSeriesReader {
   /**
    * Where `transaction` comes, whether an earlier message added an item as part of an answer the
    * page reads in parts it cannot join: one that came with no marker (`unmarkedCopies`), or one
-   * whose socket closed before its last part (`droppedCopies`). Undefined where no such message is
-   * recorded.
+   * whose socket closed before its last part, and the series that goes on from its kept set
+   * (`droppedCopies`). Undefined where no such message is recorded.
    */
   earlierCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined;
   /**
@@ -180,14 +198,17 @@ export function answerSeriesOf(doc: Y.Doc): AnswerSeriesReader | undefined {
 
 /** What a series that began with nothing begins with. */
 function nothing(): Recorded {
-  return { added: new Map(), deletes: [], messages: 0 };
+  return { added: new Map(), deletes: [], messages: 0, syncKeeps: new Set() };
 }
 
 export class AnswerSeries implements AnswerSeriesReader {
   /** The series that runs, if one does. */
   private running: Running | undefined;
-  /** What a series whose socket closed before its last part recorded, for the next one to begin with. */
-  private kept: Recorded | undefined;
+  /**
+   * What a series whose socket closed before its last part leaves the next one to begin with,
+   * while no marker has come since.
+   */
+  private kept: Kept | undefined;
   /** What the messages of an answer with no marker added, while no marker has come since. */
   private unmarked: Unmarked | undefined;
   /** Whether a SyncStep2 is applying while no series runs: the end of an answer with no marker. */
@@ -203,10 +224,17 @@ export class AnswerSeries implements AnswerSeriesReader {
   private cleanup: Y.Transaction | undefined;
   private readonly endListeners = new Set<(kept: boolean) => void>();
 
-  /** `origin` is the origin of the transactions that apply the connection's messages. */
+  /**
+   * `origin` is the origin of the transactions that apply the connection's messages, and
+   * `syncMayCollect` the pending sync's answer to whether Yjs may collect what the transaction it
+   * is cleaning up deleted (`PendingSync.mayCollect`). The series reads it as a format cleanup it
+   * records ends: the transport makes the series before the sync, so the series' listener of that
+   * end runs before the sync's own clears the answer.
+   */
   constructor(
     private readonly doc: Y.Doc,
-    private readonly origin: unknown
+    private readonly origin: unknown,
+    private readonly syncMayCollect: () => boolean = () => true
   ) {
     seriesOfDoc.set(doc, this);
     doc.on("beforeTransaction", this.began);
@@ -217,16 +245,18 @@ export class AnswerSeries implements AnswerSeriesReader {
 
   /**
    * The server marked where its answer starts on `socket`: the series begins with what a series
-   * kept at its socket's close, and any earlier one ends.
+   * kept at its socket's close, and answers for each answer it answered for, and for each answer
+   * with no marker whose socket closed before its SyncStep2 that the connection's record goes on
+   * from; any earlier series ends, and so does that record, with what the messages before the
+   * marker added, which read as live frames.
    */
   opened(socket: unknown): void {
     this.closed();
-    const unmarked = this.unmarked;
+    const kept = this.kept;
     this.running = {
       applying: "no",
-      continuesKept: this.kept !== undefined,
-      droppedUnmarked: unmarked?.continuesDropped === true ? unmarked.added : undefined,
-      recorded: this.kept ?? nothing(),
+      dropped: [...(kept?.dropped ?? []), ...(this.unmarked?.earlier ?? [])],
+      recorded: kept?.recorded ?? nothing(),
       socket,
     };
     this.kept = undefined;
@@ -248,16 +278,17 @@ export class AnswerSeries implements AnswerSeriesReader {
 
   /**
    * The page wrote its SyncStep1 on `socket`: the series that runs ends, and the page records the
-   * messages of the connection until the answer's SyncStep2, or until a marker comes. What the
-   * messages of an answer whose socket closed before its SyncStep2 added goes on into this record.
+   * messages of the connection until the answer's SyncStep2, or until a marker comes. The record
+   * goes on from one whose socket closed before its SyncStep2, apart from what this socket's
+   * messages add.
    */
   syncStep1Written(socket: unknown): void {
     this.closed();
-    const dropped = this.unmarked?.dropped === true ? this.unmarked.added : undefined;
+    const last = this.unmarked;
     this.unmarked = {
-      added: dropped ?? new Map(),
-      continuesDropped: dropped !== undefined,
+      added: new Map(),
       dropped: false,
+      earlier: last?.dropped === true ? [...last.earlier, last.added] : [],
       ended: false,
       socket,
     };
@@ -283,8 +314,9 @@ export class AnswerSeries implements AnswerSeriesReader {
 
   /**
    * `socket` closed: the series that came on it ends, and what it recorded, a kept set included,
-   * is kept for the next connection's series, once a message of it has been applied. Another
-   * socket's close, such as an older one's that closes late, ends nothing.
+   * is kept for the next connection's series, once a message of it has been applied, with what
+   * each answer it answered for added, a close before any part included. Another socket's close,
+   * such as an older one's that closes late, ends nothing.
    */
   socketClosed(socket: unknown): void {
     const unmarked = this.unmarked;
@@ -294,9 +326,12 @@ export class AnswerSeries implements AnswerSeriesReader {
     const running = this.running;
     if (running === undefined || running.socket !== socket) return;
     this.running = undefined;
-    const kept = running.recorded.messages > 0;
-    if (kept) this.kept = running.recorded;
-    this.end(running.recorded, kept);
+    const { dropped, recorded } = running;
+    const kept = recorded.messages > 0 ? recorded : undefined;
+    const answered =
+      kept === undefined || dropped.includes(kept.added) ? dropped : [...dropped, kept.added];
+    if (answered.length > 0) this.kept = { dropped: answered, recorded: kept };
+    this.end(recorded, kept !== undefined);
   }
 
   onEnd(listener: (kept: boolean) => void): () => void {
@@ -379,26 +414,24 @@ export class AnswerSeries implements AnswerSeriesReader {
 
   /**
    * Where `transaction` comes while no marker came since the page's SyncStep1: whether an item
-   * was added by an earlier message of that unmarked answer, up to its SyncStep2 (`Unmarked`);
-   * undefined where no such answer's messages are recorded.
+   * was added by an earlier message of that unmarked answer, up to its SyncStep2, or of one it goes
+   * on from (`Unmarked`); undefined where no such answer's messages are recorded.
    */
   unmarkedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
-    return addedIn(transaction, [this.unmarked?.added]);
+    const unmarked = this.unmarked;
+    return unmarked === undefined
+      ? undefined
+      : addedIn(transaction, [...unmarked.earlier, unmarked.added]);
   }
 
   /**
    * Where `transaction` comes, whether an item was added by an earlier message of an answer whose
-   * socket closed before its last part: of the kept set, while it waits and through the series
-   * that begins with it, whose own messages count with it; and of an answer with no marker,
-   * through the end of the series the next marker begins. Undefined where neither is recorded.
+   * socket closed before its last part, while what that close kept waits and through the series
+   * that begins with it: of the kept set, whose series' own messages count with it, and of an
+   * answer with no marker. Undefined where neither is recorded.
    */
   droppedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
-    const running = this.running;
-    return addedIn(transaction, [
-      this.kept?.added,
-      running?.continuesKept === true ? running.recorded.added : undefined,
-      running?.droppedUnmarked,
-    ]);
+    return addedIn(transaction, [...(this.kept?.dropped ?? []), ...(this.running?.dropped ?? [])]);
   }
 
   /** Takes the last transaction to begin while a message's format cleanup may begin (`cleanup`). */
@@ -428,8 +461,15 @@ export class AnswerSeries implements AnswerSeriesReader {
     }
   };
 
+  /**
+   * Ends the window in which a message's format cleanup may begin, and takes whether the pending
+   * sync keeps the cleanup the series recorded, as Yjs collected nothing of it.
+   */
   private readonly cleaned = (transaction: Y.Transaction): void => {
     if (transaction === this.cleaning) this.cleaning = undefined;
+    else if (this.recordsFormatCleanup(transaction) && !this.syncMayCollect()) {
+      this.running?.recorded.syncKeeps.add(transaction.deleteSet);
+    }
   };
 
   private readonly applied = (): void => {
@@ -442,7 +482,7 @@ export class AnswerSeries implements AnswerSeriesReader {
       if (this.unmarked !== undefined) this.unmarked.ended = true;
       const kept = this.kept;
       this.kept = undefined;
-      if (kept !== undefined) this.end(kept, false);
+      if (kept?.recorded !== undefined) this.end(kept.recorded, false);
       return;
     }
     if (running.applying === "no") return;
@@ -455,13 +495,18 @@ export class AnswerSeries implements AnswerSeriesReader {
   /**
    * Tells the end listeners that a series ended, and whether the next one begins with
    * `recorded`; where it does not, lets go what its messages deleted, as Yjs does at the end of the
-   * transaction that deleted it, which a message of the series kept (`mayCollect`). The listeners
-   * come first: the carry's log records then the messages it held back, which reads that content
-   * and skips what Yjs collected.
+   * transaction that deleted it, which a message of the series kept (`mayCollect`), but for a
+   * format cleanup the pending sync keeps, which it lets go once the server answers it. The
+   * listeners come first: the carry's log records then the messages it held back, which reads that
+   * content and skips what Yjs collected.
    */
   private end(recorded: Recorded, kept: boolean): void {
     for (const listener of this.endListeners) listener(kept);
     if (kept || !this.doc.gc) return;
-    for (const deleteSet of recorded.deletes) Y.tryGc(deleteSet, this.doc.store, this.doc.gcFilter);
+    for (const deleteSet of recorded.deletes) {
+      if (!recorded.syncKeeps.has(deleteSet)) {
+        Y.tryGc(deleteSet, this.doc.store, this.doc.gcFilter);
+      }
+    }
   }
 }

@@ -13,6 +13,7 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { AnswerSeries } from "../src/answer-series";
 import {
   discardPendingEdits,
   listKeptDocuments,
@@ -1158,6 +1159,41 @@ async function retainingPage(
   return { doc, sent, sync: started };
 }
 
+/**
+ * `retainingPage` with the answer series of a reconnect's state answer, as the transport builds
+ * them: the series first, then the sync, which together decide what Yjs may collect. The series
+ * asks the sync whether it keeps a format cleanup the series records unless `asks` is false, as
+ * before it did.
+ */
+async function seriesPage(
+  artifact: string,
+  server: Y.Doc,
+  asks = true
+): Promise<{ doc: Y.Doc; series: AnswerSeries; sync: PendingSync }> {
+  let sync: PendingSync | undefined;
+  let series: AnswerSeries | undefined;
+  const doc = new Y.Doc({
+    gcFilter: () => (sync?.mayCollect() ?? true) && (series?.mayCollect() ?? true),
+  });
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
+  const made = new AnswerSeries(doc, SERVER, asks ? () => sync?.mayCollect() ?? true : undefined);
+  series = made;
+  const started = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange() {},
+    remoteOrigin: SERVER,
+    send() {},
+    store: storeFor(artifact, doc.clientID),
+  });
+  sync = started;
+  cleanups.push(() => {
+    started.destroy();
+    made.destroy();
+  });
+  return { doc, series: made, sync: started };
+}
+
 /** The item of `client` that holds `clock` in a document's store. */
 function itemAt(doc: Y.Doc, client: number, clock: number): Y.Item | Y.GC | undefined {
   return doc.store.clients
@@ -1870,6 +1906,89 @@ test("the document keeps what the page's own unanswered edit deleted, and lets i
 
   expect(itemAt(doc, 100, 4)?.deleted).toBe(true);
   expect(kept(itemAt(doc, 100, 4))).toBe(false);
+});
+
+/**
+ * A writable page over a paragraph reading shared, built as `seriesPage` builds it, makes the s
+ * bold and then italic, each an edit of its own: format items at its client's clocks 0 and 1
+ * around the s, then 2 before the bold one and 3 after the 1. A reconnect's state answer then
+ * comes in two parts: the first, another writer's delete of the s, after which Yjs's format
+ * cleanup deletes the italic item and the bold one before the s, which set nothing any more, in a
+ * local transaction of no origin that the sync records as the page's edit; and the last, which
+ * ends the series. Answers the page, its client, the clock of the italic edit and the updates of
+ * the page's three edits.
+ */
+async function cleanedAfterAPart(asks: boolean) {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const page = await seriesPage(artifact, server, asks);
+  await admit(page.sync, false);
+  const client = page.doc.clientID;
+  const bold = changeOf(page.doc, (doc) => paragraphText(doc).format(0, 1, { bold: true }));
+  const italicAt = Y.getState(page.doc.store, client);
+  const italic = changeOf(page.doc, (doc) => paragraphText(doc).format(0, 1, { italic: true }));
+  const formatCleanups: Uint8Array[] = [];
+  const take = (update: Uint8Array, origin: unknown) => {
+    if (origin === null) formatCleanups.push(update);
+  };
+  page.doc.on("update", take);
+  page.series.opened({});
+  page.series.arriving(false);
+  const removed = changeOf(browserDoc(101, server), (other) => paragraphText(other).delete(0, 1));
+  Y.applyUpdate(page.doc, removed, SERVER);
+  page.doc.off("update", take);
+  page.series.arriving(true);
+  Y.applyUpdate(page.doc, Y.encodeStateAsUpdate(new Y.Doc()), SERVER);
+  expect(formatCleanups).toHaveLength(1);
+  expect([0, 2].map((clock) => itemAt(page.doc, client, clock)?.deleted)).toEqual([true, true]);
+  await eventually("the page's three edits stored", async () =>
+    expect(await rowsOf(artifact)).toHaveLength(3)
+  );
+  return { artifact, client, italicAt, page, updates: [bold, italic, ...formatCleanups] };
+}
+
+/** Whether `doc` holds the bold format item at its `client`'s clock 0, and whether it is live. */
+function boldItem(doc: Y.Doc, client: number): { held: boolean; live: boolean } {
+  const item = itemAt(doc, client, 0);
+  const held =
+    item instanceof Y.Item &&
+    item.content instanceof Y.ContentFormat &&
+    item.content.key === "bold";
+  return { held, live: held && !item.deleted };
+}
+
+test("a format cleanup Yjs ran after a part of a reconnect's answer, which the page records as its own edit, keeps what it deleted past the answer's end; a refusal of the struct beside the item it cleaned, the page's italic, takes the cleanup back with that item, the page's bold, which the recovery row holds live; with the series collecting the cleanup at its end (a control), the recovery row holds the bold deleted", async () => {
+  const read: unknown[] = [];
+  for (const asks of [true, false]) {
+    const { artifact, client, italicAt, page } = await cleanedAfterAPart(asks);
+    const afterTheAnswer = boldItem(page.doc, client);
+    await refuse(page.sync, [[client, italicAt]]);
+    const recovered = new Y.Doc();
+    Y.applyUpdate(recovered, await recoveryUpdate(artifact));
+    read.push([afterTheAnswer, boldItem(recovered, client)]);
+  }
+  expect(read).toEqual([
+    [
+      { held: true, live: false },
+      { held: true, live: true },
+    ],
+    [
+      { held: false, live: false },
+      { held: false, live: false },
+    ],
+  ]);
+});
+
+test("the page lets go what that cleanup deleted once the server answers the cleanup 1, after the answer's end, as it lets go what any edit of the page's deleted", async () => {
+  const { client, page, updates } = await cleanedAfterAPart(true);
+  page.sync.socketOpened();
+  for (const update of updates) page.sync.frameWritten(updateFrame(update));
+  const held = [boldItem(page.doc, client).held];
+  for (let answered = 0; answered < updates.length; answered += 1) {
+    await page.sync.frameReceived(syncStatusFrame(true));
+    held.push(boldItem(page.doc, client).held);
+  }
+  expect(held).toEqual([true, true, true, false]);
 });
 
 test("a reload before the park's transaction commits restores the refused row once, which is refused again and then parks", async () => {

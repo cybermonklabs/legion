@@ -13,16 +13,17 @@ const NEXT_SOCKET = { name: "the next socket" };
 
 /**
  * A page's document with its series, which decides what Yjs may collect as the transport has it
- * decide, and another writer whose typing the page receives.
+ * decide, with `syncMayCollect` the pending sync's answer where given, and another writer whose
+ * typing the page receives.
  */
-function connection() {
+function connection(syncMayCollect?: () => boolean) {
   let mayCollect = () => true;
   const page = new Y.Doc({ gcFilter: () => mayCollect() });
   page.clientID = PAGE;
   const writer = new Y.Doc();
   writer.clientID = WRITER;
-  const series = new AnswerSeries(page, PROVIDER);
-  mayCollect = () => series.mayCollect();
+  const series = new AnswerSeries(page, PROVIDER, syncMayCollect);
+  mayCollect = () => (syncMayCollect?.() ?? true) && series.mayCollect();
   /** What `writer` types, as the update that brings it to the page. */
   const typed = (text: string): Uint8Array => {
     const from = Y.encodeStateVector(page);
@@ -361,9 +362,10 @@ describe("a reconnect's answer series", () => {
    * A page that made the writer's a of ay bold on its own, as format items `PAGE:0` before it and
    * `PAGE:1` after it, then a series whose first message deletes that a: Yjs's format cleanup after
    * that message deletes `PAGE:0`, which sets nothing any more, as a local transaction of no origin.
+   * `syncMayCollect` is the pending sync's answer, where given.
    */
-  const formatted = () => {
-    const parts = connection();
+  const formatted = (syncMayCollect?: () => boolean) => {
+    const parts = connection(syncMayCollect);
     parts.live(parts.typed("ay"));
     parts.page.getText("t").format(0, 1, { bold: true });
     parts.series.opened(SOCKET);
@@ -377,6 +379,26 @@ describe("a reconnect's answer series", () => {
     expect(holds(0, PAGE)).toBe(true);
     message(typed("b"), true);
     expect(holds(0, PAGE)).toBe(false);
+  });
+
+  test("leaves what the format cleanup it recorded deleted to a pending sync that keeps that cleanup as an edit of the page's until the server answers it; the series' end collects it where the sync lets it go (a control)", () => {
+    const held: boolean[] = [];
+    for (const keeps of [true, false]) {
+      // As the pending sync keeps a local transaction of no origin, from its afterTransaction to
+      // its afterTransactionCleanup, through listeners registered after the series' own.
+      let keeping = false;
+      const { deleted, holds, message, page, typed } = formatted(() => !keeping);
+      page.on("afterTransaction", (transaction: Y.Transaction) => {
+        keeping = keeps && transaction.local && transaction.origin === null;
+      });
+      page.on("afterTransactionCleanup", () => {
+        keeping = false;
+      });
+      message(deleted(1));
+      message(typed("b"), true);
+      held.push(holds(0, PAGE));
+    }
+    expect(held).toEqual([true, false]);
   });
 
   test("records no other transaction that begins between that message's afterTransaction and its afterTransactionCleanup (a control): one a listener of that afterTransaction writes, with its own origin or with none, stays apart from the series, and Yjs collects what it deletes", () => {
@@ -439,5 +461,77 @@ describe("a reconnect's answer series", () => {
     expect([copied(earlier, 1), copied(earlier, answered)]).toEqual([true, true]);
     message(typed("d"), true);
     expect([copied(earlier, 1), copied(earlier, answered)]).toEqual([false, true]);
+  });
+
+  /**
+   * An answer with no marker whose first message brings the writer's ab and whose socket closes
+   * before its SyncStep2; then the page's next SyncStep1, and the marker of that answer.
+   */
+  const unmarkedThenMarked = () => {
+    const parts = connection();
+    parts.series.syncStep1Written(SOCKET);
+    parts.message(parts.typed("ab"));
+    parts.series.socketClosed(SOCKET);
+    parts.series.syncStep1Written(NEXT_SOCKET);
+    parts.series.opened(NEXT_SOCKET);
+    return parts;
+  };
+
+  test("keeps what an answer with no marker whose socket closed before its SyncStep2 added across a drop of the series the next marker begins before any part, as a kept set: the series after answers for its items through its end", () => {
+    const { copied, message, series, typed } = unmarkedThenMarked();
+    const kept = (transaction: Y.Transaction) => series.droppedCopies(transaction);
+    series.socketClosed(NEXT_SOCKET);
+    expect(copied(kept, 0)).toBe(true);
+    series.syncStep1Written(SOCKET);
+    series.opened(SOCKET);
+    expect(copied(kept, 0)).toBe(true);
+    message(typed("c"), true);
+    expect(copied(kept, 0)).toBe(false);
+  });
+
+  test("keeps it across a drop of that series after a part, with what the series recorded: the series after answers for both through its end", () => {
+    const { clock, copied, message, series, typed } = unmarkedThenMarked();
+    const part = clock();
+    message(typed("c"));
+    series.socketClosed(NEXT_SOCKET);
+    series.syncStep1Written(SOCKET);
+    series.opened(SOCKET);
+    const kept = (transaction: Y.Transaction) => series.droppedCopies(transaction);
+    expect([copied(kept, 0), copied(kept, part)]).toEqual([true, true]);
+    message(typed("d"), true);
+    expect([copied(kept, 0), copied(kept, part)]).toEqual([false, false]);
+  });
+
+  test("ends what it keeps so with the kept set, at the SyncStep2 of an answer that comes with no marker (a control): that answer's items answer on, and the dropped answer's no longer", () => {
+    const { clock, copied, message, series, typed } = unmarkedThenMarked();
+    series.socketClosed(NEXT_SOCKET);
+    series.syncStep1Written(SOCKET);
+    const answered = clock();
+    message(typed("c"));
+    const earlier = (transaction: Y.Transaction) => series.earlierCopies(transaction);
+    expect([copied(earlier, 0), copied(earlier, answered)]).toEqual([true, true]);
+    message(typed("d"), true);
+    expect([copied(earlier, 0), copied(earlier, answered)]).toEqual([false, true]);
+  });
+
+  test("drops at the marker what the next socket's messages added before it, which read as live frames, from the record that goes on from an answer with no marker whose socket closed before its SyncStep2: the series answers for that answer's items alone, as the marker drops them where no answer was dropped (a control)", () => {
+    const read: boolean[][] = [];
+    for (const drops of [true, false]) {
+      const { clock, copied, message, series, typed } = connection();
+      series.syncStep1Written(SOCKET);
+      message(typed("ab"), !drops);
+      if (drops) series.socketClosed(SOCKET);
+      series.syncStep1Written(NEXT_SOCKET);
+      const live = clock();
+      message(typed("c"));
+      const earlier = (transaction: Y.Transaction) => series.earlierCopies(transaction);
+      expect(copied(earlier, live)).toBe(true);
+      series.opened(NEXT_SOCKET);
+      read.push([copied(earlier, 0), copied(earlier, live)]);
+    }
+    expect(read).toEqual([
+      [true, false],
+      [false, false],
+    ]);
   });
 });

@@ -386,9 +386,10 @@ export class StructuralCarry {
   };
 
   /**
-   * Plans the carry of `transaction` as `reading` reads it. Read alone, it plans nothing for an
-   * element whose copy an earlier message of an answer the page cannot read in one frame brought
-   * (`AnswerSeriesReader.earlierCopies`); a whole reading of the series names the replacer.
+   * Plans the carry of `transaction` as `reading` reads it. It plans nothing for an element whose
+   * copy an earlier message of an answer the page cannot read in one frame brought, outside what
+   * the reading holds (`AnswerSeriesReader.earlierCopies`), whole or not: a whole reading of the
+   * series names the replacer of each element whose copy it holds, and of no other.
    */
   private carry(transaction: Y.Transaction, reading: AnswerReading): void {
     const caret = this.carets.get(transaction);
@@ -402,7 +403,7 @@ export class StructuralCarry {
       this.pendingMoves,
       this.unwrittenDeletes(),
       parked === undefined ? undefined : () => parksMore(parked, this.doc),
-      reading.whole ? undefined : this.series?.earlierCopies(transaction)
+      this.series?.earlierCopies(transaction)
     );
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {

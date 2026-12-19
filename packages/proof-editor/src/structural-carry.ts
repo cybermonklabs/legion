@@ -101,7 +101,8 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * frame parks nothing more, and the paste withholds the same placements. It is asked only where
  * the plan would make such a placement, or keeps a record whose paste may. `earlierCopy` answers,
  * where given, whether an earlier message of an answer the page cannot read in one frame added an
- * item: the plan carries nothing for an element whose copy one did (`ReplacedUnits.replaced`).
+ * item: the plan carries nothing for an element whose copy one did and `transaction`, which may be
+ * a view of a reconnect's answer so far, did not (`ReplacedUnits.replaced`).
  */
 export function planCarry(
   transaction: Y.Transaction,

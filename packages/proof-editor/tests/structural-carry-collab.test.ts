@@ -873,6 +873,96 @@ describe("carries text typed into a body row a promotion took", () => {
       ["the typing first"]
     );
   });
+  /**
+   * While Bob is offline, Alice adds a table after Peer, and Bob reconnects: to a server process
+   * that writes no marker, whose answer as ygo cuts it brings the table and ends; or, for `"a kept
+   * set"`, to one that writes it, his socket dropping after the answer's first message, which
+   * brings the table. Then Bob types Q at the end of A1, the first body cell, and Carol, who has
+   * not had his Q, deletes the header row, which gives its paragraph A1's block id: her frame
+   * reaches him live, or, after the drop, as the room's broadcast after his next SyncStep1 and
+   * before that answer's marker. Answers what every page and the server read of A1's text.
+   */
+  const promotesAnAnsweredTable = async (window: "no marker" | "a kept set") => {
+    let read: string[] = [];
+    const options = {
+      carol: true,
+      clients: CAROL_ALICE_BOB,
+      marker: window === "a kept set",
+      relay: "room" as const,
+    };
+    await withRoom("Peer\n", options, async (room) => {
+      const { alice, bob, carol } = room;
+      if (carol === undefined) throw new Error("the room has no Carol");
+      room.disconnect(bob);
+      const { state } = alice.view;
+      const table = parse("| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |").child(0);
+      alice.view.dispatch(
+        state.tr.insert(state.doc.content.size, state.schema.nodeFromJSON(table.toJSON()))
+      );
+      room.sync();
+      await room.settle();
+      const unitId = textblockId(alice.view.state.doc, "A1");
+      const carolPromotes = (): Uint8Array => {
+        const written: Uint8Array[] = [];
+        const write = (update: Uint8Array) => written.push(update);
+        carol.doc.on("update", write);
+        placeInCell(carol.view, 0, 0);
+        expect(runTableAction(carol.view, tableContext(carol.view), "delete-row")).toBe(true);
+        carol.doc.off("update", write);
+        return Y.mergeUpdates(written);
+      };
+      if (window === "no marker") {
+        room.reconnect(bob);
+        await room.settle();
+        typesAs(bob.view, unitId, 2, "Q", "human:bob");
+        carolPromotes();
+        room.send(carol);
+      } else {
+        room.reconnect(bob, "as ygo cuts it, the socket dropping after one");
+        await room.settle();
+        typesAs(bob.view, unitId, 2, "Q", "human:bob");
+        const promotion = carolPromotes();
+        room.sync();
+        await room.settle();
+        room.reconnect(bob, "as ygo cuts it", undefined, () => room.receive(bob, promotion));
+      }
+      await room.settle();
+      expectConverged(room);
+      read = [...room.pages.map((page) => page.doc), room.server].map((doc) =>
+        textOf(elementById(doc, unitId))
+      );
+    });
+    return read;
+  };
+  const WINDOWS = [
+    [
+      "no marker",
+      "a server process that writes no marker, whose answer as ygo cuts it brings the table and ends; live after it",
+      withoutTheUnmarkedRule,
+    ],
+    [
+      "a kept set",
+      "a server process that writes the marker, and his socket drops after the answer's first message, which brings the table; while he is offline",
+      withoutTheDroppedRule,
+    ],
+  ] as const;
+  for (const [window, steps, withoutTheRule] of WINDOWS) {
+    test(`while Bob is offline, Alice adds a table; Bob reconnects to ${steps}, he types Q at the end of A1, the first body cell, and Carol, before his Q reaches her, deletes the header row, which gives the header's paragraph, an element that answer brought, A1's block id: her promotion's copy is her own, so his Q is carried, as with no element withheld for a copy that answer brought (a control); with the promoted element counted as such a copy (a control), his Q is lost`, async () => {
+      const read = await promotesAnAnsweredTable(window);
+      expect(read).toEqual(["A1Q", "A1Q", "A1Q", "A1Q"]);
+      let lifted: string[] = [];
+      await withoutTheRule(async () => {
+        lifted = await promotesAnAnsweredTable(window);
+      });
+      expect(lifted).toEqual(read);
+      const counted = spyOn(carryRead, "gaveBlockId").mockReturnValue(false);
+      try {
+        expect(await promotesAnAnsweredTable(window)).toEqual(["A1", "A1", "A1", "A1"]);
+      } finally {
+        counted.mockRestore();
+      }
+    });
+  }
 });
 
 describe("carries text typed into a body row table repair promoted", () => {
@@ -3576,6 +3666,104 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
           await withoutTheDroppedRule(() => readsOf(seed(), reconnects, alone));
         });
       }
+      /**
+       * Runs `run` with the earlier-copy test only where the carry reads a message alone, a
+       * control: as before it ran in a reading of the series as one frame too, whose plan reads a
+       * view of the series in place of the transaction (`answerReading`).
+       */
+      const onlyWhereNotWhole = async <T>(run: () => Promise<T>): Promise<T> => {
+        const plan = carryPlanner.planCarry;
+        const gated = spyOn(carryPlanner, "planCarry").mockImplementation(
+          (transaction, own, log, pending, unwritten, parks, earlierCopy) =>
+            plan(
+              transaction,
+              own,
+              log,
+              pending,
+              unwritten,
+              parks,
+              Object.getPrototypeOf(transaction) === Y.Transaction.prototype
+                ? earlierCopy
+                : undefined
+            )
+        );
+        try {
+          return await run();
+        } finally {
+          gated.mockRestore();
+        }
+      };
+      /**
+       * The row's steps, then, while Bob is still offline, Carol Tabs X, the second item of
+       * another list. Bob reconnects, and his socket drops after the answer's first message, which
+       * brings both copies; Alice types z in last, which the room gets; he reconnects, and the
+       * room's broadcast of her z comes after his SyncStep1 and before the answer's marker; the
+       * answer's SyncStep2 deletes both items. Every page's carry is off where `carry` is false, as
+       * at main. Answers what every page and the server read of the unit.
+       */
+      const withASecondReplacement = async (carry = true) => {
+        let read: string[][] = [];
+        const markdown = `${listSeed(unitText, { last: true })}\nbetween\n\n- other\n- X\n`;
+        await withRoom(markdown, { ...OPTIONS, carol: true }, async (room) => {
+          setSystemTime(new Date("2026-12-01T00:00:00Z"));
+          if (!carry) for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
+          const { bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no Carol");
+          const unitId = textblockId(bob.view.state.doc, unitText);
+          await edits(room, unitId);
+          caretAt(
+            carol.view,
+            positionIn(carol.view.state.doc, textblockId(carol.view.state.doc, "X"))
+          );
+          expect(pressKey(carol.view, "Tab").defaultPrevented).toBe(true);
+          room.sync();
+          await room.settle();
+          room.reconnect(bob, "as ygo cuts it, the socket dropping after one");
+          await room.settle();
+          const z = aliceTypesZ(room);
+          room.sync();
+          await room.settle();
+          room.reconnect(bob, "as ygo cuts it", undefined, () => room.receive(bob, z));
+          await room.settle();
+          read = [...room.pages.map((page) => page.doc), room.server].map((doc) =>
+            liveTokens(doc, unitId).map(({ look }) => describeLook(look))
+          );
+        });
+        return read;
+      };
+      test(`${steps}, and Carol Tabs X, an item of another list; Bob reconnects, and his socket drops after the answer's first message, which brings both copies; Alice types z in last, which the room gets; he reconnects, and the room's broadcast of her z comes after his SyncStep1 and before the answer's marker, so her z's clocks part her kept copy from the answer's, while Carol's stays in it; the answer's SyncStep2 deletes both items, and its series, read as one frame for Carol's copy, plans no carry for the item Alice replaced, whose copy the kept set brought outside that frame: ${atMain[2]}; with the earlier-copy test only where a reading is not whole (a control), ${alone[2]}`, async () => {
+        const looksOf = (looks: readonly string[]) => Array.from({ length: 4 }, () => [...looks]);
+        const read = await withASecondReplacement();
+        expect(read).toEqual(looksOf(atMain[1]));
+        expect(await withASecondReplacement(false)).toEqual(read);
+        expect(await onlyWhereNotWhole(withASecondReplacement)).toEqual(looksOf(alone[1]));
+      });
+      /**
+       * Bob reconnects to a server process that writes no marker, and his socket drops after the
+       * answer's first message, which brings Alice's copy; he reconnects to one that writes it,
+       * and his socket drops right after its marker, before any part, the series keeping nothing
+       * at that drop where `unchained`; he reconnects again.
+       */
+      const dropsTwice = (unchained: boolean) => async (room: Room) => {
+        await withoutTheMarker(async () => {
+          room.reconnect(room.bob, "as ygo cuts it, the socket dropping after one");
+          await room.settle();
+        });
+        const { bob } = room;
+        bob.socket = {};
+        bob.series.socketOpened(bob.socket);
+        bob.series.syncStep1Written(bob.socket);
+        bob.series.opened(bob.socket);
+        if (unchained) await withoutTheKeptSet(async () => room.disconnect(bob));
+        else room.disconnect(bob);
+        room.reconnect(bob);
+        await room.settle();
+      };
+      test(`${steps}; Bob reconnects to a server process that writes no marker, and his socket drops after the answer's first message, which brings Alice's copy; he reconnects to one that writes it, and his socket drops after its marker, before any part; he reconnects again, and that answer's delete, which its series reads alone, plans no carry for the item, since the first answer brought its copy, whose record waited with what the second drop kept: ${atMain[2]}; with nothing kept at the second drop (a control), ${alone[2]}`, async () => {
+        const read = await readsOf(seed(), dropsTwice(false), atMain);
+        expect(read).toEqual(await atMainOf(dropsTwice(false)));
+        await readsOf(seed(), dropsTwice(true), alone);
+      });
     }
     /**
      * Bob reconnects and the answer's SyncStep2 never comes; then the delete that SyncStep2 held

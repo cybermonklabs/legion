@@ -163,6 +163,25 @@ export function blockIdBefore(transaction: Y.Transaction, type: Y.XmlElement): s
 }
 
 /**
+ * Whether `transaction` gave `element` its block id, `blockId`: it wrote the element's live
+ * `blockId` entry, and the element held another block id before it, or none, as a header-row
+ * promotion gives the block id of an element it replaces to one that stood before.
+ */
+export function gaveBlockId(
+  transaction: Y.Transaction,
+  element: Y.XmlElement,
+  blockId: string
+): boolean {
+  const entry = element._map.get(BLOCK_ID_ATTR);
+  return (
+    entry !== undefined &&
+    !entry.deleted &&
+    addedBy(transaction, entry) &&
+    blockIdBefore(transaction, element) !== blockId
+  );
+}
+
+/**
  * `transaction`, a message of a reconnect's state answer, as the series so far in one frame: a
  * view of it whose `beforeState` starts each of another writer's clients where the series'
  * messages began adding to it, and whose delete set holds what every message of the series
