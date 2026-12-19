@@ -19,6 +19,9 @@ import (
 // Recording a round is asynchronous: without the ask-only pass, a registration just after a full
 // walk could need one minute to record the round and another full minute to enqueue its ask.
 // Both passes share this flow and the controller's walk turn, preserving queued-ask deduplication.
+// Each issue's standing replacement records that the walk hands on (standingReplacements), and
+// each replacement it decides, run on a goroutine of their own, registered active until they
+// return, so no read of the API server holds a pass.
 func (s *supervision) schedulePodUpdates(ctx context.Context) {
 	tick := time.NewTicker(s.plan.orphanSweep / 2)
 	defer tick.Stop()
@@ -42,9 +45,19 @@ func (s *supervision) schedulePodUpdates(ctx context.Context) {
 		mode := "asks"
 		if full {
 			mode = "walk"
-			replacements := s.walkPodUpdates(ctx, claims)
+			replacements, finishing := s.walkPodUpdates(ctx, claims)
 			walkSeconds = time.Since(step).Seconds()
 			step = time.Now()
+			// The walk registered each of these issues active under its turn; each goroutine ends
+			// that registration, so none is skipped here, even once ctx has ended.
+			for _, f := range finishing {
+				s.wg.Add(1)
+				go func(f standingRecords) {
+					defer s.wg.Done()
+					defer s.endPodReplacement(f.issue)
+					s.finishStanding(pg.Worker(ctx, pg.ClassSupervise), f)
+				}(f)
+			}
 			for _, replace := range replacements {
 				if ctx.Err() != nil {
 					return

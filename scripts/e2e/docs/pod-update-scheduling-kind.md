@@ -3,7 +3,7 @@
 This proof boots the whole daemon over real Postgres and runs issue pods through the configured Agent Sandbox factory under gVisor.
 It measures enqueue and replacement-decision deadlines on the wall clock, not replacement completion time.
 The scheduler ticks every half minute and alternates its two passes: the full walk at every second tick keeps its one-minute opening cadence, and the tick between two walks runs an ask-only settle pass.
-Workspace reads and runtime replacements run independently per issue, outside that scheduling loop.
+Workspace reads, runtime replacements and each issue's finish of its standing replacement records run independently per issue, outside that scheduling loop.
 
 ```sh
 LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh
@@ -24,7 +24,7 @@ A GKE build or grade worker cannot run this proof: those workers reject privileg
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
 `.github/e2e-scripts.json` registers this proof as one row of the existing hosted `e2e.yaml` route, with `dispatch_only` and `head_worker_image`.
 Run `gh workflow run e2e.yaml --ref <branch> -f script=pod-update-scheduling-kind.sh`.
-The 350-minute hosted limit covers the four sequential driver builds, three twenty-minute main/control cases and ten hold, restart and near-bound cases, with setup and teardown headroom.
+The 350-minute hosted limit covers the five sequential driver builds, the main case with its two controls, the standing-records case with its control, and ten hold, restart and near-bound cases, with setup and teardown headroom.
 The script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest when `LEGION_E2E_IMAGE` is unset.
 An explicit digest must also be built from that exact head: the image's own `legion version` is checked before the builds, and its output is retained as `worker-image-version.txt`.
 An older compatible image or a merge-ref image is not accepted.
@@ -97,6 +97,7 @@ Then B ends and reports; C receives its ask, ends its turn and reports settled b
 The driver reads the claims to establish C's missing answer as the sole remaining hold.
 No decision may precede Q's bound.
 A decision is required by bound plus two minutes while both barriers remain blocked.
+Each P and Q decision is judged on its time: the decision line, or, for a build that writes none, the start of the issue's first runtime replacement call (`decided-before-bound/SCHED-1`, `decided-by-deadline/SCHED-2`).
 All P and Q deadlines are collected before any requirement failure ends the test.
 The driver prints `Q-BOUND-OBSERVED` even when the negative control never asks C or decides P.
 
@@ -104,6 +105,20 @@ After Q's deadline, P's call is released independently of the twenty-minute orph
 Eventual completion is checked separately and receives no two-minute completion limit.
 The completed orphan pass must log a step of at least 1,200 seconds.
 P's separately logged operation duration must span Q's bound plus two minutes.
+
+## Standing-records case
+
+`records` proves that other issues' standing replacement records delay neither an ask nor a decision at the bound.
+The replacement calls of two other issues' rounds fail before they reach the cluster, so each round's record stands, and each read of whether their act was made fails at once.
+Once Q's round is recorded open, each such read waits until Q's effective bound plus three minutes and then fails, as reads of an API server that does not answer would.
+The wrapper holds reads of those two issues only and never takes the runtime's pod turn.
+Q's A and B are asked and answer.
+Q's C resumes once the wrapper records a held read in flight, must be ready and round-bearing at least two minutes before Q's bound, and reports settled without answering, so it is Q's only hold.
+
+Each of Q's asks must come within two minutes of `max(openedAt, LastReady)`, and Q's decision within two minutes of its bound, judged as in the main case.
+Neither standing issue may be decided again after its failed call while its record stands.
+For each standing issue the wrapper must have held one read from before Q's bound to the hold's end, and the daemon must log a finish of its records over that read with its start, end and seconds.
+The `within-30s` checks pass on time and fail only for a miss of more than 30 seconds: they judge the `standing` control.
 
 ## Other cases
 
@@ -120,7 +135,7 @@ The script removes its fixture namespace's Sandboxes and claims between cases.
 | `unread` | The wrapper fails a real pod's read while every other input is valid; no decision or replacement crosses it past bound plus two minutes; restoring the read gives the decision two minutes, not a fresh grace. |
 | `gone` | The real runtime confirms the fixture pod is gone; the existing round ends without a replacement call. |
 | `restart` | Committed asks remain queued while publication is blocked; daemon restart retains the stored round and row IDs; two scheduling opportunities insert no duplicate; release publishes once on the correct role topic. |
-| `nearbound` | C resumes during the final minute; the driver prints readiness and the original effective bound and requires the bound decision without extending grace. |
+| `nearbound` | C resumes during the final minute and must become ready in the round's pod in that minute (`nearbound-C-ready`); the driver prints readiness and the original effective bound and requires the bound decision without extending grace. |
 
 Before an intentional daemon stop in the restart and split cases, each live agent acknowledges an explicit quiet plan after finishing its earlier HTTP posts.
 Only then does the fixture stop the daemon; after boot serves again, it releases that plan.
@@ -143,8 +158,8 @@ The resume lets them out one a minute: the first ends the hold, and the second, 
 
 ## Driver controls
 
-The script builds four static e2e-tagged test binaries, one at a time.
-The cases run head-main first, then the other head cases shortest first, then the base, partial and holdgate controls, so a setup fault every case shares shows in the first case's log.
+The script builds five static e2e-tagged test binaries, one at a time.
+The cases run head-main and head-records first, then the other head cases shortest first, then the base, partial, holdgate and standing controls, so a setup fault every case shares shows in the first case's log.
 
 - `head`: the checkout's working source.
 
@@ -156,10 +171,16 @@ The cases run head-main first, then the other head cases shortest first, then th
 - `holdgate`: a scratch copy of the checkout with the preserved suspension gates bypassed at the bound in both `completePodUpdate` and the fresh `replacePodForRound` check.
   The mutant carries the real pod's process through to the attempted replacement, while leaving the runtime's final hold check intact.
 
-The base must fail on missing/late P and Q C enqueues, missing P decision and Q's decision deadline, while still collecting Q's observation.
+- `standing`: an archive of exactly `9b6ba5cb924b896dee803de008261bf209a4629a`, this change before its finish of standing records left the walk's turn, overlaid with only the current fixture.
+  It needs no seam and no adapted call.
+
+Every control is judged on the times it reached: a committed ask row, a runtime replacement call or a decision line against its deadline.
+A log line an old build does not write fails no control on its own.
+The base must fail on missing or late P and Q C enqueues, read from the committed ask rows, on P's decision before its bound and on Q's decision deadline, both read from the runtime replacement calls, while still collecting Q's observation.
 The partial fix must fail Q's enqueue and decision deadlines while P blocks its independent loop inline.
 The H mutant must fail at `hold-crossed/holding`, not at setup or a timeout.
 The runtime's final replacement checks remain real in that mutant.
+The standing control holds every walk and ask pass in a held read, so it must miss C's ask deadline and Q's decision deadline by more than 30 seconds each (`within-30s/ask/…-sched-40-tester`, `within-30s/call/SCHED-40`).
 Every mutation refuses a missing or ambiguous anchor and touches scratch copies only.
 Existing tests are not changed or weakened.
 
@@ -205,7 +226,7 @@ The twenty-minute barrier must be attributed to `orphansSeconds`.
 `supervise: pod update scheduling pass completed` records `mode` (`walk` or `asks`), `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `walkSeconds`, `asksSeconds`, `dispatchSeconds` and `activeReplacements`.
 The durations measure the pass's actual claim read, full walk, ask-only settlement and asynchronous dispatch work, with zero for steps that mode does not run.
 They include no asynchronous replacement time.
-The active count is read after dispatch from the same bookkeeping that keeps recovery away from live operations.
+The active count is read after dispatch from the same bookkeeping that keeps recovery away from live operations, so it counts each issue whose standing records are being finished too.
 
 ### Completed replacement operation
 
@@ -215,8 +236,12 @@ The outcome `error` covers a runtime call that failed and a store that refused t
 A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.
 Emit once per actual operation, including a deliberately held call that expires, separately from sweep timing.
 
-A launch into a round's pod after its bound retains the existing launch behavior.
-Production collection records those launches and their interval until replacement separately; this proof makes no work-preservation claim for them.
+### Completed standing-records finish
+
+`supervise: pod update standing records finish completed` records `issue`, the number of its standing `records` the finish was handed, `startedAt`, `completedAt` and numeric `seconds`.
+Emit once per finish, whatever it decided of each record: that is how long the issue stayed out of the walk's decisions and the controller's requests.
+
+A launch into a round's pod after its bound retains the existing launch behavior; this proof makes no work-preservation claim for it.
 
 ## Commands and evidence
 

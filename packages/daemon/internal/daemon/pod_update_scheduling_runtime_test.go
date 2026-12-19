@@ -20,6 +20,7 @@ const (
 	schedulingDecisionLog  = "supervise: pod update replacement decided"
 	schedulingSweepLog     = "supervise: orphan sweep completed"
 	schedulingOperationLog = "supervise: pod update replacement operation completed"
+	schedulingFinishLog    = "supervise: pod update standing records finish completed"
 	schedulingGrace        = 10 * time.Minute
 	schedulingLimit        = 2 * time.Minute
 	schedulingOrphanHold   = 20 * time.Minute
@@ -63,6 +64,14 @@ type schedulingRuntime struct {
 	orphan       *schedulingBarrier
 	replacements map[string]*schedulingBarrier
 	awaiting     map[claim.Token]runtime.Locator
+	// failReplace, failAct and actHeldUntil make the slow-recovery case's standing records: a
+	// replacement call of a failReplace issue fails before it reaches the cluster, so its record
+	// stands, and each read of a failAct issue's acts fails, so the record stands again. A read
+	// fails at once, or, while actHeldUntil is ahead, at that time, as reads of an API server that
+	// does not answer would.
+	failReplace  map[string]bool
+	failAct      map[string]bool
+	actHeldUntil time.Time
 }
 
 func (r *schedulingRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -144,7 +153,11 @@ func (r *schedulingRuntime) ReplacePod(ctx context.Context, k runtime.Known, due
 	defer func() { finish(err) }()
 	r.mu.Lock()
 	b := r.replacements[issue]
+	failed := r.failReplace[issue]
 	r.mu.Unlock()
+	if failed {
+		return errors.New("proof: the API server did not answer the replacement call")
+	}
 	if b != nil {
 		b.once.Do(func() { close(b.entered) })
 		// The actual call is normally bounded to one sweep interval. The proof's barrier is
@@ -191,8 +204,23 @@ func (r *schedulingRuntime) IssuePodDrift(ctx context.Context, issue, pod string
 	return r.injected(issue, reasons, err)
 }
 
-func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	return r.real.ReadAct(ctx, issue, act, decide)
+func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) (err error) {
+	r.mu.Lock()
+	failed, until := r.failAct[issue], r.actHeldUntil
+	r.mu.Unlock()
+	if !failed {
+		return r.real.ReadAct(ctx, issue, act, decide)
+	}
+	finish := r.record("ReadAct", issue, "")
+	defer func() { finish(err) }()
+	if wait := time.Until(until); wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return errors.New("proof: the API server answered neither read of the act")
 }
 func (r *schedulingRuntime) IssuePod(issue string) (string, bool) { return r.real.IssuePod(issue) }
 func (r *schedulingRuntime) IssuePodImage(issue string) runtime.PodImage {

@@ -25,6 +25,9 @@ pg=$cluster-pg
 nats=$cluster-nats
 driver=$cluster-driver
 base=b7563a8277b6f7c0f422231635dc920d5f053ce0
+# standing is this change before its finish of standing replacement records left the walk's turn:
+# the control of the standing-records case, which needs no seam laid over it.
+standing=9b6ba5cb924b896dee803de008261bf209a4629a
 head_revision=$(git -C "$root" rev-parse HEAD)
 image=${LEGION_E2E_IMAGE:-}
 failed=0
@@ -73,13 +76,17 @@ printf '%s\n' "$image_version" >"$evidence/worker-image-version.txt"
 
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null; then
-  git -C "$root" fetch --depth 1 --no-tags origin "$base"
-fi
-mkdir "$work/base" "$work/partial" "$work/holdgate"
+for commit in "$base" "$standing"; do
+  if ! git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    git -C "$root" fetch --depth 1 --no-tags origin "$commit"
+  fi
+done
+mkdir "$work/base" "$work/partial" "$work/holdgate" "$work/standing"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
-# Only current fixture files are laid over the exact base; no scheduling fix is copied.
+git -C "$root" archive "$standing" | tar -C "$work/standing" -xf -
+# Only current fixture files are laid over the exact base and standing trees; no scheduling fix is copied.
 cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/base/packages/daemon/internal/daemon/"
+cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/standing/packages/daemon/internal/daemon/"
 cp -a "$work/base/." "$work/partial/"
 # The hold-gate mutant uses the current working source, including an uncommitted scheduler fix.
 # Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
@@ -168,6 +175,7 @@ JS
 CGO_ENABLED=0 go -C "$work/base/packages/daemon" test -c -tags e2e -o "$work/base.test" ./internal/daemon
 CGO_ENABLED=0 go -C "$work/partial/packages/daemon" test -c -tags e2e -o "$work/partial.test" ./internal/daemon
 CGO_ENABLED=0 go -C "$work/holdgate/packages/daemon" test -c -tags e2e -o "$work/holdgate.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$work/standing/packages/daemon" test -c -tags e2e -o "$work/standing.test" ./internal/daemon
 
 begin cluster
 if [ -z "${LEGION_E2E_KIND:-}" ]; then kind_sandbox_install_kind "$work"; fi
@@ -187,7 +195,10 @@ docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null || fail 'Postgr
 run_case() {
   local arm=$1 variant=$2 test=$3 db=${1}_${2} status=0 dir=$evidence/$1-$2 missing
   local revision=$base
-  case $arm in head|holdgate) revision=$head_revision ;; esac
+  case $arm in
+    head | holdgate) revision=$head_revision ;;
+    standing) revision=$standing ;;
+  esac
   begin "$arm-$variant"
   mkdir -p "$dir/home" "$dir/tmp"
   docker exec "$pg" createdb -U postgres "$db"
@@ -221,17 +232,26 @@ run_case() {
     if [ "$status" -eq 0 ] || ! grep -Fq 'OBSERVATIONS-COMPLETE' "$dir/driver.log"; then
       note "$arm control failed to reach its assertion boundary (status $status)"; failed=1
     fi
-    if [ "$arm" = holdgate ]; then
-      grep -Fq 'FAIL hold-crossed/holding:' "$dir/driver.log" || { note 'hold control did not reject crossing H'; failed=1; }
-    else
-      grep -Fq 'Q-BOUND-OBSERVED' "$dir/driver.log" || { note 'control omitted Q bound observation'; failed=1; }
-      grep -Eq 'FAIL ask-row/.*sched-2-tester:' "$dir/driver.log" || { note 'control did not reject missing Q C enqueue'; failed=1; }
-      grep -Fq 'FAIL decision/SCHED-2:' "$dir/driver.log" || { note 'control did not reject Q decision deadline'; failed=1; }
-      if [ "$arm" = base ]; then
-        grep -Eq 'FAIL ask-row/.*sched-1-tester:' "$dir/driver.log" || { note 'base did not reject missing P C enqueue'; failed=1; }
-        grep -Fq 'FAIL P-decision:' "$dir/driver.log" || { note 'base did not reject missing P decision'; failed=1; }
-      fi
-    fi
+    # A control is judged on the times it reached: a committed ask row, a runtime replacement
+    # call or a decision line against its deadline, never a log line an old build does not write.
+    case $arm in
+      holdgate)
+        grep -Fq 'FAIL hold-crossed/holding:' "$dir/driver.log" || { note 'hold control did not reject crossing H'; failed=1; }
+        ;;
+      standing)
+        grep -Eq 'FAIL within-30s/ask/.*sched-40-tester:' "$dir/driver.log" || { note "standing control did not miss C's ask deadline by 30 s"; failed=1; }
+        grep -Fq 'FAIL within-30s/call/SCHED-40:' "$dir/driver.log" || { note "standing control did not miss Q's decision deadline by 30 s"; failed=1; }
+        ;;
+      *)
+        grep -Fq 'Q-BOUND-OBSERVED' "$dir/driver.log" || { note 'control omitted Q bound observation'; failed=1; }
+        grep -Eq 'FAIL ask-(row|deadline)/.*sched-2-tester:' "$dir/driver.log" || { note 'control did not reject missing or late Q C enqueue'; failed=1; }
+        grep -Fq 'FAIL decided-by-deadline/SCHED-2:' "$dir/driver.log" || { note 'control did not reject Q decision deadline'; failed=1; }
+        if [ "$arm" = base ]; then
+          grep -Eq 'FAIL ask-(row|deadline)/.*sched-1-tester:' "$dir/driver.log" || { note 'base did not reject missing or late P C enqueue'; failed=1; }
+          grep -Fq 'FAIL decided-before-bound/SCHED-1:' "$dir/driver.log" || { note 'base did not reject missing or late P decision'; failed=1; }
+        fi
+        ;;
+    esac
   fi
   # Each next case starts with its own database, NATS reset and no Sandbox from the previous case.
   kind_k -n legion delete sandboxes --all --wait=true --timeout=300s
@@ -242,12 +262,14 @@ run_case() {
 # fault that every case shares shows in the first case's log; the controls' expected failures come
 # last.
 run_case head main TestPodUpdateSchedulingLive
+run_case head records TestPodUpdateSchedulingRecordsLive
 for variant in gone fallback restart nearbound holding noprocess unread split pause; do
   run_case head "$variant" TestPodUpdateSchedulingHoldsLive
 done
 run_case base main TestPodUpdateSchedulingLive
 run_case partial main TestPodUpdateSchedulingLive
 run_case holdgate holding TestPodUpdateSchedulingHoldsLive
+run_case standing records TestPodUpdateSchedulingRecordsLive
 
 begin report-controls
 if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-holding/cohort.json" ]; then

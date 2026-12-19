@@ -114,13 +114,13 @@ type supervision struct {
 	podUpdateOpened   map[string]podUpdateOpening
 	// podUpdateWalk is the turn the sweep's walk over the issues (walkPodUpdates) and the
 	// controller's request for one issue's round (requestPodUpdate) each hold: the walk from before
-	// its read of the pause holds, through its finish of each standing replacement record
-	// (finishReplacements, two API server reads of up to 30 seconds for each) and its read of the
-	// project's limits, to the last opening it makes on them; the request from its read of the
-	// claims to its post. The request comes on an API goroutine, and an opening weighed against
-	// limits another opening has moved since they were read would take the project over them: two
-	// openings each reading the one slot left. The sweep's replacements and its reads of kept pods
-	// run after the walk, outside it, since each waits on a pod. It is a one-slot semaphore rather
+	// its read of the pause holds, through its read of the standing replacement records
+	// (standingReplacements) and of the project's limits, to the last opening it makes on them; the
+	// request from its read of the claims to its post. The request comes on an API goroutine, and an
+	// opening weighed against limits another opening has moved since they were read would take the
+	// project over them: two openings each reading the one slot left. The sweep's replacements, its
+	// reads of kept pods and its finish of standing records run after the walk, outside it, since
+	// each waits on a pod or on the API server. It is a one-slot semaphore rather
 	// than a mutex so the request waits for it only while its own context lives and at most
 	// roundRecordBound (postRequestedPodUpdate), as stream.Conn's negotiation is, and is refused
 	// POD_UPDATE_BUSY after that; the walk waits for it as long as it takes. podUpdateWalkOnce makes
@@ -129,8 +129,10 @@ type supervision struct {
 	podUpdateWalkOnce sync.Once
 	podUpdateWalk     chan struct{}
 	// podUpdateActive covers each scheduling replacement from dispatch through its final end
-	// posts, including time before the runtime takes the pod's launch turn. Recovery must not
-	// mistake that interval for an abandoned act. The scheduler alone starts these operations;
+	// posts, including time before the runtime takes the pod's launch turn, and each finish of an
+	// issue's standing replacement records (finishStanding), which the walk registers under its
+	// turn. Recovery must not mistake that interval for an abandoned act, and a controller's
+	// request opens no round over such an issue. The scheduler alone starts these operations;
 	// their goroutines remove their issue only after all record and round work returns.
 	podUpdateActiveMu sync.Mutex
 	podUpdateActive   map[string]bool
@@ -199,7 +201,7 @@ type supervision struct {
 	// round (endPodUpdates), where the hook writes one of another round of the issue, and at the
 	// first sweep that finds no claim of the issue that has not retired (forgetLaunchRounds).
 	// Nothing of it is in the store: a restart forgets it, and the sweep then ends the round as the
-	// replacement from the record the launch wrote in the store (finishReplacements), whose end
+	// replacement from the record the launch wrote in the store (finishStanding), whose end
 	// names the members by the same rule (lostClaims), where each machine built over its stored
 	// claim reads its set of pods as unknown wherever the stored claim shows a session (supervise's
 	// bootRegisteredPods). A mutex of its own, never held across a runtime call, because the hook

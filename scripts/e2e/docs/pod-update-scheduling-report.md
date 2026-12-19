@@ -27,11 +27,10 @@ Unknown input is omitted or marked unknown, never filled from an assumption.
 
 | Field | Meaning |
 | --- | --- |
-| `source` | `fixture` or `production`. |
+| `source` | `fixture`, the one source the command takes: the [kind proof](pod-update-scheduling-kind.md)'s captured cohort. |
 | `observationStarted`, `observedAt` | Start and final collection times as RFC 3339 timestamps. |
 | `clockKnown` | True only when the collector has established consistent database, daemon and observation clocks. |
 | `provenance.revision` | Exact source revision of the tested/running daemon. |
-| Production provenance | Also requires `image`, `processStartedAt`, `configuration`, `deploymentEvidence` and `containsMerge: true`; a newer default-branch commit is not deployment evidence. |
 | `claims` | Independently selected claim snapshots, including those whose enqueue never appears. |
 | `rounds` | Independently selected rounds, including those whose decision never appears. |
 | `slowSteps` | Completed slow-step intervals: `step`, `startedAt`, `endedAt`, numeric `seconds`, `sharedSweep: true` for a step that blocks the old shared sweep path. |
@@ -92,7 +91,7 @@ Each `rounds` element contains:
 
 A decision crossing a recorded standing hold fails.
 A confirmed gone pod must end without replacement.
-Unknown bound, hold, clock, readiness, identity or deployment evidence makes the affected case inconclusive, never a pass.
+Unknown bound, hold, clock, readiness, identity or provenance evidence makes the affected case inconclusive, never a pass.
 
 ## Captured fixture controls
 
@@ -117,61 +116,11 @@ The third moves only completion five minutes later and requires the timely decis
 The fourth independently removes readiness and bound inputs and requires the affected cases to be inconclusive and the overall report not to pass.
 If the scheduler proof is still red and supplies no timely decision, the controls report that missing prerequisite instead of inventing a captured positive case.
 
-## Bounded production procedure
+## Verdict
 
-1. Resolve the running daemon's image digest and process provenance to an exact source commit, and establish that the commit contains the deployed merge.
-   Retain the workload specification/image ID, process start time, source provenance and relevant effective settings.
-   Do not substitute a current default-branch revision for the running process's revision.
+`report` passes only when every selected evaluable case passes and at least one evaluable ask and one evaluable bound decision pass during an overlapping slow step: a `slowSteps` interval longer than two minutes with `sharedSweep: true`.
+The two may come from different rounds.
+Without such an overlap the verdict is `PENDING`, never a pass.
 
-2. Before looking for successful asks, explicitly choose named issues from the daemon's read-only state/claim listing or an existing observed round-opening event.
-   Record why each issue was selected and preserve the complete selected list.
-   Record current claim token, role, session, state, pod UID, round, opening, last ready and delivery/answer marks.
-   Keep an eligible ready role in the cohort even when another claim is suspended.
-
-3. Re-read those selected claims through the existing read-only operator/state surfaces while the rounds are open.
-   With an authorized read-only database connection, the same bounded collection can use the following transaction, supplying the project token and the already selected issue keys through psql variables.
-   The query adds no trigger or table and reads no capability or boot-token hashes.
-
-   ```sql
-   BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
-   SELECT clock_timestamp() AS observed_at, token, issue, role, session, state,
-          locator, update_round, update_opened_at, last_ready,
-          update_tasked_at, update_signalled_at, suspended_by,
-          last_turn_start, last_turn_end, activity_at, activity_background
-   FROM claims
-   WHERE project = :'project_token'
-     AND issue IN (:'issue_p', :'issue_q')
-   ORDER BY issue, token;
-   SELECT * FROM project_pause_pod_holds
-   WHERE project = :'project_key' AND issue IN (:'issue_p', :'issue_q');
-   COMMIT;
-   ```
-
-   Preserve applicable pause/resume and paced-launch let-out evidence from the existing state/store records alongside those snapshots.
-   Compute and retain the effective bound from opening plus configured grace plus the actual pause-clock extension.
-   Capture independent Kubernetes pod reads for split, unreadable and gone evidence where relevant.
-   If any required timing or hold input cannot be established, retain the selected case as inconclusive.
-
-4. Collect the selected rounds' structured enqueue and decision records, completed sweep-step durations and separate replacement-operation durations from the existing daemon log sink.
-   Match by issue, round, claim and session, never by role name alone.
-   Compare the enqueue line's opening and last-ready fields with the independent snapshots.
-   Record publication and duplication evidence separately.
-   A queue row observed through a read-only surface can be retained too, but polling that misses a deleted row is not evidence that no enqueue occurred.
-
-5. Record each slow sweep step's full start/end interval and duration.
-   The relevant trigger is a step longer than two minutes that blocks the old shared sweep path and overlaps the eligible ask or bound-decision interval.
-   Preserve every observed launch into a selected round's pod after its bound and the interval until replacement.
-   Do not change or claim safety for that launch path in this check.
-
-6. Assemble the bounded JSON input from those retained sources and run `report`.
-   Stop with a pass only after at least one evaluable ask and one evaluable bound decision pass during an overlapping relevant slow step, and all selected evaluable cases pass.
-   The trigger cases may come from different rounds.
-   Unknown required inputs prevent a pass.
-
-7. End observation after at most seven days.
-   No relevant trigger means `trigger not seen in production`, with the check pending; at the final production look use the workflow's not-run outcome.
-   A quiet week is not a pass.
-
-This is a deployment check and a named-case production smoke test.
-It is not an exhaustive seven-day claim audit, a work-preservation guarantee for later launches, or a replacement-completion latency claim.
-The general scheduling proof is the real-process kind run and its failing exact-base, inline-replacement and hold-gate controls.
+The report is no exhaustive audit, no work-preservation guarantee for a launch into a round's pod after its bound, and no replacement-completion latency claim.
+The general scheduling proof is the real-process kind run and its failing controls.

@@ -4,7 +4,6 @@
 import { readFile, stat } from "node:fs/promises";
 
 const TWO_MINUTES = 120_000;
-const SEVEN_DAYS = 7 * 24 * 60 * 60_000;
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_CASES = 10_000;
 type ObjectValue = Record<string, unknown>;
@@ -75,7 +74,7 @@ export function evaluate(input: ObjectValue): Report {
   const slowSteps = boundedArray(input.slowSteps, "slowSteps");
   const report: Report = {
     verdict: "pending",
-    reason: "trigger not seen in production",
+    reason: "no evaluable ask and bound decision passed during an overlapping slow step",
     counts: {
       selected: claims.length + rounds.length,
       eligible: 0,
@@ -100,13 +99,7 @@ export function evaluate(input: ObjectValue): Report {
     observed >= began &&
     input.clockKnown === true &&
     text(provenance?.revision) !== undefined &&
-    (input.source === "fixture" ||
-      (input.source === "production" &&
-        provenance?.containsMerge === true &&
-        text(provenance.image) !== undefined &&
-        moment(provenance.processStartedAt) !== undefined &&
-        provenance.configuration !== undefined &&
-        text(provenance.deploymentEvidence) !== undefined));
+    input.source === "fixture";
   function finding(id: string, kind: string, detail: string): void {
     report.findings.push({ id, kind, detail });
   }
@@ -172,7 +165,7 @@ export function evaluate(input: ObjectValue): Report {
       finding(
         id,
         "unknown-input",
-        "claim identity, independent snapshot, eligibility, round timing, clock or deployment evidence is missing"
+        "claim identity, independent snapshot, eligibility, round timing, clock or provenance is missing"
       );
       result({ id, type: "ask", status: "inconclusive" });
       continue;
@@ -372,7 +365,7 @@ export function evaluate(input: ObjectValue): Report {
       finding(
         id,
         "unknown-input",
-        "round opening, effective bound, independently selected state, holds, clock or deployment evidence is missing"
+        "round opening, effective bound, independently selected state, holds, clock or provenance is missing"
       );
       result({ id, type: "decision", status: "inconclusive" });
       continue;
@@ -520,16 +513,13 @@ export function evaluate(input: ObjectValue): Report {
     report.reason = "selected evaluable cases failed";
   } else if (report.counts.inconclusive > 0 || !globalsKnown || report.counts.selected === 0) {
     report.verdict = "inconclusive";
-    report.reason = "required observation or deployment inputs are unknown; no pass";
+    report.reason = "required observation inputs are unknown; no pass";
   } else if (report.cases.some((c) => c.status === "pending")) {
     report.verdict = "pending";
     report.reason = "a selected case has not reached its deadline";
   } else if (!askTrigger || !decisionTrigger) {
     report.verdict = "pending";
-    report.reason =
-      began !== undefined && observed !== undefined && observed - began >= SEVEN_DAYS
-        ? "trigger not seen in production; seven-day cap reached; workflow outcome: not-run"
-        : "trigger not seen in production; keep the check pending";
+    report.reason = "no evaluable ask and bound decision passed during an overlapping slow step; no pass";
   } else {
     report.verdict = "pass";
     report.reason =

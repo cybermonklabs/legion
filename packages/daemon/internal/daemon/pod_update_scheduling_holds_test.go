@@ -255,11 +255,13 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 		time.Sleep(wait)
 	}
 	r.action(r.token(issue, c), "resume")
-	r.ready(r.token(issue, c), bound.Add(30*time.Second))
+	ready := r.ready(r.token(issue, c), bound.Add(30*time.Second))
 	x := r.stored(r.token(issue, c))
 	r.snapshot(issue)
 	fmt.Printf("NEAR-BOUND ready=%s bound=%s round=%s\n", x.LastReady.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano), round)
-	if x.UpdateRound == round && supervise.SaidReady(x.State) {
+	inRound := ready && x.UpdateRound == round && supervise.SaidReady(x.State)
+	r.require("nearbound-C-ready", inRound, "C must become ready in the round's pod in the minute before its bound")
+	if inRound {
 		r.tell(r.token(issue, b), schedulingPlan{Answer: round, Report: true})
 		r.tell(x.Token, schedulingPlan{Report: true})
 	}

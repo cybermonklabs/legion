@@ -514,11 +514,19 @@ func (r *podUpdateRig) worker() context.Context {
 }
 
 // reconcilePodUpdates is one full update walk made synchronously, for a test: the walk
-// (walkPodUpdates), then each replacement it decided, one after another on the caller's goroutine,
-// each registered active around its operation (beginPodReplacement, endPodReplacement) as the
-// scheduler registers the goroutine it makes each one on (schedulePodUpdates).
+// (walkPodUpdates), then the finish of each issue's standing replacement records it handed on and
+// each replacement it decided, one after another on the caller's goroutine, each registered active
+// around its operation (beginPodReplacement, endPodReplacement) as the scheduler registers the
+// goroutine it makes each one on (schedulePodUpdates).
 func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
-	for _, replace := range s.walkPodUpdates(ctx, claims) {
+	replacements, finishing := s.walkPodUpdates(ctx, claims)
+	for _, f := range finishing {
+		func() {
+			defer s.endPodReplacement(f.issue)
+			s.finishStanding(ctx, f)
+		}()
+	}
+	for _, replace := range replacements {
 		if ctx.Err() != nil {
 			return
 		}
@@ -530,6 +538,27 @@ func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervis
 			s.makePodReplacement(ctx, replace)
 		}()
 	}
+}
+
+// finishStandingNow is the walk's handling of the standing replacement records made synchronously,
+// for a test: their read (standingReplacements), then the finish of each issue's records it hands
+// on, each registered active around it as the walk and the scheduler register it. It answers the
+// issues that read held.
+func (s *supervision) finishStandingNow(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+	held, finishing, err := s.standingReplacements(ctx, claims)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range finishing {
+		if !s.beginPodReplacement(f.issue) {
+			continue
+		}
+		func() {
+			defer s.endPodReplacement(f.issue)
+			s.finishStanding(ctx, f)
+		}()
+	}
+	return held, nil
 }
 
 // tick is one synchronous full update walk, including the replacements it dispatches in production.

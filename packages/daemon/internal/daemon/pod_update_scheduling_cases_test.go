@@ -22,6 +22,59 @@ func schedulingEntered(b *schedulingBarrier) bool {
 	}
 }
 
+// firstCall is the start of the issue's first runtime replacement call since opened.
+func (r *schedulingRig) firstCall(issue string, opened time.Time) (time.Time, bool) {
+	var first time.Time
+	for _, call := range r.calls(issue) {
+		if (call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod") && !call.Started.Before(opened) &&
+			(first.IsZero() || call.Started.Before(first)) {
+			first = call.Started
+		}
+	}
+	return first, !first.IsZero()
+}
+
+// decidedAt is when the daemon first decided the issue's replacement in round, as the proof sees
+// it: the earlier of its first decision line and its first runtime replacement call since opened.
+// A build that writes no decision line makes that call as it decides, so a control is judged on
+// this time against the deadline, never on whether the line exists.
+func (r *schedulingRig) decidedAt(issue, round string, opened time.Time) (time.Time, bool) {
+	first, found := r.firstCall(issue, opened)
+	for _, line := range r.logLines(schedulingDecisionLog, round) {
+		if at, ok := lineTime(line, "decidedAt"); ok && (!found || at.Before(first)) {
+			first, found = at, true
+		}
+	}
+	return first, found
+}
+
+// firstAskRow is the commit time of the first ask row of role in round.
+func (r *schedulingRig) firstAskRow(issue, round string, role claim.Role) (time.Time, bool) {
+	var first time.Time
+	for _, row := range r.askRows(issue, round, role) {
+		if at := row["rowAt"].(time.Time); first.IsZero() || at.Before(first) {
+			first = at
+		}
+	}
+	return first, !first.IsZero()
+}
+
+// standingRecords is how many replacement records of the issue stand in the store.
+func (r *schedulingRig) standingRecords(issue string) int {
+	var n int
+	if err := r.st.Pool().QueryRow(r.ctx, `select count(*) from pod_replacements where issue=$1`, issue).Scan(&n); err != nil {
+		r.t.Fatalf("count the replacement records of %s: %v", issue, err)
+	}
+	return n
+}
+
+func schedulingSeen(at time.Time, ok bool) string {
+	if !ok {
+		return "none"
+	}
+	return at.Format(time.RFC3339Nano)
+}
+
 func TestPodUpdateSchedulingLive(t *testing.T) {
 	// Not parallel: fixtureenv.Live restores the process environment and this proof measures wall-clock deadlines.
 	fixtureenv.Live(t)
@@ -180,6 +233,9 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 				settled, known := pRow["answersSettledAt"].(time.Time)
 				r.require("P-decision-time", ok && known && !at.Before(settled.Add(-time.Second)) && at.Before(pb), "P decision must follow the answer/report and precede its bound")
 			}
+			at, ok := r.decidedAt(p, pr, po)
+			r.require("decided-before-bound/"+p, ok && at.Before(pb), fmt.Sprintf("P's decision, seen as its decision line or its first runtime replacement call, must come before P's bound %s; first seen %s",
+				pb.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
 			pDecisionChecked = true
 		}
 		if now.Before(qb) && len(r.logLines(schedulingDecisionLog, qr)) > 0 {
@@ -188,6 +244,10 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		if !qDecisionChecked && !now.Before(qb.Add(schedulingLimit)) {
 			r.require("Q-sole-unanswered", qRow["soleUnansweredSnapshotAt"] != nil, "claims never established settled C as the sole unanswered hold")
 			r.decide(qRow, qb, qb.Add(schedulingLimit))
+			at, ok := r.decidedAt(q, qr, qo)
+			r.require("decided-by-deadline/"+q, ok && !at.Before(qb) && !at.After(qb.Add(schedulingLimit)),
+				fmt.Sprintf("Q's decision, seen as its decision line or its first runtime replacement call, must come between its bound %s and two minutes after; first seen %s",
+					qb.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
 			r.require("Q-both-barriers", !pReleased && !orphanReleased && schedulingEntered(pCall), "Q deadline must be observed while both actual runtime barriers stand")
 			for _, line := range r.logLines(schedulingDecisionLog, qr) {
 				r.checkUnanswered(line, r.token(q, c))
@@ -239,6 +299,172 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		return false
 	})
 	r.checkDurations(p, qb.Add(schedulingLimit))
+	r.finish()
+}
+
+// TestPodUpdateSchedulingRecordsLive is the standing-records case of c-records. The replacement
+// calls of two other issues' rounds fail, so their records stand, and each read of their acts
+// fails at once until Q's round is recorded open; from then each read waits until Q's effective
+// bound plus three minutes and fails, as reads of an API server that does not answer would. Q's A
+// and B answer; Q's late role C is resumed once a held read is in flight and stays Q's only
+// unanswered hold. C's ask and Q's decision must come on time, each finish of a standing issue's
+// records must log its duration, and neither standing issue may be decided while its record
+// stands. The within-30s checks judge the control built from the change before its finish of
+// standing records left the walk's turn: it must miss C's ask and Q's runtime call by at least
+// 30 s.
+func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
+	// Not parallel: fixtureenv.Live restores the process environment and this proof measures wall-clock deadlines.
+	fixtureenv.Live(t)
+	const q, r1, r2 = "SCHED-40", "SCHED-41", "SCHED-42"
+	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
+	standing := []string{r1, r2}
+	seeds := map[string][]claim.Role{q: {a, b, c}, r1: {a}, r2: {a}}
+	r := newSchedulingRig(t, true, seeds)
+	for issue, roles := range seeds {
+		for _, role := range roles {
+			if token := r.token(issue, role); !r.ready(token, time.Now().Add(12*time.Minute)) {
+				t.Fatalf("setup: %s never ready", token)
+			}
+		}
+	}
+	r.assertPod(r.token(q, a))
+	r.suspendBy(r.token(q, c), supervise.SuspendedByReleased)
+	r.rt.mu.Lock()
+	r.rt.failReplace = map[string]bool{r1: true, r2: true}
+	r.rt.failAct = map[string]bool{r1: true, r2: true}
+	r.rt.mu.Unlock()
+
+	rounds := map[string]string{}
+	for _, issue := range standing {
+		round, _, _ := r.open(issue)
+		rounds[issue] = round
+		token := r.token(issue, a)
+		if !r.until(time.Now().Add(3*time.Minute), func() bool { return r.stored(token).UpdateTaskedAt != nil }) {
+			t.Fatalf("setup: %s was never asked", token)
+		}
+		r.tell(token, schedulingPlan{Answer: round, Report: true})
+	}
+	failedAt := map[string]time.Time{}
+	if !r.until(time.Now().Add(5*time.Minute), func() bool {
+		for _, issue := range standing {
+			for _, call := range r.calls(issue) {
+				if _, seen := failedAt[issue]; !seen && call.Method == "ReplacePod" && call.Error != "" && r.standingRecords(issue) > 0 {
+					failedAt[issue] = call.Started
+				}
+			}
+		}
+		return len(failedAt) == len(standing)
+	}) {
+		t.Fatalf("setup: the replacement calls of %v failed with their records standing at %v, want each", standing, failedAt)
+	}
+
+	qr, qo, qb := r.open(q)
+	holdStart := time.Now().UTC()
+	held := qb.Add(3 * time.Minute)
+	r.rt.mu.Lock()
+	r.rt.actHeldUntil = held
+	r.rt.mu.Unlock()
+	fmt.Printf("ACT-READS-HELD from=%s until=%s\n", holdStart.Format(time.RFC3339Nano), held.Format(time.RFC3339Nano))
+	qRow := r.newRoundRow(q, qr, qo, qb)
+	qRow["dueAtBound"] = true
+	qRow["onlyUnansweredHold"] = true
+	for _, role := range []claim.Role{a, b} {
+		token := r.token(q, role)
+		r.checkAsk(r.selectClaim(token, qr, qo, qb), qo.Add(schedulingLimit))
+		r.tell(token, schedulingPlan{Answer: qr, Report: true})
+	}
+
+	cToken := r.token(q, c)
+	if !r.until(qb.Add(-5*time.Minute), func() bool {
+		for _, issue := range standing {
+			for _, call := range r.calls(issue) {
+				if call.Method == "ReadAct" && !call.Started.Before(holdStart) && call.Ended.IsZero() {
+					return true
+				}
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("setup: no read of a standing record's act was held by %s", qb.Add(-5*time.Minute).Format(time.RFC3339Nano))
+	}
+	r.action(cToken, "resume")
+	var cRow map[string]any
+	var cDeadline time.Time
+	cAskChecked, cLateChecked, qDecisionChecked, qLateChecked := false, false, false, false
+	for end := held.Add(2 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+		now := time.Now().UTC()
+		if cRow == nil {
+			if x := r.stored(cToken); supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == qr && x.LastReady.After(holdStart) {
+				cRow = r.selectClaim(cToken, qr, qo, qb)
+				cDeadline = x.LastReady.Add(schedulingLimit)
+				r.require("setup-margin/"+q, !x.LastReady.After(qb.Add(-2*time.Minute)), "late C eligibility missed the required prebound setup margin")
+				r.tell(cToken, schedulingPlan{Report: true})
+			}
+		}
+		if qRow["soleUnansweredSnapshotAt"] == nil && cRow != nil && !now.After(qb) && r.settled(q, qr, cToken) {
+			qRow["soleUnansweredSnapshotAt"] = now
+			r.snapshot(q)
+		}
+		if cRow != nil && !cAskChecked && !now.Before(cDeadline) {
+			r.checkAsk(cRow, cDeadline)
+			cAskChecked = true
+		}
+		if cRow != nil && !cLateChecked && !now.Before(cDeadline.Add(30*time.Second)) {
+			at, ok := r.firstAskRow(q, qr, c)
+			r.require("within-30s/ask/"+string(cToken), ok && !at.After(cDeadline.Add(30*time.Second)),
+				fmt.Sprintf("C's ask row must be committed no later than 30 s after its deadline %s; first seen %s", cDeadline.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
+			cLateChecked = true
+		}
+		if now.Before(qb) && len(r.logLines(schedulingDecisionLog, qr)) > 0 {
+			r.failOnce("Q-no-early-decision", "Q decided before its bound with C unanswered")
+		}
+		if !qDecisionChecked && !now.Before(qb.Add(schedulingLimit)) {
+			r.require("Q-sole-unanswered", qRow["soleUnansweredSnapshotAt"] != nil, "claims never established settled C as the sole unanswered hold")
+			r.decide(qRow, qb, qb.Add(schedulingLimit))
+			at, ok := r.decidedAt(q, qr, qo)
+			r.require("decided-by-deadline/"+q, ok && !at.Before(qb) && !at.After(qb.Add(schedulingLimit)),
+				fmt.Sprintf("Q's decision, seen as its decision line or its first runtime replacement call, must come between its bound %s and two minutes after; first seen %s",
+					qb.Format(time.RFC3339Nano), schedulingSeen(at, ok)))
+			for _, line := range r.logLines(schedulingDecisionLog, qr) {
+				r.checkUnanswered(line, cToken)
+			}
+			qDecisionChecked = true
+		}
+		if !qLateChecked && !now.Before(qb.Add(schedulingLimit+30*time.Second)) {
+			at, ok := r.firstCall(q, qo)
+			r.require("within-30s/call/"+q, ok && !at.After(qb.Add(schedulingLimit+30*time.Second)),
+				fmt.Sprintf("Q's runtime replacement call must start no later than 30 s after its deadline %s; first seen %s",
+					qb.Add(schedulingLimit).Format(time.RFC3339Nano), schedulingSeen(at, ok)))
+			qLateChecked = true
+		}
+	}
+	if cRow == nil {
+		r.fail("slowrecovery-C-eligible", "C never became ready and round-bearing after the act reads began to wait")
+	}
+
+	for _, issue := range standing {
+		readHeld := false
+		for _, call := range r.calls(issue) {
+			readHeld = readHeld || call.Method == "ReadAct" && call.Started.Before(qb) && !call.Ended.IsZero() && !call.Ended.Before(held.Add(-2*time.Second))
+		}
+		r.require("reads-held/"+issue, readHeld, "a read of the standing record's act must wait from before Q's bound until the hold ends")
+		spanned := false
+		for _, line := range r.logLines(schedulingFinishLog, "") {
+			startedAt, started := lineTime(line, "startedAt")
+			completedAt, completed := lineTime(line, "completedAt")
+			seconds, timed := line["seconds"].(float64)
+			spanned = spanned || line["issue"] == issue && started && completed && timed && seconds >= 0 &&
+				startedAt.Before(qb) && !completedAt.Before(held.Add(-2*time.Second))
+		}
+		r.require("finish-duration/"+issue, spanned, "the finish of the standing issue's records must log its start, end and seconds across the held read")
+		var late []string
+		for _, line := range r.logLines(schedulingDecisionLog, rounds[issue]) {
+			if at, ok := lineTime(line, "decidedAt"); !ok || !at.Before(failedAt[issue]) {
+				late = append(late, fmt.Sprint(line["decidedAt"]))
+			}
+		}
+		r.require("no-decision-while-standing/"+issue, len(late) == 0, fmt.Sprintf("the standing issue was decided again while its record stood, at %v", late))
+	}
 	r.finish()
 }
 

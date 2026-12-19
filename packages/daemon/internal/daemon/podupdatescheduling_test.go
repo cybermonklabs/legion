@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -52,8 +53,12 @@ func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) 
 	// ask while the operation waits outside the launch turn, but no PodUpdateOpen may race an end.
 	rig.wakesInto(claim.RoleTester, podUpdatePod)
 	for range 2 {
-		if replacements := rig.s.walkPodUpdates(rig.ctx, rig.snapshot()); len(replacements) != 0 {
-			t.Fatalf("an active issue was redecided: %+v", replacements)
+		replacements, finishing := rig.s.walkPodUpdates(rig.ctx, rig.snapshot())
+		for _, f := range finishing {
+			rig.s.endPodReplacement(f.issue)
+		}
+		if len(replacements) != 0 || len(finishing) != 0 {
+			t.Fatalf("an active issue was redecided: replacements %+v, records to finish %+v", replacements, finishing)
 		}
 	}
 	rig.settleAll()
@@ -284,5 +289,90 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	}
 	if !found || !rig.s.activePodReplacements()[fleetIssueA] {
 		t.Fatalf("the blocked operation lost its active record: %+v", standing)
+	}
+}
+
+// slowActRuntime fails the replacement call of one claim, so the round's record stands, and holds
+// every read of that issue's acts (ReadAct) until the test releases it, as an API server that does
+// not answer would hold the sandbox runtime's two reads.
+type slowActRuntime struct {
+	*fake.Runtime
+	failed  claim.Token
+	issue   string
+	slow    atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *slowActRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+	if k.Claim == r.failed {
+		return errors.New("the API server timed out on the replacement")
+	}
+	return r.Runtime.ReplacePod(ctx, k, due)
+}
+
+func (r *slowActRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if issue == r.issue && r.slow.Load() {
+		r.once.Do(func() { close(r.entered) })
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.Runtime.ReadAct(ctx, issue, act, decide)
+}
+
+// A replacement record another round's failed call left standing is finished off the scheduler's
+// path: while every read of its act waits on the API server, the next walk still decides the
+// other issue's round at its bound, and the issue whose record is being finished stays active,
+// its record standing. The negative control is the walk reading each standing record's act
+// itself, under its turn, before its issues: the other issue's round is then never decided while
+// the read waits.
+func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.T) {
+	t.Parallel()
+	rig := newLimitRig(t, fleetIssueA, fleetIssueB)
+	rig.tick()
+	rig.awaitRounds("the initial walk", fleetIssueA, fleetIssueB)
+	rig.answer(fleetIssueA)
+	slow := &slowActRuntime{Runtime: rig.rt, failed: rig.tokens[fleetClaim{fleetIssueA, claim.RoleArchitect}], issue: fleetIssueA,
+		entered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = slow
+	rig.tick()
+	standing, err := rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(standing) != 1 || standing[0].Issue != fleetIssueA {
+		t.Fatalf("the failed replacement left %+v standing, want the one record of %s", standing, fleetIssueA)
+	}
+	slow.slow.Store(true)
+	rig.s.plan.orphanSweep = time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); close(slow.release); rig.s.wg.Wait() })
+	testwait.Receive(t, "the read of the standing record's act to wait on the API server", slow.entered)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	testwait.Eventually(t, "the other issue's round to be replaced at its bound while the read waits", func() bool {
+		for _, call := range rig.rt.CallsOf("ReplacePod") {
+			if call.Pod.Claim == rig.tokens[fleetClaim{fleetIssueB, claim.RoleArchitect}] {
+				return true
+			}
+		}
+		return false
+	})
+	standing, err = rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, record := range standing {
+		found = found || record.Issue == fleetIssueA
+	}
+	if !found || !rig.s.activePodReplacements()[fleetIssueA] {
+		t.Fatalf("the issue whose record is being finished is active %t with records %+v, want it active with its record standing",
+			rig.s.activePodReplacements()[fleetIssueA], standing)
 	}
 }

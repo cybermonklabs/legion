@@ -489,7 +489,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // A token the read lacks was retired at the read, or made after it, so a claim made during the
 // read can appear a sweep early, as a retired entry. The orphan reconciliation knows every claim
 // that is not retired (knownClaims), the plugin refresh and the replacement recovery judge each
-// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), the
+// token by its machine as it stands when they run (refreshStalePlugins, finishStanding), the
 // hold recovery reads each entry's hold and, where it differs, the hold its token's machine
 // publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
 // none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
