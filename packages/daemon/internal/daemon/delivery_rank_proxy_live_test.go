@@ -432,9 +432,8 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 }
 
 // dispatchWithoutRankRevisions is main at 7a913c8d (#8570), the last main this change merged whose
-// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch. It must hold #8570's edit
-// of migration 20261105121325_text_trees, since a Dispatch built before that edit refuses the
-// database this change's Dispatch created ("migrations refused, none applied").
+// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch, which creates the step's
+// database before this build's Dispatch migrates it forward (rolledBoard).
 const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 
 // An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence: the
@@ -442,7 +441,7 @@ const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 // reads again.
 func (p *deliveryRankProof) legacyDuringRead() {
 	p.buildBaseAt(dispatchWithoutRankRevisions)
-	board := p.board()
+	board, old := p.rolledBoard()
 	a := board.project("A", rankBoard, 1)
 	proxy := newRankProxy(p.t, board.server.base, nil)
 	a.cfg.DispatchURL = proxy.url
@@ -455,11 +454,8 @@ func (p *deliveryRankProof) legacyDuringRead() {
 	if err != nil {
 		p.t.Fatalf("read the first Dispatch process's signing key: %v", err)
 	}
-	old := newScratchDispatch(p.t, p.baseRoot, p.baseDispatch, board.server.database, p.t.TempDir())
-	old.natsURL, old.log = p.broker, p.dispatchLog
 	old.env = append(old.env, "DISPATCH_SIGNING_KEY="+strings.TrimSpace(string(key)))
 	old.start()
-	p.t.Cleanup(func() { old.stop() })
 	held := p.holdForNewLine(a, proxy, holder, func() { a.todo(first) }, 0, first.Key)
 	retry := proxy.hold(p.t)
 	currentURL := a.baseURL
