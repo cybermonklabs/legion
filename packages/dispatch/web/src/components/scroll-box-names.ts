@@ -27,28 +27,6 @@ export const KEPT_SCROLLER = "data-kept-scroller";
  *  none. The mark goes where the scroller is kept, is given back, or its watcher ends. */
 export const PARKED_SCROLLER = "data-parked-scroller";
 
-/** The mark of a scroller whose `aria-label` and `role` a watcher wrote, holding the scroller's
- *  own (`ownOf`). The highlighter's coloured copy of a code block (`cloneNode(true)`) carries the
- *  watcher's name, role and mark: a watcher takes such a copy's own name and role from the mark,
- *  so it gives back what the scroller had before it was named, as it does for the scroller. */
-const NAMED_SCROLLER = "data-named-scroller";
-
-interface OwnName {
-  readonly label: string | null;
-  readonly role: string | null;
-}
-
-/** The name and role `scroller` had before a watcher named it: what its mark holds, or, for a
- *  scroller no watcher named, its attributes as they stand. */
-function ownOf(scroller: HTMLElement): OwnName {
-  const mark = scroller.getAttribute(NAMED_SCROLLER);
-  if (mark === null) {
-    return { label: scroller.getAttribute("aria-label"), role: scroller.getAttribute("role") };
-  }
-  const [label, role] = JSON.parse(mark) as [string | null, string | null];
-  return { label, role };
-}
-
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Firefox makes
  *  such an element a Tab stop of its own once its content runs past its box (and Chromium/WebKit
  *  do so while no control inside it is in the tab order). */
@@ -215,7 +193,7 @@ export function observeScrollers(
   let disposed = false;
 
   // Each scroller this run named, with its own name and role as they stood before.
-  const named = new Map<HTMLElement, OwnName>();
+  const named = new Map<HTMLElement, { label: string | null; role: string | null }>();
 
   // Each scroller this run marked `PARKED_SCROLLER`.
   const parked = new Set<HTMLElement>();
@@ -226,11 +204,9 @@ export function observeScrollers(
 
   const giveBack = (scroller: HTMLElement): void => {
     if (manageTabOrder) scroller.removeAttribute(KEPT_SCROLLER);
-    const before =
-      named.get(scroller) ?? (scroller.hasAttribute(NAMED_SCROLLER) ? ownOf(scroller) : undefined);
+    const before = named.get(scroller);
     if (before === undefined) return;
     named.delete(scroller);
-    scroller.removeAttribute(NAMED_SCROLLER);
     for (const [attribute, value] of [
       ["aria-label", before.label],
       ["role", before.role],
@@ -299,9 +275,10 @@ export function observeScrollers(
         continue;
       }
       if (!named.has(scroller)) {
-        const own = ownOf(scroller);
-        named.set(scroller, own);
-        scroller.setAttribute(NAMED_SCROLLER, JSON.stringify([own.label, own.role]));
+        named.set(scroller, {
+          label: scroller.getAttribute("aria-label"),
+          role: scroller.getAttribute("role"),
+        });
       }
       if (manageTabOrder) {
         if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;

@@ -3382,12 +3382,12 @@ async function guardRun(
     await expect(
       narrow,
       "cannot decide: the ten-column table is not named as a scroller"
-    ).toHaveAttribute("data-named-scroller", /.*/);
+    ).toHaveAttribute("aria-label", /.+/);
     await page.setViewportSize({ height: 900, width: 2400 });
     await expect(
       narrow,
       "cannot decide: the ten-column table was never given back"
-    ).not.toHaveAttribute("data-named-scroller", /.*/);
+    ).not.toHaveAttribute("aria-label");
     await take("the scroller given back");
     await selectRow(page, replyRowId(seed.h));
     await expect(pane.locator(`[data-inbox-thread="${seed.h}"]`)).toBeVisible();

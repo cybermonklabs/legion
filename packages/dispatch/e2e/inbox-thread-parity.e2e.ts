@@ -2745,17 +2745,17 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
     await expect(
       wide,
       "cannot decide: the ten-column table is not named as a scroller"
-    ).toHaveAttribute("data-named-scroller", /.*/);
+    ).toHaveAttribute("aria-label", /.+/);
   }
   await page.setViewportSize({ height: 720, width: 2400 });
   if (candidate) {
     await expect(
       wide,
       "cannot decide: the ten-column table was never given back"
-    ).not.toHaveAttribute("data-named-scroller", /.*/);
+    ).not.toHaveAttribute("aria-label");
   } else await nextFrames(page);
   await page.setViewportSize({ height: 720, width: 1280 });
-  if (candidate) await expect(wide).toHaveAttribute("data-named-scroller", /.*/);
+  if (candidate) await expect(wide).toHaveAttribute("aria-label", /.+/);
   else await nextFrames(page);
   const offset = await wide.evaluate((element) => {
     element.scrollLeft = 64;
