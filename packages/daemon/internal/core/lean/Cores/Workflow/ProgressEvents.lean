@@ -7,12 +7,12 @@ import Cores.Workflow.C5
 INFRA-6532. `EventKeeps step k` (`Progress.lean`) for three kinds of core event, each reduced to what a move keeps
 (`ProgressEntry`); `ProgressEventsWhole.lean` instantiates them.
 
-- `EventDelivered` (`Step.lean:973-975`): the delivered owe closes; its task's run is open (`EventOK`), so an idle task
+- `EventDelivered` (`Step.lean:1038-1040`): the delivered owe closes; its task's run is open (`EventOK`), so an idle task
   it covered keeps its open run (`eventKeeps_delivered`).
 - `EventAwaitAgent` (`awaitAgent`, `Step.lean`): the hand-off names a task that stands at its place running, waiting
   for nothing or for its agent, at a step that is no merge (`StartMatches`). Where the loop meets a valid held start of
   the task at its place in the generation, nothing changes, and that held start is the task's own: its validity reads
-  the task waiting for its agent there, and no children hold it (`NoHolds`). Otherwise the task waits for nothing: a
+  the task waiting for its agent there. Otherwise the task waits for nothing: a
   task waiting for its agent keeps its held start whether its start is exempt or not (`Ledger`; the classification's
   row "Hand-off ends the wait": #10082 reaches no hand-off of a task waiting with no held start of the generation), so
   #10082's free branch, which leaves the task's wait as it is, needs no hand-off rule: an owe of the start stands (it
@@ -234,7 +234,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
   have hnm : step.phase ≠ Merging := by rw [hph]; exact hSM.1
   split
   · -- the loop met a valid held start of the task at its place in the generation: nothing changes, and that held
-    -- start is the task's own (its validity reads the task waiting for its agent there; no children hold it, `NoHolds`)
+    -- start is the task's own because its validity reads the task waiting for its agent there
     rename_i r hr
     have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
           Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
@@ -275,7 +275,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     refine hstill fun u hu hu' _ => ?_
     obtain rfl := hsame u hu hu'
     exact carried_held hrun hw (by rw [hstep])
-      (heldStart_iff.mpr ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, h.2.1.2.2.2.2.2 w hwm⟩)
+      (heldStart_iff.mpr ⟨w, hwm, hwt, hwp, hwg, hwe, hwi⟩)
   · -- the main path: no valid held start of the task stands at its place in the generation, so the task, which
     -- keeps a held start where it waits for its agent (`Ledger`, exempt or not), waits for nothing
     rename_i hr
@@ -283,7 +283,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       rcases hwait with hw | hw
       · exact hw
       · exfalso
-        obtain ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, -⟩ :=
+        obtain ⟨w, hwm, hwt, hwp, hwg, hwe, hwi⟩ :=
           heldStart_iff.mp ((h.2.2.1 _ hmem).2.1 hrun hw)
         refine forIn_some s.agentWaiters at_ _ (fun w => w.generation = s.generation ∧
             w.task = (s.tasks.getD ti default).id ∧ w.place = (s.tasks.getD ti default).«at» ∧ w.episode ≠ 0 ∧
@@ -351,13 +351,7 @@ theorem standing_implementing {t : Task} (h : standing t = Implementing) :
     · rfl
   · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
     exfalso
-    split at h
-    · exact absurd h (by decide)
-    · split at h
-      · exact absurd h (by decide)
-      · split at h
-        · exact absurd h (by decide)
-        · exact absurd h (by decide)
+    repeat' split at h <;> exact absurd h (by decide)
 
 /-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line: the task, its
 wait cleared and its count of returns raised, is written exempt and entered again at its place (`enter_keeps`); its
@@ -373,7 +367,7 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
   have K1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       { st with s.tasks := putTask st.s.tasks ti { T with wait := "", pass := T.pass + 1 } } :=
     putTask_keeps h hlt _ (by rw [hT]) (by rw [hT]) (by rw [hT])
-      (fun hI => (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 T hTm)
+      (fun hI => (invAt_iff.mp hI).1.noHolds T hTm)
       (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
@@ -417,11 +411,11 @@ theorem eventKeeps_pullRequest_of
   obtain ⟨hps, hpb⟩ := hpr hown'
   have h1 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
-    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       (ProgressEntry.grows_of_eq rfl rfl)
   have h2 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest, movedAt := e.«at» }, effects := [], «at» := e.«at» } :=
-    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       (ProgressEntry.grows_of_eq rfl rfl)
   split
   · exact hK _ h1

@@ -2,59 +2,30 @@ import Cores.Workflow.ProgressWrites
 import Cores.Workflow.ProgressStated
 
 /-!
-# ProgressHolds: each hold of the copy, against progress (INFRA-6532)
+# ProgressHolds: the held task, against progress (INFRA-6532)
 
-The copy still has the holds R29, R41 and R42 forbid, which the plan's p-core-holds removes after the cutover. The
-proof's invariant keeps none (`NoHolds`, `Progress.lean`); the statement does not assume that (`ProgressStated.lean`),
-and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a hold at the fact's first state or after one of its
-writes: that branch is a `sorry` naming p-core-holds, and `holds_stalls` is its control on the statement's own terms
-(`InvL`, `Kept`, `FactActsL`): the lingering tree, a state the loader gives (the issue row's linger, which the engine
-writes), from which one fact leaves an open task with no next move. Here on #10082's core (re-checked 2026-12-19: each
-counterexample and control below holds on that core). For holds
-(1) to (3) this file gives, on the copy's `step`, a state `s` that meets `Contract`, `Ledger []` and
-`Occupants` and fails `NoHolds` in that one part (the same state without the hold meets `Inv`), and a fact whose acts
-meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
-control: the same fact from the state without the hold meets `FactActs` and leaves that task a next move (M1, its start
-owed), so the issue progresses. Hold (6) gives the same, but its fact has a write after which the hold still stands, so
-it meets every contract of `FactActs` but that write's `NoHolds`. Hold (5) gives a counterexample from a state that
-fails `NoHolds` in that part, as (1) to (3) do. Hold (4) gives no such counterexample; it says what excludes it instead.
-`Occupants`, which M2's release reads through `Inv` (`ProgressRelease2.lean`, `HeldOccupantCx`), reads every occupant,
-one held for its children too (LEGION 2026-12-18 08:34Z, decision 11). No state here records an occupant held for its
-children (the one occupant, of `planning`, names task `a`, idle at its step), so each `Occupants` part below holds under
-the old reading and the new.
+The seven obsolete holds are gone from the copy (LEGION's decision of 2026-12-17 22:45Z; INFRA-3570 R29, R37, R41,
+R42); `Faults/Hold*.lean` plants each against guarantee 5 (`NoObsoleteHold.lean`) with its control. The state `held`
+(`TaskHeld`) stays for the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept until INFRA-3570 p-agents (B),
+and the stop of a lost role or model (`StopLostRole`, `EngineWrite.stopTask`, `workflow/engine_phase_start.go:454`),
+kept until p-agents (A) (LEGION 2026-12-18 15:01Z, `Task.stopCause`); and, by LEGION's ruling of 2026-12-19, for a stop
+whose cause the record does not name, which the loader never guesses and whose move is one notice to the controller.
+The proof's invariant keeps no held task (`NoHolds`, `Progress.lean`); the statement does not assume that
+(`ProgressStated.lean`), and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a held task at the fact's first
+state or after one of its writes: that branch is a `sorry` naming the owner's stop (plan task t-g1-stop), the lost
+role's stop and the stop of unknown cause, whose move (the controller's notice, INFRA-3570 design row 3) is still to be
+proved. `holds_stalls` is its control on the statement's own terms (`InvL`, `Kept`, `FactActsL`): a task the owner
+stopped, which the loader gives, after whose fact the issue has an open task with no next move.
 
-- (1) The tree lingers (R41): `lingers_cx`, control `planning_impl_control`.
-- (2) A retro held for children (R29, R13; R5 and R37 for a resting root): issues beneath (`beneath_cx`), a resting root
-  (`resting_cx`), an open Dispatch child (`child_retro_cx`); control `planning_retro_control`.
-- (3) `awaiting_children` (R29): `awaiting_cx`, control `planning_impl_control`.
-- (4) `held` (R42): no state that meets `Ledger []` has a task in `held`, `held_for_children` or `awaiting_children`
-  (`ledger_unheld`), so these three parts of `NoHolds` add nothing to `Inv`; (2) and (3) reach the last two through
-  `beneath`, `resting` and `openChildren`. The engine's holds of a ready task's start in `startReady` (`HoldWrite`: the
-  stop of a lost role, `EngineWrite.stopTask`, `workflow/engine_phase_start.go:454`, loaded as `held`; a children hold,
-  `EngineWrite.childrenHold`, `workflow/tasks.go:170-183`, loaded as `awaiting_children`) are the writes that put a
-  task in a held state, which no state meeting `NoHolds` admits and the statement's `AtWrites NoHolds` split takes
-  (`ProgressFinal.lean`). No other engine write a constructor models, from a state that keeps the invariant within a
-  fact, puts a task in one of those states (`write_keeps_unheld`); #10082's engine review handler
-  (`EngineWrite.reviewWrite`) and the writes no constructor models (`EngineWrite.unlisted`) admit any state, so their
-  two cases are `sorry`s naming the stall row and the gap, as in `writeKeeps`. b66fed97's `review_holds_none` read
-  that copy's model of the review handler (`ReviewHandler.lean`), which this core does not have; it is gone. No rule
-  file of the copy writes `held`; they only read it. A held task has no next move (`stopped_no_move`), shown on a
-  state outside `Ledger []`: `held_cx`, control `held_control`.
-- (5) An agent held by children (R29): the held start of a task whose agent is held by children stays held after every
-  fact (`agentWaitReady`, `Step.lean:163-164`), and nothing holds its agent (no running step, no earlier held start), so
-  M2, which needs a blocker (Main, 2026-12-19), does not apply: the task has no next move (`held_free_no_move`):
-  `agent_held_cx`; control `agent_free_control`, where the close's `AgentAvailable` releases it.
-- (6) A held start held by children (`AgentWaiter.childrenHeld`, R29): no progress counterexample on #10082.
-  Code reading, not proved here: such a start is valid only while its task waits for its agent at its place in its
-  generation, and then `Ledger []` gives the task a valid held start that children do not hold, with the same task,
-  place and generation; the core's acts keep the two valid together, and the copy's reads (`agentWaitReady`,
-  `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. On b66fed97's model a
-  re-admission made a stored start held by children of the next generation its task's only current one. #10082's
-  re-admission ends every wait for an agent and leaves no held start of its generation (`Readmitted`,
-  `record/plan.go:1579-1583`, `corerun/workflowcore/settle_inputs.go:99-160`): after it no task waits for its agent and
-  no held start is current (`readmit_ends_waits`), so it makes no held start held by children current
-  (`stale_children_excluded`; control `stale_free_control`, where such a held start stands before it). What refutes
-  this hold is the no-obsolete-hold invariant.
+- No state that meets `Ledger []` has a held task (`ledger_unheld`), so `NoHolds` adds nothing to `Inv`. The lost role's
+  stop of a ready task's start (`HoldWrite`, `EngineWrite.stopTask`) is the one write that makes a held task, which no
+  state meeting `NoHolds` admits and the statement's `AtWrites NoHolds` split takes (`ProgressFinal.lean`). No other
+  engine write a constructor models, from a state that keeps the invariant within a fact, makes one
+  (`write_keeps_unheld`); #10082's engine review handler (`EngineWrite.reviewWrite`) and the writes no constructor
+  models (`EngineWrite.unlisted`) admit any state, so their two cases are `sorry`s naming the stall row and the gap, as
+  in `writeKeeps`. No rule file of the copy writes `held`; they only read it.
+- A held task has no next move (`stopped_no_move`), shown on a task the owner stopped, outside `Ledger []`: `held_cx`,
+  control `held_control`.
 -/
 
 namespace Workflow
@@ -115,7 +86,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   | notice _ hn _ => cases hn <;> exact hr ‹Idle t›.1
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
-  | startReady _ hu _ => exact hr hu.1
+  | startReady hu _ => exact hr hu.1
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
 to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
@@ -151,7 +122,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | pullRequestClosed _ hp _ => exact hM hp
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
-  | startReady _ hu _ => exact h0 hu.2.2
+  | startReady hu _ => exact h0 hu.2.2
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
@@ -174,7 +145,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | needsWait hu' _ _ _ _ => exact hu hu'
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
-  | startReady _ hu' _ => exact hu hu'
+  | startReady hu' _ => exact hu hu'
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default
@@ -200,8 +171,6 @@ def planStep : LineStep := { (default : LineStep) with phase := Planning, role :
 def implementStep : LineStep :=
   { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
 
-def retroStep : LineStep := { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }
-
 /-- Task `a` of issue `L-7` (tree `L-1`, generation 3; the plan does not attest) runs the first step of
 `[planStep, next]`, its planner's: the run of that step is open in generation 3, its start is owed (`owe_task` 1 and its
 `open` 2), and the record's running steps hold its agent. -/
@@ -213,139 +182,14 @@ def planning (next : LineStep) : State :=
     runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true }],
     owed := [{ effect := 1, claim := "p", task := "a", place := 1, role := Planner, entry := 1 }],
     lastEffect := 2, runningAgentsKnown := true,
-    runningAgents := [{ task := "a", place := 1, agent := "", claimAgent := "p", childrenHeld := false }],
+    runningAgents := [{ task := "a", place := 1, agent := "", claimAgent := "p" }],
     openRuns := [{ generation := 3, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
                    retroOpen := false }] }
 
-/-- The planner's completion of task `a`'s planning step, entry 1 of generation 3, with its plan. -/
-def planned : Report :=
-  { (default : Report) with
-    key := "planner-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1,
-    commit := "h1", body := "{}", record := "rec", version := 1, session := "s" }
+/-! ## The held task (R42; the owner's stop and the lost role's) -/
 
-/-- The fact of (1) to (3): the planner's completion at 200, and the close at 300. -/
-def plannedFact : List Act := [.event (NewReport 200 planned)]
-
-/-- (1) `planning implementStep` in a tree that lingers. -/
-def lingering : State := { planning implementStep with lingers := true }
-
-/-- (2) `planning retroStep` while an issue beneath is in the workflow. -/
-def beneathHeld : State := { planning retroStep with beneath := ["L-8"] }
-
-/-- A root resting on `L-7`'s approval. -/
-def restingRoot : RestingRoot := { key := "L-5", steps := ["design-gate"], phase := Reviewing }
-
-/-- (2) `planning retroStep` while a root rests on its approval. -/
-def restingHeld : State := { planning retroStep with resting := [restingRoot] }
-
-/-- An open Dispatch child of `L-7`. -/
-def openChild : OpenChild := { key := "L-9", status := "todo", cycle := "" }
-
-/-- (2) `planning retroStep` while a Dispatch child is open. -/
-def childOpenRetro : State := { planning retroStep with openChildren := [openChild] }
-
-/-- (3) `planning implementStep` while a Dispatch child is open. -/
-def awaiting : State := { planning implementStep with openChildren := [openChild] }
-
-/-! ## (1) The tree lingers (R41) -/
-
-/-- The control of (1) and (3): from `planning implementStep`, which keeps the invariant, the planner's completion moves
-task `a` to its implementing step and owes its start; the close ends the planning run. Task `a` has M1. -/
-theorem planning_impl_control :
-    Inv (planning implementStep) ∧ FactActs step 300 [] [] (planning implementStep) [] plannedFact ∧
-    ∀ reaches, Progressing reaches (factOf step (planning implementStep) plannedFact 300 [] []) := by
-  refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
-
-/-- (1): the tree lingers. The planner's completion is refused `TREE_LINGERING` (spent); the close's settle finds the
-planning run over (`runOver`: the tree lingers and the step is no merge), withdraws its owed start (`moot`, `run_end`)
-and ends the run (`end_step`, stopped), and its other passes stop. Task `a` stays running at its planning step, waiting
-for nothing, with nothing owed and no run open: no next move. -/
-theorem lingers_cx :
-    Contract lingering ∧ Ledger [] lingering ∧ Occupants lingering ∧ ¬ NoHolds lingering ∧
-    lingering = { planning implementStep with lingers := true } ∧
-    FactActs step 300 [] [] lingering [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel) (by decide +kernel))
-
-/-! ## (2) A retro held for children (R29, R13, R5, R37) -/
-
-/-- The control of (2): from `planning retroStep`, which keeps the invariant, the planner's completion moves task `a` to
-its retro and owes its start. Task `a` has M1. -/
-theorem planning_retro_control :
-    Inv (planning retroStep) ∧ FactActs step 300 [] [] (planning retroStep) [] plannedFact ∧
-    ∀ reaches, Progressing reaches (factOf step (planning retroStep) plannedFact 300 [] []) := by
-  refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
-
-/-- (2), an issue beneath in the workflow: the planner's completion moves task `a` to its retro, which `holdsStart`
-holds (`retroHoldOf`, `SIGNOFF_CHILD_IN_WORKFLOW`): task `a` is `held_for_children` and the owner is told `retro-held`;
-the close's `releaseHeldRetro` holds it again. No next move. -/
-theorem beneath_cx :
-    Contract beneathHeld ∧ Ledger [] beneathHeld ∧ Occupants beneathHeld ∧ ¬ NoHolds beneathHeld ∧
-    beneathHeld = { planning retroStep with beneath := ["L-8"] } ∧
-    FactActs step 300 [] [] beneathHeld [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 [] []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
-
-/-- (2), a root resting on the issue's approval: as `beneath_cx`, the hold `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`. -/
-theorem resting_cx :
-    Contract restingHeld ∧ Ledger [] restingHeld ∧ Occupants restingHeld ∧ ¬ NoHolds restingHeld ∧
-    restingHeld = { planning retroStep with resting := [restingRoot] } ∧
-    FactActs step 300 [] [] restingHeld [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step restingHeld plannedFact 300 [] []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
-
-/-- (2), an open Dispatch child: as `beneath_cx`, the hold `SIGNOFF_CHILD_OPEN`. -/
-theorem child_retro_cx :
-    Contract childOpenRetro ∧ Ledger [] childOpenRetro ∧ Occupants childOpenRetro ∧ ¬ NoHolds childOpenRetro ∧
-    childOpenRetro = { planning retroStep with openChildren := [openChild] } ∧
-    FactActs step 300 [] [] childOpenRetro [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step childOpenRetro plannedFact 300 [] []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
-
-/-! ## (3) `awaiting_children` (R29) -/
-
-/-- (3): an open Dispatch child holds the start of the implementing step (`childrenHold`, `awaitChildren`): the planner's
-completion leaves task `a` in `awaiting_children` (`await_children`, notice `awaiting-children`); nothing in the close
-releases it. No next move. -/
-theorem awaiting_cx :
-    Contract awaiting ∧ Ledger [] awaiting ∧ Occupants awaiting ∧ ¬ NoHolds awaiting ∧
-    awaiting = { planning implementStep with openChildren := [openChild] } ∧
-    FactActs step 300 [] [] awaiting [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step awaiting plannedFact 300 [] []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
-
-/-! ## (4) `held` (R42) -/
-
-/-- A task in none of the held states the copy has. -/
-def Unheld (t : Task) : Prop :=
-  t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren
+/-- A task that is not held. -/
+def Unheld (t : Task) : Prop := t.state ≠ TaskHeld
 
 theorem unheld_of_state {t u : Task} (h : u.state = t.state) (ht : Unheld t) : Unheld u := by
   unfold Unheld at *
@@ -382,7 +226,11 @@ theorem unheld_pointwise {l l' : List Task} (h : ∀ t ∈ l, Unheld t) (hlen : 
 
 theorem isDone_unheld {t : Task} (h : isDone t = true) : Unheld t := by
   unfold isDone at h
-  refine ⟨fun hs => ?_, fun hs => ?_, fun hs => ?_⟩ <;> rw [hs] at h <;> revert h <;> decide
+  unfold Unheld
+  intro hs
+  rw [hs] at h
+  revert h
+  decide
 
 theorem running_unheld {t : Task} (h : t.state = TaskRunning) : Unheld t := by
   unfold Unheld
@@ -390,31 +238,27 @@ theorem running_unheld {t : Task} (h : t.state = TaskRunning) : Unheld t := by
   decide
 
 /-- `Ledger []` already excludes every held task: a task carries a state the core writes, running, passed, verifying
-or done. So no state meeting `Ledger []` fails `NoHolds` in its `held`, `held_for_children` or `awaiting_children`
-part. -/
+or done. So no state meeting `Ledger []` fails `NoHolds`. -/
 theorem ledger_unheld {s : State} (h : Ledger [] s) : ∀ t ∈ s.tasks, Unheld t := by
   intro t ht
   rcases ((h t ht).2.2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
     (unfold Unheld; rw [hs]; decide)
 
-/-- A write of the engine's two holds of a ready task's start (`EngineWrite.stopTask`, `EngineWrite.childrenHold`). -/
+/-- The lost role's stop of a ready task's start (`EngineWrite.stopTask`): the one write that makes a held task. -/
 def HoldWrite (s s' : State) : Prop :=
   ∃ i, i < s.tasks.length ∧ Unstarted (s.tasks.getD i default) ∧
-    (s' = withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" } ∨
-      ∃ cw since mf, s' = childrenHeld s i cw since mf)
+    s' = withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "", stopCause := StopLostRole }
 
-/-- Every engine write that a constructor models, from a state that keeps the invariant within a fact, puts no task in a
-held state, or is one of the engine's holds of a ready task's start in `startReady` (`HoldWrite`: the stop of a lost
-role, `workflow/engine_phase_start.go:454`; a children hold, `workflow/tasks.go:170-183`). Those two are the writes that
-put a task in a held state, which no state meeting `NoHolds` admits and the statement's `AtWrites NoHolds` split takes
-(`ProgressFinal.lean`). Every other write keeps every task's state, moves one task to running or to verifying or done,
-or (a fresh re-admission) leaves every task running at place 0. The writes of #10082's engine review handler
-(`reviewWrite`) and the writes no constructor models (`unlisted`) admit any state: each is one `sorry` case, as in
-`writeKeeps`. -/
+/-- Every engine write that a constructor models, from a state that keeps the invariant within a fact, holds no task,
+or is the lost role's stop of a ready task's start in `startReady` (`HoldWrite`, `workflow/engine_phase_start.go:454`):
+the one write that makes a held task, which no state meeting `NoHolds` admits and the statement's `AtWrites NoHolds`
+split takes (`ProgressFinal.lean`). Every other write keeps every task's state, moves one task to running or to
+verifying or done, or (a fresh re-admission, the first plan, the run's first start) leaves every task running at place
+0. The writes of #10082's engine review handler (`reviewWrite`) and the writes no constructor models (`unlisted`) admit
+any state: each is one `sorry` case, as in `writeKeeps`. -/
 theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (hI : InvAt P s) : (∀ t ∈ s'.tasks, Unheld t) ∨ HoldWrite s s' := by
-  have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
-    ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+  have h : ∀ t ∈ s.tasks, Unheld t := fun t ht => hI.2.1 t ht
   cases hw with
   | readAnswer i inputs digest _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
   | joinAnswer i head inputs _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
@@ -436,7 +280,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     exact running_unheld (hr.2.2.1 t ht).unstarted.1
   | firstPlan s' hr =>
     refine Or.inl fun t ht => ?_
-    exact running_unheld (hr.2.1 t ht).1.1
+    exact running_unheld (hr.2.1 t ht).1
   | runStarted s' hr =>
     refine Or.inl fun t ht => ?_
     exact running_unheld (Writes.runStarted_unstarted hr t ht).1
@@ -453,8 +297,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     exact Or.inl (unheld_set h (running_unheld (t := joinWaiting (s.tasks.getD i default)) hu.1))
   | moved m _ => exact Or.inl h
   | clearHandoff id rows linked _ => exact Or.inl h
-  | stopTask i hi hu => exact Or.inr ⟨i, hi, hu, Or.inl rfl⟩
-  | childrenHold i cw since mf hi hu => exact Or.inr ⟨i, hi, hu, Or.inr ⟨cw, since, mf, rfl⟩⟩
+  | stopTask i hi hu => exact Or.inr ⟨i, hi, hu, rfl⟩
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry
@@ -462,13 +305,15 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
     sorry
 
-/-- (4)'s control: `planning implementStep` without its running step's record, which keeps the invariant. -/
+/-- The control: `planning implementStep` without its running step's record, which keeps the invariant. -/
 def unheldStart : State := { planning implementStep with runningAgents := [] }
 
-/-- (4): `unheldStart` with task `a` held. -/
-def heldTask : State := { unheldStart with tasks := unheldStart.tasks.map fun t => { t with state := TaskHeld } }
+/-- `unheldStart` with task `a` stopped by its owner (`StopOwner`, `workflow/plan_stop.go:291`), as the loader gives it
+(`corerun/workflowcore/line.go:209-210`). -/
+def heldTask : State :=
+  { unheldStart with tasks := unheldStart.tasks.map fun t => { t with state := TaskHeld, stopCause := StopOwner } }
 
-/-- (4)'s control: the close changes nothing of task `a` in `unheldStart`, which has M1. -/
+/-- The control: the close changes nothing of task `a` in `unheldStart`, which has M1. -/
 theorem held_control :
     Inv unheldStart ∧ FactActs step 300 [] [] unheldStart [] [] ∧
     ∀ reaches, Progressing reaches (factOf step unheldStart [] 300 [] []) := by
@@ -477,8 +322,8 @@ theorem held_control :
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- (4): a held task (outside `Ledger []`, as `ledger_unheld` says any must be) stays held through the close (the run of
-its step stays open: `stepStanding` reads `held` as standing), and has no next move. -/
+/-- The owner's stop: a held task (outside `Ledger []`, as `ledger_unheld` says any must be) stays held through the
+close (the run of its step stays open: `stepStanding` reads `held` as standing), and has no next move. -/
 theorem held_cx :
     Contract heldTask ∧ Occupants heldTask ∧ ¬ Ledger [] heldTask ∧ ¬ NoHolds heldTask ∧
     FactActs step 300 [] [] heldTask [] [] ∧
@@ -489,87 +334,12 @@ theorem held_cx :
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
 
-/-! ## (5) An agent held by children (R29) -/
+/-! ## A re-admission's held starts -/
 
-/-- The start of task `a`'s implementing step, as the engine hands it and as its held start keeps it. -/
-def implStart : Owe :=
-  { (default : Owe) with claim := "i", role := Implementer, task := "a", place := 1, phase := Implementing }
-
-/-- The core's held start of `implStart` (episode 1) in generation 3. -/
-def heldStart : AgentWaiter :=
-  { generation := 3, task := "a", place := 1, role := Implementer, claim := "i", agent := "", claimAgent := "i",
-    since := 100, episode := 1, childrenHeld := false, start := implStart }
-
-/-- Task `a` of a one-step line waits for its agent on `heldStart`, an agent no running step holds. -/
-def waitingAgent : State :=
-  { (default : State) with
-    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
-    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1" },
-    tasks := [{ (default : Task) with
-      id := "a", line := [implementStep], «at» := 1, state := TaskRunning, wait := WaitAgent }],
-    agentWaiters := [heldStart], lastEffect := 2, runningAgentsKnown := true }
-
-/-- (5): `waitingAgent` with task `a`'s agent held by children. -/
-def agentHeld : State :=
-  { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } }
-
-/-- (5)'s control: from `waitingAgent`, which keeps the invariant, the close's `AgentAvailable` releases the held start
-(`close`, `started`) and owes task `a`'s start. Task `a` has M1. -/
-theorem agent_free_control :
-    Inv waitingAgent ∧ FactActs step 300 [] [] waitingAgent [] [] ∧
-    ∀ reaches, Progressing reaches (factOf step waitingAgent [] 300 [] []) := by
-  refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
-
-/-- **(5) An agent held by children**: from `agentHeld`, which meets `Contract`, `Ledger []` and `Occupants` and fails
-`NoHolds` in that part, the close changes nothing (`agentWaitReady` is false for a task whose agent is held by
-children), so the start stays held after this fact and every later one; nothing holds its agent (no running step, no
-earlier held start), so task `a` has no next move (`held_free_no_move`). -/
-theorem agent_held_cx :
-    Contract agentHeld ∧ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧
-    agentHeld = { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } } ∧
-    FactActs step 300 [] [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] [] = agentHeld ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step agentHeld [] 300 [] []) := by
-  have hf : factOf step agentHeld [] 300 [] [] = agentHeld := by decide +kernel
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, hf, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · rw [hf]
-    refine not_progressing (by decide +kernel) (by decide +kernel)
-      (held_free_no_move (by decide +kernel) (by decide +kernel) fun i hH hb => ?_)
-    have hi : i = 0 := by have := hH.1; simp [agentHeld, waitingAgent] at this; omega
-    subst hi
-    rcases hb with ⟨a, ha⟩ | ⟨j, hj⟩
-    · have h0 : agentHeld.runningAgents = [] := rfl
-      have hm := ha.1
-      rw [h0] at hm
-      cases hm
-    · exact absurd hj.1 (Nat.not_lt_zero j)
-
-/-! ## (6) A held start held by children (R29) -/
-
-/-- A held start of `implStart` held by children, of generation 4 (episode 2): stale in generation 3. -/
-def staleHeld : AgentWaiter := { heldStart with generation := 4, since := 50, episode := 2, childrenHeld := true }
-
-/-- (6): `waitingAgent` with `staleHeld` stored after its held start. -/
-def staleChildren : State := { waitingAgent with agentWaiters := [heldStart, staleHeld] }
-
-/-- (6)'s control: `staleChildren` with the stale held start not held by children. -/
-def staleFree : State := { waitingAgent with agentWaiters := [heldStart, { staleHeld with childrenHeld := false }] }
-
-/-- The re-admission of `s` into generation 4 (`Readmitted`): each task's wait for its agent ends
-(`record/plan.go:1579-1583`), and the held starts the next load reads are the open obligations, each of the generation
-that opened it, an earlier one (`corerun/workflowcore/settle_inputs.go:99-160`), so no stored start of generation 4 is
-read. -/
-def readmitted (s : State) : State :=
-  { s with generation := 4, runs := [], tasks := s.tasks.map fun t => { t with wait := carriedWait t.wait },
-           agentWaiters := s.agentWaiters.filter fun w => w.generation ≠ 4 }
-
-/-- **A re-admission leaves no held start current**: it ends every wait for an agent and leaves no held start of its
-generation (`Readmitted`), so after it no task waits for its agent and no held start, held by children or not, is
-current (`HeldStart`). -/
+/-- **A re-admission leaves no held start current**: it ends every wait for an agent (`record/plan.go:1579-1583`) and
+leaves no held start of its generation (`Readmitted`; the held starts the next load reads are the open obligations,
+each of the generation that opened it, `corerun/workflowcore/settle_inputs.go:99-160`), so after it no task waits for
+its agent and no held start is current (`HeldStart`). -/
 theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
     (∀ t ∈ s'.tasks, t.wait ≠ WaitAgent) ∧ ∀ t i, ¬ HeldStart s' t i := by
   obtain ⟨-, -, hlen, ht, hw, -⟩ := h
@@ -585,38 +355,17 @@ theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
       exact List.getElem_mem hi
     exact (hw _ hm).1 hg
 
-/-- (6)'s control: before a re-admission, `readmit_ends_waits`' conclusion fails. In `staleFree`, which keeps the
-invariant, and in `staleChildren`, task `a` waits for its agent on a held start of its generation (M2's read). -/
-theorem stale_free_control :
-    Inv staleFree ∧ HeldStart staleFree (staleFree.tasks.getD 0 default) 0 ∧
-      HeldStart staleChildren (staleChildren.tasks.getD 0 default) 0 ∧
-      (staleChildren.tasks.getD 0 default).wait = WaitAgent :=
-  ⟨by inv_dec, by decide +kernel, by decide +kernel, rfl⟩
-
-/-- (6), excluded on #10082: `staleChildren` meets `Contract`, `Ledger []` and `Occupants` and fails `NoHolds` in its
-part `∀ w ∈ s.agentWaiters, w.childrenHeld = false` alone (`staleFree`, the same state with the second held start not
-held by children, meets `Inv`), and its stored start of generation 4 is held by children. Every re-admission of it
-ends task `a`'s wait and leaves no held start current (`readmit_ends_waits`), so none makes the held start held by
-children `a`'s only current one; the re-admission into generation 4 (`readmitted`) is one. -/
-theorem stale_children_excluded :
-    Contract staleChildren ∧ Ledger [] staleChildren ∧ Occupants staleChildren ∧ ¬ NoHolds staleChildren ∧
-    staleChildren = { staleFree with agentWaiters := [heldStart, staleHeld] } ∧
-    Readmitted staleChildren (readmitted staleChildren) ∧
-    ∀ s', Readmitted staleChildren s' → (∀ t ∈ s'.tasks, t.wait ≠ WaitAgent) ∧ ∀ t i, ¬ HeldStart s' t i :=
-  ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, by decide +kernel,
-    fun _ h => readmit_ends_waits h⟩
-
 /-! ## The control of the statement's hold split -/
 
-/-- **The hold split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; p-core-holds): `lingering` meets
-the statement's premises, the loader's contract `InvL` and `Kept` (no evidence), the planner's completion meets
-`FactActsL`, a hold stands (the tree lingers), and the fact leaves task `a` open with no next move: guarantee 1 is false
-there, so its branch is a `sorry`. -/
+/-- **The hold split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`): `heldTask`, whose task the owner
+stopped, meets the statement's premises, the loader's contract `InvL` (where a task is held, `InvL` asks no running
+steps and no history) and `Kept` (no evidence); the close alone meets `FactActsL`; a hold stands; and the fact leaves
+task `a` open and held, with no next move: guarantee 1 is false there, so its branch is a `sorry`. -/
 theorem holds_stalls :
-    InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
-  obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
-  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+    InvL heldTask ∧ Kept heldTask ∧ FactActsL step 300 [] [] heldTask [] [] ∧ ¬ NoHolds heldTask ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 [] []) := by
+  obtain ⟨hC, -, -, hN, hF, hP⟩ := held_cx
+  exact ⟨⟨contractL_of hC, fun h => absurd h hN⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
@@ -625,20 +374,6 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.Progress.Holds.planning_impl_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms planning_impl_control
-/-- info: 'Workflow.Progress.Holds.lingers_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingers_cx
-/-- info: 'Workflow.Progress.Holds.planning_retro_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms planning_retro_control
-/-- info: 'Workflow.Progress.Holds.beneath_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms beneath_cx
-/-- info: 'Workflow.Progress.Holds.resting_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms resting_cx
-/-- info: 'Workflow.Progress.Holds.child_retro_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms child_retro_cx
-/-- info: 'Workflow.Progress.Holds.awaiting_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms awaiting_cx
 /-- info: 'Workflow.Progress.Holds.ledger_unheld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ledger_unheld
 /-- info: 'Workflow.Progress.Holds.write_keeps_unheld' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
@@ -647,18 +382,10 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 #guard_msgs in #print axioms held_control
 /-- info: 'Workflow.Progress.Holds.held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_cx
-/-- info: 'Workflow.Progress.Holds.agent_free_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_free_control
-/-- info: 'Workflow.Progress.Holds.agent_held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_held_cx
 /-- info: 'Workflow.Progress.Holds.held_free_no_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_free_no_move
 /-- info: 'Workflow.Progress.Holds.readmit_ends_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms readmit_ends_waits
-/-- info: 'Workflow.Progress.Holds.stale_free_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_free_control
-/-- info: 'Workflow.Progress.Holds.stale_children_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_children_excluded
 /-- info: 'Workflow.Progress.Holds.holds_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms holds_stalls
 /-- info: 'Workflow.Progress.Holds.holds_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

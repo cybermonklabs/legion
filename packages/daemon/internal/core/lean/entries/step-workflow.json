@@ -471,11 +471,6 @@
       "test": "TestLean_Faults_RunEndOwnEnds_refutes"
     },
     {
-      "name": "Workflow.Faults.SettleReleaseFirst.refutes",
-      "module": "Cores.Workflow.Faults.SettleReleaseFirst",
-      "test": "TestLean_Faults_SettleReleaseFirst_refutes"
-    },
-    {
       "name": "Workflow.settle_run_end_owes",
       "module": "Cores.Workflow.C5Settle",
       "test": "TestLean_settle_run_end_owes"
@@ -491,24 +486,9 @@
       "test": "TestLean_AddsOwes_settleAttestations"
     },
     {
-      "name": "Workflow.AddsOwes.releaseHeldRetro",
-      "module": "Cores.Workflow.C5Settle",
-      "test": "TestLean_AddsOwes_releaseHeldRetro"
-    },
-    {
       "name": "Workflow.AddsOwes.joinCarried",
       "module": "Cores.Workflow.C5Settle",
       "test": "TestLean_AddsOwes_joinCarried"
-    },
-    {
-      "name": "Workflow.Faults.ReleaseKeepsOwed.refutes",
-      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
-      "test": "TestLean_Faults_ReleaseKeepsOwed_refutes"
-    },
-    {
-      "name": "Workflow.Faults.ReleaseKeepsOwed.unchanged",
-      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
-      "test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
     },
     {
       "name": "Workflow.await_agent_again_changes_nothing",
@@ -8347,24 +8327,6 @@
       "refutes": "Workflow.settle_start_runs_end",
       "witness": "Workflow.Faults.RunEndOwnEnds.refutes",
       "test": "TestLean_Faults_RunEndOwnEnds_refutes"
-    },
-    {
-      "id": "settle-release-first",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.SettleReleaseFirst",
-      "refutes": "Workflow.settle_passes",
-      "witness": "Workflow.Faults.SettleReleaseFirst.refutes",
-      "test": "TestLean_Faults_SettleReleaseFirst_refutes"
-    },
-    {
-      "id": "c5-release-keeps-owed",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
-      "refutes": "Workflow.settle_run_end_owes",
-      "witness": "Workflow.Faults.ReleaseKeepsOwed.refutes",
-      "test": "TestLean_Faults_ReleaseKeepsOwed_refutes",
-      "valid": "Workflow.Faults.ReleaseKeepsOwed.unchanged",
-      "valid_test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
     },
     {
       "id": "await-agent-retakes",

@@ -25,13 +25,13 @@ def oldUnreadable (s : State) (t : Task) : Bool :=
 
 /-- The settle's last pass whose return case reads `oldUnreadable`. -/
 def directNeedsPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
-    if s0.attests && !s0.lingers && !onMain t &&
+    if s0.attests && !onMain t &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
         (readLacksInput s0 t || implements t && oldUnreadable s0 t) && lastImplementation u != 0 then
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default

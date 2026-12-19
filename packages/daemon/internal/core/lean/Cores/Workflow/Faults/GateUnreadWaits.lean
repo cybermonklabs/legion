@@ -22,15 +22,16 @@ namespace Workflow.Faults.GateUnreadWaits
 open Workflow Workflow.UnreadRules Workflow.LackingRules Workflow.Rows Workflow.Witnesses.UnreadReturn
 
 /-- The pass's return case at 06:33Z: a task whose own head's read lacks an input, passed or at the merge's gate, or a
-passed task that implements and that the settle cannot read. -/
+passed task that implements and that the settle cannot read. It no longer asks that the tree not linger: LEGION's
+decision of 2026-12-17 22:45Z removed the lingering tree. -/
 def passedUnreadReturns (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !onMain t &&
     (readLacksInput s t && (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) ||
       implements t && unreadable s t && t.state == TaskPassed)
 
 /-- The settle's last pass at 06:33Z: the returns of `passedUnreadReturns`, and no rejoin. -/
 def passedUnreadPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st

@@ -468,12 +468,6 @@ theorem KeepsMain.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsMain.mk h rfl
 
-theorem KeepsMain.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsMain a x) :
-    KeepsMain a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsMain.mk h rfl
-
 theorem KeepsMain.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsMain a x) :
     KeepsMain a (removeAgentWait x i) :=
   KeepsMain.mk h rfl
@@ -879,30 +873,6 @@ macro "kmn_close" ht:term : tactic => `(tactic| first
   | exact TaskMain.plain $ht rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
   | exact TaskMain.stateSet $ht rfl rfl rfl (by kmn_dec) (by kmn_dec) rfl rfl)
 
-theorem KeepsMain.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kmn_step
-  all_goals first
-    | kmn_close ht
-    | (split <;> kmn_close ht)
-
-theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (awaitChildren x ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' kmn_step
-  all_goals kmn_close ht
-
-theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMainP a (holdsStart x t mb c n) := by
-  have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
-  show KeepsMainP a _
-  ok_unfold [Workflow.holdsStart]
-  repeat' kmn_step
-  all_goals first
-    | exact hti
-    | kmn_close hti
-
 /-- The merge's take, of a task whose own work is on main. -/
 theorem KeepsMain.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsMain a x) (ht : EnterMain a t) (hon : onMainByOwnPullRequest t = true) :
@@ -935,14 +905,13 @@ theorem KeepsMain.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
     | exact ht
     | exact onMain_of_take (by assumption)
 
+/-- Restated to LEGION's decision of 2026-12-17 22:45Z: no hold writes the entered task (`holdRetro`,
+`awaitChildren`), so the entry reads the task back from the list `forgetRunningAgent` leaves. -/
 theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsMain a x) (ht : EnterMain a t) :
-    KeepsMain a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} (h : KeepsMain a x) : KeepsMain a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
   repeat' kmn_step
-  all_goals first
-    | (guard_target =ₛ EnterMain a t; exact ht)
-    | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.forgetRunningAgent h) ht) t.id
+  all_goals exact KeepsMain.fresh_id (KeepsMain.forgetRunningAgent h) t.id
 
 /-- One round of the settle's finish: each task it makes done was passed, so it does not merge. -/
 theorem KeepsMain.finishPass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (finishPass x) := by
@@ -1150,18 +1119,15 @@ theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, in its state and
 with its own pull request's facts, entered again at its place. -/
 theorem KeepsMain.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsMain a x)
-    (hti : ti < x.s.tasks.length) : KeepsMain a (endHold x ti reason w) := by
+    (_hti : ti < x.s.tasks.length) : KeepsMain a (endHold x ti reason w) := by
   have hT : TaskMain a.s ti
       { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
     TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by kmn_dec)
   have hP : KeepsMain a { x with s.tasks := (putTask x.s.tasks ti
       { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 }) } :=
     KeepsMain.put h rfl hT
-  have hE : EnterMain a
-      { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
-    EnterMain.waitOff (KeepsMain.fresh_at h hti) rfl rfl rfl rfl (by kmn_dec)
   unfold Workflow.endHold
-  exact KeepsMain.emit (KeepsMain.enter hP hE)
+  exact KeepsMain.emit (KeepsMain.enter hP)
 
 /-- The end of a hold as work on main (`applyOnMain`) of the task at `ti`, which stands at a step of its line that is
 no merge: a move on (`KeepsMain.moveOn`), then its passed head written, the loader's ancestry fact kept only at the
@@ -1190,11 +1156,7 @@ theorem KeepsMain.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
       unfold returnedInput
       exact TaskMain.plain (h.task _) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
     exact KeepsMain.markAgentWait (KeepsMain.oweFailedFrom
-      (KeepsMain.enter (KeepsMain.put (KeepsMain.leftFrom h) rfl hT) (by
-        show TaskMain a.s (taskIndex a.s.tasks (returnedInput p.s id).id).1 _
-        have hid : (returnedInput p.s id).id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id := rfl
-        rw [hid, ← h.index, Rows.taskIndex_getD_self]
-        exact hT)))
+      (KeepsMain.enter (KeepsMain.put (KeepsMain.leftFrom h) rfl hT)))
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsMain a p) :
@@ -1205,11 +1167,7 @@ theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     unfold returnedInput
     exact TaskMain.plain (h.task _) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
   exact KeepsMain.markAgentWait (KeepsMain.oweFailedFrom
-    (KeepsMain.enter (KeepsMain.put (KeepsMain.leftFrom h) rfl hT) (by
-      show TaskMain a.s (taskIndex a.s.tasks (returnedInput p.s id).id).1 _
-      have hid : (returnedInput p.s id).id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id := rfl
-      rw [hid, ← h.index, Rows.taskIndex_getD_self]
-      exact hT)))
+    (KeepsMain.enter (KeepsMain.put (KeepsMain.leftFrom h) rfl hT)))
 
 /-- The settle's last pass returns or rejoins tasks, and makes none verifying or done. -/
 theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (returnLacking x) := by
@@ -1274,18 +1232,6 @@ theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
     | (show TaskMain a.s (taskIndex a.s.tasks _).1 _
        rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
        exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec))
-
-theorem KeepsMain.releaseHeldRetro {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kmn_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact KeepsMain.enter_at hy hti rfl
-        (TaskMain.stateSet (hy.task ti) rfl rfl rfl (by kmn_dec) (by kmn_dec) rfl rfl)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by kmn_dec)
 
 /-- A reviewer's round, of the task at `ti`, which stands at a step of its line that is no merge. -/
 theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}

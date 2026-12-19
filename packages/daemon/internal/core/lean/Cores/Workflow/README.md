@@ -122,10 +122,10 @@ hand-off, a `SettleStart` then `AwaitAgent`, a free agent's start then a `Settle
 `LoadContract` (`loadContract_of_inv`: `WaitersRunNothing` and `HeldStartsOwned`), which asks nothing of two held
 starts of one task (`Twin.inv_two_held_starts`).
 Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
-writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `CloseAct`'s docstring names the frame.
+writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`); `CloseAct`'s docstring names the frame.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
-until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
-`AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
+until its hand-off. The stop of a lost role is a hold (`TaskHeld`, `StopLostRole`), which `AtWrites NoHolds` takes at
+every write of the fact, its acts', `mid`'s and `post`'s.
 
 M2 (a task waiting for its agent on a held start) needs a blocker (`Blocked`: a running step, or an earlier held start,
 holds the agent; Main, 2026-12-19): a held start whose agent is free is no move. The close's `AgentAvailable` leaves

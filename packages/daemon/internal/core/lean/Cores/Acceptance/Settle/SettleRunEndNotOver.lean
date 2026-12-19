@@ -6,9 +6,9 @@ import Cores.Workflow.SettlePasses
 # A run end that ends a run that is not over is no `SettleStart` and no `Settle`
 
 doc.go:675-685 and 702-705: a `Settle`, and a `SettleStart`, end each run of `OpenRuns` that is over (another
-generation, a task no longer in the state or standing in no step at the run's place, a linger, or, for a `SettleStart`,
-the place starting again), and moot as run end only the tasks owed for such a run. A run whose task stands in its step
-is not over and is not ended.
+generation, a task no longer in the state or standing in no step at the run's place, or, for a `SettleStart`, the place
+starting again; a lingering tree no longer ends a run, LEGION's decision of 2026-12-17 22:45Z), and moot as run end only
+the tasks owed for such a run. A run whose task stands in its step is not over and is not ended.
 
 `broken` is the copy's `step` with one change at two inputs, the `SettleStart` of `a`'s place 2 (`e0`) and a `Settle`
 (`eS`) of `s0` (`SettleRules.startState` with `b`'s current run owed): the run end also ends `b`'s run of place 1,
@@ -172,28 +172,19 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
   simp only [List.nil_append] at h3
   omega
 
-/-- `settle_passes` over a step function rejects `broken`: on `s0`, which does not attest and holds no task at its
-retro, the rule's `Settle` writes one effect, `broken` three. -/
+/-- `settle_passes` over a step function rejects `broken`: on `s0`, which does not attest, the rule's `Settle` writes
+one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
-  obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
-  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle (Or.inl rfl)
+  obtain ⟨A, B, C, hA, hB, hC, hS⟩ := h.at_newSettle s0 300 (by decide)
+  obtain ⟨-, hidle, -, -, -, -, -, -, -⟩ := hA
+  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle rfl
   subst hA0
-  have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
-  obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (SettlePasses.later_attests hK rfl hB hC hD hfin).trans rfl
+  have hDa : C.s.attests = false := by rw [hC, hB]; rfl
   have he : NewSettle 300 = eS := rfl
   rw [Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
   have h1 : (endsB eS).2.length = 3 := by decide +kernel
-  have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
-  have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel
-  have hD1 : D.effects.length = 1 := by
-    rw [hDe]
-    show ([] ++ (runEnds s0 [] none).1 ++ SettleKeeps.numbered B.s.lastEffect (SettleKeeps.carriedJoins s0.tasks)).length = 1
-    rw [h3]
-    simp only [List.nil_append, SettleKeeps.numbered, List.append_nil]
-    exact h2
+  have hD1 : C.effects.length = 1 := by rw [hC, hB]; decide +kernel
   have hE := congrArg (fun p => p.2.length) hS
   simp only at hE
   omega

@@ -60,9 +60,8 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   obtain ⟨-, hA⟩ := (c13 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
   unfold Advances AdvancesFrom MovesOnFrom EntersFrom Entry at hA
   dsimp only at hA
-  have hE := (hA.2 (by decide +kernel)).2.2.2.2.2.2
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+  have hE := (hA.2 (by decide +kernel)).2.2.2.2
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg State.agentWaiters hE.1) (by decide +kernel)
 
 theorem rejected_c5 : ¬ Transport.AllC5 broken := by

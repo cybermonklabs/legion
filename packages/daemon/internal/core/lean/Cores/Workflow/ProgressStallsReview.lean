@@ -26,7 +26,7 @@ writes (`ProgressCloseRoute.fact1_route`) but for the row, which no report compl
   every open task has a next move: `a` its owed start (M1), `m` waits on its need `a` (M6).
 * Fact 2 (`rvFact2`): the engine's start of `a`'s run, its delivery, and `a`'s implementer's completion at `a1`: `a`
   passes. `m`'s join is ready, its row is not completed and holds no approval: #10082's settle skips a wait whose work
-  does not stand (`Step.lean:493-494`), before any rejoin; its gate waits for `a`, and `a`'s finish for its attester `m`,
+  does not stand (`Step.lean:507-511`), before any rejoin; its gate waits for `a`, and `a`'s finish for its attester `m`,
   which does not cover it. Neither has a next move, and the result is in `WorkNotStanding`.
 -/
 

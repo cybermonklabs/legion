@@ -264,7 +264,7 @@ theorem tailOf_spec (st : Stepping) (ti : Nat) (t : Task) (c : Handoff) (reason 
   have hget : st1.s.tasks.getD ti default = t := by
     show (putTask st.s.tasks ti t).getD ti default = t
     simp [putTask, List.getD_eq_getElem?_getD, hti]
-  have hframe := enter_frame st1 t true c reason ended (by rw [hidx, hget])
+  have hframe := enter_frame st1 t true c reason ended
   rw [hidx] at hframe
   unfold tailOf
   refine ⟨?_, (enter st1 t true c reason ended).s.lastEffect + 1, ?_⟩

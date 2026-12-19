@@ -49,10 +49,10 @@ def KeepsMergedWork (T T' : Task) : Prop :=
 instance (T T' : Task) : Decidable (KeepsMergedWork T T') := by unfold KeepsMergedWork; infer_instance
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-18 20:16Z): from every stepping with distinct task
-ids, on a plan that attests and a tree that does not linger, each task on main that the stale-join rejoin takes
-(`RejoinsIdle`), its first attesting place on its line, is rejoined, its merged work kept. -/
+ids, on a plan that attests, each task on main that the stale-join rejoin takes (`RejoinsIdle`), its first attesting
+place on its line, is rejoined, its merged work kept. No tree lingers (LEGION's decision of 2026-12-17 22:45Z). -/
 def RejoinsOnMain (pass : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
       RejoinsIdle st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
@@ -61,17 +61,17 @@ def RejoinsOnMain (pass : Stepping → Stepping) : Prop :=
 /-- **The rule.** The copy's settle of the attestations rejoins each task on main that the stale-join rejoin takes,
 and keeps its merged work: `settle_rule`'s rejoin, `outT = Rejoined T`. -/
 theorem rejoins_on_main : RejoinsOnMain settleAttestations := by
-  intro st hN ha hl j hj _ hR hok
-  obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
+  intro st hN ha j hj _ hR hok
+  obtain ⟨m, -, hA⟩ := settle_rule st hN ha
   rw [((hA j hj).2.1 (Or.inl hR) hok).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-19 02:28:59Z): from every stepping with distinct
-task ids, on a plan that attests and a tree that does not linger, each task on main that waits for its attestation at a
-step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its work failed
-or requested changes or its join is stale), its first attesting place on its line, is rejoined, its merged work kept. -/
+task ids, on a plan that attests, each task on main that waits for its attestation at a step whose work stands and that
+the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its work failed or requested changes or its join
+is stale), its first attesting place on its line, is rejoined, its merged work kept. -/
 def RejoinsWaitingOnMain (pass : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
       RejoinsWaiting st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
@@ -80,8 +80,8 @@ def RejoinsWaitingOnMain (pass : Stepping → Stepping) : Prop :=
 /-- **The waiting rule.** The copy's settle of the attestations rejoins each task on main that waits for its
 attestation and that the waiting rejoin takes, and keeps its merged work: `settle_rule`'s rejoin, `outT = Rejoined T`. -/
 theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settleAttestations := by
-  intro st hN ha hl j hj _ hR hok
-  obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
+  intro st hN ha j hj _ hR hok
+  obtain ⟨m, -, hA⟩ := settle_rule st hN ha
   rw [((hA j hj).2.1 (Or.inr hR) hok).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 

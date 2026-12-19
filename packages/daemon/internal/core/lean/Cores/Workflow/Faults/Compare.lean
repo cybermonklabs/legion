@@ -73,8 +73,6 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then
@@ -215,10 +213,7 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
 
 def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
-  let st := forgetRunningAgent st t.id
-  let (holds, st) := holdsStart st t movedBack carried ended
-  if holds then return rememberHeldRetroAgent st t.id
-  let mut st := st
+  let mut st := forgetRunningAgent st t.id
   let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
@@ -335,7 +330,7 @@ def settleRoundMovedBack (st : Stepping) (ti : Nat) (row : Row) (before : Round)
   return openRound st ti worked
 
 def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -385,7 +380,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && appliesImplementation pr then
+    if appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
@@ -455,8 +450,6 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then
@@ -572,7 +565,6 @@ def agentAvailableMovedBack (s : State) (at_ : Core.Time) (generation : Int64)
           st := mootAgentWait st i by_
           continue
       i := i + 1
-  if st.s.lingers then return (st.s, st.effects)
   let mut i := 0
   for _ in st.s.agentWaiters do
     let w := st.s.agentWaiters.getD i default
@@ -591,11 +583,6 @@ def agentAvailableMovedBack (s : State) (at_ : Core.Time) (generation : Int64)
     st := removeAgentWait st i
     let t := { t with wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    let (holds, st') := holdsStart st t w.start.movedBack w.start.report default
-    st := st'
-    if holds then
-      st := rememberHeldRetroAgent st t.id
-      continue
     let t := st.s.tasks.getD ti default
     st := enterReadyMovedBack st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
   return (st.s, st.effects)

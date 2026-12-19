@@ -148,7 +148,6 @@ var r3WorkflowCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Cas
 	"Workflow.CaseRules.standing_rule",
 	"Workflow.CaseRules.stepAt_rule",
 	"Workflow.CaseRules.stepOfRole_rule",
-	"Workflow.CaseRules.stoodAt_rule",
 	"Workflow.CaseRules.taskIndex_rule",
 	"Workflow.CaseRules.worker_rule")
 
@@ -248,10 +247,6 @@ func TestLean_CaseRules_stepOfRole_rule(t *testing.T) {
 	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.stepOfRole_rule")
 }
 
-func TestLean_CaseRules_stoodAt_rule(t *testing.T) {
-	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.stoodAt_rule")
-}
-
 func TestLean_CaseRules_taskIndex_rule(t *testing.T) {
 	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.taskIndex_rule")
 }
@@ -317,7 +312,6 @@ var revokeRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RevokeRules
 	"Workflow.RevokeRules.settle_keeps_pass",
 	"Workflow.RevokeRules.Started.not_revocable",
 	"Workflow.RevokeRules.Started.owed",
-	"Workflow.RevokeRules.retroHold_held",
 	"Workflow.RevokeRules.entry_owedAt_other",
 	"Workflow.RevokeRules.entry_started",
 	"Workflow.RevokeRules.waitAttestation_owed",
@@ -371,10 +365,6 @@ func TestLean_RevokeRules_Started_not_revocable(t *testing.T) {
 
 func TestLean_RevokeRules_Started_owed(t *testing.T) {
 	revokeRules.Check(t, "Workflow.RevokeRules.Started.owed")
-}
-
-func TestLean_RevokeRules_retroHold_held(t *testing.T) {
-	revokeRules.Check(t, "Workflow.RevokeRules.retroHold_held")
 }
 
 func TestLean_RevokeRules_entry_owedAt_other(t *testing.T) {
@@ -1109,7 +1099,6 @@ func TestLean_Proofs_no_inputs_runs_its_step_again(t *testing.T) {
 var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestRules",
 	"Workflow.PullRequestRules.covers_held_pass",
 	"Workflow.PullRequestRules.covers_held_pass_moves",
-	"Workflow.PullRequestRules.covers_lingers",
 	"Workflow.PullRequestRules.covers_missing",
 	"Workflow.PullRequestRules.covers_merged_other_head",
 	"Workflow.PullRequestRules.covers_closed_after_hold",
@@ -1126,10 +1115,6 @@ func TestLean_PullRequestRules_covers_held_pass(t *testing.T) {
 
 func TestLean_PullRequestRules_covers_held_pass_moves(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_held_pass_moves")
-}
-
-func TestLean_PullRequestRules_covers_lingers(t *testing.T) {
-	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_lingers")
 }
 
 func TestLean_PullRequestRules_covers_missing(t *testing.T) {
@@ -1355,9 +1340,6 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_agentWaiters",
 	"Workflow.SettleDetermined.free_at",
 	"Workflow.SettleDetermined.free_attests",
-	"Workflow.SettleDetermined.free_beneath",
-	"Workflow.SettleDetermined.free_childrenWait",
-	"Workflow.SettleDetermined.free_childrenWaitedAt",
 	"Workflow.SettleDetermined.free_closeHeld",
 	"Workflow.SettleDetermined.free_effects",
 	"Workflow.SettleDetermined.free_effects_read",
@@ -1367,11 +1349,8 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_implementer",
 	"Workflow.SettleDetermined.free_issue",
 	"Workflow.SettleDetermined.free_lastEffect",
-	"Workflow.SettleDetermined.free_lingers",
 	"Workflow.SettleDetermined.free_linked",
-	"Workflow.SettleDetermined.free_mergeCannotLand",
 	"Workflow.SettleDetermined.free_mergerOwed",
-	"Workflow.SettleDetermined.free_openChildren",
 	"Workflow.SettleDetermined.free_openRuns",
 	"Workflow.SettleDetermined.free_outOfWorkflow",
 	"Workflow.SettleDetermined.free_ownArchitect",
@@ -1379,7 +1358,6 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_planRoles",
 	"Workflow.SettleDetermined.free_pullRequest",
 	"Workflow.SettleDetermined.free_receipts",
-	"Workflow.SettleDetermined.free_resting",
 	"Workflow.SettleDetermined.free_rows",
 	"Workflow.SettleDetermined.free_runningAgents",
 	"Workflow.SettleDetermined.free_runningAgentsKnown",
@@ -1387,8 +1365,6 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_tasks",
 	"Workflow.SettleDetermined.free_told",
 	"Workflow.SettleDetermined.free_tree",
-	"Workflow.SettleDetermined.free_treeWaits",
-	"Workflow.SettleDetermined.holdOut_writes",
 	"Workflow.SettleDetermined.oldMovesBody_of",
 	"Workflow.SettleDetermined.oldSettled_of",
 	"Workflow.SettleDetermined.old_moves_not_determined",
@@ -1413,18 +1389,6 @@ func TestLean_SettleDetermined_free_at(t *testing.T) {
 
 func TestLean_SettleDetermined_free_attests(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_attests")
-}
-
-func TestLean_SettleDetermined_free_beneath(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_beneath")
-}
-
-func TestLean_SettleDetermined_free_childrenWait(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_childrenWait")
-}
-
-func TestLean_SettleDetermined_free_childrenWaitedAt(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_childrenWaitedAt")
 }
 
 func TestLean_SettleDetermined_free_closeHeld(t *testing.T) {
@@ -1463,24 +1427,12 @@ func TestLean_SettleDetermined_free_lastEffect(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lastEffect")
 }
 
-func TestLean_SettleDetermined_free_lingers(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lingers")
-}
-
 func TestLean_SettleDetermined_free_linked(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_linked")
 }
 
-func TestLean_SettleDetermined_free_mergeCannotLand(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_mergeCannotLand")
-}
-
 func TestLean_SettleDetermined_free_mergerOwed(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_mergerOwed")
-}
-
-func TestLean_SettleDetermined_free_openChildren(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_openChildren")
 }
 
 func TestLean_SettleDetermined_free_openRuns(t *testing.T) {
@@ -1511,10 +1463,6 @@ func TestLean_SettleDetermined_free_receipts(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_receipts")
 }
 
-func TestLean_SettleDetermined_free_resting(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_resting")
-}
-
 func TestLean_SettleDetermined_free_rows(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_rows")
 }
@@ -1541,14 +1489,6 @@ func TestLean_SettleDetermined_free_told(t *testing.T) {
 
 func TestLean_SettleDetermined_free_tree(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_tree")
-}
-
-func TestLean_SettleDetermined_free_treeWaits(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_treeWaits")
-}
-
-func TestLean_SettleDetermined_holdOut_writes(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.holdOut_writes")
 }
 
 func TestLean_SettleDetermined_oldMovesBody_of(t *testing.T) {
@@ -1750,6 +1690,169 @@ var r3gWorkflowGateRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Ga
 
 func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
 	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.mergeAttested_reads")
+}
+
+// Guarantee 5, no obsolete hold on open work: its run form and its composition from the parts.
+var noObsoleteHold = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHold",
+	"Workflow.NoObsoleteHold.run_of_fact")
+
+func TestLean_NoObsoleteHold_run_of_fact(t *testing.T) {
+	noObsoleteHold.Check(t, "Workflow.NoObsoleteHold.run_of_fact")
+}
+
+var noObsoleteHoldCompose = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldCompose",
+	"Workflow.NoObsoleteHold.fact_keeps_of")
+
+func TestLean_NoObsoleteHold_fact_keeps_of(t *testing.T) {
+	noObsoleteHoldCompose.Check(t, "Workflow.NoObsoleteHold.fact_keeps_of")
+}
+
+// The seven removed holds, each planted back: each refutes the guarantee, and its control is the copy's fact.
+var faultsHoldLinger = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldLinger",
+	"Workflow.Faults.HoldLinger.control", "Workflow.Faults.HoldLinger.refutes")
+
+func TestLean_Faults_HoldLinger_control(t *testing.T) {
+	faultsHoldLinger.Check(t, "Workflow.Faults.HoldLinger.control")
+}
+
+func TestLean_Faults_HoldLinger_refutes(t *testing.T) {
+	faultsHoldLinger.Check(t, "Workflow.Faults.HoldLinger.refutes")
+}
+
+var faultsHoldRetroChildren = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldRetroChildren",
+	"Workflow.Faults.HoldRetroChildren.control", "Workflow.Faults.HoldRetroChildren.refutes")
+
+func TestLean_Faults_HoldRetroChildren_control(t *testing.T) {
+	faultsHoldRetroChildren.Check(t, "Workflow.Faults.HoldRetroChildren.control")
+}
+
+func TestLean_Faults_HoldRetroChildren_refutes(t *testing.T) {
+	faultsHoldRetroChildren.Check(t, "Workflow.Faults.HoldRetroChildren.refutes")
+}
+
+var faultsHoldRestingRoots = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldRestingRoots",
+	"Workflow.Faults.HoldRestingRoots.control", "Workflow.Faults.HoldRestingRoots.refutes")
+
+func TestLean_Faults_HoldRestingRoots_control(t *testing.T) {
+	faultsHoldRestingRoots.Check(t, "Workflow.Faults.HoldRestingRoots.control")
+}
+
+func TestLean_Faults_HoldRestingRoots_refutes(t *testing.T) {
+	faultsHoldRestingRoots.Check(t, "Workflow.Faults.HoldRestingRoots.refutes")
+}
+
+var faultsHoldAwaitChildren = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldAwaitChildren",
+	"Workflow.Faults.HoldAwaitChildren.control", "Workflow.Faults.HoldAwaitChildren.refutes")
+
+func TestLean_Faults_HoldAwaitChildren_control(t *testing.T) {
+	faultsHoldAwaitChildren.Check(t, "Workflow.Faults.HoldAwaitChildren.control")
+}
+
+func TestLean_Faults_HoldAwaitChildren_refutes(t *testing.T) {
+	faultsHoldAwaitChildren.Check(t, "Workflow.Faults.HoldAwaitChildren.refutes")
+}
+
+var faultsHoldAgentChildren = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldAgentChildren",
+	"Workflow.Faults.HoldAgentChildren.control", "Workflow.Faults.HoldAgentChildren.refutes")
+
+func TestLean_Faults_HoldAgentChildren_control(t *testing.T) {
+	faultsHoldAgentChildren.Check(t, "Workflow.Faults.HoldAgentChildren.control")
+}
+
+func TestLean_Faults_HoldAgentChildren_refutes(t *testing.T) {
+	faultsHoldAgentChildren.Check(t, "Workflow.Faults.HoldAgentChildren.refutes")
+}
+
+var faultsHoldTreeWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldTreeWaits",
+	"Workflow.Faults.HoldTreeWaits.control", "Workflow.Faults.HoldTreeWaits.refutes")
+
+func TestLean_Faults_HoldTreeWaits_control(t *testing.T) {
+	faultsHoldTreeWaits.Check(t, "Workflow.Faults.HoldTreeWaits.control")
+}
+
+func TestLean_Faults_HoldTreeWaits_refutes(t *testing.T) {
+	faultsHoldTreeWaits.Check(t, "Workflow.Faults.HoldTreeWaits.refutes")
+}
+
+var faultsHoldHeldState = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldHeldState",
+	"Workflow.Faults.HoldHeldState.control", "Workflow.Faults.HoldHeldState.refutes")
+
+func TestLean_Faults_HoldHeldState_control(t *testing.T) {
+	faultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.control")
+}
+
+func TestLean_Faults_HoldHeldState_refutes(t *testing.T) {
+	faultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.refutes")
+}
+
+// A report of a role with no place on its task, current by its phase alone, planted back: it refutes the guarantee,
+// and its control is the copy's not-current path.
+var faultsCurrentNoPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CurrentNoPlace",
+	"Workflow.Faults.CurrentNoPlace.control", "Workflow.Faults.CurrentNoPlace.refutes")
+
+func TestLean_Faults_CurrentNoPlace_control(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.control")
+}
+
+func TestLean_Faults_CurrentNoPlace_refutes(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.refutes")
+}
+
+var regNoObsoleteHoldSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldSettle",
+	"Workflow.NoObsoleteHold.settle_leaves")
+
+func TestLean_NoObsoleteHold_settle_leaves(t *testing.T) {
+	regNoObsoleteHoldSettle.Check(t, "Workflow.NoObsoleteHold.settle_leaves")
+}
+
+var regNoObsoleteHoldHand = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldHand",
+	"Workflow.NoObsoleteHold.Hand.hand_on_leaves",
+	"Workflow.NoObsoleteHold.Hand.close_act_keeps")
+
+func TestLean_NoObsoleteHold_Hand_hand_on_leaves(t *testing.T) {
+	regNoObsoleteHoldHand.Check(t, "Workflow.NoObsoleteHold.Hand.hand_on_leaves")
+}
+
+func TestLean_NoObsoleteHold_Hand_close_act_keeps(t *testing.T) {
+	regNoObsoleteHoldHand.Check(t, "Workflow.NoObsoleteHold.Hand.close_act_keeps")
+}
+
+var regFaultsCurrentNoPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CurrentNoPlace",
+	"Workflow.Faults.CurrentNoPlace.refutes_placed",
+	"Workflow.Faults.CurrentNoPlace.control_placed")
+
+func TestLean_Faults_CurrentNoPlace_refutes_placed(t *testing.T) {
+	regFaultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.refutes_placed")
+}
+
+func TestLean_Faults_CurrentNoPlace_control_placed(t *testing.T) {
+	regFaultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.control_placed")
+}
+
+var regNoObsoleteHoldContract = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldContract",
+	"Workflow.NoObsoleteHold.contract_kept")
+
+func TestLean_NoObsoleteHold_contract_kept(t *testing.T) {
+	regNoObsoleteHoldContract.Check(t, "Workflow.NoObsoleteHold.contract_kept")
+}
+
+var regNoObsoleteHoldContractReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldContractReport",
+	"Workflow.NoObsoleteHold.pull_move_stands")
+
+func TestLean_NoObsoleteHold_pull_move_stands(t *testing.T) {
+	regNoObsoleteHoldContractReport.Check(t, "Workflow.NoObsoleteHold.pull_move_stands")
+}
+
+var regNoObsoleteHoldProof = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldProof",
+	"Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold",
+	"Workflow.NoObsoleteHold.run_keeps_no_obsolete_hold")
+
+func TestLean_NoObsoleteHold_fact_keeps_no_obsolete_hold(t *testing.T) {
+	regNoObsoleteHoldProof.Check(t, "Workflow.NoObsoleteHold.fact_keeps_no_obsolete_hold")
+}
+
+func TestLean_NoObsoleteHold_run_keeps_no_obsolete_hold(t *testing.T) {
+	regNoObsoleteHoldProof.Check(t, "Workflow.NoObsoleteHold.run_keeps_no_obsolete_hold")
 }
 
 var mergedRejectionRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedRejectionRules",

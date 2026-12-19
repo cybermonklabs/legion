@@ -49,7 +49,7 @@ emits nothing. -/
 theorem refutes : ¬ StartPointRule silentPoint := by
   intro h
   have hsp : IsStartPoint C5Witness.startPoint := ⟨rfl, rfl⟩
-  have h2 := (h C5Witness.freed C5Witness.startPoint rfl rfl).2 (by decide +kernel)
+  have h2 := h C5Witness.freed C5Witness.startPoint rfl rfl
   have hl : C5Witness.freed.agentWaiters.length = 1 := by decide +kernel
   rw [hl, at_point hsp] at h2
   unfold StartPass at h2
@@ -64,7 +64,7 @@ theorem refutes : ¬ StartPointRule silentPoint := by
   dsimp only at he
   unfold StartFrom at hF
   dsimp only at hF
-  have hout := (hF.2.2.2 (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
+  have hout := (hF.2.2 (by decide +kernel) (by decide +kernel)).2
   rw [← he] at hout
   simp at hout
 

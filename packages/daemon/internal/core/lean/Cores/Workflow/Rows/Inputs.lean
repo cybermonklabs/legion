@@ -91,12 +91,12 @@ theorem count_leftFrom (p : Effect → Bool) (hm : ∀ e : Effect, e.kind = Effe
   · rfl
 
 /-- What one input's tail leaves: only the input's index written, its key the one it was written with,
-the input's start owed or held, and no task's start removed. -/
+the input's start owed or held, and no task's start removed. Restated to LEGION's decision of 2026-12-17 22:45Z: no
+retro is held for children, so the premise that the input's step is not its retro left with the hold. -/
 theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id) (hin : input.id = id)
-    (ha : (stepAt input input.«at»).1.phase ≠ Accepting) (hr : (stepAt input input.«at»).1.phase ≠ Retro)
-    (hm : (stepAt input input.«at»).1.phase ≠ Merging) :
+    (ha : (stepAt input input.«at»).1.phase ≠ Accepting) (hm : (stepAt input input.«at»).1.phase ≠ Merging) :
     let out := inputTail st id input why carried
     Frame k (putTask st.s.tasks k input) out.s.tasks ∧ key (out.s.tasks.getD k default) = key input ∧
       starts id st < starts id out ∧ (∀ i, starts i st ≤ starts i out) ∧
@@ -109,12 +109,12 @@ theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : Faile
     show (putTask st.s.tasks k input).getD k default = input
     simp [putTask, List.getD_eq_getElem?_getD, hk]
   have hkey : key input = key (st1.s.tasks.getD (taskIndex st1.s.tasks input.id).1 default) := by rw [hidx, hget]
-  have hframe := enter_frame st1 input true carried "" default hkey
+  have hframe := enter_frame st1 input true carried "" default
   rw [hidx] at hframe
-  have hst := enter_starts st1 input true carried "" default hkey ha hr hm
+  have hst := enter_starts st1 input true carried "" default hkey ha hm
   have hge := fun i => starts_enter_ge i st1 input true carried "" default
   have hent := enter_fields st1 input true carried "" default k hidx
-    (by show k < (putTask st.s.tasks k input).length; simp [putTask, hk]) hget hr hm
+    (by show k < (putTask st.s.tasks k input).length; simp [putTask, hk]) hget hm
   rw [hin] at hst
   let st2 := enter st1 input true carried "" default
   let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id why }
@@ -161,19 +161,19 @@ theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : Faile
 theorem stepAt_congr {a b : Task} (hl : a.line = b.line) (p : Int64) : stepAt a p = stepAt b p := by
   unfold stepAt; rw [hl]
 
-/-- `u` is the returned input `X` as its entry leaves it: running or waiting on its children, with no wait or
-the agent's wait, its passed head kept. -/
+/-- `u` is the returned input `X` as its entry leaves it: running, with no wait or the agent's wait, its passed head
+kept. Restated to LEGION's decision of 2026-12-17 22:45Z: an entry no longer waits on open children, so the input
+is running and never awaiting its children (`awaiting_children` left the copy). -/
 def InputEntered (X u : Task) : Prop :=
-  u.passedHead = X.passedHead ∧ (u.state = TaskRunning ∨ u.state = TaskAwaitingChildren) ∧
-    (u.wait = "" ∨ u.wait = WaitAgent)
+  u.passedHead = X.passedHead ∧ u.state = TaskRunning ∧ (u.wait = "" ∨ u.wait = WaitAgent)
 
 /-- One input's return: only its index written, there at `place` with its count of returns raised, on its
-line; its start owed or held; no start removed. -/
+line; its start owed or held; no start removed. Restated to LEGION's decision of 2026-12-17 22:45Z: no retro is held
+for children, so the premise that `place` is not the input's retro left with the hold. -/
 theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id)
     (ha : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Accepting)
-    (hr : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Retro)
     (hm : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Merging) :
     let out := returnInput st id place why carried
     let X := st.s.tasks.getD k default
@@ -194,7 +194,7 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   have hs : stepAt X1 X1.«at» = stepAt X place := rfl
   obtain ⟨hfr, hkey, hst, hge, hent⟩ := inputTail_spec L id X1 why carried k (by rw [hLt]; exact hkk)
     (by rw [hLt]; exact hk) (by rw [hLt]; exact hid) hid
-    (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm)
+    (by rw [hs]; exact ha) (by rw [hs]; exact hm)
   rw [← hout, hLt] at hfr
   rw [← hout] at hkey hst hge hent
   simp only [starts] at hst hge ⊢
@@ -381,8 +381,7 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       rfl
     · obtain ⟨hlen', hothers, hkey, hst, hge, hent⟩ := returnInput_spec b a (lastImplementation X0)
         { base with input := a, head := X0.passedHead } carried j0 hbj0
-        (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0) (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr)
-        (by rw [hbX0]; exact hm)
+        (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0) (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0

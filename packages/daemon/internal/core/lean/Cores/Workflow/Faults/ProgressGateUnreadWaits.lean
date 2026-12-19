@@ -11,7 +11,7 @@ asked (`queueAttestationRead` finds no run), and the pass does not return it: it
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass passedUnreadPass`.
+called only in `settle`, `Step.lean:1027`), and the plant `stepWith` is `stepPass passedUnreadPass`.
 
 The fact, on `Witnesses/UnreadReturn.lean`'s `gateNoRun` before its re-admission (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,
@@ -34,14 +34,14 @@ open Workflow Workflow.Progress
 /-- The pass's return case at 06:33Z (`Faults/GateUnreadWaits.lean:26-29`): a task whose own head's read lacks an input,
 passed or at the merge's gate, or a passed task that implements and that the settle cannot read. -/
 def passedUnreadReturns (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !onMain t &&
     (readLacksInput s t && (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) ||
       implements t && unreadable s t && t.state == TaskPassed)
 
 /-- The settle's last pass at 06:33Z (`Faults/GateUnreadWaits.lean:32-41`): the returns of `passedUnreadReturns`, and
 no rejoin. -/
 def passedUnreadPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
@@ -51,13 +51,13 @@ def passedUnreadPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1025-1028`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := pass (joinCarried (endOverRuns (settleAttestations st) none))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1036-1047`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then

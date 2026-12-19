@@ -14,7 +14,7 @@ open Workflow SettleAttest
 
 /-- `settleAttestations` without `finishAttested`. -/
 def settleAttestations (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := st
   let settled := st.s
@@ -47,13 +47,14 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
-/-- On `completeCase` the rule makes the passed task done; the fault leaves it passed. -/
+/-- On `completeCase` the rule makes the passed task done; the fault leaves it passed. The statement refuted no longer
+asks that the tree not linger: LEGION's decision of 2026-12-17 22:45Z removed the lingering tree. -/
 theorem refutes :
-    ¬ ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ¬ ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true →
       ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
         AttestRule st j ((settleAttestations st).s.tasks.getD j default) m := by
   intro h
-  obtain ⟨m, -, hj⟩ := h completeCase (by decide) rfl rfl
+  obtain ⟨m, -, hj⟩ := h completeCase (by decide) rfl
   have hA := (hj 0 (by decide)).1 rfl (by decide +kernel)
   have h1 : ((settleAttestations completeCase).s.tasks.getD 0 default).state = TaskPassed := by decide +kernel
   rw [hA] at h1

@@ -10,7 +10,8 @@ attesting `soloCase` its one task waits for attestation at its last place, its r
 past its last place and it waits for nothing; the later passes keep its wait. `skipAttest` leaves it waiting
 (`skip_differs`, the control), so `skip_fails_settle_passes` states that it fails the statement. `soloCase` holds no
 run of the task, so once it passed the settle's last pass returns it to its implementation step, as a passed task no
-run of which stands in the current generation (LEGION's decision of 2026-12-17 06:33Z).
+run of which stands in the current generation (LEGION's decision of 2026-12-17 06:33Z). The statement has no release
+pass since LEGION's decision of 2026-12-17 22:45Z removed the release of a task held for its children.
 -/
 
 namespace AccWf.SettleSkipsAttest
@@ -20,7 +21,7 @@ open Workflow SettleRules SettleKeeps SettlePasses SettleAttest
 /-- `settle` without its first pass: no attestation settle. -/
 def skipAttest (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (releaseHeldRetro (endOverRuns st none))
+  let st := joinCarried (endOverRuns st none)
   (st.s, st.effects)
 
 /-- On the attesting `soloCase` (one task waiting for its attestation, its row completed), the copy's `settle` moves
@@ -41,21 +42,19 @@ theorem joinedTask_wait (t : Task) : (joinedTask t).wait = t.wait := by
   unfold joinedTask
   split <;> rfl
 
-/-- `settle_passes`' statement, with `skipAttest` for `settle`, fails on `soloCase`. -/
+/-- `settle_passes`' statement, with `skipAttest` for `settle`, fails on `soloCase`. Restated to LEGION's decision of
+2026-12-17 22:45Z: no release pass stands between the run end and the joins. -/
 theorem skip_fails_settle_passes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
+      ∃ A B C : Stepping,
+        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧
+          JoinedAgain B C ∧ skipAttest s t = (C.s, C.effects) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
-  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
+  obtain ⟨A, B, C, hA, hB, hC, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
+  obtain ⟨-, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
-    chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
+    chain_is_the_copy (by decide) rfl (hr rfl).2
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
-    rw [hAc]
-    decide +kernel
-  have hAs : (A.s.tasks.getD 0 default).state ≠ TaskHeldForChildren := by
     rw [hAc]
     decide +kernel
   have hAl : A.s.tasks.length = 1 := by
@@ -65,22 +64,11 @@ theorem skip_fails_settle_passes :
     rfl
   have hB' : B = _ := hB
   have hBt : B.s.tasks = A.s.tasks := by rw [hB']
-  have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.2.2.1
-  have hBl : B.s.lingers = false := by rw [hB']; exact hK.2.2.2.1
-  have hBw : B.s.treeWaits = false := by rw [hB']; exact hK.2.2.2.2.2.2
-  obtain ⟨-, -, hC2⟩ := hC
-  obtain ⟨X', hX0, hXn, hXr⟩ := hC2 hBo hBl hBw
   have hBlen : B.s.tasks.length = 1 := by rw [hBt, hAl]
-  rw [hBlen] at hXn
-  have hR0 := hXr 0 (by rw [hBlen]; decide)
-  have hnot : ¬ HeldAtRetro ((X' 0).s.tasks.getD 0 default) := by
-    rw [hX0, hBt]; exact fun hh => hAs hh.2.1
-  have hCB : C = B := by rw [← hXn, hR0.1 hnot, hX0]
-  have hCl : C.s.lingers = false := by rw [hCB]; exact hBl
-  have hDw : (D.s.tasks.getD 0 default).wait = "" := by
-    rw [hD.2 hCl]
-    show ((C.s.tasks.map joinedTask).getD 0 default).wait = ""
-    rw [getD_map_task _ _ (by rw [hCB, hBlen]; decide), joinedTask_wait, hCB, hBt]
+  have hDw : (C.s.tasks.getD 0 default).wait = "" := by
+    rw [hC]
+    show ((B.s.tasks.map joinedTask).getD 0 default).wait = ""
+    rw [getD_map_task _ _ (by rw [hBlen]; decide), joinedTask_wait, hBt]
     exact hAw
   have hT := skip_differs.2.2.2.2.2.1
   rw [hS] at hT

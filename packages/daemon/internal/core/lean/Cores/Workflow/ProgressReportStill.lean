@@ -78,8 +78,7 @@ theorem standing_still {T : Task} (hp : T.state ≠ TaskPassed)
     (hm : ¬ (T.state = TaskRunning ∧ (stepAt T T.«at»).2 = true)) :
     (standing T == Planning) = false ∧ (standing T == Retro) = false ∧ (standing T == Implementing) = false ∧
       (standing T == Testing) = false ∧ (standing T == StepPhase) = false ∧ (standing T == Reviewing) = false := by
-  have h : standing T = Admitted ∨ standing T = Held ∨ standing T = AwaitingChildren ∨ standing T = Verifying ∨
-      standing T = Done := by
+  have h : standing T = Admitted ∨ standing T = Held ∨ standing T = Verifying ∨ standing T = Done := by
     unfold standing
     by_cases hr : T.state = TaskRunning
     · have hok : (stepAt T T.«at»).2 = false := by simpa [hr] using hm
@@ -94,7 +93,7 @@ theorem standing_still {T : Task} (hp : T.state ≠ TaskPassed)
       simp only [hc, Bool.false_eq_true, ↓reduceIte]
       repeat' split
       all_goals simp
-  rcases h with h | h | h | h | h <;> rw [h] <;> decide
+  rcases h with h | h | h | h <;> rw [h] <;> decide
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of its task's current run moves no task. -/

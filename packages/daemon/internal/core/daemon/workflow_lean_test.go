@@ -423,11 +423,12 @@ func (g *wfGen) start() daemon.WorkflowState {
 
 // issue draws one issue: each task stands at a place it climbed to, each place's role entered once on
 // the way, the step it stands at owed most of the time, and now and then a task of an earlier place
-// still owed, which the next entry of that place withdraws.
+// still owed, which the next entry of that place withdraws. A task stopped stands held with the cause
+// the loader reads, its owner's stop or its lost role's.
 func (g *wfGen) issue(key string) workflow.State {
 	r := g.r
 	s := workflow.State{Issue: key, Tree: "LEG-1", Generation: 1 + r.Int64N(2), Owner: wfOwners[r.IntN(len(wfOwners))],
-		Lingers: r.IntN(16) == 0, Attests: r.IntN(3) == 0}
+		Attests: r.IntN(3) == 0}
 	switch r.IntN(8) {
 	case 0:
 	case 1:
@@ -482,7 +483,7 @@ func (g *wfGen) issue(key string) workflow.State {
 		}
 		switch r.IntN(10) {
 		case 0:
-			t.State = workflow.TaskHeld
+			t.State, t.StopCause = workflow.TaskHeld, []string{"owner", "lost_role"}[r.IntN(2)]
 		case 1:
 			t.State = workflow.TaskPassed
 		}

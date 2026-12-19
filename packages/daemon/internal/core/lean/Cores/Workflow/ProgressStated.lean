@@ -14,9 +14,10 @@ both, and, where each notice the fact's result owes reaches its recipient, leave
 issue that wants agents (`Progressing`). The same holds at every state of a run of facts.
 
 Each premise is a contract a Go test discharges or a named gap (INFRA-6532's assumption ledger maps them). Three
-configurations #10082's Go reaches are not excluded by any premise: a hold (`NoHolds`: the loader
-gives held task states and lists held tasks among the running steps, `corerun/workflowcore/line.go:198-222`; the plan's
-p-core-holds removes the holds after the cutover), a carried running task that carries nothing
+configurations #10082's Go reaches are not excluded by any premise: a held task (`NoHolds`: the loader gives the
+state `held` for the owner's stop, the lost role's stop and a stop of unknown cause,
+`corerun/workflowcore/line.go:203-210`, until INFRA-3570 p-agents (B) and (A) remove them), a carried running task
+that carries nothing
 (`Writes.ReadmitStalls`: `record/plan.go`'s `CarryPlan`; p-guarantee-reach PR-9), and an owe beside an open run of
 another place or generation (`OwesApart`; the classification's SHARED row "Re-admission carrying open runs
 (OwesApart)"). `ContractL` is `Contract` without `OwesApart`; `InvL` reads `Occupants` only where no hold stands and

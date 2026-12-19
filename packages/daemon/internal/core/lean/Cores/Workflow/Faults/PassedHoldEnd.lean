@@ -65,15 +65,14 @@ theorem endsPassed_at : endsPassed passedCase event = refusedOut := by
   simp only [endsPassed, and_self, ↓reduceIte]
 
 /-- The facts the refutations read: the event is own and names task `a`, at index 0, which does not stand as on main,
-is judged held by its implementer's row, and whose steps passed; the tree does not linger; the pull request is closed,
-and settled against `a1`; and f38f8114's answer leaves `a` passed with its implementer's start owed, which is neither
-the rule's answer there nor Guarantee 1's shape. -/
+is judged held by its implementer's row, and whose steps passed; the pull request is closed, and settled against `a1`;
+and f38f8114's answer leaves `a` passed with its implementer's start owed, which is neither the rule's answer there nor
+Guarantee 1's shape. -/
 theorem facts :
     event.pullRequest.own = true ∧ PullRequestRules.namedTask passedCase event.pullRequest = some 0 ∧
       ¬ PullRequestRules.StandsOnMain (passedCase.tasks.getD 0 default) ∧
       PullRequestRules.Judged (passedCase.tasks.getD 0 default)
         (PullRequestRules.implementerRow passedCase (passedCase.tasks.getD 0 default)) ∧
-      passedCase.lingers = false ∧
       (event.pullRequest.pullRequest.state = PullRequestMerged ∨
         event.pullRequest.pullRequest.state = PullRequestClosed) ∧
       PullRequestRules.SettledAt event.pullRequest.pullRequest
@@ -87,8 +86,8 @@ theorem facts :
 /-- The plant ends the hold of a passed task, which the rule leaves alone. -/
 theorem refutes_ends : ¬ HoldEndsRule endsPassed := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hp, -, -, hne⟩ := facts
-  have h1 := h passedCase 5 event.pullRequest 0 ho hn hM hJ hl hm
+  obtain ⟨ho, hn, hM, hJ, hm, hS, hp, -, -, hne⟩ := facts
+  have h1 := h passedCase 5 event.pullRequest 0 ho hn hM hJ hm
   rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at, RoundRules.ite_t hS,
     RoundRules.ite_t hp] at h1
   exact hne h1
@@ -96,10 +95,10 @@ theorem refutes_ends : ¬ HoldEndsRule endsPassed := by
 /-- The plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hp, -, -, hne⟩ := facts
+  obtain ⟨ho, hn, hM, hJ, hm, hS, hp, -, -, hne⟩ := facts
   have hs : step passedCase (NewPullRequest 5 event.pullRequest) =
       (PullRequestRules.recorded passedCase event.pullRequest, []) := by
-    rw [hold_ends_rule passedCase 5 event.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_t hp]
+    rw [hold_ends_rule passedCase 5 event.pullRequest 0 ho hn hM hJ hm, RoundRules.ite_t hS, RoundRules.ite_t hp]
   have h1 := h passedCase event rfl
   rw [← pull_request_event_rule passedCase event rfl, endsPassed_at] at h1
   exact hne (h1.trans hs)

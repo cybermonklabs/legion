@@ -38,8 +38,8 @@ Task `a` stands at the tester step (place 2) of an attesting plan whose line mer
 shut (`Witnesses.gatedState`). The core owes `a` its tester start at place 2, not yet delivered; `a` runs with no wait,
 under its own occupant. -/
 
-def occA : AgentOccupant := { task := "a", place := 2, agent := "", claimAgent := "t", childrenHeld := false }
-def occZ : AgentOccupant := { task := "z", place := 1, agent := "", claimAgent := "q", childrenHeld := false }
+def occA : AgentOccupant := { task := "a", place := 2, agent := "", claimAgent := "t" }
+def occZ : AgentOccupant := { task := "z", place := 1, agent := "", claimAgent := "q" }
 
 /-- The core owes `a` its tester start at place 2 (entry 1), not yet delivered. -/
 def owedA : Owed := { (default : Owed) with effect := 1, claim := "t", task := "a", place := 2, role := Tester, entry := 1 }
@@ -193,7 +193,7 @@ def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : Sta
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+    if letsImplementationMove pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer

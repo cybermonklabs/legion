@@ -189,7 +189,7 @@ def migratedWait (s : State) (t : Task) (episode : Core.EffectID) (since : Core.
   { generation := s.generation, task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role,
     claim := claimOf s t t.«at», agent := (agentOfStep (stepAt t t.«at»).1 (claimOf s t t.«at»)).planned,
     claimAgent := (agentOfStep (stepAt t t.«at»).1 (claimOf s t t.«at»)).claim, since := since,
-    episode := episode, childrenHeld := false, start := migratedStart s t }
+    episode := episode, start := migratedStart s t }
 
 theorem migratedWait_hold (s : State) (t : Task) {e : Core.EffectID} (since : Core.Time) (h0 : e ≠ 0)
     (hle : e ≤ s.lastEffect) : MigratedHold s t (migratedWait s t e since) :=
@@ -404,25 +404,18 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
     ∃ rest, effs = B.effects ++ startedClose B j :: rest := by
   unfold StartFrom at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3 h4
-  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-  · -- The take rule (LEGION 2026-12-18 01:51Z): the move into a merge reads the moving task's own pull request.
-    rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-          else { T with wait := "" })) with _ | _
-    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
-      · obtain ⟨-, he⟩ := h4 hr ht hm
-        exact ⟨_, he⟩
-      · obtain ⟨-, he⟩ := h3 hr ht hm
-        exact ⟨_, he⟩
-    · obtain ⟨-, he⟩ := h2 hr ht
+  obtain ⟨h1, h2, h3⟩ := h
+  generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3
+  -- The take rule (LEGION 2026-12-18 01:51Z): the move into a merge reads the moving task's own pull request.
+  rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s { T with wait := "" }) with _ | _
+  · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
+        ({ T with wait := "" } : Task).pullState == PullRequestMerged &&
+        ({ T with wait := "" } : Task).pullMergedIntoIssueBase) with _ | _
+    · obtain ⟨-, he⟩ := h3 ht hm
       exact ⟨_, he⟩
-  · obtain ⟨-, he⟩ := h1 hr
+    · obtain ⟨-, he⟩ := h2 ht hm
+      exact ⟨_, he⟩
+  · obtain ⟨-, he⟩ := h1 ht
     exact ⟨_, he⟩
 
 /-- A starting pass keeps every effect it starts with. -/
@@ -458,17 +451,18 @@ theorem startPass_reaches :
 
 /-- Was `adopt_released`: under the contract, a task that waits for its agent has its held start in the queue an
 agent-available fact's reconciling pass leaves, and where its agent is free at its turn (`WaitReady`) and no held start
-before it starts at that fact, the fact closes it `started`. -/
+before it starts at that fact, the fact closes it `started`. No lingering tree stops the pass (LEGION's decision of
+2026-12-17 22:45Z). -/
 theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) (hM : Migrated s)
     {t : Task} (ht : t ∈ s.tasks) (hw : AgentWaiting t) :
     ∃ j < (reconciled s at').s.agentWaiters.length, HeldStartOf (reconciled s at').s t j ∧
-      (s.lingers = false → WaitReady (reconciled s at').s j →
+      (WaitReady (reconciled s at').s j →
         (∀ i < j, ¬ StartReady (reconciled s at').s i) →
         startedClose (reconciled s at') j ∈ (step s (NewAgentAvailable at' s.generation)).2) := by
   obtain ⟨w, hwm, hh⟩ := (backed_iff s).1 (migrated_backed s hN hM) t ht hw
   obtain ⟨j, hj, hheld, -⟩ := reconciled_keeps hwm hh at'
-  refine ⟨j, hj, hheld, fun hl hready hfirst => ?_⟩
-  have hpass := (agent_available s (NewAgentAvailable at' s.generation) rfl rfl).2 hl
+  refine ⟨j, hj, hheld, fun hready hfirst => ?_⟩
+  have hpass := agent_available s (NewAgentAvailable at' s.generation) rfl rfl
   refine startPass_reaches _ 0 _ _ j hpass (Nat.zero_le j) (by rw [Nat.zero_add]; exact hj)
     (fun k _ hk => hfirst k hk) ?_
   exact ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩

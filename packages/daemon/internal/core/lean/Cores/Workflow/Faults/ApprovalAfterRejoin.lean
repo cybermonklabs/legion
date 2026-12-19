@@ -62,7 +62,7 @@ def oldRejoin (st : Stepping) (ti : Nat) : Stepping := Id.run do
 /-- `settleAttestations` as at #10082 6f689188: it rejoins by `oldRejoin`, and moves a waiting task on at reviewing on
 any approval of its pull request's head, a person's on a row with no report among them. -/
 def oldSettle (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -98,7 +98,7 @@ def oldSettle (st : Stepping) : Stepping := Id.run do
 /-- `settleAttestations` without ruling (A), as the Go at 621108f3: it rejoins by the copy's `rejoinAttester` and holds
 a person's approval on a row with no report, but does not rejoin a task whose row holds only the kept completion. -/
 def stalledSettle (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -244,7 +244,7 @@ theorem refutes_ii : ¬ ApprovalAfterRejoin oldRejoin oldSettle := by
   dsimp only at h1
   have h2 := h1.2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg Task.state h2) (by decide +kernel)
 
 /-- The stall, LEGION's ruling (A): on the same path the copy without the ruling leaves `c` waiting for its attestation
@@ -270,7 +270,7 @@ completion; the stalled settle leaves it waiting. -/
 theorem refutes_stall : ¬ UnreportedRejoins stalledSettle := by
   intro h
   have h2 := h (reviewed approval rejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg Task.wait h2) (by decide +kernel)
 
 /-- Ruling (A)'s end: after the copy joins `c` again, its join ends and its reviewer, started on the new join (entry

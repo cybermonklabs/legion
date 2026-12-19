@@ -27,19 +27,21 @@ def SettleMovesFor (p : Stepping → Stepping) : Prop :=
 /-- Control: the registered theorem's proof term proves `SettleMovesFor` of the copy. -/
 theorem settleMovesFor_copy : SettleMovesFor settleAttestations := fun st hN => settle_moves st hN
 
-/-- `Workflow.settle_passes`' statement for a settle `f`. -/
+/-- `Workflow.settle_passes`' statement for a settle `f`. Restated to LEGION's decision of 2026-12-17 22:45Z: the
+release of a task held for its children left the copy, so the statement has no release pass between the run end and
+the joins. -/
 def SettlePassesFor (f : State → Core.Time → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s t = ((returnLacking D).s, (returnLacking D).effects)
+    ∃ A B C : Stepping,
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧
+        JoinedAgain B C ∧ f s t = ((returnLacking C).s, (returnLacking C).effects)
 
 /-- Control: the registered theorem's proof term proves `SettlePassesFor` of the copy's `settle`. -/
 theorem settlePassesFor_copy : SettlePassesFor settle := fun s t hN => settle_passes s t hN
 
 /-- The copy's `settle` (Step.lean) with its first pass `p`. -/
 def settleWith (p : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (p { s, effects := [], «at» := at_ }) none)))
+  let st := returnLacking (joinCarried (endOverRuns (p { s, effects := [], «at» := at_ }) none))
   (st.s, st.effects)
 
 /-- Control: with the copy's first pass, `settleWith` is the copy's `settle`. -/
@@ -52,12 +54,7 @@ theorem settleWith_passes (p : Stepping → Stepping)
   intro s t hN
   have hA := hp { s, effects := [], «at» := t } hN
   have hR := runsEnded_endOverRuns (p { s, effects := [], «at» := t }) none
-  have hNB : ((endOverRuns (p { s, effects := [], «at» := t }) none).s.tasks.map (·.id)).Nodup := by
-    rw [hR]
-    show ((p { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup
-    rw [hA.2.2.2.2.1]
-    exact hN
-  exact ⟨_, _, _, _, hA, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _, rfl⟩
+  exact ⟨_, _, _, hA, hR, joinedAgain_joinCarried _, rfl⟩
 
 open Classical in
 /-- The copy's settle of the attestations, except at the input `bad`, where it gives `out`. -/
@@ -90,8 +87,8 @@ theorem patched_passes {bad out : Stepping} (hb : AttestationsSettled bad out) :
 /-- At `bad` (an input with no effects yet), the planted `settle` runs the copy's later passes on `out`. -/
 theorem settleWith_patched_at (bad out : Stepping) (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) :
     settleWith (patched bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) := by
+      ((returnLacking (joinCarried (endOverRuns out none))).s,
+       (returnLacking (joinCarried (endOverRuns out none))).effects) := by
   unfold settleWith
   rw [← hb, patched_bad]
 
@@ -105,10 +102,10 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
 
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
 
-/-- `AttestationsSettled st A` on an attesting plan whose tree does not linger, from its parts, the frame, the rule
-checked for each task of `st`, and the chain of its steps. -/
+/-- `AttestationsSettled st A` on an attesting plan, from its parts, the frame, the rule checked for each task of `st`,
+and the chain of its steps. -/
 theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st A) (ha : st.s.attests = true)
-    (hl : st.s.lingers = false) (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
+    (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
     (hid : A.s.tasks.map (·.id) = st.s.tasks.map (·.id)) (he : A.effects = st.effects ++ m)
     (hF : ∀ j, j < st.s.tasks.length →
       (A.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -123,10 +120,8 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
     AttestationsSettled st A := by
   have hlen : A.s.tasks.length = st.s.tasks.length := by
     simpa using congrArg List.length hid
-  refine ⟨hK, fun h => ?_, happ, hmv, hid, m, he, fun j => ?_, fun _ _ => ⟨hR, hC⟩⟩
-  · rcases h with h | h
-    · rw [ha] at h; exact absurd h (by decide)
-    · rw [hl] at h; exact absurd h (by decide)
+  refine ⟨hK, fun h => ?_, happ, hmv, hid, m, he, fun j => ?_, fun _ => ⟨hR, hC⟩⟩
+  · rw [ha] at h; exact absurd h (by decide)
   · by_cases hj : j < st.s.tasks.length
     · exact hF j hj
     · left

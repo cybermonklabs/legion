@@ -21,8 +21,8 @@ payload, withdrawing another task's obligation, or holding the start on children
   another place than its own, the moot of each start still owed to it at its place, by `no_longer_wanted`, LEGION's
   decision of 2026-12-19 04:37:14Z; to its own place, none); the entry of the task at its destination by the cause
   that answers first (`EnteredAs`, as `enter_exact` states it: the withdrawals the entry may emit, the start with its
-  open or the wait on open children, the phase-finished notice); then one `end_step` of the failed run, naming the
-  destination.
+  open, the phase-finished notice); then one `end_step` of the failed run, naming the destination. LEGION's decision
+  of 2026-12-17 22:45Z took out the third cause, the wait on open children, so no start is held on children.
 
 `return_whole` proves it of the copy's `returnWork`. `ReturnExactR3` and `ReturnExactR2` are the statements the
 earlier re-checks read; `returnExact_r3` and `returnExact_r2` prove `ReturnExact` implies them, so every step
@@ -39,22 +39,18 @@ set_option linter.unusedSimpArgs false
 
 /-- doc.go 349-352 and 602-654: what entering `t` moved back adds to the effects of `st`, by the cause that answers
 first, as `enter_exact` (`Rows/EnterExact.lean`) states it. The causes are read on `st` before the return writes
-`t` back at its own index, which changes none of them (`enteredAs_put`). -/
+`t` back at its own index, which changes none of them (`enteredAs_put`). Restated to LEGION's decision of 2026-12-17
+22:45Z: the wait on open children (`await_children` and the awaiting-children notice) left the copy, so the causes
+are the busy agent and the owed task. -/
 def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (A : List Effect) : Prop :=
   let step := (stepAt t t.«at»).1
-  (ChildrenHold st.s t ended.phase →
-    ∃ aw n, A = [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
-      aw.owe = { (default : Owe) with
-        claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-        movedBack := true, report := c } ∧
-      n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
-  (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
+  (Busy st.s t →
     ∃ ms aa op tail, A = ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ aa.kind = EffectAwaitAgent ∧
       aa.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
         movedBack := true, report := c, reason } ∧
       OpenRight st.s.issue st.s.owner aa op ∧ EndedTail ended tail) ∧
-  (¬ ChildrenHold st.s t ended.phase → ¬ Busy st.s t →
+  (¬ Busy st.s t →
     ∃ ms ot op tail, A = ms ++ [ot, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ ot.kind = EffectOweTask ∧
       ot.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
@@ -231,13 +227,6 @@ theorem opensSince_remember {issue owner : String} {pre : List Effect} (st : Ste
   unfold rememberRunningAgent
   split <;> exact h
 
-theorem opensSince_rememberHeld {issue owner : String} {pre : List Effect} (st : Stepping) (task : String)
-    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (rememberHeldRetroAgent st task) := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first | exact h | exact opensSince_remember _ _ _ _ h
-
 theorem opensSince_ite {issue owner : String} {pre : List Effect} {c : Prop} [Decidable c] {a b : Stepping}
     (ha : OpensSince issue owner pre a) (hb : OpensSince issue owner pre b) :
     OpensSince issue owner pre (if c then a else b) := by
@@ -251,14 +240,13 @@ macro "opens_since" : tactic =>
     | with_reducible assumption
     | with_reducible refine opensSince_ite ?_ ?_
     | with_reducible refine opensSince_emit _ _ (by simp [EffectNotice, EffectMoot, EffectTakeMerge,
-        EffectTellCloseHolds, EffectAwaitChildren, EffectOweTask, EffectAwaitAgent]) ?_
+        EffectTellCloseHolds, EffectOweTask, EffectAwaitAgent]) ?_
     | with_reducible refine opensSince_tellEnded _ _ ?_
     | with_reducible refine opensSince_owe _ _ ?_
     | with_reducible refine opensSince_mootOwed _ _ _ ?_
     | with_reducible refine opensSince_mootAgentTask _ _ _ ?_
     | with_reducible refine opensSince_waitAgent _ _ _ _ _ ?_
     | with_reducible refine opensSince_remember _ _ _ _ ?_
-    | with_reducible refine opensSince_rememberHeld _ _ ?_
     | dsimp only))
 
 theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
@@ -267,31 +255,6 @@ theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : St
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_since
-
-theorem opensSince_awaitChildren {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
-    (mb : Bool) (c : Handoff) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (awaitChildren st ti t mb c ended) := by
-  unfold awaitChildren
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens_since
-
-theorem opensSince_holdRetro {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
-    (hold : RetroHold) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (holdRetro st ti t hold ended) := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens_since
-
-theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
-    (c : Handoff) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (holdsStart st t mb c ended).2 := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensSince_holdRetro _ _ _ _ _ h
-    | exact opensSince_awaitChildren _ _ _ _ _ _ h
 
 theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool)
@@ -309,12 +272,10 @@ words it. -/
 theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (enter st t mb c reason ended) := by
-  have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensSince_forget _ _ h)
+  have h1 := opensSince_forget st t.id h
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
-  obtain ⟨holds, st2⟩ := p
-  dsimp only at h1 ⊢
+  generalize forgetRunningAgent st t.id = st2 at h1 ⊢
   opens_since
   refine opensSince_enterReady _ _ _ _ _ _ _ _ _ _ ?_
   opens_since
@@ -330,17 +291,14 @@ theorem entered_exact (st : Stepping) (u : Task) (c : Handoff) (reason : String)
     (ha : (stepAt u u.«at»).1.phase ≠ Accepting) (hr : (stepAt u u.«at»).1.phase ≠ Retro)
     (hm : (stepAt u u.«at»).1.phase ≠ Merging) :
     ∃ A, (enter st u true c reason ended).effects = st.effects ++ A ∧ EnteredAs st u c reason ended A := by
-  obtain ⟨-, -, -, -, hC, hB, hR⟩ := enter_exact st u c reason ended k hkk hkl hget ha hr hm
-  by_cases hc : ChildrenHold st.s u ended.phase
-  · obtain ⟨-, -, -, -, -, -, aw, n, he, h1, h2, h3, h4, h5⟩ := hC hc
-    exact ⟨[aw, n], he, fun _ => ⟨aw, n, rfl, h1, h2, h3, h4, h5⟩, fun hn => absurd hc hn, fun hn => absurd hc hn⟩
-  · by_cases hb : Busy st.s u
-    · obtain ⟨-, ms, aa, op, tail, -, he, hms, h1, h2, h3, h4, -⟩ := hB hc hb
-      exact ⟨ms ++ [aa, op] ++ tail, by rw [he]; simp, fun hn => absurd hn hc,
-        fun _ _ => ⟨ms, aa, op, tail, rfl, hms, h1, h2, h3, h4⟩, fun _ hn => absurd hb hn⟩
-    · obtain ⟨-, ms, ot, op, tail, he, hms, h1, h2, h3, h4, -⟩ := hR hc hb
-      exact ⟨ms ++ [ot, op] ++ tail, by rw [he]; simp, fun hn => absurd hn hc, fun _ hn => absurd hn hb,
-        fun _ _ => ⟨ms, ot, op, tail, rfl, hms, h1, h2, h3, h4⟩⟩
+  obtain ⟨-, -, -, -, hB, hR⟩ := enter_exact st u c reason ended k hkk hkl hget ha hr hm
+  by_cases hb : Busy st.s u
+  · obtain ⟨-, ms, aa, op, tail, -, he, hms, h1, h2, h3, h4, -⟩ := hB hb
+    exact ⟨ms ++ [aa, op] ++ tail, by rw [he]; simp, fun _ => ⟨ms, aa, op, tail, rfl, hms, h1, h2, h3, h4⟩,
+      fun hn => absurd hb hn⟩
+  · obtain ⟨-, ms, ot, op, tail, he, hms, h1, h2, h3, h4, -⟩ := hR hb
+    exact ⟨ms ++ [ot, op] ++ tail, by rw [he]; simp, fun hn => absurd hn hb,
+      fun _ => ⟨ms, ot, op, tail, rfl, hms, h1, h2, h3, h4⟩⟩
 
 theorem mootOf_put (st : Stepping) (k : Nat) (u t : Task) (step : LineStep) (x : Effect) (hid : u.id = t.id)
     (hat : u.«at» = t.«at») : MootOf { st with s.tasks := putTask st.s.tasks k u } u step x ↔ MootOf st t step x := by
@@ -354,11 +312,6 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
     (h : EnteredAs { st with s.tasks := putTask st.s.tasks k u } u c reason ended A) :
     EnteredAs st t c reason ended A := by
   have hs : stepAt u u.«at» = stepAt t t.«at» := by rw [hat, stepAt_congr hl]
-  have hCH : ChildrenHold { st.s with tasks := putTask st.s.tasks k u } u ended.phase ↔
-      ChildrenHold st.s t ended.phase := by
-    unfold ChildrenHold
-    rw [hs]
-    simp [putTask]
   have hB : Busy { st.s with tasks := putTask st.s.tasks k u } u ↔ Busy st.s t := by
     rw [EnterExact.busy_put st.s k u hX]
     unfold Busy
@@ -366,7 +319,7 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
   unfold EnteredAs at h ⊢
   simp only [mootOf_put st k u t _ _ hid hat] at h
   dsimp only at h ⊢
-  rw [hCH, hB, hs, hid, hat] at h
+  rw [hB, hs, hid, hat] at h
   exact h
 
 /-! ## The place a return leaves -/
@@ -377,12 +330,12 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
     {A : List Effect} {ow : List Owed} {L : Core.EffectID} (hS : Y.s = { X.s with owed := ow, lastEffect := L })
     (hsub : ∀ o ∈ ow, o ∈ X.s.owed) (h : EnteredAs Y t c reason ended A) : EnteredAs X t c reason ended A := by
   unfold EnteredAs at h ⊢
-  obtain ⟨hC, hB, hR⟩ := h
-  rw [hS] at hC hB hR
-  refine ⟨fun hc => hC hc, fun hc hb => ?_, fun hc hb => ?_⟩
-  · obtain ⟨ms, aa, op, tail, h1, h2, h3, h4, h5, h6⟩ := hB hc hb
+  obtain ⟨hB, hR⟩ := h
+  rw [hS] at hB hR
+  refine ⟨fun hb => ?_, fun hb => ?_⟩
+  · obtain ⟨ms, aa, op, tail, h1, h2, h3, h4, h5, h6⟩ := hB hb
     exact ⟨ms, aa, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3, h4, h5, h6⟩
-  · obtain ⟨ms, ot, op, tail, h1, h2, h3, h4, h5, h6⟩ := hR hc hb
+  · obtain ⟨ms, ot, op, tail, h1, h2, h3, h4, h5, h6⟩ := hR hb
     exact ⟨ms, ot, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3, h4, h5, h6⟩
 
 /-! ## The theorem -/
@@ -424,7 +377,7 @@ theorem return_exact : ReturnExact returnWork := by
   have hr : (stepAt T2 T2.«at»).1.phase ≠ Retro := by rw [hs]; exact hwd.2.1
   have hm : (stepAt T2 T2.«at»).1.phase ≠ Merging := by rw [hs]; exact hwd.2.2
   -- the destination the output names
-  have hframe := enter_frame st1 T2 true c reason ended hk
+  have hframe := enter_frame st1 T2 true c reason ended
   rw [hidx] at hframe
   have hd : ((emit E endE).2.s.tasks.getD ti default).«at» = P := by
     have := hframe.key_eq ti
@@ -436,7 +389,7 @@ theorem return_exact : ReturnExact returnWork := by
   have hspecEq : specOf st.s { T with «at» := P } c reason = specOf st1.s T2 c reason := rfl
   rw [hspecEq]
   have hendStart : ∀ i, isStart i { endE with id := E.s.lastEffect + 1 } = false := fun i => by
-    simp [isStart, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+    simp [isStart, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent]
   have hMk : ∀ x ∈ M, x.kind = EffectMoot := fun x hx => by
     obtain ⟨o, -, -, -, hx'⟩ := hM.2 x hx
     rw [hx']
@@ -457,13 +410,13 @@ theorem return_exact : ReturnExact returnWork := by
   obtain ⟨-, -, mO, hmO, hrO⟩ := hSO
   refine ⟨fun i => ?_, ?_, ⟨mO, hmO.symm⟩, by rw [hmO, List.drop_left]; exact hrO, ?_⟩
   · -- exactly one start of the task, none of another
-    have h1 := starts_enter_exact i st1 T2 true c reason ended hk ha hr hm
+    have h1 := starts_enter_exact i st1 T2 true c reason ended hk ha hm
     show count (isStart i) (emit E endE).2 = count (isStart i) st + one T.id i
     rw [count_emit, hendStart, ← hcountL _ (moot_not_start i)]
     simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
     exact h1
   · -- the start carries the spec
-    have h1 := wrong_enter st1 T2 c reason ended hk ha hr hm
+    have h1 := wrong_enter st1 T2 c reason ended hk ha hr
     rw [count_emit, ← hcountL _ (moot_not_wrong _)]
     have hw' : wrongStart (specOf st1.s T2 c reason) { endE with id := E.s.lastEffect + 1 } = false := by
       simp [wrongStart, hendStart]

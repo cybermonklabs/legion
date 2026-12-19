@@ -4,11 +4,10 @@ import Cores.Workflow.StartAgentMove
 # The per-agent invariant through a settle
 
 `AgentInv` (the loader's contract, the occupants of live starts apart, tasks of distinct ids) holds after every pass
-of a `Settle` and of a `SettleStart`, where it held before:
+of a `Settle` and of a `SettleStart`, where it held before. A `Settle` has four passes: no pass releases a held retro
+(LEGION's decision of 2026-12-17 22:45Z).
 
 - `endOverRuns` ends runs: it withdraws owed starts and writes the open runs, and moves no task.
-- `releaseHeldRetro` holds a retro again (the task stays held for its children, no live start) or releases it and
-  enters its place (`move_entry_keeps`, from the state before the release, where the held task is no live start).
 - `joinCarried` marks a join queued: the task keeps every field a live start is read from.
 - `settleAttestations` makes passed tasks done (no done task runs), asks an attester to rejoin (it waits for its join
   and owes nothing), or moves a task on (`moveOn`).
@@ -26,15 +25,16 @@ namespace StartAgentSettle
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, and
-the owed starts only shrink. -/
+/-- A live start stays live where its task keeps its state, its wait, its id, its place and its line, and the owed
+starts only shrink. No agent is held by its task's children (LEGION's decision of 2026-12-17 22:45Z), so no such hold
+need be kept. -/
 theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
-    (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
+    (hw : u.wait = u0.wait) (hi : u.id = u0.id)
     (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (h : LiveTask Y u) :
     LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
+  obtain ⟨h1, h3⟩ := h
   have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
+  refine ⟨hs ▸ h1, ?_⟩
   rcases h3 with h3 | ⟨o, hoY, h4, h5, h6⟩
   · exact Or.inl (hw ▸ h3)
   · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
@@ -51,7 +51,7 @@ theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set 
   intro u hu hl hres
   have keep : u ∈ X.tasks → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧ u0.«at» = u.«at» ∧
       u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0 :=
-    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl ho hl⟩
   by_cases hi : i < X.tasks.length
   · rw [ht] at hu
     rcases List.mem_or_eq_of_mem_set hu with hx | rfl
@@ -82,7 +82,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   rcases hd.2.2 j with h | h
   · rw [hg] at h
     rw [h] at hl ⊢
-    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl ho hl⟩
   · rw [hg] at h
     rw [h] at hl
     exact absurd hl.1 done_ne_running
@@ -171,80 +171,27 @@ theorem enter_keeps' {X B : Stepping} {i : Nat} {T' : Task} (hX : X = { B with s
   obtain ⟨h1, h2⟩ := enter_keeps hidB hlt mb c reason ended h
   exact ⟨h1, h2.trans hM⟩
 
-/-! ## The release of a held retro -/
-
-theorem holdRetro_calm (x : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice)
-    (hid : (x.s.tasks.getD ti default).id = t.id) :
-    Calm x.s (holdRetro x ti t hold n).s ∧ (holdRetro x ti t hold n).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
-  refine ⟨?_, (SettleFrame.frame_holdRetro x ti t hold n hid).1.2.2.1⟩
-  have e := holdRetro_eq x ti t hold n
-  dsimp only at e
-  rw [e]
-  have hq : ∀ (T' : Task) (y : Stepping), y.s.tasks = x.s.tasks.set ti T' → T'.id = t.id →
-      T'.state = TaskHeldForChildren →
-      y.s.runningAgentsKnown = x.s.runningAgentsKnown → y.s.ownArchitect = x.s.ownArchitect →
-      y.s.runningAgents = x.s.runningAgents → y.s.owed = x.s.owed → Calm x.s y.s := by
-    intro T' y ht hT hs hk ha hr ho
-    refine calm_set ht (hid.trans hT.symm) hk ha hr (fun o h => by rw [ho] at h; exact h) ?_
-    intro _ hl _
-    exact absurd (hs ▸ hl.1) heldForChildren_ne_running
-  split <;> (unfold tellEnded; split) <;> exact hq _ _ rfl rfl rfl rfl rfl rfl rfl
-
-theorem range_lt {ti n : Nat} (h : ti ∈ List.range' [0:n].start [0:n].size [0:n].step) : ti < n := by
-  simp [Std.Legacy.Range.size, List.mem_range'] at h
-  omega
-
-theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (releaseHeldRetro st).s := by
-  unfold releaseHeldRetro
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
-    refine (forIn_inv (fun x : Stepping => AgentInv x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id))
-      ⟨h, rfl⟩ ?_).1
-    intro ti hti x hx
-    have hlt : ti < x.s.tasks.length := by
-      rw [SettleFrame.length_of_ids hx.2]; exact range_lt hti
-    try dsimp only
-    split
-    · exact hx
-    split
-    · exact hx
-    split
-    · -- held again: the task stays held for its children
-      obtain ⟨hc, hi⟩ := holdRetro_calm x ti (x.s.tasks.getD ti default)
-        (retroHoldOf x.s (x.s.tasks.getD ti default)).fst default rfl
-      exact ⟨calm_keeps hc hx.1, hi.trans hx.2⟩
-    · -- released: its place is entered from the state before, where it held for its children
-      have hB : AgentInv ({ x with s.movedAt := x.«at» } : Stepping).s :=
-        calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun _ h => h)) hx.1
-      dsimp only [Id.run, ForInStep.value]
-      exact enter_keeps' (B := { x with s.movedAt := x.«at» }) (i := ti)
-        (T' := { x.s.tasks.getD ti default with state := TaskRunning }) rfl rfl hlt _ _ _ _ hB hx.2
-
 /-! ## The join of the carried joins -/
 
 theorem joinCarried_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (joinCarried st).s := by
   unfold joinCarried
   dsimp only [Id.run, pure, bind]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  refine (forIn_inv (fun x : Stepping => AgentInv x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id))
+    ⟨h, rfl⟩ ?_).1
+  intro ti hti x hx
+  try dsimp only
   split
-  · exact h
-  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
-    refine (forIn_inv (fun x : Stepping => AgentInv x.s ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id))
-      ⟨h, rfl⟩ ?_).1
-    intro ti hti x hx
-    try dsimp only
-    split
-    · exact hx
-    · -- the join is marked queued: the task keeps every field its start is read from
-      dsimp only [Id.run, ForInStep.value]
-      refine ⟨calm_keeps (calm_set (X := x.s) (i := ti)
-        (T := { x.s.tasks.getD ti default with joinUnqueued := false })
-        rfl rfl rfl rfl rfl (fun _ h => h) ?_) hx.1,
-        (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
-          (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
-      intro hi hl _
-      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
+  · exact hx
+  · -- the join is marked queued: the task keeps every field its start is read from
+    dsimp only [Id.run, ForInStep.value]
+    refine ⟨calm_keeps (calm_set (X := x.s) (i := ti)
+      (T := { x.s.tasks.getD ti default with joinUnqueued := false })
+      rfl rfl rfl rfl rfl (fun _ h => h) ?_) hx.1,
+      (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
+        (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
+    intro hi hl _
+    exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
 
 /-! ## The settle of the attestations -/
 
@@ -268,7 +215,7 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
   · exact Calm.refl _
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+    rintro - ⟨-, hw | ⟨o, ho, hot, -⟩⟩ -
     · exact absurd hw waitJoin_ne
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
@@ -345,15 +292,16 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact hq
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+join of the carried joins and the return pass, in that order. The settle has no pass that releases a held retro
+(LEGION's decision of 2026-12-17 22:45Z). -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
   show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+    (joinCarried (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none))).s
+  exact returnLacking_keeps _ (joinCarried_keeps _ (endOverRuns_keeps _ _
+    (settleAttestations_keeps_of hmove _ h)))
 
 end StartAgentSettle
 

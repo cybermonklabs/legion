@@ -55,30 +55,28 @@ theorem junk_ne (t : Core.Time) : NewSettle t ≠ junk :=
 theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
   (step_settle_kind (s := s) (e := junk) rfl).trans (step_settle_at s 300).symm
 
-/-- The plant meets `SettlePassesAt` as it stood, read at `NewSettle t`: there it is the copy. -/
+/-- The plant meets `SettlePassesAt` as it stood, read at `NewSettle t`: there it is the copy. The passes are the ones
+of LEGION's decision of 2026-12-17 22:45Z, which removed the release pass. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+    ∃ A B C : Stepping,
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧
+        JoinedAgain B C ∧ plant s (NewSettle t) = ((returnLacking C).s, (returnLacking C).effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
 
-/-- `SettlePassesAt` refuses the plant at `junk`: on `startState`, which does not attest and holds no task at its retro,
-the passes leave the tester's owed task owed, and the plant owes nothing. -/
+/-- `SettlePassesAt` refuses the plant at `junk`: on `startState`, which does not attest, the passes leave the tester's
+owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
-  obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
-  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hidle (Or.inl rfl)
+  obtain ⟨A, B, C, hA, hB, hC, hS⟩ := h startState junk rfl (by decide)
+  obtain ⟨-, hidle, -, -, -, -, -, -, -⟩ := hA
+  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hidle rfl
   subst hA0
-  have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
-    decide +kernel
-  obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
+  have hDa : C.s.attests = false := by rw [hC, hB]; rfl
   rw [returnLacking_not_attests hDa, plant_at] at hS
-  have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
-  rw [hDo] at ho
+  have ho : ([] : List Owed) = C.s.owed := congrArg (fun p => p.1.owed) hS
+  rw [hC, hB] at ho
   exact absurd ho (by decide +kernel)
 
 /-- info: 'AccWf.OtherEventOfKind.AtSettle.plant_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/

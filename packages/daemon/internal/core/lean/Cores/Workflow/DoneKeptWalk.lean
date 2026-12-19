@@ -207,12 +207,6 @@ theorem KeepsPast.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsPast.mk h rfl rfl
 
-theorem KeepsPast.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsPast a x) :
-    KeepsPast a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsPast.mk h rfl rfl
-
 theorem KeepsPast.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsPast a x) :
     KeepsPast a (removeAgentWait x i) :=
   KeepsPast.mk h rfl rfl
@@ -593,30 +587,6 @@ theorem KeepsPast.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
   ok_unfold [Workflow.stuckRound]
   repeat' kp_step
 
-theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kp_step
-  all_goals first
-    | exact TaskPast.notDone ht rfl (by dsimp only; decide)
-    | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
-
-theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' kp_step
-  all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide)
-
-theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c n) := by
-  have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
-  show KeepsPastP a _
-  ok_unfold [Workflow.holdsStart]
-  repeat' kp_step
-  all_goals first
-    | exact hti
-    | exact TaskPast.congr hti rfl rfl rfl
-
 theorem KeepsPast.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPast a (takeMerge x t step claim n) := by
   have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
@@ -638,14 +608,13 @@ theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kp_step
   all_goals exact ht
 
+/-- Restated to LEGION's decision of 2026-12-17 22:45Z: no hold writes the entered task (`holdRetro`,
+`awaitChildren`), so the entry reads the task back from the list `forgetRunningAgent` leaves. -/
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsPast a x) (ht : EnterPast a t) :
-    KeepsPast a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} (h : KeepsPast a x) : KeepsPast a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
   repeat' kp_step
-  all_goals first
-    | (guard_target =ₛ EnterPast a t; exact ht)
-    | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.forgetRunningAgent h) ht) t.id
+  all_goals exact KeepsPast.fresh_id (KeepsPast.forgetRunningAgent h) t.id
 
 /-- The settle's finish, on a plan that attests: it keeps the plan, the task count and the shapes
 (`KeepsDone.finishAttested` from its own stepping), and every task it makes done is of a plan that attests. -/
@@ -721,8 +690,7 @@ theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
     exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
-      (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
-        (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
+      (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))))
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsPast a p) :
@@ -731,8 +699,7 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   dsimp only
   have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
   exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
-    (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
-      (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
+    (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))))
 
 /-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (returnLacking x) := by
@@ -798,18 +765,15 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, at its place and in
 its state, entered again there. -/
 theorem KeepsPast.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsPast a x)
-    (hti : ti < x.s.tasks.length) : KeepsPast a (endHold x ti reason w) := by
+    (_hti : ti < x.s.tasks.length) : KeepsPast a (endHold x ti reason w) := by
   have hT : TaskPast a.s ti
       { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
     TaskPast.congr (h.task ti) rfl rfl rfl
   have hP : KeepsPast a { x with s.tasks := (putTask x.s.tasks ti
       { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 }) } :=
     KeepsPast.put h rfl rfl hT
-  have hE : EnterPast a
-      { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
-    EnterPast.congr (KeepsPast.fresh_at h hti) rfl rfl rfl
   unfold Workflow.endHold
-  exact KeepsPast.emit (KeepsPast.enter hP hE)
+  exact KeepsPast.emit (KeepsPast.enter hP)
 
 /-- The end of a hold as work on main (`applyOnMain`): a move on, then the moved task's passed head written, its state
 and place kept. -/
@@ -820,20 +784,8 @@ theorem KeepsPast.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
   unfold Workflow.applyOnMain
   exact KeepsPast.put hm rfl rfl (TaskPast.congr (hm.task ti) rfl rfl rfl)
 
-theorem KeepsPast.releaseHeldRetro {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kp_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact EnterPast.notDone (KeepsPast.fresh_at hy hti) rfl (by dsimp only; decide)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by decide)
-
-theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true)) : s.attests = true := by
-  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h
-  simpa using h.1
+theorem attests_of_guard {s : State} (h : ¬ ((!s.attests) = true)) : s.attests = true := by
+  simpa using h
 
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) := by

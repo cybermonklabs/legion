@@ -259,13 +259,6 @@ theorem rememberRunningAgent_tasks (st : Stepping) (t : Task) (step : LineStep) 
   unfold rememberRunningAgent
   split <;> rfl
 
-theorem rememberHeldRetroAgent_tasks (st : Stepping) (task : String) :
-    (rememberHeldRetroAgent st task).s.tasks = st.s.tasks := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first | rfl | exact rememberRunningAgent_tasks _ _ _ _
-
 theorem mootOwed_tasks (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed st m by_).s.tasks = st.s.tasks := by
   unfold mootOwed
@@ -303,43 +296,9 @@ theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdraw
 macro "tasks_kept" : tactic =>
   `(tactic| (repeat' (first
     | simp only [emit_tasks, tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks,
-        mootAgentTask_tasks, closeOwed_tasks, forgetRunningAgent_tasks, rememberHeldRetroAgent_tasks, id_pure,
+        mootAgentTask_tasks, closeOwed_tasks, forgetRunningAgent_tasks, id_pure,
         id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self]
     | split)))
-
-theorem holdRetro_tasks (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
-    ∃ u, key u = key t ∧ (holdRetro st ti t hold ended).s.tasks = putTask st.s.tasks ti u := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  split
-  · exact ⟨{ t with state := TaskHeldForChildren, retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) },
-      rfl, by tasks_kept⟩
-  · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by tasks_kept⟩
-
-theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    ∃ u, key u = key t ∧ (awaitChildren st ti t mb c ended).s.tasks = putTask st.s.tasks ti u := by
-  refine ⟨{ t with state := TaskAwaitingChildren }, rfl, ?_⟩
-  unfold awaitChildren
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  tasks_kept
-
-/-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
-theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
-    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (holdsStart st t mb c ended).2.s.tasks := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  split
-  · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 t _ ended
-    rw [h]
-    exact Frame.put (hu.trans hk)
-  · split
-    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c ended
-      rw [h]
-      exact Frame.put (hu.trans hk)
-    · split
-      · exact Frame.put hk
-      · exact Frame.refl _ _
 
 theorem waitAgent_tasks (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     (waitAgent st t step start since).s.tasks =
@@ -364,41 +323,35 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
     tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
-/-- `enter` writes at most the task at its id's index, keeping its key. -/
-theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
-    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
+/-- `enter` writes at most the task at its id's index, keeping its key. Restated to LEGION's decision of 2026-12-17
+22:45Z: no hold writes the caller's task at its index any more (`holdRetro`, `awaitChildren`), so the premise that the
+caller's task keeps the key of the task there left with them. -/
+theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
     Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (enter st t mb c reason ended).s.tasks := by
-  have h1 := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at h1
+  have h0 := forgetRunningAgent_tasks st t.id
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
-  obtain ⟨holds, st2⟩ := p
-  dsimp only at h1 ⊢
-  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id
+  generalize forgetRunningAgent st t.id = st2 at h0 ⊢
+  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := by rw [h0]
   have hself := taskIndex_getD_self st2.s.tasks t.id
   rw [hi] at hself
-  rw [hi]
+  rw [← h0, hi]
   split
-  · rw [rememberHeldRetroAgent_tasks]; exact h1
-  · apply h1.trans
-    split
-    · apply Frame.of_eq
-      simp only [tellEnded_tasks]
+  · apply Frame.of_eq
+    simp only [tellEnded_tasks]
+  · split
     · split
-      · split
-        all_goals
-          simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
-          rw [hself]
-          exact Frame.put rfl
-      · have := enterReady_frame st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
-          (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
-          mb c reason ended false default (by rw [hself])
-        rw [hself] at this
-        exact this
+      all_goals
+        simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
+        rw [hself]
+        exact Frame.put rfl
+    · have := enterReady_frame st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+        (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+          (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
+        (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
+          (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
+        mb c reason ended false default (by rw [hself])
+      rw [hself] at this
+      exact this
 
 end Workflow.Rows
