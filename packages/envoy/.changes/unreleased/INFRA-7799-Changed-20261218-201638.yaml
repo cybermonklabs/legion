@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  `internal/lint/testsleep` now reads the tests of the Go modules of go.work (`packages/daemon`,
+  `packages/envoy`, `packages/envoy/infra` and `tools`, and the root module once go.work names it),
+  not the Dispatch server's alone, and follows the structural moves of `tools/moves/registry` in
+  the order main's history applies them: a file a map moved from a file the rule reads is read
+  wherever the map put it, and against the change's base the check composes, per file, the
+  relation from the base to the head (the maps added since, and the renames git reports), counts
+  each file the rule read at the base wherever the relation puts it, and fails where the head does
+  not read it. It is no longer an analyzer of `cmd/code-rules`: it reads each test file by its
+  syntax, and the Bazel test `//.github/scripts:check_test_sleeps` runs it through
+  `.github/scripts/check-test-sleeps.sh`. A sleep inside a function literal passed to
+  `synctest.Test` or `testwait.Bubble` advances the bubble's clock and is no longer counted. A
+  sleep that stays is a line of `internal/lint/testsleep/sleeps.txt`, `<path> <count> <category>
+  <reason>`, with paths from the repository root; the check refuses each sleep past its file's
+  allowance, each allowance above the file's sleeps, and any file or allowance that the list at
+  the change's base does not hold, where a file that git reports renamed keeps its old path's
+  lines. Two categories are temporary: `pending` (a sleep whose reason
+  is not yet written) and `convertible` (a sleep whose conversion another issue carries, which its
+  reason names first), each allowed only within the census in
+  `internal/lint/testsleep/seed.txt`.
+time: 2026-12-18T20:16:38Z
+custom:
+    Issue: INFRA-7799

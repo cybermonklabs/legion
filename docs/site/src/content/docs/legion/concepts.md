@@ -331,7 +331,7 @@ An implementation author's pass is not independent evidence.
 With no reviewer step, no reviewer approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
-at each round, and before each completion, its retro's included, answers and resolves each bot
+at its handoff in each round, and before each completion, its retro's included, answers and resolves each bot
 review thread still open, naming each one it declined to the architect. With no acceptance step,
 the last step passing starts the merger and the retro together, and the retro reports a requirement
 it finds unmet as a defect to the architect of the tree's root; a parent that gets there while
@@ -349,8 +349,8 @@ can share a Dispatch project with people and other agents. A root issue is admit
 the label, is in `todo`, and a slot is free. A slot is one issue the daemon has started, a root or a
 child, so a tree of four started issues holds four of them. The number of slots is `admission_cap`
 in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
-a labelled `todo` root takes its place in that line by its delivery rank, Dispatch's one board order
-across every project (below), and not by its priority.
+a labelled `todo` root takes its place in that line by its Dispatch priority and then in the
+project board's order.
 
 A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
 above it on its Dispatch parent chain that has one), needs no free slot: it starts at the next
@@ -358,8 +358,7 @@ admission pass outside the cap, and the cap counts only the issues holding a slo
 Every other hold on a start still holds it. `admission_p0_bound` can limit how many P0 issues hold a
 slot at once to a whole number from 1 to 2147483647; it has no value unless the configuration gives
 one, and a person can set or clear it while the daemon runs with `legion project set-p0-bound` and
-`clear-p0-bound`.
-At the bound, a P0 issue waits in delivery-rank order.
+`clear-p0-bound`. At the bound, a P0 issue waits first in the line.
 
 An issue takes a slot when the daemon starts it — a root at its admission, which starts its
 architect, a child at the start of its first phase. An issue holds one of the cap's slots while it
@@ -432,18 +431,19 @@ never under `admission.active`, which is how you tell it from an issue a person 
 in none of the three.
 
 Dispatch decides the order of the waiting line.
-Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority and no project orders it.
-An unfinished start prerequisite takes the rank of each issue it blocks, through every unfinished `blocked_by` link of a chain, in any project.
-The line is one band, and in it the issues whose work came back stand first, oldest first.
-Dispatch orders the new starts after them by delivery rank, not by the board rank of their tree roots.
-A Dispatch release before the one board order answers priority bands instead, P0, P1, P2, P3, then no priority, and the daemon follows them.
+Under priority first, the bands are P0, P1, P2, P3, then no priority.
+An issue begins with the priority Dispatch resolves for it.
+An unfinished start prerequisite can inherit a higher band from the rank of an issue it blocks.
+Under board rank alone, the line has one band.
+Within each band, the issues whose work came back stand first, oldest first.
+Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
 Dispatch's decision carries revisions of its rank inputs.
 An unrelated issue update leaves the decision current; a changed rank input makes the daemon read again.
 When a decision or event carries no revision, the daemon compares the issue or project event sequence instead.
 The last decision Dispatch answered orders the line whether or not it is current, and the daemon starts the issues it ranks in its order.
 A decision stays current while it ranks every waiting issue and no rank input changed since Dispatch read it: an issue that leaves the line, one the daemon starts among them, and a slot an issue gives back change no order, so they leave it current.
 An issue new to the line, or one that moved from one part to the other, waits behind the ranked issues until Dispatch's next decision ranks it.
-A change of a rank input, an issue's board rank among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once; so does a priority change of an issue the decision read, whose revision Dispatch still advances for the release before the one board order.
+A change of a rank input, an issue's rank or priority among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once.
 Where Dispatch serves no delivery-rank route, a release before the reader release, the daemon instead starts the line in the order it used before that release.
 That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
 Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
@@ -461,7 +461,7 @@ priority is its own or none).
 `admission.rank` shows the last decision's setting, ordered keys and read time, and why it is not current, if applicable.
 Each waiting issue carries `waitingLine`: `place`, `length`, `part` (`returned` or `starting`), and `kind`.
 When the decision is current, `partPlace` and `partLength` count within the same band and part.
-`priority` gives the band only in a decision of a Dispatch release before the one board order (0 for P0 through 3 for P3, or null for none), and is absent from a decision of one band.
+`priority` gives the band only under priority first (0 for P0 through 3 for P3, or null for none).
 `holdsSlot` says whether the issue already holds a slot.
 The entry also carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
 `reason` explains the wait.
@@ -663,6 +663,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
+  A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
+  takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
+  a `COMMENT`, and a person's review decides as above.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
   them: it sends one message each to the architect that owns the issue, the worker of the issue's
@@ -716,6 +719,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   naming the phase the issue stays in and the role asked. At the task's implementation step only
   its agent is told. A parent that waits in `awaiting_children` is asked nothing, and once it is
   back in a phase this rule reads it as any other issue.
+  A version of the plan that removes a task closes that task's pull request, so nobody owes its
+  merge forward: a claim whose last run is of that task is asked, held and told nothing at its
+  next launch or failure, and the daemon logs a warning naming the issue, the task and the claim.
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
@@ -897,7 +903,7 @@ where the fix is a change to the change's own logic that no merge of the base re
 A design change that makes the head stale still sends it back under the design gate's rule.
 
 The merger takes no entry out of the merge queue, as the rule below says, and never moves an entry to change its place in the queue: an entry taken out and entered again goes to the back, and a push to a queued head starts its checks again.
-A merge group's checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one again.
+The merger re-runs no merge group's checks; a re-run of a group's failed jobs on the same commit, GitHub's standard retry, can pass only a group the queue still holds.
 Once GitHub takes an entry out, the pull request is no longer queued, and the merger takes it through its steps again: it enqueues the same head again, unless what it reads needs a merge of the base or sends the issue back.
 For a removal because checks failed, it reads the log of the job that failed on the merge group's commit, and the same check on the base.
 A failure of the change itself sends the issue back.
@@ -944,13 +950,21 @@ A child held at `admitted` under its root starts at the root's merge, and the ro
 for it.
 Each read of the checks also reads the issue's children from Dispatch, so a child that the
 architect files holds the close as soon as Dispatch holds it.
+A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
+A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
+When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and such a read that was in flight then and fails is made again on the short backoff, within 64 s.
+So after an outage in which every read of the project failed, a close waits about a minute at most after the project's first read that answers.
+That first read can itself come up to an hour after the outage ends, where no event asks for a read sooner.
+A read that kept failing while other reads answered, as one issue's results can, is made at its own hourly retry or at Legion's hourly tick, so its close can wait up to an hour after its route recovers.
+A read that nothing will use is not made.
+When the issue leaves the workflow, the read that waits to run is dropped, unless an open production check of the issue will read it at its next look.
 A role's word that the issue is done closes nothing: the close reads the checks.
 
 An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
 It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
 The proof binds both merge commits, the repository and the base branch to that read.
 A missing or failed proof leaves a different merge unread.
-Legion reads again on its existing backoff.
+Legion reads again within the hour.
 Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
 A `before_merge` check still needs its pass at the recorded primary pull request's final head.
 A pass at an independent repair's head cannot replace it.
@@ -1238,8 +1252,9 @@ published to your deploy role, with no reply awaited), reads whether production 
 and ends one of three ways:
 `pass`, once the agent drove the change in production through a user's own access path, drove each
 requirement of the issue only the deploy can show as the requirement names it, and recorded a
-result of each check the look's task names, naming what woke the look, with each result's line on
-the pull request;
+result of each check the look's task names, naming what woke the look (Dispatch keeps the results:
+the pull request's one `Checks:` line names `dispatch results --issue <KEY>`, which shows them, and
+the pull request's full head commit);
 `pending`, when production does not carry the merge yet, or an observation a requirement names has
 not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull
@@ -1361,8 +1376,12 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 ## Supervision
 
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
-that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
+outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
+relaunched for that. A prompt the agent or its shim answered is not counted: the agent is live.
+Once `prompt_failure_limit` sends of one task have failed with an answer, since the task was
+queued or a turn last took it, the issue's architect is told with a `worker-stalled` notice, and
+the agent is kept.
+When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
 `prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
 the issue. A held phase worker is its architect's to retry or escalate to the controller. A root's
 architect that runs out goes to the controller, which restarts a running tree when it finds no

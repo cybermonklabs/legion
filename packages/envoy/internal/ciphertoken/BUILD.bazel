@@ -36,7 +36,7 @@ go_library(
 
 go_test(
     name = "ciphertoken_test",
-    timeout = "long",  # keep
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 56.6 s
     srcs = [
         "approve_only_test.go",
         "brokertoken_address_test.go",
@@ -64,6 +64,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

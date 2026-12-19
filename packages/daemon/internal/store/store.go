@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,6 +55,10 @@ type Store struct {
 	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
 	// between that read and the record it writes.
 	afterConfirmationClaims func(ctx context.Context)
+	// releasing holds each tree whose reserved cleanup a caller runs now (CleanupReservedTree), by
+	// releasingTree. A daemon keeps one store and holds its project alone (TakeProject), so these
+	// are every cleanup of the project's trees that is running.
+	releasing sync.Map
 }
 
 // Open connects to dsn and waits for the server to answer.
