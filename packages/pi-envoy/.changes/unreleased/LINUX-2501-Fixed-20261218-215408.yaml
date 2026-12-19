@@ -22,6 +22,8 @@ body: |-
   where a subagent it started failed, though its own result is no error, and a call whose work
   the session no longer remembers by id stays in progress until the session's process ends,
   which ends it incomplete. A subagent waiting for its turn carries no start time until it runs.
+  On a subagent's own page and card, each call reads as the session's own rows read such a call:
+  a backgrounded one by its job, and a `task` call in progress until each of its subagents ends.
   An `ask` call sends every question of its form, up to four, with the count of the rest, and asks
   a text field with no label by its name, as Oh My Pi's own form does.
 time: 2026-12-18T21:54:08Z

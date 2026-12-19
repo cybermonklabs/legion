@@ -1,7 +1,12 @@
-// Oh My Pi's background jobs as a session's journal records them, read into the lifecycle events
-// of `AgentWork` for the session's own entries and for each subagent's session file alike.
-import type { AgentStreamToolStatus } from "@legion/contracts";
-import { AgentWork } from "@legion/pi-shared/agent-work";
+// Oh My Pi's records of the work a session's calls start, mapped to the lifecycle events of
+// `AgentWork` by one function (`noteWork`) for the session's own entries and for each subagent's
+// session file alike.
+import {
+  type AgentStreamSubagentState,
+  type AgentStreamToolStatus,
+  agentStreamSubagentEnded,
+} from "@legion/contracts";
+import { AgentWork, type AgentWorkEnd } from "@legion/pi-shared/agent-work";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The journal entry Oh My Pi appends when its process ends (`session_exit`). */
@@ -11,7 +16,7 @@ const SESSION_EXIT = "session_exit";
 const ASYNC_RESULT = "async-result";
 
 /** A background job's state, as Oh My Pi's job statuses give it. */
-export type JobState = "running" | "completed" | "failed";
+type JobState = "running" | "completed" | "failed";
 
 const JOB_ENDS: Readonly<Record<string, JobState>> = {
   cancelled: "failed",
@@ -20,27 +25,31 @@ const JOB_ENDS: Readonly<Record<string, JobState>> = {
   running: "running",
 };
 
-export function jobStateIn(status: unknown): JobState | undefined {
+function jobStateIn(status: unknown): JobState | undefined {
   return typeof status === "string" && Object.hasOwn(JOB_ENDS, status)
     ? JOB_ENDS[status]
     : undefined;
 }
 
-/** The background job a call's result or update names (`details.async`), and its state. */
-export interface NamedJob {
-  readonly job: string;
-  readonly state: JobState;
+const PROGRESS_STATES: Readonly<Record<string, AgentStreamSubagentState>> = {
+  aborted: "failed",
+  completed: "completed",
+  failed: "failed",
+  pending: "pending",
+  running: "running",
+};
+
+export function isTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
-/** The background job a call's result or live update names (`details.async`). Oh My Pi's own
- *  terminal and ACP mapper keep such a call in progress while that job's state is `running`, and
- *  settle it on the job's end (`interactive-mode.ts`, `acp-event-mapper.ts` at the pinned
- *  release). */
-export function namedJob(details: unknown): NamedJob | undefined {
-  const async = fields(fields(details)?.async);
-  const job = text(async?.jobId);
-  const state = jobStateIn(async?.state);
-  return job === undefined || state === undefined ? undefined : { job, state };
+export function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** The run time a record gives a child: Oh My Pi writes 0 for one that has not run yet. */
+function runTime(value: unknown): number | undefined {
+  return isCount(value) && value > 0 ? value : undefined;
 }
 
 /** When the journal wrote the entry `raw`, by its own stamp. */
@@ -49,17 +58,307 @@ export function entryTime(raw: unknown): number | undefined {
   return Number.isFinite(at) ? at : undefined;
 }
 
-/** The events of the background job a call's result or live update names (`namedJob`): the call
- *  `toolCallId` started it, and it ended where the record says so. Whether they moved the job. */
-export function noteNamedJob<T>(
+/** The background job a call's result or live update names (`details.async`). Oh My Pi's own
+ *  terminal and ACP mapper keep such a call in progress while that job's state is `running`, and
+ *  settle it on the job's end (`interactive-mode.ts`, `acp-event-mapper.ts` at the pinned
+ *  release). */
+function namedJob(
+  details: unknown
+): { readonly job: string; readonly state: JobState } | undefined {
+  const async = fields(fields(details)?.async);
+  const job = text(async?.jobId);
+  const state = jobStateIn(async?.state);
+  return job === undefined || state === undefined ? undefined : { job, state };
+}
+
+/** A job as the host's own snapshot lists it (`getAsyncJobSnapshot`'s running and recent jobs). */
+export interface OmpJob {
+  readonly id: string;
+  readonly agentId?: string;
+  readonly status: string;
+  readonly endTime?: number;
+}
+
+/** A call's result or live update, written at `at`, as `noteWork` reads it. */
+export interface CallWork {
+  readonly kind: "call";
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly details: unknown;
+  readonly at: number | undefined;
+  /** When the call started, where the session's records say so. */
+  readonly startedAt: number | undefined;
+}
+
+/** A record of the work a session's calls start, as `noteWork` reads it: the end of the session's
+ *  process, the jobs an `async-result` message reports (Oh My Pi's job snapshots), the jobs the
+ *  host lists when it takes the session up, or a call's result or live update. */
+export type WorkRecord =
+  | { readonly kind: "exit"; readonly at: number | undefined }
+  | { readonly kind: "jobs"; readonly jobs: unknown; readonly at: number | undefined }
+  | { readonly kind: "listed"; readonly jobs: readonly OmpJob[] }
+  | CallWork;
+
+/** What one journal entry records of that work (`jobRecord`), a call's result with its own error
+ *  flag. */
+export type JobRecord =
+  | Extract<WorkRecord, { readonly kind: "exit" | "jobs" }>
+  | (CallWork & { readonly failed: boolean });
+
+/** Reads what one journal entry records of the work its session's calls start: the end of the
+ *  session's process, the jobs an `async-result` message reports, or a call's result. */
+export function jobRecord(raw: unknown): JobRecord | undefined {
+  const entry = fields(raw);
+  if (entry?.type === "custom" && entry.customType === SESSION_EXIT) {
+    return { at: entryTime(raw), kind: "exit" };
+  }
+  if (entry?.type === "custom_message" && entry.customType === ASYNC_RESULT) {
+    return { at: entryTime(raw), jobs: fields(entry.details)?.jobs, kind: "jobs" };
+  }
+  const message = entry?.type === "message" ? fields(entry.message) : undefined;
+  const toolCallId = text(message?.toolCallId);
+  if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
+  return {
+    at: isTime(message.timestamp) ? message.timestamp : undefined,
+    details: message.details,
+    failed: message.isError === true,
+    kind: "call",
+    startedAt: undefined,
+    toolCallId,
+    toolName: text(message.toolName) ?? "",
+  };
+}
+
+/** What a reader keeps of each child its records name beyond the child's state (`AgentWork`):
+ *  what dates the events of the records that follow. */
+export interface ChildTimes {
+  /** When its call started, else when the first record of it was written: a record that says it
+   *  runs dates its run from here, so such a record is older news than any end. */
+  readonly since: number | undefined;
+  /** The last run time a record of it gave. */
+  durationMs?: number;
+}
+
+/** How a reader keeps the children its records name: the session keeps a card of each, a child's
+ *  page only its times. */
+export interface ChildKeeper<T extends ChildTimes> {
+  /** What it keeps of the new child `id`, made from the first record that names it. */
+  readonly make: (id: string, record: Record<string, unknown>, since: number | undefined) => T;
+  /** A record of the kept child `id` that is no older than the child's state: a `task` call's
+   *  progress row (`progress`), or an end, with the outcome it gives (`outcome`). */
+  readonly heard?: (
+    id: string,
+    child: T,
+    record: { readonly progress?: Record<string, unknown>; readonly outcome?: string }
+  ) => void;
+}
+
+/** The keeper of a reader that keeps only the times of each child. */
+const TIMES: ChildKeeper<ChildTimes> = { make: (_id, _record, since) => ({ since }) };
+
+/**
+ * Gives `work` the lifecycle events `record` says of the work a session's calls start, keeping
+ * each child as `keeper` does. The session's own records and a child's file are both mapped here:
+ * - the end of the session's process ends all its work (`processGone`);
+ * - a job snapshot ends the job it names, and gives the child a `task` job runs, which its
+ *   `agentId` names, its state, run time, end and outcome;
+ * - the jobs the host lists give each piece of work with no end the state they list it in, and
+ *   end each they no longer list `incomplete`;
+ * - a `task` call's details make each child their `progress` and `results` name and give it its
+ *   state, and start no job: the job its result names (`details.async`) is its first background
+ *   child;
+ * - any other call starts the job its result names (`namedJob`), which ends where the record
+ *   says so, and a `wait` result's job snapshots are read as above.
+ * Whether the job a call names moved; true for a `task` call's details.
+ */
+export function noteWork<T extends ChildTimes>(
   work: AgentWork<T>,
-  toolCallId: string,
-  named: NamedJob | undefined
+  record: WorkRecord,
+  keeper: ChildKeeper<T>
 ): boolean {
-  if (named === undefined) return false;
-  const started = work.jobStarted(named.job, toolCallId);
-  const ended = named.state !== "running" && work.ended(named.job, { state: named.state });
+  if (record.kind === "exit") {
+    work.processGone(record.at);
+    return false;
+  }
+  if (record.kind === "jobs") {
+    noteSnapshots(work, record.jobs, record.at, keeper);
+    return false;
+  }
+  if (record.kind === "listed") {
+    noteListed(work, record.jobs, keeper);
+    return false;
+  }
+  if (record.toolName === "task") {
+    noteTask(work, record, keeper);
+    return true;
+  }
+  const named = namedJob(record.details);
+  const started = named !== undefined && work.jobStarted(named.job, record.toolCallId);
+  const ended =
+    named !== undefined &&
+    named.state !== "running" &&
+    work.ended(named.job, { state: named.state });
+  if (record.toolName === "wait") {
+    noteSnapshots(work, fields(record.details)?.jobs, record.at, keeper);
+  }
   return started || ended;
+}
+
+/** A `task` call's details (`TaskToolDetails`): each child's progress, and each one's result once
+ *  it ended. A child the reader forgot takes only its end from them. */
+function noteTask<T extends ChildTimes>(
+  work: AgentWork<T>,
+  record: CallWork,
+  keeper: ChildKeeper<T>
+): void {
+  const details = fields(record.details);
+  if (details === undefined) return;
+  const { at, toolCallId } = record;
+  const took = details.totalDurationMs;
+  const since = record.startedAt ?? (at !== undefined && isCount(took) ? at - took : at);
+  const child = (id: string, first: Record<string, unknown>, state?: AgentStreamSubagentState) =>
+    work.child(id, toolCallId, () => keeper.make(id, first, since), {
+      at: since,
+      state: state === undefined || state === "pending" ? "pending" : "running",
+    });
+  for (const item of Array.isArray(details.progress) ? details.progress : []) {
+    const progress = fields(item);
+    const id = text(progress?.id);
+    if (progress === undefined || id === undefined) continue;
+    const { status } = progress;
+    const state =
+      typeof status === "string" && Object.hasOwn(PROGRESS_STATES, status)
+        ? PROGRESS_STATES[status]
+        : undefined;
+    const kept = child(id, progress, state);
+    if (state === undefined) continue;
+    const durationMs = runTime(progress.durationMs);
+    if (agentStreamSubagentEnded(state)) {
+      noteEnd(work, id, state, { at, durationMs });
+    } else if (state === "running" && kept !== undefined) {
+      work.running(id, kept.since);
+    }
+    if (kept === undefined || work.state(id)?.state !== state) continue;
+    if (durationMs !== undefined) kept.durationMs = durationMs;
+    keeper.heard?.(id, kept, { progress });
+  }
+  for (const item of Array.isArray(details.results) ? details.results : []) {
+    const result = fields(item);
+    const id = text(result?.id);
+    if (result === undefined || id === undefined) continue;
+    const error = text(result.error);
+    // Oh My Pi's own rule (`task/index.ts` at the pinned release): a run that exited 0 and
+    // carries an error, a failed merge of its work included, needs recovery, so it failed.
+    const failed = result.aborted === true || result.exitCode !== 0 || error !== undefined;
+    const end = failed ? "failed" : "completed";
+    const kept = child(id, result, end);
+    if (
+      noteEnd(work, id, end, { at, durationMs: runTime(result.durationMs) }) &&
+      kept !== undefined
+    ) {
+      keeper.heard?.(id, kept, {
+        outcome: failed ? (error ?? text(result.output)) : text(result.output),
+      });
+    }
+  }
+}
+
+/** The jobs a `wait` result or an `async-result` message written at `at` reports (Oh My Pi's job
+ *  snapshots): each task job's state, run time, end and outcome, for the child it runs, and each
+ *  other job's end. */
+function noteSnapshots<T extends ChildTimes>(
+  work: AgentWork<T>,
+  jobs: unknown,
+  at: number | undefined,
+  keeper: ChildKeeper<T>
+): void {
+  if (!Array.isArray(jobs)) return;
+  for (const item of jobs) {
+    const job = fields(item);
+    const state = jobStateIn(job?.status);
+    if (job === undefined || state === undefined) continue;
+    if (job.type !== undefined && job.type !== "task") {
+      const id = text(job.jobId) ?? text(job.id);
+      if (id !== undefined && state !== "running") work.ended(id, { state });
+      continue;
+    }
+    const id = text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id) ?? "";
+    const child = work.facts(id);
+    if (state === "running") {
+      if (child === undefined) continue;
+      work.running(id, child.since);
+      if (work.state(id)?.state === "running") keeper.heard?.(id, child, {});
+      continue;
+    }
+    const ended = noteEnd(work, id, state, {
+      at,
+      durationMs: runTime(job.durationMs),
+      settledAt: isTime(job.settledAtMs) ? job.settledAtMs : undefined,
+    });
+    if (!ended || child === undefined) continue;
+    keeper.heard?.(id, child, {
+      outcome:
+        state === "completed"
+          ? text(job.resultText)
+          : (text(job.errorText) ?? text(job.resultText)),
+    });
+  }
+}
+
+/** The jobs the host lists when it takes a session up: each piece of work with no end takes the
+ *  state they list it in, an end its `async-result` message has not recorded yet included, and
+ *  one they no longer list ends `incomplete`. */
+function noteListed<T extends ChildTimes>(
+  work: AgentWork<T>,
+  jobs: readonly OmpJob[],
+  keeper: ChildKeeper<T>
+): void {
+  for (const id of work.open()) {
+    const job = jobs.find((each) => each.agentId === id || each.id === id);
+    const state = job === undefined ? "incomplete" : jobStateIn(job.status);
+    const child = work.facts(id);
+    if (state === "running") {
+      if (child !== undefined) work.running(id, child.since);
+    } else if (job === undefined) {
+      work.ended(id, { state: "incomplete" });
+    } else if (state !== undefined) {
+      noteEnd(work, id, state, { settledAt: isTime(job.endTime) ? job.endTime : undefined });
+    }
+    if (child !== undefined && work.state(id)?.state === state) keeper.heard?.(id, child, {});
+  }
+}
+
+/**
+ * The child or job `id` ended as `end`, as a record written at `at` says: at `settledAt` where the
+ * record says when it settled, else its run time (`durationMs`, else the last a record of it gave)
+ * after its start, else at `at`. A child still pending ran first, from `settledAt - durationMs`
+ * where the record gives both, else from its `since`. Whether it has that end now, so the rest of
+ * the record is no older news.
+ */
+function noteEnd<T extends ChildTimes>(
+  work: AgentWork<T>,
+  id: string,
+  end: AgentWorkEnd,
+  record: { readonly at?: number; readonly settledAt?: number; readonly durationMs?: number }
+): boolean {
+  const known = work.state(id);
+  if (known === undefined) return false;
+  const child = work.facts(id);
+  const { at, settledAt } = record;
+  const durationMs = record.durationMs ?? child?.durationMs;
+  const startedAt =
+    known.startedAt ??
+    (settledAt !== undefined && durationMs !== undefined ? settledAt - durationMs : child?.since);
+  if (known.state === "pending" && startedAt !== undefined) work.running(id, startedAt);
+  work.ended(id, {
+    at:
+      settledAt ??
+      (startedAt !== undefined && durationMs !== undefined ? startedAt + durationMs : at),
+    state: end,
+  });
+  if (work.state(id)?.state !== end) return false;
+  if (child !== undefined && record.durationMs !== undefined) child.durationMs = record.durationMs;
+  return true;
 }
 
 /** The status of the call `toolCallId` once it returned: the work it started gives it where it
@@ -73,33 +372,6 @@ export function returnedStatus<T>(
   return work.callStatus(toolCallId) ?? (failed ? "failed" : "completed");
 }
 
-/** What one journal entry records of background jobs (`jobRecord`): the end of the session's
- *  process, the jobs an `async-result` message reports, or a call's result. */
-export type JobRecord =
-  | { readonly kind: "exit" }
-  | { readonly kind: "jobs"; readonly jobs: unknown }
-  | {
-      readonly kind: "result";
-      readonly toolCallId: string;
-      readonly message: Record<string, unknown>;
-      readonly named: NamedJob | undefined;
-    };
-
-/** Reads what one journal entry records of the jobs: the end of the session's process, the jobs
- *  an `async-result` message reports (Oh My Pi's job snapshots), and a call's result with the job
- *  it names (`namedJob`). */
-export function jobRecord(raw: unknown): JobRecord | undefined {
-  const entry = fields(raw);
-  if (entry?.type === "custom" && entry.customType === SESSION_EXIT) return { kind: "exit" };
-  if (entry?.type === "custom_message" && entry.customType === ASYNC_RESULT) {
-    return { jobs: fields(entry.details)?.jobs, kind: "jobs" };
-  }
-  const message = entry?.type === "message" ? fields(entry.message) : undefined;
-  const toolCallId = text(message?.toolCallId);
-  if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
-  return { kind: "result", message, named: namedJob(message.details), toolCallId };
-}
-
 /** One finished call of a session's branch, with its status as that session's records give it. */
 export interface BranchCall {
   readonly toolCallId: string;
@@ -109,11 +381,11 @@ export interface BranchCall {
 }
 
 /** The finished calls of a session's branch, oldest first, as its entries are added root first,
- *  each with the status the session's own rows give such a call (`returnedStatus`): a call whose
- *  result names a background job reads that job's state until the branch records its end. */
+ *  each with the status the session's own rows give such a call (`returnedStatus`) from the same
+ *  events (`noteWork`). */
 export class BranchCalls {
-  /** The background jobs the branch's calls started. */
-  readonly #work = new AgentWork<never>();
+  /** The work the branch's calls started. */
+  readonly #work = new AgentWork<ChildTimes>();
   readonly #named = new Map<string, { readonly toolName: string; readonly intent?: string }>();
   readonly #finished: {
     readonly toolCallId: string;
@@ -123,24 +395,15 @@ export class BranchCalls {
 
   add(raw: unknown): void {
     const record = jobRecord(raw);
-    if (record?.kind === "exit") {
-      this.#work.processGone(entryTime(raw));
-      return;
-    }
-    if (record?.kind === "jobs") {
-      this.#jobsEnded(record.jobs);
-      return;
-    }
-    if (record?.kind === "result") {
-      const { message, toolCallId } = record;
-      const toolName = text(message.toolName);
-      if (toolName === "wait") this.#jobsEnded(fields(message.details)?.jobs);
-      noteNamedJob(this.#work, toolCallId, record.named);
-      this.#finished.push({
-        failed: message.isError === true,
-        toolCallId,
-        ...(toolName && { toolName }),
-      });
+    if (record !== undefined) {
+      noteWork(this.#work, record, TIMES);
+      if (record.kind === "call") {
+        this.#finished.push({
+          failed: record.failed,
+          toolCallId: record.toolCallId,
+          ...(record.toolName && { toolName: record.toolName }),
+        });
+      }
       return;
     }
     const entry = fields(raw);
@@ -168,20 +431,6 @@ export class BranchCalls {
         toolName: toolName ?? call?.toolName ?? "tool",
       };
     });
-  }
-
-  /** The ends of the jobs a `wait` result or an `async-result` message reports (Oh My Pi's job
-   *  snapshots). */
-  #jobsEnded(jobs: unknown): void {
-    if (!Array.isArray(jobs)) return;
-    for (const item of jobs) {
-      const job = fields(item);
-      const id = text(job?.jobId) ?? text(job?.id);
-      const state = jobStateIn(job?.status);
-      if (id !== undefined && state !== undefined && state !== "running") {
-        this.#work.ended(id, { state });
-      }
-    }
   }
 }
 

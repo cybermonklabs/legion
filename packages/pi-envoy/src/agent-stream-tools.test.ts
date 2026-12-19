@@ -14,7 +14,8 @@ import {
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import { OmpAgentStreamTools, type OmpCursorSource, type OmpJob } from "./agent-stream-tools";
+import { OmpAgentStreamTools, type OmpCursorSource } from "./agent-stream-tools";
+import type { OmpJob } from "./omp-jobs";
 import { transcriptMessages } from "./transcript-messages";
 
 // Cut from a recorded Oh My Pi 18.18.6 session: a `todo` list worked through, one `task` call that
@@ -812,6 +813,77 @@ describe("Oh My Pi's tool calls in the live view", () => {
     if (cursor === undefined) throw new Error("no cursor for the child's page");
     const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
     expect(["k1", "k2"].map((id) => results(page.frames).get(id)?.status)).toEqual(inRows);
+  });
+
+  test("a task call in a child's own file is in progress on the child's page and card until each of its background children ends", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const childFile = path.join(root, "session", "Kid.jsonl");
+    mkdirSync(path.dirname(childFile));
+    const settled = (id: string, timestamp: number) => ({
+      customType: "async-result",
+      details: { jobs: [{ agentId: id, jobId: id, status: "completed", type: "task" }] },
+      id: `e${timestamp}`,
+      timestamp: new Date(timestamp).toISOString(),
+      type: "custom_message",
+    });
+    const records = [
+      journal(assistantCall("n1", "task", "Running two subagents", 10)),
+      journal(
+        toolResult("n1", "task", 20, {
+          async: { jobId: "GrandA", state: "running", type: "task" },
+          progress: ["GrandA", "GrandB"].map((id) => ({ assignment: id, id, status: "pending" })),
+          results: [],
+        })
+      ),
+      settled("GrandA", 30),
+      settled("GrandB", 40),
+    ].map((entry, index, all) => ({ ...entry, parentId: all[index - 1]?.id ?? null }));
+    const lines = (entries: readonly unknown[]) =>
+      entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    writeFileSync(childFile, lines(records.slice(0, 3)));
+    let changes = 0;
+    const { publisher, tools } = session([], sessionFile, () => {
+      changes += 1;
+    });
+    tools.restore([], 0);
+    publisher.noteViewer();
+    const progress = (endMs: number, at: number) =>
+      tools.updated(
+        TASK,
+        "task",
+        {
+          details: {
+            progress: [
+              {
+                assignment: "Delegate",
+                id: "Kid",
+                recentTools: [{ endMs, tool: "task" }],
+                status: "running",
+              },
+            ],
+          },
+        },
+        at
+      );
+    const statuses = async () => {
+      const cursor = publisher.mintCursor(JSON.stringify(["c", "Kid"]));
+      if (cursor === undefined) throw new Error("no cursor for the child's page");
+      const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
+      return {
+        card: tools.subagents()[0]?.recentCalls?.map(({ status }) => status),
+        page: results(page.frames).get("n1")?.status,
+      };
+    };
+
+    progress(1, 1_000);
+    await until("the child's file read", () => changes >= 1);
+    expect(await statuses()).toEqual({ card: ["in_progress"], page: "in_progress" });
+
+    appendFileSync(childFile, lines(records.slice(3)));
+    progress(2, 2_000);
+    await until("the child's file read again", () => changes >= 2);
+    expect(await statuses()).toEqual({ card: ["completed"], page: "completed" });
   });
 
   test("past the cap the session forgets an ended child before a running one and counts it, and a task's result counts the children past its view", () => {
