@@ -1,0 +1,30 @@
+# Never merged: INFRA-8857's t-smoke. Lists the listener image today's Dockerfile builds, for the
+# contents test of its Bazel-built replacement. Started by a push to its branch alone.
+name: Scratch smoke capture
+on:
+  push:
+    branches: [scratch/smoke-capture]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build today's listener image and list it
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          docker buildx build --load --provenance=false --build-arg "LEGION_COMMIT=$GITHUB_SHA" -t legion-envoy-listing:base -f packages/envoy/docker/Dockerfile .
+          bash packages/envoy/image/image-listing.sh legion-envoy-listing:base > "$RUNNER_TEMP/out/listener.listing"
+          docker pull ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+          bash packages/envoy/image/image-listing.sh ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 > "$RUNNER_TEMP/out/base.listing"
+          wc -l "$RUNNER_TEMP"/out/*
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smoke-capture
+          path: ${{ runner.temp }}/out/
+          retention-days: 3
