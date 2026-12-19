@@ -77,14 +77,17 @@ const (
 // outside the repository made (the function that made it and the call that did, where known), a
 // NATS connection (its Connect call), the dynamic type of a value converted to an interface the
 // repository declares, a value whose origin the walk cannot see (why), or a socket value (where
-// it comes from, as why).
+// it comes from, as why). A value the walk cannot see keeps, in place, where the walk loses it,
+// where that is a place code can write to: a pointer's target, or a variable, field or element
+// whose address is taken.
 type object struct {
-	kind objKind
-	fn   *types.Func
-	lit  *funcNode
-	site *callSite
-	typ  types.Type
-	why  string
+	kind  objKind
+	fn    *types.Func
+	lit   *funcNode
+	site  *callSite
+	typ   types.Type
+	why   string
+	place string
 }
 
 // socketLike reports whether the object can be a socket value: a socket value, or a NATS
@@ -139,6 +142,14 @@ type template struct {
 	starts    []*types.Func
 	escapes   []source
 	items     []item
+	writes    []write
+}
+
+// write is a store through a pointer: the place it writes, a pointer's target of the type it
+// names, and the value it writes.
+type write struct {
+	place string
+	from  []source
 }
 
 // callSite is one call: what its callee can be, a call through an interface's method, its
@@ -182,12 +193,16 @@ type program struct {
 	elems       map[string]*node
 	objects     map[objKey]*object
 	typeObjs    map[string][]*object
-	sites       map[*ast.CallExpr]*callSite
+	sites       map[siteKey]*callSite
 	carriers    map[types.Type]bool
 	holders     map[types.Type]bool
 	socketTypes []types.Type
-	nodes       int
-	funcs       int
+	// altered lists, by id, each body the range adds or alters, and places names the place each
+	// variable, field or element node is, where a value read from it can be lost.
+	altered []*funcNode
+	places  map[*node]string
+	nodes   int
+	funcs   int
 }
 
 // newProgram indexes every repository package the listing type-checked: each function body,
@@ -206,7 +221,7 @@ func newProgram(l *listing) *program {
 		elems:    map[string]*node{},
 		objects:  map[objKey]*object{},
 		typeObjs: map[string][]*object{},
-		sites:    map[*ast.CallExpr]*callSite{},
+		sites:    map[siteKey]*callSite{},
 		carriers: map[types.Type]bool{},
 		holders:  map[types.Type]bool{},
 	}
@@ -258,6 +273,39 @@ func socketTypes(l *listing) []types.Type {
 }
 
 func (p *program) inRepo(pkg *types.Package) bool { return pkg != nil && p.repo[pkg] != nil }
+
+// markAltered lists the bodies the range adds or alters: each function it adds or alters, by the
+// funcKey names of each changed file in files, and each function literal whose own text it adds
+// or alters, by its line and column in lits.
+func (p *program) markAltered(files map[string]map[string]bool, lits map[string]map[string]bool) {
+	for _, n := range p.decls {
+		if n.decl != nil && files[p.fset.Position(n.decl.Pos()).Filename][funcKey(n.decl)] {
+			p.altered = append(p.altered, n)
+		}
+	}
+	for _, n := range p.lits {
+		at := p.fset.Position(n.lit.Pos())
+		if lits[at.Filename][fmt.Sprintf("%d:%d", at.Line, at.Column)] {
+			p.altered = append(p.altered, n)
+		}
+	}
+	slices.SortFunc(p.altered, func(a, b *funcNode) int { return a.id - b.id })
+}
+
+// placeOf names the place a variable, field or element node is, or is "". The index is rebuilt
+// whenever the program has made nodes of variables or elements since it was built.
+func (p *program) placeOf(n *node) string {
+	if len(p.places) != len(p.vars)+len(p.elems) {
+		p.places = map[*node]string{}
+		for v, vn := range p.vars {
+			p.places[vn] = "variable " + p.fset.Position(v.Pos()).String()
+		}
+		for key, en := range p.elems {
+			p.places[en] = "element " + key
+		}
+	}
+	return p.places[n]
+}
 
 func (p *program) newFunc(t *typedPkg, outer *funcNode) *funcNode {
 	p.funcs++
@@ -461,7 +509,21 @@ func (p *program) obj(k objKey) *object {
 func (p *program) funcObj(fn *types.Func) *object {
 	return p.obj(objKey{kind: objFunc, fn: fn.Origin()})
 }
-func (p *program) litObj(n *funcNode) *object  { return p.obj(objKey{kind: objLit, lit: n}) }
+func (p *program) litObj(n *funcNode) *object { return p.obj(objKey{kind: objLit, lit: n}) }
+
+// nodeObj is the value of a function, method or function literal body, or nil for a body that is
+// none, such as a package's initializers.
+func (p *program) nodeObj(n *funcNode) *object {
+	switch {
+	case n.lit != nil:
+		return p.litObj(n)
+	case n.decl != nil:
+		if fn, ok := n.pkg.info.Defs[n.decl.Name].(*types.Func); ok {
+			return p.funcObj(fn)
+		}
+	}
+	return nil
+}
 func (p *program) conn(site *callSite) *object { return p.obj(objKey{kind: objConn, site: site}) }
 
 // made is a value code outside the repository made: by a call of fn, or of a function value made
@@ -511,6 +573,12 @@ func (p *program) unseen(pos token.Pos, t types.Type, format string, args ...any
 	if sock := p.unseenSocket(t, unknown); sock != nil {
 		srcs = append(srcs, source{obj: sock})
 	}
+	return srcs
+}
+
+// lostAt marks the value the walk cannot see among srcs, the first, with the place it is lost at.
+func (p *program) lostAt(place string, srcs []source) []source {
+	srcs[0].obj.place = place
 	return srcs
 }
 
@@ -566,6 +634,33 @@ func (p *program) repoInterface(t types.Type) bool {
 		}
 	}
 	return false
+}
+
+// methodOf is the method of m's name that a value of type t has. Where t promotes it from an
+// embedded field of an interface the repository declares, it is that interface's method, which
+// has no body, and the field is the one a call of it goes on through: the method of each value
+// that field holds is the callee. A promoted method of an interface declared outside the
+// repository is a call into code outside, as any call of such a method is.
+func (p *program) methodOf(t types.Type, m *types.Func) (*types.Func, *types.Var) {
+	obj, index, _ := types.LookupFieldOrMethod(t, true, m.Pkg(), m.Name())
+	f, ok := obj.(*types.Func)
+	if !ok {
+		return nil, nil
+	}
+	var field *types.Var
+	held := t
+	for _, i := range index[:len(index)-1] {
+		st, ok := derefType(held).Underlying().(*types.Struct)
+		if !ok {
+			return f, nil
+		}
+		field = st.Field(i)
+		held = field.Type()
+	}
+	if field == nil || !p.repoInterface(held) {
+		return f, nil
+	}
+	return f, field.Origin()
 }
 
 // follows reports whether the analysis follows every value of the type: functions, the NATS
@@ -708,6 +803,7 @@ func (g *generator) visit(n ast.Node) bool {
 		return false
 	case *ast.CallExpr:
 		markCalled(g.called, x.Fun)
+		g.atomicWrite(x)
 		tv := info.Types[x.Fun]
 		switch {
 		case tv.IsType():
@@ -725,7 +821,7 @@ func (g *generator) visit(n ast.Node) bool {
 			break
 		}
 		if kind := markerKind(obj); kind >= 0 {
-			g.t.items = append(g.t.items, item{kind: kind, pos: x.Pos(), text: obj.Pkg().Name() + "." + obj.Name(), in: g.fn.holder()})
+			g.t.items = append(g.t.items, item{kind: kind, pos: x.Pos(), text: obj.Pkg().Name() + "." + obj.Name(), in: g.fn.holder(), site: x.Pos(), callee: obj.Pkg().Path() + "." + obj.Name()})
 		}
 		if fn, ok := obj.(*types.Func); ok && !g.called[x] {
 			if node := g.p.decls[fn.Origin()]; node != nil {
@@ -740,7 +836,7 @@ func (g *generator) visit(n ast.Node) bool {
 	case *ast.UnaryExpr:
 		if ix, ok := ast.Unparen(x.X).(*ast.IndexExpr); ok && x.Op == token.AND {
 			elem := containerElem(info.TypeOf(ix.X))
-			g.flowAll(g.p.unseen(x.Pos(), elem, "an element whose address is taken"), g.p.elemNode(elem))
+			g.flowAll(g.p.lostAt("element "+types.TypeString(elem, nil), g.p.unseen(x.Pos(), elem, "an element whose address is taken")), g.p.elemNode(elem))
 		}
 	case *ast.TypeAssertExpr:
 		if x.Type != nil {
@@ -857,11 +953,16 @@ func (g *generator) instance(obj types.Object, inst types.Instance) {
 	}
 }
 
-// store records the values an assignment's left side receives. A store through a pointer needs
-// nothing: the variable it reaches had its address taken, and a read of it does not resolve.
+// store records the values an assignment's left side receives. A store through a pointer reaches
+// a variable whose address was taken, whose reads do not resolve, so it is kept only as a write
+// to a pointer's target of its type, where a call's reason may say the walk loses a value.
 func (g *generator) store(lhs ast.Expr, from []source) {
 	info := g.info
 	switch l := ast.Unparen(lhs).(type) {
+	case *ast.StarExpr:
+		if t := info.TypeOf(l); g.p.tracked(t) {
+			g.t.writes = append(g.t.writes, write{place: pointerPlace(t), from: from})
+		}
 	case *ast.Ident:
 		v, ok := info.Defs[l].(*types.Var)
 		if !ok {
@@ -1063,6 +1164,40 @@ func (g *generator) resultAs(call *ast.CallExpr, i int, target types.Type) []sou
 	return g.typed(srcs, t, target)
 }
 
+// atomicWrite keeps a call that stores a pointer to a variable in a sync/atomic Pointer, as its
+// Store, Swap and CompareAndSwap do, as a write of the variable's value to a pointer's target of
+// its type.
+func (g *generator) atomicWrite(call *ast.CallExpr) {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	fn, ok := g.info.Uses[sel.Sel].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "sync/atomic" || recvTypeName(fn) != "Pointer" {
+		return
+	}
+	i, ok := map[string]int{"Store": 0, "Swap": 0, "CompareAndSwap": 1}[fn.Name()]
+	if !ok || i >= len(call.Args) {
+		return
+	}
+	addr, ok := ast.Unparen(call.Args[i]).(*ast.UnaryExpr)
+	if !ok || addr.Op != token.AND {
+		return
+	}
+	if t := g.info.TypeOf(addr.X); g.p.tracked(t) {
+		g.t.writes = append(g.t.writes, write{place: pointerPlace(t), from: g.src(addr.X)})
+	}
+}
+
+// pointerPlace names the place a pointer's target of type t is, by its type, with a function
+// type's parameter names left out.
+func pointerPlace(t types.Type) string {
+	if sig, ok := t.(*types.Signature); ok {
+		return "pointer " + sigKey(sig)
+	}
+	return "pointer " + types.TypeString(t, nil)
+}
+
 // src is every source of the value of an expression the analysis follows.
 func (g *generator) src(e ast.Expr) []source {
 	e = ast.Unparen(e)
@@ -1119,7 +1254,7 @@ func (g *generator) read(e ast.Expr) []source {
 		return nil
 	case *ast.StarExpr:
 		if g.p.tracked(t) {
-			return g.p.unseen(x.Pos(), t, "a value read through a pointer")
+			return g.p.lostAt(pointerPlace(t), g.p.unseen(x.Pos(), t, "a value read through a pointer"))
 		}
 		return nil
 	case *ast.CompositeLit, *ast.BasicLit, *ast.BinaryExpr, *ast.SliceExpr, *ast.KeyValueExpr:
@@ -1153,7 +1288,7 @@ func (g *generator) fieldValue(f *types.Var, base ast.Expr, pos token.Pos) []sou
 		return []source{{node: read}}
 	}
 	if g.p.addr[f] {
-		return g.p.unseen(pos, f.Type(), "the field %s, whose address is taken", f.Name())
+		return g.p.lostAt("variable "+g.p.fset.Position(f.Pos()).String(), g.p.unseen(pos, f.Type(), "the field %s, whose address is taken", f.Name()))
 	}
 	return []source{{node: g.p.varNode(f)}}
 }
@@ -1236,7 +1371,7 @@ func (g *generator) object(obj types.Object, id *ast.Ident) []source {
 			return []source{{node: n}}
 		}
 		if g.p.addr[v] {
-			return g.p.unseen(id.Pos(), v.Type(), "%s, whose address is taken", v.Name())
+			return g.p.lostAt("variable "+g.p.fset.Position(v.Pos()).String(), g.p.unseen(id.Pos(), v.Type(), "%s, whose address is taken", v.Name()))
 		}
 		return []source{{node: g.p.varNode(v)}}
 	}
@@ -1281,14 +1416,21 @@ func (s *callSite) paramType(i int) types.Type {
 	return nil
 }
 
+// siteKey is a call in one package. A file a package and its test variant both compile is parsed
+// once, so each variant has a call site of its own for one call.
+type siteKey struct {
+	pkg  *typedPkg
+	call *ast.CallExpr
+}
+
 // site builds a call's site once, with its callee, receiver and arguments.
 func (g *generator) site(call *ast.CallExpr) *callSite {
-	if s := g.p.sites[call]; s != nil {
+	if s := g.p.sites[siteKey{g.fn.pkg, call}]; s != nil {
 		return s
 	}
 	info := g.info
 	s := &callSite{holder: g.fn, call: call}
-	g.p.sites[call] = s
+	g.p.sites[siteKey{g.fn.pkg, call}] = s
 	g.t.calls = append(g.t.calls, s)
 	args := call.Args
 	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {

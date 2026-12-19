@@ -4,18 +4,20 @@
 # envoy-role-proof.sh sources this file after it sets role_proof_root, the checkout this script
 # is in, and defines role_proof_refuse, which prints one refusal line and exits 2.
 #
-# role_proof_architecture --base <commit> --head <commit> --out <directory>
+# role_proof_architecture --base <commit> --head <commit> --out <directory> [--base-cache <directory>]
 #
 # resolves both commits in this checkout's history and reads only what they hold: the diff of the
-# range (git diff -z --name-status -M -l0, NUL-delimited, both ends of each rename kept), the head's
-# whole tree and the base's notes and changed Go and TypeScript files, each taken with
-# `git archive` into a `mktemp -d` directory under ${TMPDIR:-/tmp} that the run removes on exit.
+# range (git diff -z --name-status -M -l0, NUL-delimited, both ends of each rename kept), and the
+# head's and the base's whole trees, each taken with `git archive` into a `mktemp -d` directory
+# under ${TMPDIR:-/tmp} that the run removes on exit.
 # The working tree is never read and nothing is checked out. It runs the head's own
 # architecture-check, builds the inventory program from this directory's Go files (the standard
 # library alone, as a module of its own) with the Go toolchain go picks in the head tree, and runs
 # it with that toolchain, which writes <out>/architecture.json and prints each finding. Every
 # command leaves <out>/logs/<step>.out, .err and .exit, and <out>/run-times.txt holds how long
-# each took.
+# each took. With --base-cache, the base's evidence of each test a run reads is kept in that
+# directory, one file for each base commit and inventory program, and a later run on the same
+# base reads only the tests no earlier run read there.
 #
 # Exit 0: every row passed. Exit 1: a row failed, and each finding is printed. Exit 2: refused or
 # could not run, with one line that names the input or the step and its log.
@@ -61,15 +63,16 @@ role_proof_open_out() {
 }
 
 role_proof_architecture() {
-  local base_ref='' head_ref='' out_arg=''
+  local base_ref='' head_ref='' out_arg='' cache_arg=''
   while [ $# -gt 0 ]; do
     case "$1" in
-      --base | --head | --out)
+      --base | --head | --out | --base-cache)
         [ $# -ge 2 ] || role_proof_refuse "$1 takes a value"
         case "$1" in
           --base) base_ref=$2 ;;
           --head) head_ref=$2 ;;
           --out) out_arg=$2 ;;
+          --base-cache) cache_arg=$2 ;;
         esac
         shift 2
         ;;
@@ -85,7 +88,11 @@ role_proof_architecture() {
         out_arg=${1#--out=}
         shift
         ;;
-      *) role_proof_refuse "roles-v-architecture takes --base, --head and --out, not '$1'" ;;
+      --base-cache=*)
+        cache_arg=${1#--base-cache=}
+        shift
+        ;;
+      *) role_proof_refuse "roles-v-architecture takes --base, --head, --out and --base-cache, not '$1'" ;;
     esac
   done
   [ -n "$base_ref" ] || role_proof_refuse "roles-v-architecture needs --base: the commit the range starts from, the merge base with main"
@@ -104,6 +111,11 @@ role_proof_architecture() {
   [ "$base" != "$head" ] || role_proof_refuse "--base and --head both name $head: the range changes nothing"
 
   role_proof_open_out "$out_arg"
+  local -a cache=()
+  if [ -n "$cache_arg" ]; then
+    mkdir -p "$cache_arg" 2>/dev/null || role_proof_refuse "--base-cache '$cache_arg' cannot be made"
+    cache=(-base-cache "$(cd "$cache_arg" && pwd)")
+  fi
 
   role_proof_work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-proof.XXXXXXXX")
   trap role_proof_cleanup EXIT
@@ -121,42 +133,14 @@ role_proof_architecture() {
     role_proof_setup_failed "the head's archive did not unpack (logs/tar-head.err)"
   rm -f "$role_proof_work/head.tar"
 
-  # The base's notes map each deleted path and each rename's old end. Its versions of the changed
-  # Go and TypeScript files tell which edges and functions the change added or altered.
-  local -a base_paths=()
-  local status first second
-  while IFS= read -r -d '' status; do
-    IFS= read -r -d '' first || break
-    case $status in
-      R* | C*)
-        # The second path is the new end, which the base does not hold.
-        # shellcheck disable=SC2034
-        IFS= read -r -d '' second || break
-        if [[ $status == R* ]]; then
-          case $first in
-            *.go | *.ts | *.tsx | *.mts | *.cts) base_paths+=(":(literal)$first") ;;
-          esac
-        fi
-        ;;
-      M* | T*)
-        case $first in
-          *.go | *.ts | *.tsx | *.mts | *.cts) base_paths+=(":(literal)$first") ;;
-        esac
-        ;;
-    esac
-  done <"$role_proof_out/logs/git-diff.out"
-  role_proof_logged git-ls-tree-base git -C "$role_proof_root" ls-tree --name-only "$base" -- .dispatch/architecture ||
-    role_proof_refuse "--base $base: git ls-tree failed (logs/git-ls-tree-base.err), so the clone cannot read its tree"
-  if [ -s "$role_proof_out/logs/git-ls-tree-base.out" ]; then
-    base_paths+=(":(literal).dispatch/architecture")
-  fi
-  if [ "${#base_paths[@]}" -gt 0 ]; then
-    role_proof_logged git-archive-base git -C "$role_proof_root" archive --format=tar -o "$role_proof_work/base.tar" "$base" -- "${base_paths[@]}" ||
-      role_proof_refuse "--base $base: git archive failed (logs/git-archive-base.err), so the clone cannot read its tree"
-    role_proof_logged tar-base tar -x -f "$role_proof_work/base.tar" -C "$role_proof_work/base" ||
-      role_proof_setup_failed "the base's archive did not unpack (logs/tar-base.err)"
-    rm -f "$role_proof_work/base.tar"
-  fi
+  # The base's notes map each deleted path and each rename's old end, its versions of the changed
+  # Go and TypeScript files tell which edges and functions the change added or altered, and its
+  # tests are what the boundary and clock rows compare the head's evidence with.
+  role_proof_logged git-archive-base git -C "$role_proof_root" archive --format=tar -o "$role_proof_work/base.tar" "$base" ||
+    role_proof_refuse "--base $base: git archive failed (logs/git-archive-base.err), so the clone cannot read its tree"
+  role_proof_logged tar-base tar -x -f "$role_proof_work/base.tar" -C "$role_proof_work/base" ||
+    role_proof_setup_failed "the base's archive did not unpack (logs/tar-base.err)"
+  rm -f "$role_proof_work/base.tar"
 
   # The schema row is the existing checker's answer at the head, run from the head's own module
   # through the head's own go.work; its exit status is the row's evidence, so a failure is kept.
@@ -184,8 +168,10 @@ role_proof_architecture() {
     *) role_proof_setup_failed "go env GOVERSION in the head tree gave '$head_go', no Go release (logs/head-go-version.out)" ;;
   esac
   printf 'roles-v-architecture: the head'\''s Go toolchain is %s\n' "$head_go"
-  # Named files build whatever their go:build ignore line says, which keeps Gazelle off them.
-  role_proof_logged inventory-build env GOWORK=off GOFLAGS= GOTOOLCHAIN="$head_go" go -C "$role_proof_work/src" build -o "$role_proof_work/bin/role-proof-inventory" "${sources[@]}" ||
+  # Named files build whatever their go:build ignore line says, which keeps Gazelle off them. With
+  # -trimpath the same sources and toolchain give the same program in any scratch directory, which
+  # names the program's files under --base-cache.
+  role_proof_logged inventory-build env GOWORK=off GOFLAGS= GOTOOLCHAIN="$head_go" go -C "$role_proof_work/src" build -trimpath -o "$role_proof_work/bin/role-proof-inventory" "${sources[@]}" ||
     role_proof_setup_failed "the inventory program did not build (logs/inventory-build.err)"
 
   local rc=0
@@ -196,7 +182,7 @@ role_proof_architecture() {
     -checker-exit "$checker_exit" \
     -checker-stdout "$role_proof_out/logs/architecture-check.out" \
     -checker-stderr "$role_proof_out/logs/architecture-check.err" \
-    -out "$role_proof_out" || rc=$?
+    -out "$role_proof_out" "${cache[@]}" || rc=$?
   cat "$role_proof_out/logs/inventory.out"
   case $rc in
     0) printf 'roles-v-architecture: PASS (%s/architecture.json)\n' "$role_proof_out" ;;

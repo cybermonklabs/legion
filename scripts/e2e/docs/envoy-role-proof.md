@@ -15,32 +15,36 @@ The other two are the notice-meaning proof, which "The notice-meaning capture" a
 `roles-v-architecture` runs `RoleChangeArchitectureCoverage` over the committed range from `--base` to `--head`, and the existing `architecture-check` at the head.
 `--base` is the merge base with main and `--head` the pull request's head, each a full commit or any name `git rev-parse` reads.
 `--out` names a new or empty directory.
+`--base-cache <dir>`, which is optional, keeps the base's evidence of each test a run reads (see "Against the base") in that directory, in one file for each base commit and inventory program.
+A later run on the same base reads at the base only the tests that no earlier run read there, so the planted ranges and controls of one base read it once.
 A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture --base "$(git merge-base origin/main <PR head>)" --head <PR head> --out <dir>`, in a Job of the builds namespace.
 
 ## What it reads
 
 The run resolves both commits with `git rev-parse --verify <ref>^{commit}` in the clone the script is in.
 It reads only the committed range: `git diff -z --no-ext-diff --name-status -M -l0 <base> <head>`, whose NUL-delimited entries keep both ends of each rename, with rename detection under no limit.
-It takes the head's whole tree, and the base's `.dispatch/architecture` and its versions of the changed Go and TypeScript files, with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, which it removes on exit.
+It takes the head's and the base's whole trees with `git archive` into a `mktemp -d` directory under `${TMPDIR:-/tmp}`, which it removes on exit.
 It never reads the working tree and checks nothing out.
 
 The inventory is a Go program, `lib/role-proof/*.go`, that imports the standard library alone.
-The run copies those files into a module of their own in its scratch directory and builds them there by name, since the `//go:build ignore` line each one carries keeps Gazelle and every package build off them.
+The run copies those files into a module of their own in its scratch directory and builds them there by name with `-trimpath`, since the `//go:build ignore` line each one carries keeps Gazelle and every package build off them.
+With `-trimpath`, the same files and toolchain give the same program in any scratch directory.
 
 ## What it writes
 
-`<out>/architecture.json` holds `check`, `scenario` (`RoleChangeArchitectureCoverage`), the full `base` and `head`, the inventories `paths`, `edges`, `tests`, `consumers` and `deliveries`, `checker` (the existing checker's exit status and the logs of its output), `rows` (each row's `verdict` and every one of its `findings`) and the run's `verdict`.
+`<out>/architecture.json` holds `check`, `scenario` (`RoleChangeArchitectureCoverage`), the full `base` and `head`, the inventories `paths`, `edges`, `tests`, `consumers` and `deliveries`, `checker` (the existing checker's exit status and the logs of its output), `rows` (each row's `verdict`, every one of its `findings`, and the `preexisting` findings it does not fail on, see "Against the base") and the run's `verdict`.
 No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
-`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-ls-tree-base`, `git-archive-base`, `tar-base`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
+`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
 Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the affected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
-`logs/inventory.err` holds the test inventory's progress (see "The reach of a test"), and the time each of its phases took.
+The base's own listings and runs of `forced-order-prepare.sh` (see "Against the base") leave theirs under the same names with `base-` in front.
+`logs/inventory.err` holds the test inventory's progress (see "The reach of a test"), the base's under `base`, and the time each of its phases took at the head and at the base.
 `<out>/run-times.txt` holds how long each step took.
 
 The run exits 0 when every row passes.
-It exits 1 when a row fails, and prints each finding as `<row>: <finding>`.
+It exits 1 when a row fails, and prints each finding as `<row>: <finding>`, and each finding a row lists but does not fail on as `<row> pre-existing: <finding>`.
 It exits 2, with one line naming the input or the step and its log, when it refuses its input or a step it needs fails.
 
 ## The rows
@@ -97,17 +101,18 @@ A third-party package's own imports are not followed; the repository's are, so a
 `package_boundary_imports` lists each import that reaches NATS, with the NATS package it reaches.
 A directory whose build `go list` cannot read gives no answer, and a test there that reaches real NATS is a finding that says so.
 
-A test of a logic package that reaches real NATS is a finding.
+A test of a logic package that reaches real NATS is a finding, judged against the base as "Against the base" says.
 A test reaches real NATS when its reach (see "The test and helper inventory") holds a reference to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream` (of a package whose import path ends in `/testnats`), `bustest.HeldClient` (of one that ends in `/bustest`), the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or a call of `exec.Command` or `exec.CommandContext` whose constant argument names `natsd` or `nats-server`.
 Each marker is the package-level object the type checker resolves the name to, so a local of the same name as a package or a helper, in any scope, hides nothing.
 
 A logic package whose test binary (the listing's `P.test`) links no `github.com/nats-io/` package cannot reach real NATS, and its tests need no more for this row.
-Otherwise each call in the reach of each affected test of the package that does not resolve is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`.
+Otherwise each call in the reach of each affected test of the package that does not resolve is a finding naming its `file:line`, the call and why: the test's `logic_unresolved`, judged against the base too.
 
 ### clock
 
 A socket operation reached in a `testing/synctest` bubble is a finding: a socket deadline test uses `clocktest.Fake`.
 So is each call in a bubble that does not resolve, since what it reaches cannot be judged.
+Each is judged against the base, as "Against the base" says.
 
 A call that resolves to `testing/synctest`'s `Test` or `Run` starts a bubble.
 Its callback, argument 1 of `Test` and argument 0 of `Run`, resolves as any value does (see "The test and helper inventory").
@@ -275,6 +280,76 @@ A test's own fixpoint judges such a call with the functions its own reach uses a
 
 The inventory writes its progress to standard error, which `architecture.sh` keeps as `logs/inventory.err`: for each listing the packages it lists, for each type check the repository packages it checks, and for each test binary the roots and the bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
 Its last line has the time each phase took: `listing` (the `go list` runs and `forced-order-prepare.sh`), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints`.
+Each phase has the base's time beside it.
+
+### Against the base
+
+The boundary and clock rows judge each test's evidence against the base's, so neither row fails on a finding the base already holds.
+The same run reads the base's whole tree, with the head's toolchain, and inventories there each test of which the head's inventory recorded boundary or clock evidence, as the head's inventory reads a test: the same listings, type checks, binary fixpoints, walks and per-test fixpoints.
+For the binary of each such test it reads the binary's shared evidence too: the evidence of the bodies every test of the binary runs with, its `TestMain` and initializers, on what the binary's fixpoint found its package-level variables hold.
+It reads only those tests and binaries, and a test or a package the base's tree does not hold holds no evidence there.
+With `--base-cache`, the base's evidence of each test and binary is kept for each base commit and inventory program, and a later run on the same base reads at the base only the tests and binaries that no earlier run read there, so every range on one base takes the base's evidence of each test it selects from one computation.
+
+A test is the same test at both ends when its package's import path, with `_test` for an external test package, its build (`GOOS` and tags, as the listing names it) and its name are the same.
+So a test the range adds, renames or moves to another package has no base evidence of its own.
+
+A test's own reach is each body the call graph of the test's own fixpoint reaches from the test's body.
+The binary's reach is each body its `TestMain` and initializers reach, on what the binary's fixpoint found its package-level variables hold.
+A piece of evidence in the test's own reach is keyed by the test.
+A piece outside it that the binary's reach holds is keyed by the test binary and its build, so a new test adds none of those.
+A piece the test's own fixpoint holds outside both reaches, such as one a candidate from the test's own uses brings into a body of the binary's reach, is keyed by the test.
+
+Each piece of evidence has one key for each bubble that reaches it, and no key holds a position:
+
+- the row;
+
+- the test, or the test binary and its build;
+
+- the function that holds the piece, qualified by its package's import path, with a package's variable initializers named as its initializers;
+
+- for the clock row, the bubble that reaches it: its holder, the function that starts it, qualified the same way, and its callee, `testing/synctest.Test` or `testing/synctest.Run`;
+
+- the callee: a resolved callee's full name, such as `net.Dial`, `(net.Conn).Close` or `io.WriteString`, a marker's full name, and an unresolved call's expression without its arguments;
+
+- for a call that does not resolve and for a bubble whose callback the walk cannot see, the reason the runner gives, with each ` (file:line)`, each literal's position and each line number taken out.
+
+The rows count the occurrences of each key at the head and at the base.
+A clock occurrence is one bubble start and one call site; any other occurrence is one call site.
+A test's key counts the occurrences in that test's evidence.
+A binary's key counts, at each end, the occurrences in that binary's own reach alone.
+A piece fails its row where the head holds more occurrences of one of its keys than the base.
+A new piece, one with a key the base did not read or holds no occurrence of, is written as before, with no counts.
+Any other key is written on one line with the test's pieces of it, its description, and its counts, `(key <callee> in <holder> in the bubble <bubble>: <reason>, of the test: head N, base M)`, where a key of the binary says `of the binary <package>.test`.
+
+A key the base holds fails its row however many occurrences the base holds, with its counts and why:
+
+- a call that does not resolve, or a bubble whose callback the walk cannot see, where code the range adds or alters, which the finding's own fixpoint holds, assigns a value to the place the call reads the value it calls through, or passes a value as an argument to a repository parameter that flows to that place;
+
+- a call that does not resolve because one of its callees is a repository function whose body the walk cannot enter, which is a fault of the runner;
+
+- a test that reaches real NATS in a package whose logic status cannot be read.
+
+For a value read through a pointer, the place is any target of a pointer of that type: a write there is a store through such a pointer, `*p = v`, or a `Store`, `Swap` or `CompareAndSwap` of `&v` into a `sync/atomic` `Pointer` of it.
+Otherwise the place is the variable, field or element whose address is taken, and a write there is a store into it.
+A parameter flows to the place where its function writes the parameter's value there, directly or through the locations the value reaches in two steps of that function's body, as `setRefused` stores its parameter into an `atomic.Pointer` that `knownRefused` reads.
+The finding's own fixpoint is the test's own for a test-keyed finding, and the binary's `TestMain` and initializer reach for a binary-keyed one.
+A changed candidate that no write routes fails by its count alone, since the fixpoint walks it.
+Code the range adds or alters is each function or method whose text the range adds or changes, and each function literal whose own text it adds or changes: a change elsewhere in a literal's declaration does not alter the literal.
+
+The candidates of a call that does not resolve are what Rapid Type Analysis takes as its callees, and the fixpoint walks them as callees, so what they reach is keyed and counted like any other finding.
+A test-keyed finding's candidates come from the test's own fixpoint, the test-body reach with the binary's `TestMain` and initializer reach; a binary-keyed finding's from the `TestMain` and initializer reach alone.
+The candidates of a call through a method of an interface are that method of each runtime type of the reach that implements the interface (`types.Implements`).
+Those of a call through a function value the walk cannot see, and of a bubble's callback the walk cannot see, are the functions, method values and function literals of its signature that the reach uses as values, and such a bubble runs each of them.
+The binary's own fixpoint, which selects the tests, takes no candidates.
+A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or with the signature of a function that reaches `synctest.Test` or `synctest.Run`, and each of those gives the test its own fixpoint.
+
+A finding of no test, such as an incomplete inventory, a directory in no module, or a changed file whose functions cannot be told, fails its row whatever the base holds.
+Where the base cannot be read, every piece of the head's evidence fails as new: each finding of the base's own inventory, such as a listing that fails or a package that does not type-check, is a finding of the row too, after `the base's`.
+
+A key that does not fail is listed in its row's `preexisting` with its counts, sorted, so the same range gives the same bytes.
+
+An occurrence already counted under its key adds nothing when a socket value, or a call path, reaches it by another route, and a new occurrence adds nothing while the range removes another occurrence of the same key, since a key fails only when the head's count of its occurrences is greater than the base's: the run accepts that limit.
+A write through a pointer of a function type that several pointer reads of one fixpoint share routes to each of those reads.
 
 ## The notice-meaning capture
 

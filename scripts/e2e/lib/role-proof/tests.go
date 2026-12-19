@@ -94,9 +94,9 @@ func receiverName(expr ast.Expr) string {
 }
 
 // isTest reports whether a declaration is a top-level test go test runs: TestXxx, no receiver,
-// one parameter.
+// one parameter, and not TestMain, which runs the tests.
 func isTest(fn *ast.FuncDecl) bool {
-	return fn.Recv == nil && testName(fn.Name.Name, "Test") && fn.Type.Params != nil && len(fn.Type.Params.List) == 1
+	return fn.Recv == nil && testName(fn.Name.Name, "Test") && fn.Name.Name != "TestMain" && fn.Type.Params != nil && len(fn.Type.Params.List) == 1
 }
 
 type testEntry struct {
@@ -127,22 +127,19 @@ type testEntry struct {
 // type-checked in the default build, and again in each build that brings in test files the
 // default build leaves out, whose tests alone that build inventories. For each test it walks what
 // the test reaches and records what reaches real NATS, a socket, testing/synctest,
-// clocktest.Fake and a call that does not resolve. It writes the time each phase took to standard
-// error.
+// clocktest.Fake and a call that does not resolve, and the boundary and clock evidence judgeTests
+// judges.
 func (r *runner) testInventory(changes []change) []testEntry {
 	changedTests := map[string]bool{}
 	changedSymbols := map[string]map[string]string{}
 	dirs := map[string]bool{}
+	r.altered = map[string]map[string]bool{}
+	r.alteredLits = map[string]map[string]bool{}
 	for _, c := range changes {
 		if c.status[0] == 'D' || path.Ext(c.path) != ".go" || r.readByNoBuild(c.path) {
 			continue
 		}
 		dir := path.Dir(c.path)
-		if strings.HasSuffix(c.path, "_test.go") {
-			changedTests[c.path] = true
-			dirs[dir] = true
-			continue
-		}
 		old := ""
 		switch c.status[0] {
 		case 'M', 'T':
@@ -151,9 +148,18 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			old = c.old
 		}
 		symbols, err := r.changedFuncs(c.path, old)
-		if err != nil {
+		if err != nil && !strings.HasSuffix(c.path, "_test.go") {
 			r.finding("boundary", "%s: cannot tell which of its functions changed: %v", c.path, err)
 			r.finding("clock", "%s: cannot tell which of its functions changed: %v", c.path, err)
+		}
+		r.altered[c.path] = map[string]bool{}
+		for key := range symbols {
+			r.altered[c.path][key] = true
+		}
+		r.alteredLits[c.path] = r.changedLits(c.path, old)
+		if strings.HasSuffix(c.path, "_test.go") {
+			changedTests[c.path] = true
+			dirs[dir] = true
 			continue
 		}
 		if len(symbols) == 0 {
@@ -174,17 +180,10 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			r.finding("clock", "%s: the test inventory is incomplete: it is in no Go module of the head tree", dir)
 			continue
 		}
-		importPath := mod.path
-		if dir != mod.dir {
-			importPath = path.Join(mod.path, strings.TrimPrefix(dir, mod.dir+"/"))
-			if mod.dir == "." {
-				importPath = path.Join(mod.path, dir)
-			}
-		}
 		if roots[mod] == nil {
 			roots[mod] = map[string]string{}
 		}
-		roots[mod][dir] = importPath
+		roots[mod][dir] = importPathOf(mod, dir)
 	}
 	var entries []testEntry
 	for _, mod := range slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) }) {
@@ -214,12 +213,18 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		}
 		return a.Line - b.Line
 	})
-	var phases []string
-	for _, phase := range phaseNames {
-		phases = append(phases, phase+" "+seconds(r.phases[phase]))
-	}
-	r.progress("phases: %s", strings.Join(phases, ", "))
 	return entries
+}
+
+// importPathOf is the import path of a directory of a module.
+func importPathOf(mod module, dir string) string {
+	switch {
+	case dir == mod.dir:
+		return mod.path
+	case mod.dir == ".":
+		return path.Join(mod.path, dir)
+	}
+	return path.Join(mod.path, strings.TrimPrefix(dir, mod.dir+"/"))
 }
 
 // testFile is one _test.go file of a listing's test package, and the root it belongs to.
@@ -269,6 +274,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	}
 	l.reportTypeErrors()
 	p := newProgram(l)
+	p.markAltered(r.altered, r.alteredLits)
 	r.progress("type check %s: %s in %s", l.where(), count(len(l.typed), "repository package", "repository packages"), r.lap("type check", started))
 	var entries []testEntry
 	for first := 0; first < len(files); {
@@ -289,7 +295,10 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 // the binary's fixpoint grows: a connection is in-process only while every option it is given is
 // nats.InProcessServer's, and a callback another test fills holds a value in the binary alone. The
 // boundary row's evidence and the clock row's findings outside a bubble only grow with it, so a
-// test whose walk starts no bubble and gives no finding is clear.
+// test whose walk starts no bubble and gives no finding is clear. Where a test's evidence holds a
+// piece outside the test's own reach, the binary's shared evidence, what every test of it runs
+// with, is read too. A base pass's runner reads only the tests and the binaries it wants, and
+// selects each of those tests.
 func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, changedTests map[string]bool, changedSymbols map[string]map[string]string) []testEntry {
 	importPath := files[0].importPath
 	var links []string
@@ -301,10 +310,20 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 	if build := l.build.String(); build != "" {
 		name += " (" + build + ")"
 	}
+	bin := binaryUnit(importPath, l.build)
 	var b *binary
+	solve := func() {
+		if b == nil {
+			r.progress("binary %s: solving its fixpoint", name)
+			started := time.Now()
+			b = p.newBinary(importPath, links)
+			r.progress("binary %s: its fixpoint from %s reaches %s in %s", name, count(b.roots, "root", "roots"), count(len(b.state.order), "body", "bodies"), r.lap("fixpoint", started))
+		}
+	}
 	var entries []testEntry
 	walked, refined := 0, 0
 	var walks, fixpoints time.Duration
+	shared := r.wanted != nil && r.wanted[bin]
 	for _, tf := range files {
 		info := r.logic[tf.dir]
 		changed := changedSymbols[tf.dir]
@@ -319,20 +338,25 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 				continue
 			}
 			at := r.fset.Position(fn.Pos())
-			if !changedTests[at.Filename] && len(changed) == 0 {
+			pkgPath, _, _ := strings.Cut(tf.pkg.id, " ")
+			key := testKey{pkg: pkgPath, build: l.build, name: fn.Name.Name}
+			switch {
+			case r.wanted != nil:
+				if !r.wanted[key.unit()] {
+					continue
+				}
+			case !changedTests[at.Filename] && len(changed) == 0:
 				continue
 			}
-			if b == nil {
-				r.progress("binary %s: solving its fixpoint", name)
-				started := time.Now()
-				b = p.newBinary(importPath, links)
-				r.progress("binary %s: its fixpoint from %s reaches %s in %s", name, count(b.roots, "root", "roots"), count(len(b.state.order), "body", "bodies"), r.lap("fixpoint", started))
-			}
+			solve()
 			started := time.Now()
 			found := b.walk(node, changed)
 			walks += time.Since(started)
 			walked++
 			var because []string
+			if r.wanted != nil {
+				because = append(because, "the head's boundary or clock evidence names it")
+			}
 			if changedTests[at.Filename] {
 				because = append(because, "declared in a changed test file")
 			}
@@ -355,18 +379,35 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile, chang
 				Helpers:        sortedKeys(found.helpers),
 			}
 			entry.setEvidence(found, info.logic && linksNATS)
-			findings := entry.findings(info)
-			if found.bubbles || len(findings) > 0 {
+			groups := entry.evidence(info, found)
+			if found.bubbles || len(groups) > 0 {
 				started := time.Now()
-				entry.setEvidence(b.testFixpoint(node, changed), info.logic && linksNATS)
+				found = b.testFixpoint(node, changed)
+				entry.setEvidence(found, info.logic && linksNATS)
 				fixpoints += time.Since(started)
 				refined++
-				findings = entry.findings(info)
+				groups = entry.evidence(info, found)
 			}
-			for _, f := range findings {
-				r.finding(f.row, "%s", f.text)
+			if !l.broken {
+				r.read[key.unit()] = true
+			}
+			if len(groups) > 0 {
+				rec := testRecord{key: key, bin: bin, pkg: importPath, groups: groups}
+				r.records = append(r.records, rec)
+				shared = shared || (r.wanted == nil && rec.holdsShared())
 			}
 			entries = append(entries, entry)
+		}
+	}
+	if shared {
+		solve()
+		info := r.logic[files[0].dir]
+		found := b.sharedRead()
+		var e testEntry
+		e.setEvidence(found, info.logic && linksNATS)
+		r.shared = append(r.shared, testRecord{bin: bin, pkg: importPath, groups: e.evidence(info, found)})
+		if !l.broken {
+			r.read[bin] = true
 		}
 	}
 	r.phases["walks"] += walks
@@ -392,32 +433,61 @@ func (e *testEntry) setEvidence(found reached, logicNATS bool) {
 	}
 }
 
-// rowFinding is one finding of one row.
-type rowFinding struct {
-	row, text string
+// evidenceGroup is the evidence of a test that the boundary or the clock row writes findings of:
+// the row, its items as the entry's list holds them, each item's keys and reason to fail whatever
+// the base holds, a reason every item fails for, the findings the row writes of new items, and
+// the one line it writes of the items of one key.
+type evidenceGroup struct {
+	row    string
+	items  []string
+	ev     map[string]*evidenceOf
+	always string
+	render func(items []string) []string
+	line   func(items []string) string
 }
 
-// findings are the boundary and clock rows' findings on a test's evidence.
-func (e *testEntry) findings(info logicInfo) []rowFinding {
+// evidence groups a test's evidence by the findings the boundary and clock rows write of it, with
+// what its reach found of each item's keys. A real NATS reach in a package whose logic status
+// cannot be read fails whatever the base holds.
+func (e *testEntry) evidence(info logicInfo, found reached) []evidenceGroup {
 	where := fmt.Sprintf("%s:%d %s", e.File, e.Line, e.Name)
 	if e.Build != "" {
 		where += " (" + e.Build + ")"
 	}
-	var out []rowFinding
+	pkg, synctest := e.Package, strings.Join(e.Synctest, "; ")
+	group := func(row string, items []string, list, always string, line func([]string) string) evidenceGroup {
+		return evidenceGroup{row: row, items: items, ev: found.ev[list], always: always, line: line, render: func(items []string) []string { return []string{line(items)} }}
+	}
+	each := func(row string, items []string, list, prefix string) evidenceGroup {
+		return evidenceGroup{row: row, items: items, ev: found.ev[list], line: func(items []string) string { return prefix + strings.Join(items, "; ") }, render: func(items []string) []string {
+			var out []string
+			for _, it := range items {
+				out = append(out, prefix+it)
+			}
+			return out
+		}}
+	}
+	var out []evidenceGroup
 	switch {
 	case len(e.RealNATS) > 0 && info.problem != "":
-		out = append(out, rowFinding{"boundary", fmt.Sprintf("%s: reaches real NATS (%s), and whether %s is a logic package cannot be read: %s", where, strings.Join(e.RealNATS, "; "), e.Package, info.problem)})
+		out = append(out, group("boundary", e.RealNATS, "real_nats", "the package's logic status cannot be read", func(items []string) string {
+			return fmt.Sprintf("%s: reaches real NATS (%s), and whether %s is a logic package cannot be read: %s", where, strings.Join(items, "; "), pkg, info.problem)
+		}))
 	case info.logic && len(e.RealNATS) > 0:
-		out = append(out, rowFinding{"boundary", fmt.Sprintf("%s: a test of the logic package %s reaches real NATS: %s", where, e.Package, strings.Join(e.RealNATS, "; "))})
+		out = append(out, group("boundary", e.RealNATS, "real_nats", "", func(items []string) string {
+			return fmt.Sprintf("%s: a test of the logic package %s reaches real NATS: %s", where, pkg, strings.Join(items, "; "))
+		}))
 	}
-	for _, call := range e.LogicUnresolved {
-		out = append(out, rowFinding{"boundary", fmt.Sprintf("%s: a test of the logic package %s, whose test binary links NATS, reaches a call that does not resolve: %s", where, e.Package, call)})
+	if len(e.LogicUnresolved) > 0 {
+		out = append(out, each("boundary", e.LogicUnresolved, "unresolved", where+": a test of the logic package "+pkg+", whose test binary links NATS, reaches a call that does not resolve: "))
 	}
 	if len(e.SynctestSocket) > 0 {
-		out = append(out, rowFinding{"clock", fmt.Sprintf("%s: runs under testing/synctest (%s) and reaches a socket (%s); a socket deadline test uses clocktest.Fake", where, strings.Join(e.Synctest, "; "), strings.Join(e.SynctestSocket, "; "))})
+		out = append(out, group("clock", e.SynctestSocket, "synctest_socket", "", func(items []string) string {
+			return fmt.Sprintf("%s: runs under testing/synctest (%s) and reaches a socket (%s); a socket deadline test uses clocktest.Fake", where, synctest, strings.Join(items, "; "))
+		}))
 	}
-	for _, call := range e.SynctestUnresolved {
-		out = append(out, rowFinding{"clock", fmt.Sprintf("%s: the clock row cannot judge what a call reaches: %s", where, call)})
+	if len(e.SynctestUnresolved) > 0 {
+		out = append(out, each("clock", e.SynctestUnresolved, "synctest_unresolved", where+": the clock row cannot judge what a call reaches: "))
 	}
 	return out
 }
@@ -471,10 +541,10 @@ func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 			r.logic[dir] = logicInfo{boundary: []string{"(no non-test Go file)"}}
 			continue
 		case pkg == nil:
-			r.logic[dir] = logicInfo{boundary: []string{}, problem: fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, goRunLog(l.build.logPrefix(), l.mod, "err"))}
+			r.logic[dir] = logicInfo{boundary: []string{}, problem: fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, r.logName(l.build.logPrefix(), l.mod, "err"))}
 			continue
 		case pkg.Error != nil:
-			r.logic[dir] = logicInfo{boundary: []string{}, problem: "go list -deps: " + strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, "<head>")), " ")}
+			r.logic[dir] = logicInfo{boundary: []string{}, problem: "go list -deps: " + strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, r.treeMark)), " ")}
 			continue
 		}
 		var boundary []string
@@ -560,4 +630,63 @@ func funcTexts(file string) (map[string]string, error) {
 		}
 	}
 	return texts, nil
+}
+
+// changedLits names, by line and column, each function literal of a changed Go file whose own
+// text no function literal of its declaration's base version has. A change elsewhere in the
+// declaration alters none of its literals. A file that does not parse names none: its functions'
+// change is a finding of changedFuncs.
+func (r *runner) changedLits(file, old string) map[string]bool {
+	head := litTexts(filepath.Join(r.headTree, filepath.FromSlash(file)))
+	base := map[string]map[string]bool{}
+	if old != "" {
+		for key, lits := range litTexts(filepath.Join(r.baseTree, filepath.FromSlash(old))) {
+			base[key] = map[string]bool{}
+			for _, l := range lits {
+				base[key][l.text] = true
+			}
+		}
+	}
+	changed := map[string]bool{}
+	for key, lits := range head {
+		for _, l := range lits {
+			if !base[key][l.text] {
+				changed[l.at] = true
+			}
+		}
+	}
+	return changed
+}
+
+// litText is a function literal's line and column, and its text.
+type litText struct {
+	at, text string
+}
+
+// litTexts lists the function literals of each function declaration of a file, by funcKey.
+func litTexts(file string) map[string][]litText {
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, file, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil
+	}
+	out := map[string][]litText{}
+	for _, declared := range parsed.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		ast.Inspect(fn, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.FuncLit); ok {
+				at := fset.Position(lit.Pos())
+				out[funcKey(fn)] = append(out[funcKey(fn)], litText{fmt.Sprintf("%d:%d", at.Line, at.Column), string(src[at.Offset:fset.Position(lit.End()).Offset])})
+			}
+			return true
+		})
+	}
+	return out
 }

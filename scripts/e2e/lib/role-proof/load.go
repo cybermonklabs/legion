@@ -85,7 +85,8 @@ type listedPkg struct {
 // listing is one go list -test -deps -export -compiled of a module's affected directories in one
 // build: every package the test binaries link, the repository's type-checked from source and the
 // rest read from the export data go list wrote, with one importer for the listing. An unlisted
-// listing ran no go list, as the build's workspace could not be prepared; its finding says why.
+// listing ran no go list, as the build's workspace could not be prepared; its finding says why. A
+// broken listing's inventory is incomplete, so no test of it counts as read.
 type listing struct {
 	r        *runner
 	mod      module
@@ -95,6 +96,7 @@ type listing struct {
 	typed    map[string]*typedPkg
 	gc       types.Importer
 	unlisted bool
+	broken   bool
 }
 
 // typedPkg is one repository package of a listing, type-checked from its compiled Go files.
@@ -145,7 +147,7 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		pkg := &listedPkg{}
 		if err := decoder.Decode(pkg); err != nil {
 			if !errors.Is(err, io.EOF) {
-				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", goRunLog(build.logPrefix(), mod, "out"), err)
+				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", l.r.logName(build.logPrefix(), mod, "out"), err)
 			}
 			break
 		}
@@ -183,14 +185,14 @@ func (r *runner) forcedOrder(mod module) *prepared {
 	p := &prepared{}
 	r.prepared[mod] = p
 	prefix := "forced-order-prepare-"
-	out := filepath.Join(filepath.Dir(r.headTree), goRunLog(prefix, mod, "workspace"))
+	out := filepath.Join(filepath.Dir(r.headTree), r.logName(prefix, mod, "workspace"))
 	if err := os.Mkdir(out, 0o755); err != nil {
 		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and its directory cannot be made: %v", err)
 		return p
 	}
 	script := filepath.Join(r.headTree, "packages", "envoy", "scripts", "forced-order-prepare.sh")
 	if _, exit := r.runLogged(mod, prefix, []string{r.goWork(mod)}, "bash", []string{script, "-C", filepath.Join(r.headTree, filepath.FromSlash(mod.dir)), "-out", out}); exit != 0 {
-		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and it exited %d (logs/%s)", exit, goRunLog(prefix, mod, "err"))
+		p.problem = fmt.Sprintf("the odatrace build needs forced-order-prepare.sh's workspace, and it exited %d (logs/%s)", exit, r.logName(prefix, mod, "err"))
 		return p
 	}
 	for _, file := range []struct {
@@ -215,7 +217,8 @@ func (r *runner) forcedOrder(mod module) *prepared {
 // clock rows, with the head tree and the run's scratch directory beside it named alike in every
 // run.
 func (l *listing) incomplete(format string, args ...any) {
-	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, "<head>")
+	l.broken = true
+	problem := strings.ReplaceAll(fmt.Sprintf(format, args...), l.r.headTree, l.r.treeMark)
 	problem = strings.ReplaceAll(problem, filepath.Dir(l.r.headTree), "<scratch>")
 	l.r.finding("boundary", "%s: the test inventory is incomplete: %s", l.where(), problem)
 	l.r.finding("clock", "%s: the test inventory is incomplete: %s", l.where(), problem)
@@ -236,7 +239,7 @@ func (l *listing) where() string {
 func (l *listing) reportErrors(roots map[string]bool) {
 	for _, root := range slices.Sorted(maps.Keys(roots)) {
 		if l.pkgs[root] == nil {
-			l.incomplete("go list gave no answer for %s (logs/%s)", root, goRunLog(l.build.logPrefix(), l.mod, "err"))
+			l.incomplete("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.build.logPrefix(), l.mod, "err"))
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(l.pkgs)) {

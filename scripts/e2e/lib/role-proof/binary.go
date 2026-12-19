@@ -165,12 +165,21 @@ func (b *binary) walk(test *funcNode, changed map[string]string) reached {
 	return b.read.reachOf(test, append(own, b.common...), changed)
 }
 
-// testFixpoint solves the test's own fixpoint on the binary's seed, and reads its evidence.
+// testFixpoint solves the test's own fixpoint on the binary's seed, walking candidates, and reads
+// its evidence.
 func (b *binary) testFixpoint(test *funcNode, changed map[string]string) reached {
 	s := newState(b.p, b.seed())
+	s.candidates = true
 	s.activate(test)
-	s.solve()
+	s.settle()
 	return newReader(s).reachOf(test, s.reachable(), changed)
+}
+
+// sharedRead reads the evidence of the binary's seed, the bodies every test of the binary runs
+// with, which no test's own reach holds.
+func (b *binary) sharedRead() reached {
+	seed := b.seed()
+	return newReader(seed).reachOf(nil, seed.reachable(), nil)
 }
 
 // bubbleSigs finds, in one pass back from the bodies that call or name testing/synctest's Test or
@@ -300,6 +309,7 @@ func (b *binary) seed() *state {
 	}
 	p := b.p
 	seed := newState(p, nil)
+	seed.candidates = true
 	held := heldTypes{}
 	for v, n := range p.vars {
 		if v.IsField() || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !b.linked[p.repo[v.Pkg()]] {
@@ -341,7 +351,7 @@ func (b *binary) seed() *state {
 	for _, root := range b.shared {
 		seed.activate(root)
 	}
-	seed.solve()
+	seed.settle()
 	b.seedState = seed
 	return seed
 }

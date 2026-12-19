@@ -6,15 +6,20 @@ import (
 	"fmt"
 	"go/types"
 	"slices"
+	"strings"
 )
 
 // state is one fixpoint over calls, stores and conversions together: what each node can hold,
 // the bodies reached, the call graph, and the types converted to an interface. A per-test state
 // layers over its test binary's seed, which it reads and never writes, so the seed is built once
-// for every test of the binary.
+// for every test of the binary. A state that walks candidates, the seed and each per-test state,
+// also takes as callees of a call through a function value the walk cannot see, and as what a
+// bubble whose callback the walk cannot see runs, the candidates of its signature: each function,
+// method value and function literal of that signature that its reach uses as a value.
 type state struct {
-	p      *program
-	parent *state
+	p          *program
+	parent     *state
+	candidates bool
 
 	pts          map[*node]map[*object]bool
 	reach        map[*funcNode]bool
@@ -36,8 +41,23 @@ type state struct {
 	escaped      map[escapeKey]bool
 	escapedVia   map[*callSite][]*funcNode
 	madeCalls    map[*callSite][]*funcNode
+	promoted     map[*node][]promotedUse
+	promotedSeen map[promotedUse]bool
 	startsMemo   map[*funcNode]bool
+	usesSeen     map[*funcNode]bool
+	valueUses    map[string][]*funcNode
+	valueSites   map[string][]candidateSite
+	callbacks    map[*callSite][]*funcNode
+	filed        map[*callSite]bool
 	work         []pending
+}
+
+// candidateSite is a call through a function value the walk cannot see, or a bubble start whose
+// callback it cannot see, with the signature its candidates have.
+type candidateSite struct {
+	site     *callSite
+	sig      *types.Signature
+	callback bool
 }
 
 type pending struct {
@@ -92,7 +112,14 @@ func newState(p *program, parent *state) *state {
 		escaped:      map[escapeKey]bool{},
 		escapedVia:   map[*callSite][]*funcNode{},
 		madeCalls:    map[*callSite][]*funcNode{},
+		promoted:     map[*node][]promotedUse{},
+		promotedSeen: map[promotedUse]bool{},
 		startsMemo:   map[*funcNode]bool{},
+		usesSeen:     map[*funcNode]bool{},
+		valueUses:    map[string][]*funcNode{},
+		valueSites:   map[string][]candidateSite{},
+		callbacks:    map[*callSite][]*funcNode{},
+		filed:        map[*callSite]bool{},
 	}
 }
 
@@ -250,6 +277,145 @@ func (s *state) activate(fn *funcNode) {
 	for _, src := range t.escapes {
 		s.addEscape(src, escapeTo{holder: fn})
 	}
+	if s.candidates {
+		for _, use := range t.uses {
+			s.addValueUse(use)
+		}
+	}
+}
+
+// sigKey is the text a signature is filed under among the candidates: its parameter and result
+// types, without their names or a receiver.
+func sigKey(sig *types.Signature) string {
+	var params, results []string
+	for i := range sig.Params().Len() {
+		params = append(params, types.TypeString(sig.Params().At(i).Type(), nil))
+	}
+	for i := range sig.Results().Len() {
+		results = append(results, types.TypeString(sig.Results().At(i).Type(), nil))
+	}
+	return fmt.Sprintf("func(%s, variadic %t) (%s)", strings.Join(params, ", "), sig.Variadic(), strings.Join(results, ", "))
+}
+
+// addValueUse files a function, method or literal the reach uses as a value as a candidate of
+// its signature, and walks it for each candidate site of that signature.
+func (s *state) addValueUse(use *funcNode) {
+	if use.sig == nil {
+		return
+	}
+	for l := s; l != nil; l = l.parent {
+		if l.usesSeen[use] {
+			return
+		}
+	}
+	s.usesSeen[use] = true
+	key := sigKey(use.sig)
+	s.valueUses[key] = append(s.valueUses[key], use)
+	for l := s; l != nil; l = l.parent {
+		for _, cs := range l.valueSites[key] {
+			s.candidate(cs, use)
+		}
+	}
+}
+
+// addValueSite files a candidate site, and walks each candidate of its signature for it.
+func (s *state) addValueSite(cs candidateSite) {
+	key := sigKey(cs.sig)
+	s.valueSites[key] = append(s.valueSites[key], cs)
+	for l := s; l != nil; l = l.parent {
+		for _, use := range l.valueUses[key] {
+			s.candidate(cs, use)
+		}
+	}
+}
+
+// candidate walks one candidate for a candidate site: as a callee of the call, or as what code
+// outside the repository may call from the bubble's start, with what code outside passes it.
+func (s *state) candidate(cs candidateSite, use *funcNode) {
+	if !types.Identical(withoutRecv(use.sig), withoutRecv(cs.sig)) {
+		return
+	}
+	o := s.p.nodeObj(use)
+	if o == nil {
+		return
+	}
+	if !cs.callback {
+		s.dispatch(cs.site, o)
+		return
+	}
+	s.callbacks[cs.site] = append(s.callbacks[cs.site], use)
+	s.escape(o, escapeTo{holder: cs.site.holder})
+}
+
+// callbackCandidates are the candidates a bubble start whose callback the walk cannot see runs.
+func (s *state) callbackCandidates(site *callSite) []*funcNode {
+	var out []*funcNode
+	for l := s; l != nil; l = l.parent {
+		out = append(out, l.callbacks[site]...)
+	}
+	return out
+}
+
+// settle solves the state and, in a state that walks candidates, files each bubble start whose
+// callback the walk cannot see as a candidate site and solves again, until no such start is left
+// to file.
+func (s *state) settle() {
+	s.solve()
+	if !s.candidates {
+		return
+	}
+	for {
+		filed := false
+		for _, fn := range s.reachable() {
+			for _, site := range s.p.template(fn).calls {
+				if sig := s.unseenCallback(site); sig != nil {
+					s.filed[site] = true
+					s.addValueSite(candidateSite{site: site, sig: sig, callback: true})
+					filed = true
+				}
+			}
+		}
+		if !filed {
+			return
+		}
+		s.solve()
+	}
+}
+
+// unseenCallback is the signature of the callback of a call that starts a bubble, where the walk
+// cannot see that callback and no layer has filed the call yet, and nil otherwise.
+func (s *state) unseenCallback(site *callSite) *types.Signature {
+	for l := s; l != nil; l = l.parent {
+		if l.filed[site] {
+			return nil
+		}
+	}
+	index := -1
+	for _, o := range s.siteCallees(site) {
+		if o.kind == objFunc && isSynctestStart(o.fn) {
+			index = 0
+			if o.fn.Name() == "Test" {
+				index = 1
+			}
+		}
+	}
+	if index < 0 || index >= len(site.args) {
+		return nil
+	}
+	objs := s.sourceObjects(site.args[index])
+	unseen := len(objs) == 0
+	for _, o := range objs {
+		unseen = unseen || o.kind == objUnknown || o.kind == objMade
+	}
+	if !unseen {
+		return nil
+	}
+	t := site.paramType(index)
+	if t == nil {
+		return nil
+	}
+	sig, _ := t.Underlying().(*types.Signature)
+	return sig
 }
 
 // addSite applies a call to what its callee can be. A call through an interface's method also
@@ -339,14 +505,14 @@ func (s *state) addConversion(c conversion, holder *funcNode) {
 		return
 	}
 	for i := range iface.NumMethods() {
-		m := iface.Method(i)
-		obj, _, _ := types.LookupFieldOrMethod(c.typ, true, m.Pkg(), m.Name())
-		f, ok := obj.(*types.Func)
-		if !ok {
-			continue
+		f, field := s.p.methodOf(c.typ, iface.Method(i))
+		switch {
+		case field != nil:
+			s.promote(promotedUse{field: field, method: f, holder: holder})
+		case f != nil:
+			s.bindReceiver(f, c.value)
+			s.escape(s.p.funcObj(f), escapeTo{holder: holder})
 		}
-		s.bindReceiver(f, c.value)
-		s.escape(s.p.funcObj(f), escapeTo{holder: holder})
 	}
 }
 
@@ -390,26 +556,32 @@ func (s *state) addMethodValue(mv methodValue) {
 	}
 }
 
-// implementation is the method of a dynamic type that a call of an interface's method reaches.
-func implementation(t, ifaceType types.Type, m *types.Func) *types.Func {
+// implementation is the method of a dynamic type that a call of an interface's method reaches,
+// and the embedded field it goes on through where methodOf names one.
+func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (*types.Func, *types.Var) {
 	iface, ok := ifaceType.Underlying().(*types.Interface)
 	if !ok || !types.Implements(t, iface) {
-		return nil
+		return nil, nil
 	}
-	obj, _, _ := types.LookupFieldOrMethod(t, true, m.Pkg(), m.Name())
-	f, _ := obj.(*types.Func)
-	return f
+	return p.methodOf(t, m)
 }
 
 func (s *state) ifaceDispatch(site *callSite, t types.Type) {
-	if f := implementation(t, site.iface, site.method); f != nil {
+	switch f, field := s.p.implementation(t, site.iface, site.method); {
+	case field != nil:
+		s.promote(promotedUse{field: field, method: f, site: site})
+	case f != nil:
 		s.dispatch(site, s.p.funcObj(f))
 	}
 }
 
 func (s *state) methodValueDispatch(mv methodValue, t types.Type) {
-	f := implementation(t, mv.iface, mv.method)
-	if f == nil {
+	f, field := s.p.implementation(t, mv.iface, mv.method)
+	switch {
+	case field != nil:
+		s.promote(promotedUse{field: field, method: f, mv: mv.node})
+		return
+	case f == nil:
 		return
 	}
 	key := mvKey{mv.node, f}
@@ -421,6 +593,76 @@ func (s *state) methodValueDispatch(mv methodValue, t types.Type) {
 	s.mvDispatched[key] = true
 	s.add(mv.node, s.p.funcObj(f))
 	s.bindReceiver(f, mv.recv)
+}
+
+// promotedUse is a use of a method a type promotes from an embedded field of a repository
+// interface: a call through it, a method value of it, or a conversion that hands it to code
+// outside the repository (holder). Each is a use of that method of each value the field's
+// location holds.
+type promotedUse struct {
+	field  *types.Var
+	method *types.Func
+	site   *callSite
+	mv     *node
+	holder *funcNode
+}
+
+// promote applies a use of a promoted method to each value the embedded field's location holds,
+// and to each it gains. A field whose address is taken holds values the walk cannot see.
+func (s *state) promote(u promotedUse) {
+	for l := s; l != nil; l = l.parent {
+		if l.promotedSeen[u] {
+			return
+		}
+	}
+	s.promotedSeen[u] = true
+	if s.p.addr[u.field] {
+		unknown := s.p.unknown(0, "the embedded field %s, whose address is taken", u.field.Name())
+		unknown.place = "variable " + s.p.fset.Position(u.field.Pos()).String()
+		s.applyPromoted(u, unknown)
+		return
+	}
+	n := s.p.varNode(u.field)
+	s.promoted[n] = append(s.promoted[n], u)
+	for _, o := range s.objects(n) {
+		s.applyPromoted(u, o)
+	}
+}
+
+// applyPromoted applies a use of a promoted method to one value of the embedded field: the method
+// of its dynamic type, through that type's own embedded field where it promotes the method too.
+// A value whose dynamic type the walk cannot see is the callee, so the call does not resolve, and
+// a socket value is the callee, so the call is classified as taking it.
+func (s *state) applyPromoted(u promotedUse, o *object) {
+	callee := o
+	switch o.kind {
+	case objType:
+		f, inner := s.p.methodOf(o.typ, u.method)
+		switch {
+		case inner != nil:
+			s.promote(promotedUse{field: inner, method: f, site: u.site, mv: u.mv, holder: u.holder})
+			return
+		case f == nil:
+			return
+		}
+		s.bindReceiver(f, []source{{node: s.p.varNode(u.field)}})
+		callee = s.p.funcObj(f)
+		if u.site == nil && u.mv == nil {
+			s.escape(callee, escapeTo{holder: u.holder})
+			return
+		}
+	case objMade:
+		callee = s.p.unknown(0, "the embedded field %s, which holds an interface value code outside the repository made, whose dynamic type the walk cannot see", u.field.Name())
+	case objUnknown, objSocket, objConn:
+	default:
+		return
+	}
+	switch {
+	case u.site != nil:
+		s.dispatch(u.site, callee)
+	case u.mv != nil:
+		s.add(u.mv, callee)
+	}
 }
 
 // dispatch applies one callee object to a call: a repository body is reached with its parameters
@@ -457,6 +699,11 @@ func (s *state) dispatch(site *callSite, o *object) {
 			}
 		}
 		s.escapeArgs(site, escapeTo{holder: site.holder, via: site})
+		if s.candidates && site.iface == nil {
+			if sig := calleeSig(site); sig != nil {
+				s.addValueSite(candidateSite{site: site, sig: sig})
+			}
+		}
 	}
 }
 
@@ -742,6 +989,9 @@ func (s *state) solve() {
 			}
 			for _, to := range l.escs[w.n] {
 				s.escape(w.o, to)
+			}
+			for _, u := range l.promoted[w.n] {
+				s.applyPromoted(u, w.o)
 			}
 			if w.o.kind == objType {
 				for _, site := range l.recvSites[w.n] {

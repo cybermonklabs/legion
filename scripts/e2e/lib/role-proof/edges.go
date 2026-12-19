@@ -125,7 +125,7 @@ func (r *runner) goEdges(present []string) []edge {
 		pkg, ok := listed[w.module][e.Spec]
 		switch {
 		case !ok:
-			e.To, e.Scope, e.Problem = end{Path: e.Spec}, scopeUnknown, fmt.Sprintf("go list in %s gave no answer for it (logs/%s)", w.module.dir, goRunLog("go-list-", w.module, "err"))
+			e.To, e.Scope, e.Problem = end{Path: e.Spec}, scopeUnknown, fmt.Sprintf("go list in %s gave no answer for it (logs/%s)", w.module.dir, r.logName("go-list-", w.module, "err"))
 		case pkg.Error != nil && pkg.Dir == "":
 			problem := strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, "<head>")), " ")
 			e.To, e.Scope, e.Problem = end{Path: e.Spec}, scopeUnknown, fmt.Sprintf("go list in %s: %s", w.module.dir, problem)
@@ -167,7 +167,7 @@ func (r *runner) goList(mod module, importPaths []string) map[string]listedPacka
 		var pkg listedPackage
 		if err := decoder.Decode(&pkg); err != nil {
 			if !errors.Is(err, io.EOF) {
-				r.finding("dependency", "go list in %s wrote output that is no JSON stream (logs/%s): %v", mod.dir, goRunLog("go-list-", mod, "out"), err)
+				r.finding("dependency", "go list in %s wrote output that is no JSON stream (logs/%s): %v", mod.dir, r.logName("go-list-", mod, "out"), err)
 			}
 			break
 		}
@@ -194,10 +194,9 @@ func (r *runner) goWork(mod module) string {
 	return "GOWORK=off"
 }
 
-// runLogged runs one command in the module's directory of the head tree, with env beside the
-// environment, and keeps its arguments, output and exit status under logs/ as
-// <prefix><module>.args, .out, .err and .exit. It answers the standard output and the exit status,
-// -1 where the command did not run.
+// runLogged runs one command in the module's directory of the runner's tree, with env beside the
+// environment, and keeps its arguments, output and exit status under logs/ as logName names them.
+// It answers the standard output and the exit status, -1 where the command did not run.
 func (r *runner) runLogged(mod module, prefix string, env []string, name string, args []string) ([]byte, int) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = filepath.Join(r.headTree, filepath.FromSlash(mod.dir))
@@ -214,21 +213,22 @@ func (r *runner) runLogged(mod module, prefix string, env []string, name string,
 			exit = exitErr.ExitCode()
 		}
 	}
-	shown := strings.ReplaceAll(fmt.Sprintf("cd %s && %s %s %s\n", mod.dir, strings.Join(env, " "), name, strings.Join(args, " ")), r.headTree, "<head>")
-	r.writeLog(goRunLog(prefix, mod, "args"), []byte(shown))
-	r.writeLog(goRunLog(prefix, mod, "out"), stdout.Bytes())
-	r.writeLog(goRunLog(prefix, mod, "err"), stderr.Bytes())
-	r.writeLog(goRunLog(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
+	shown := strings.ReplaceAll(fmt.Sprintf("cd %s && %s %s %s\n", mod.dir, strings.Join(env, " "), name, strings.Join(args, " ")), r.headTree, r.treeMark)
+	r.writeLog(r.logName(prefix, mod, "args"), []byte(shown))
+	r.writeLog(r.logName(prefix, mod, "out"), stdout.Bytes())
+	r.writeLog(r.logName(prefix, mod, "err"), stderr.Bytes())
+	r.writeLog(r.logName(prefix, mod, "exit"), []byte(strconv.Itoa(exit)+"\n"))
 	return stdout.Bytes(), exit
 }
 
-// goRunLog names a log of one go command run in one module.
-func goRunLog(prefix string, mod module, kind string) string {
+// logName names a log of one command run in one module: <prefix><module>.<kind>, after the
+// runner's own prefix, which keeps the base pass's logs apart from the head's.
+func (r *runner) logName(prefix string, mod module, kind string) string {
 	slug := strings.NewReplacer("/", "-", ".", "_").Replace(mod.dir)
 	if mod.dir == "." {
 		slug = "root"
 	}
-	return prefix + slug + "." + kind
+	return r.logPrefix + prefix + slug + "." + kind
 }
 
 // unresolvedEdge is an edge whose far end cannot be read. It is changed: a file the head holds

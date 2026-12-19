@@ -11,7 +11,7 @@
 // Usage:
 //
 //	role-proof-inventory -base SHA -head SHA -head-tree DIR -base-tree DIR -diff FILE \
-//	    -checker-exit N -checker-stdout FILE -checker-stderr FILE -out DIR
+//	    -checker-exit N -checker-stdout FILE -checker-stderr FILE -out DIR [-base-cache DIR]
 //
 // It writes DIR/architecture.json and, under DIR/logs, the arguments, output and exit status of
 // each go list it runs. It prints each finding as "<row>: <finding>" and exits 0 when every row
@@ -62,9 +62,12 @@ type report struct {
 	Verdict    string       `json:"verdict"`
 }
 
+// row is one row's verdict, every finding that fails it, and the boundary and clock evidence the
+// base already held, which is listed and fails nothing.
 type row struct {
-	Verdict  string   `json:"verdict"`
-	Findings []string `json:"findings"`
+	Verdict     string   `json:"verdict"`
+	Findings    []string `json:"findings"`
+	Preexisting []string `json:"preexisting"`
 }
 
 type rows struct {
@@ -84,14 +87,21 @@ type checkerEntry struct {
 }
 
 // runner holds the inputs of one run, the findings each row has gathered so far, the base path of
-// each changed file the base held, what it has read of the head's Go (each Go file it parsed, on
-// one file set, each import's package name, each logic package and each module's odatrace
-// workspace), and how long each phase of the test inventory has taken.
+// each changed file the base held, what it has read of a tree's Go (each Go file it parsed, on one
+// file set, each import's package name, each logic package and each module's odatrace
+// workspace), and how long each phase of the test inventory has taken. headTree is the tree the
+// runner reads: the head's, or the base's in the base pass's runner (side "base"), which names its
+// logs with logPrefix, its tree in messages with treeMark, and reads only the tests and binaries
+// in wanted. altered names, by file, the functions the range adds or alters; records are the
+// boundary and clock evidence of each test read, shared that of each binary's shared bodies, read
+// the tests and binaries whose listing was complete, and preexisting the findings judgeTests lists
+// apart. baseCache, where set, keeps the base pass's answers for baseCommit.
 type runner struct {
 	headTree, baseTree, out string
 	head, base              *noteSet
 	tree                    *treeIndex
 	findings                map[string][]string
+	preexisting             map[string][]string
 	basePaths               map[string]string
 	fset                    *token.FileSet
 	parsed                  map[string]parsedFile
@@ -99,15 +109,32 @@ type runner struct {
 	logic                   map[string]logicInfo
 	prepared                map[module]*prepared
 	phases                  map[string]time.Duration
+	side, logPrefix         string
+	treeMark                string
+	wanted                  map[string]bool
+	read                    map[string]bool
+	altered, alteredLits    map[string]map[string]bool
+	records, shared         []testRecord
+	basePhases              map[string]time.Duration
+	baseCache, baseCommit   string
 }
 
 // phaseNames are the phases of the test inventory whose times the run writes to standard error.
 var phaseNames = []string{"listing", "type check", "fixpoint", "walks", "per-test fixpoints"}
 
+// newRunner is a runner that reads one tree, with nothing gathered yet.
+func newRunner(tree string) *runner {
+	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
+}
+
 // progress writes one line of the test inventory's progress to standard error, which no byte of
 // architecture.json depends on.
 func (r *runner) progress(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "inventory: "+format+"\n", args...)
+	side := ""
+	if r.side != "" {
+		side = r.side + " "
+	}
+	fmt.Fprintf(os.Stderr, "inventory: "+side+format+"\n", args...)
 }
 
 // lap adds the time since started to a phase, and prints it as seconds does.
@@ -133,18 +160,20 @@ func run() int {
 	var (
 		base, head, headTree, baseTree, diffFile string
 		checkerStdout, checkerStderr, out        string
+		baseCache                                string
 		checkerExit                              int
 	)
 	flags := flag.NewFlagSet("role-proof-inventory", flag.ContinueOnError)
 	flags.StringVar(&base, "base", "", "the full base commit")
 	flags.StringVar(&head, "head", "", "the full head commit")
 	flags.StringVar(&headTree, "head-tree", "", "the head commit's tree, taken with git archive")
-	flags.StringVar(&baseTree, "base-tree", "", "the base commit's notes and changed Go and TypeScript files, taken with git archive")
+	flags.StringVar(&baseTree, "base-tree", "", "the base commit's tree, taken with git archive")
 	flags.StringVar(&diffFile, "diff", "", "the output of git diff -z --name-status -M BASE HEAD")
 	flags.IntVar(&checkerExit, "checker-exit", -1, "the exit status of architecture-check at the head")
 	flags.StringVar(&checkerStdout, "checker-stdout", "", "architecture-check's standard output, a file under -out")
 	flags.StringVar(&checkerStderr, "checker-stderr", "", "architecture-check's standard error, a file under -out")
 	flags.StringVar(&out, "out", "", "the directory architecture.json and logs/ go to")
+	flags.StringVar(&baseCache, "base-cache", "", "a directory that keeps each base's evidence for later runs on that base")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
@@ -158,7 +187,8 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "role-proof-inventory: -checker-exit is required")
 		return 2
 	}
-	r := &runner{headTree: headTree, baseTree: baseTree, out: out, findings: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, phases: map[string]time.Duration{}}
+	r := newRunner(headTree)
+	r.baseTree, r.out, r.baseCache, r.baseCommit = baseTree, out, baseCache, base
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)
@@ -185,6 +215,9 @@ func run() int {
 		fmt.Printf("row %s: %s\n", name, verdict)
 		for _, finding := range found {
 			fmt.Printf("%s: %s\n", name, finding)
+		}
+		for _, finding := range r.preexisting[name] {
+			fmt.Printf("%s pre-existing: %s\n", name, finding)
 		}
 	}
 	fmt.Printf("verdict: %s\n", rep.Verdict)
@@ -238,6 +271,12 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	r.judgeEdges(rep.Edges)
 	sortEdges(rep.Edges)
 	rep.Tests = r.testInventory(changes)
+	r.judgeTests()
+	var phases []string
+	for _, phase := range phaseNames {
+		phases = append(phases, fmt.Sprintf("%s %s (base %s)", phase, seconds(r.phases[phase]), seconds(r.basePhases[phase])))
+	}
+	r.progress("phases: %s", strings.Join(phases, ", "))
 	rep.Consumers, rep.Deliveries = r.engineInventory(present)
 	if rep.Edges == nil {
 		rep.Edges = []edge{}
@@ -281,16 +320,22 @@ func (r *runner) relOut(file string) string {
 	return filepath.ToSlash(rel)
 }
 
-// judge sorts each row's findings and gives each row and the run its verdict.
+// judge sorts each row's findings and pre-existing findings, and gives each row and the run its
+// verdict.
 func (r *runner) judge() (rows, string) {
 	judged := map[string]row{}
 	verdict := "pass"
 	for _, name := range rowNames {
 		found := slices.Compact(slices.Sorted(slices.Values(r.findings[name])))
 		r.findings[name] = found
-		each := row{Verdict: "pass", Findings: []string{}}
+		pre := slices.Compact(slices.Sorted(slices.Values(r.preexisting[name])))
+		r.preexisting[name] = pre
+		if pre == nil {
+			pre = []string{}
+		}
+		each := row{Verdict: "pass", Findings: []string{}, Preexisting: pre}
 		if len(found) > 0 {
-			each = row{Verdict: "fail", Findings: found}
+			each.Verdict, each.Findings = "fail", found
 			verdict = "fail"
 		}
 		judged[name] = each
