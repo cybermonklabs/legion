@@ -186,6 +186,16 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
+/** One document's text with its blocks (`GET /api/v1/artifacts/{id}/text?blocks=true`): a
+ *  decision's question with its writer's marks (`useBlockQuestion`) and a retired document's
+ *  current text in the Inbox (`RetiredContext`) read the same key, so a page that draws both
+ *  sends the request once. */
+export const artifactTextWithBlocksQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["artifact", id, "text-with-blocks"],
+    queryFn: () => api.getArtifactTextWithBlocks(id),
+  });
+
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
  *  `REFERENCE_TARGETS_MAX` references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters
  *  of query string, written as the client writes it - `ref=<encoded>` for each reference, joined

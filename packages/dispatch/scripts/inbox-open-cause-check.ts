@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 /**
- * The check of `c-causes`' cause record against the stored runs of record:
+ * The check of the Inbox open's cause record, which names what makes an open slow and what is
+ * done about each cause, against the stored runs of record:
  *
  *   bun scripts/inbox-open-cause-check.ts <record.md> --historical-marks <n> \
  *     --configured-login-marks <n> --part-sum-tolerance-ms <ms> --deferred-issue <issue key> \
@@ -52,9 +53,9 @@ import { parseArgs } from "node:util";
  * - `historical`: the historical bound marks number the production record's all-people count,
  *   each with its evidence or why it has none, and each unknown with its reason, its telemetry
  *   work, and no ms or CPU figure without a joined request-log line;
- * - `r2`: each R2 record names its owner, why the cause cannot be changed here and its stance
- *   against R1's exclusions, and no owner is a browser, whose measurement limitation R1 says
- *   cannot qualify as an unchangeable cause.
+ * - `r2`: each R2 record has an `Owner`, a `Why it cannot be changed here` and a
+ *   `Stance against R1's exclusions` line, and no owner is a browser: a browser's measurement
+ *   limitation never counts as a cause that cannot be changed here.
  */
 import {
   type AccessLine,

@@ -280,7 +280,7 @@ func TestAPartyReadsAPrivateDocumentsAskByItsIDAsBefore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the visibility write: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, visibility, model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
 			t.Fatalf("make %s %s: %v", privateTestProject, visibility, err)
 		}

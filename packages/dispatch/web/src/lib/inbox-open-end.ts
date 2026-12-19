@@ -2,6 +2,14 @@
  * The Inbox open's end rule and what it reads, shared by the application's watcher, the
  * Markdown painter, the React owners, the lab recorder's probe and the judge. It imports nothing
  * from the app, so the frozen base can take it from the head and a page script can carry it.
+ *
+ * The end rule credits an element moved into view (`inboxOpenEnd`) from records the application's
+ * watcher keeps (`inbox-open-watch.ts`), which takes an animation frame callback in every frame
+ * while it observes such an element. The intersection observer reads the element's box, which
+ * can reach into the view while its words lie outside it, so the watcher counts a record as
+ * entering only where, as the record arrives, the element's words read in view, its box stands
+ * where the record found it, and no mutation, scroll or resize came since the record; else the
+ * element gets no credit and stays missing.
  */
 
 const INBOX_OPEN_IDENTIFIER = "inbox-open:";
@@ -49,7 +57,7 @@ export interface InboxOpenHolderKind {
 export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
   {
     // The painter tags its holders only inside a body it paints timed, the block root that carries
-    // `data-inbox-open-body`; `main` draws the same words in its body's block root, and a
+    // `data-inbox-open-body`; the frozen base draws the same words in its body's block root, and a
     // decision's question in the decision block's own content.
     base: `:is(div.dispatch-markdown, [data-proof-block-content]) :is(${INBOX_OPEN_PAINTED_HOLDERS})`,
     candidate: `.dispatch-markdown[data-inbox-open-body] :is(${INBOX_OPEN_PAINTED_HOLDERS})`,
@@ -73,13 +81,13 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "deletion",
   },
   {
-    // On `main` a byline's name is inline words in its link, so the box that times them is the
-    // nearest block box around them: its host (a turn head's flex item, the clamp of AskHeader's
-    // "Asked by" or of a reply quote), the byline itself where a flex row lays it out, or its link
-    // or the asker's clamp where the byline is a flex row. The session's live link beside the name
-    // (`↗`, the one link there with a label of its own) holds none of its words. A build that
-    // draws the owner's name box times that box instead, so none of these is named where it holds
-    // one, and a probe on the candidate covers exactly what the application times.
+    // At the frozen base a byline's name is inline words in its link, so the box that times them
+    // is the nearest block box around them: its host (a turn head's flex item, the clamp of
+    // AskHeader's "Asked by" or of a reply quote), the byline itself where a flex row lays it out,
+    // or its link or the asker's clamp where the byline is a flex row. The session's live link
+    // beside the name (`↗`, the one link there with a label of its own) holds none of its words. A
+    // build that draws the owner's name box times that box instead, so none of these is named where
+    // it holds one, and a probe on the candidate covers exactly what the application times.
     base:
       ":has(> [data-agent-name]):not(:has([data-inbox-open-text])), " +
       "[data-agent-name]:not(:has([data-inbox-open-text])), " +

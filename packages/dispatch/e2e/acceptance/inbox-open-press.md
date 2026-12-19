@@ -182,7 +182,7 @@ The hook forwards the app's original name and context unchanged, including its o
 Only measured completed-result marks count; an over-bound mark is a candidate failure.
 
 At the mark, only a missing decision action named `Skip to the answer` is exempt.
-In `ReadingPane.tsx` at both `7bb5d08c6651628cb572a6a0ab3b8ebcfc254aea` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+In `ReadingPane.tsx`, at the frozen base `7bb5d08c6651628cb572a6a0ab3b8ebcfc254aea` as in this tree, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
 `PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
 The source-named exemption is in `inbox-thread-parity-stage-rules.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
@@ -293,8 +293,6 @@ The retention row has a 120-second observation budget and calibration has a sepa
 
 In the identical-build calibration and identical-build probes, both pages must finish their conversation reads and leave the app's minimum refetch interval before the common release.
 Their pages open one after the other, and the wait keeps that harness order from leaving the two refreshes in different refetch states.
-A calibration run before this wait painted the later-opened page's refresh up to two frames later;
-the cause given for that, a held refetch on that page, is an inference, since the run did not record the pages' first reads.
 That setup tracks conversation requests from before navigation, waits until each side's last observed request start is at least that interval old, and makes the pair unavailable when a read restarts during baseline capture.
 It changes no page clock, poll cadence or refresh policy.
 The candidate/base rows release on their own schedule with no such wait, so a refetch interval that the candidate's own query cadence leaves running stays in the comparison.

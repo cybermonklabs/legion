@@ -1806,7 +1806,7 @@ test("an Inbox open whose only session wrote a folded reply waits for none, and 
     );
     await act(async () => states.resolve());
     await act(async () => {});
-    expect(opened.targets().every((target) => earlier.includes(target))).toBe(true);
+    expect(drawnAgain(opened.targets(), earlier)).toEqual([]);
   } finally {
     opened.restore();
   }

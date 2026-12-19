@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
- * The tables of `c-causes`: each kind's path from the press to the open's mark, per build, from
- * the stored records of `c-open`'s gate and profile Jobs (`e2e/acceptance/inbox-open-press.sh`).
+ * The tables of the Inbox open's cause record, which names what makes an open slow: each kind's
+ * path from the press to the open's mark, per build, from the stored records of the Inbox open
+ * press's gate and profile Jobs (`e2e/acceptance/inbox-open-press.sh`).
  *
  *   bun scripts/inbox-open-causes.ts <press directory>...
  *
@@ -31,9 +32,8 @@
  * It also gives, for each build and sequence, the layouts and kinds whose presses have frame
  * estimates (marks whose `render_source` is `frame_bound`), each counted by the support its page
  * wrote in `element_timing`: supported, missing (none written), invalid (any other value, such as
- * `unknown`, `false` or a word the page never writes) and unsupported. R1 makes each supported,
- * missing or invalid one a missing observation, and only an unsupported one an unsupported
- * estimate.
+ * `unknown`, `false` or a word the page never writes) and unsupported. Each supported, missing or
+ * invalid one is a missing observation, and only an unsupported one an unsupported estimate.
  *
  * A profile directory gives, for each build and sequence, a table of each layout and kind's
  * attribution parts, as the report's attribution names them (the median over the profiled
@@ -102,7 +102,8 @@ export interface Placement {
   readonly runId: string;
 }
 
-/** The support a frame estimate's page wrote, by R1's reading of `element_timing`. */
+/** The support a frame estimate's page wrote in `element_timing`: `missing` where it wrote none,
+ *  and `invalid` where it wrote anything but `supported` or `unsupported`. */
 export type EstimateSupport = "supported" | "missing" | "invalid" | "unsupported";
 
 export interface Row {

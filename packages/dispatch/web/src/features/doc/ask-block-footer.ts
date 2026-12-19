@@ -8,6 +8,7 @@
 import type { ReactNode } from "react";
 
 import type { Ask } from "../../api/types";
+import { compareTimestamps } from "../../lib/timestamps";
 import type { AskBlockFacts } from "./typed-block-drawing";
 
 /** The one thing the footer draws. */
@@ -66,8 +67,10 @@ export function samePlacedBlock(a: PlacedAskBlock, b: PlacedAskBlock): boolean {
  *  which reads as older here, so a read that saw the withdrawal stands until its own refresh. */
 const STATE_ORDER: Record<Ask["state"], number> = { open: 0, answered: 1, resolved: 2 };
 
-const writtenAt = (time: string | null): number =>
-  time === null ? Number.NEGATIVE_INFINITY : Date.parse(time);
+/** Whether `row` is no earlier than `read`, where null, a time never written, is the oldest. */
+function noEarlier(row: string | null, read: string | null): boolean {
+  return read === null || (row !== null && compareTimestamps(row, read) >= 0);
+}
 
 /** Whether `row`, a list's row of the ask `read` also reads, is at least as new as `read` in each
  *  field a write to the ask moves: its parts' revision, its last edit, its last hand-on and its
@@ -75,8 +78,8 @@ const writtenAt = (time: string | null): number =>
 export function askRowAsNew(row: Ask, read: Ask): boolean {
   return (
     (row.revision ?? 0) >= (read.revision ?? 0) &&
-    writtenAt(row.edited_at) >= writtenAt(read.edited_at) &&
-    writtenAt(row.asked_of_at) >= writtenAt(read.asked_of_at) &&
+    noEarlier(row.edited_at, read.edited_at) &&
+    noEarlier(row.asked_of_at, read.asked_of_at) &&
     STATE_ORDER[row.state] >= STATE_ORDER[read.state]
   );
 }

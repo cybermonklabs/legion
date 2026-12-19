@@ -13,7 +13,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Profiler, type ReactNode, useEffect, useLayoutEffect } from "react";
+import { Profiler, type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -388,14 +388,6 @@ function PhoneSlots({
   );
 }
 
-/** Reads the page with `read` at the end of each commit that draws it, once every layout effect of
- *  that commit has run: what the browser paints for that commit, since it paints no sooner, while
- *  a passive effect can run after that paint. */
-function AtCommitEnd({ children, read }: { children: ReactNode; read: () => void }): ReactNode {
-  useLayoutEffect(() => read());
-  return children;
-}
-
 function renderPane({
   ask,
   atCommitEnd = () => {},
@@ -405,7 +397,10 @@ function renderPane({
   slots = false,
 }: {
   ask: InboxRow;
-  /** Reads the page at the end of each commit (`AtCommitEnd`). */
+  /** Reads the page at the end of each commit that draws the column: from its `Profiler`'s
+   *  `onRender`, which React calls once every layout effect of that commit has run, so it reads
+   *  what the browser paints for that commit, which it paints no sooner, while a passive effect
+   *  can run after that paint. */
   atCommitEnd?: () => void;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   /** The open of the question the column draws, where a press timed one. */
@@ -449,7 +444,13 @@ function renderPane({
     : undefined;
   const tree = (row: InboxRow) => {
     const pane = (
-      <Profiler id="reading-pane" onRender={() => commits.count++}>
+      <Profiler
+        id="reading-pane"
+        onRender={() => {
+          commits.count++;
+          atCommitEnd();
+        }}
+      >
         <ReadingPane
           onAnswered={(id) => answered.push(id)}
           openTiming={openTiming}
@@ -459,30 +460,28 @@ function renderPane({
       </Profiler>
     );
     return (
-      <AtCommitEnd read={atCommitEnd}>
-        <MemoryRouter>
-          <QueryClientProvider client={client}>
-            <DocumentRuntime.Provider value={runtime}>
-              <MarginProvider>
-                <AnswerWrites>
-                  <HandOnWrites onOut={recordHandOnsOut}>
-                    <SnoozeWrites onOut={recordOut}>
-                      {/* The head reads the Inbox's Assign to me state for the ask. */}
-                      <AskAssignWritesProvider>
-                        {targets === undefined ? (
-                          pane
-                        ) : (
-                          <PhoneSlots slots={targets}>{pane}</PhoneSlots>
-                        )}
-                      </AskAssignWritesProvider>
-                    </SnoozeWrites>
-                  </HandOnWrites>
-                </AnswerWrites>
-              </MarginProvider>
-            </DocumentRuntime.Provider>
-          </QueryClientProvider>
-        </MemoryRouter>
-      </AtCommitEnd>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <DocumentRuntime.Provider value={runtime}>
+            <MarginProvider>
+              <AnswerWrites>
+                <HandOnWrites onOut={recordHandOnsOut}>
+                  <SnoozeWrites onOut={recordOut}>
+                    {/* The head reads the Inbox's Assign to me state for the ask. */}
+                    <AskAssignWritesProvider>
+                      {targets === undefined ? (
+                        pane
+                      ) : (
+                        <PhoneSlots slots={targets}>{pane}</PhoneSlots>
+                      )}
+                    </AskAssignWritesProvider>
+                  </SnoozeWrites>
+                </HandOnWrites>
+              </AnswerWrites>
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
     );
   };
   const view = render(tree(ask));
@@ -7192,9 +7191,11 @@ test("a decision whose readiness answers after its document drew the block keeps
   }
 });
 
-// The base draws a document whose decision block is gone with no card: once the drawn document
-// shows the block is not there, the column shows that document alone, whether the readiness
-// answered before the editor drew or after it.
+// A decision whose drawn document lacks its block shows that document alone, with no card, at the
+// end of every commit in which the document stands drawn, whether the readiness answered before
+// the editor drew or after it. The page's animation frames are held from just before the editor
+// draws until the readiness has answered, so one that answers second answers before any frame the
+// column asked for once the document drew.
 for (const first of ["readiness", "document"] as const) {
   test(`a decision whose drawn document lacks its block shows the document with no card, its ${first} answering first`, async () => {
     const ask = decisionAsk();
@@ -7207,25 +7208,49 @@ for (const first of ["readiness", "document"] as const) {
     const { runtime, view } = renderPane({
       ask,
       atCommitEnd: () => {
-        if (first === "document" && drawn() && early()) earlyOverDrawn = true;
+        if (drawn() && early()) earlyOverDrawn = true;
       },
       createEditor: drawBlocks(
         '<h2 data-block-id="rollout">Rollout</h2><p data-block-id="context">How it goes out.</p>'
       ),
       seed: (client) => seedDocument(client, document()),
     });
+    const frames = new Map<number, FrameRequestCallback>();
+    let letFramesGo = () => {};
     try {
       if (first === "readiness") {
         await act(async () => held.resolve(readinessOf({ state: "writable" })));
         await earlyDecision(view.container);
       }
       await waitFor(() => expect(runtime.connections).toHaveLength(1));
+      let nextFrame = 0;
+      const requestFrame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+        nextFrame += 1;
+        frames.set(nextFrame, callback);
+        return nextFrame;
+      });
+      const cancelFrame = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+        frames.delete(id);
+      });
+      letFramesGo = () => {
+        requestFrame.mockRestore();
+        cancelFrame.mockRestore();
+      };
       act(() => runtime.sync());
       await waitFor(() => expect(drawn()).toBe(true));
+      await waitFor(() =>
+        expect(frames.size, "the frame the column's watch asks for").toBeGreaterThan(0)
+      );
       if (first === "document") {
         await act(async () => held.resolve(readinessOf({ state: "writable" })));
         await act(async () => {});
       }
+      letFramesGo();
+      act(() => {
+        const due = [...frames.values()];
+        frames.clear();
+        for (const callback of due) callback(performance.now());
+      });
       await waitFor(() => expect(early()).toBe(false));
       expect(earlyOverDrawn).toBe(false);
       expect(view.container.querySelector("[data-ask-card]")).toBeNull();
@@ -7233,6 +7258,7 @@ for (const first of ["readiness", "document"] as const) {
       expect(within(screen.getByTestId("inbox-pane")).queryByRole("radio")).toBeNull();
       expect(view.container.querySelector('[data-block-id="context"]')).not.toBeNull();
     } finally {
+      letFramesGo();
       view.unmount();
       readiness.mockRestore();
       asks.mockRestore();

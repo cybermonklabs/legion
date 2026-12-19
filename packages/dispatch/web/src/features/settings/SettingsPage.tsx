@@ -57,8 +57,9 @@ export function SettingsPage(): ReactNode {
   // has scrolled since, by wheel, touch or keys or by the scroll position moving from where the
   // first scroll left it: where the reader has gone is theirs. Each scroll is the page placing
   // what it draws, so it goes through the one call that records it (`placeInView`,
-  // `features/doc/readers-place.ts`), and where it left the reader is read there too: Settings
-  // scrolls as one document, so the box is the page (`whereTheReaderIs(null)`).
+  // `features/doc/readers-place.ts`), and where it left the reader is read through
+  // `lib/readers-offset.ts`: Settings scrolls as one document, so the box is the page
+  // (`whereTheReaderIs(null)`).
   const { hash } = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;
   const correction = useRef<{ id: string; leftAt: number; readerMoved: boolean } | null>(null);

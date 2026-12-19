@@ -308,95 +308,80 @@ const heldClient = () => {
   return client;
 };
 
-/** A row that draws its owner four times, with no open and with one at each moment of its wait. */
-const FOUR_RUNS_MS = 30_000;
-
-test(
-  "a byline's shown name is built tagged, inside the link it keeps, before and once the registry names it, timed or not",
-  async () => {
-    await drawsTheSameTimedOrNot({
-      allowed: (words) => words === UNNAMED || words === NAMED,
-      arrange: () => ({ client: heldClient(), settle: heldRegistry() }),
-      draw: () => <AgentName actor={PLANNER} inline />,
-      focus: (root) => root.querySelector<HTMLElement>("[data-agent-name] a"),
-      kept: (root) => [
-        root.querySelector("[data-agent-name]"),
-        root.querySelector("[data-agent-name] a"),
-      ],
-      settled: (words) => words.join("|") === NAMED,
-      waiting: (root) =>
-        root.querySelector(`[data-agent-name][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null,
-    });
-  },
-  FOUR_RUNS_MS
-);
+test("a byline's shown name is built tagged, inside the link it keeps, before and once the registry names it, timed or not", async () => {
+  await drawsTheSameTimedOrNot({
+    allowed: (words) => words === UNNAMED || words === NAMED,
+    arrange: () => ({ client: heldClient(), settle: heldRegistry() }),
+    draw: () => <AgentName actor={PLANNER} inline />,
+    focus: (root) => root.querySelector<HTMLElement>("[data-agent-name] a"),
+    kept: (root) => [
+      root.querySelector("[data-agent-name]"),
+      root.querySelector("[data-agent-name] a"),
+    ],
+    settled: (words) => words.join("|") === NAMED,
+    waiting: (root) =>
+      root.querySelector(`[data-agent-name][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null,
+  });
+});
 
 const DELETED_LINE = /^Deleted by (session:planner…|Planner) · \S/;
 
-test(
-  "a deleted post's line is built tagged with its words whole, its deleter's name a box of its own, timed or not",
-  async () => {
-    await drawsTheSameTimedOrNot({
-      allowed: (words) => words === UNNAMED || words === NAMED || DELETED_LINE.test(words),
-      arrange: () => ({ client: heldClient(), settle: heldRegistry() }),
-      draw: () => (
-        <PostBody
-          deleted={{ at: "2026-10-12T00:00:00Z", by: PLANNER }}
-          markdown=""
-          surface="inbox-thread-turn"
-          taskComments={WHOLE_TEXT}
-        />
-      ),
-      focus: () => document.body,
-      kept: (root) => [root.querySelector("[data-inbox-open-body]")],
-      settled: ([line, name, ...rest]) =>
-        line?.startsWith(`Deleted by ${NAMED} · `) === true && name === NAMED && rest.length === 0,
-      waiting: (root) => root.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null,
-    });
-  },
-  FOUR_RUNS_MS
-);
+test("a deleted post's line is built tagged with its words whole, its deleter's name a box of its own, timed or not", async () => {
+  await drawsTheSameTimedOrNot({
+    allowed: (words) => words === UNNAMED || words === NAMED || DELETED_LINE.test(words),
+    arrange: () => ({ client: heldClient(), settle: heldRegistry() }),
+    draw: () => (
+      <PostBody
+        deleted={{ at: "2026-10-12T00:00:00Z", by: PLANNER }}
+        markdown=""
+        surface="inbox-thread-turn"
+        taskComments={WHOLE_TEXT}
+      />
+    ),
+    focus: () => document.body,
+    kept: (root) => [root.querySelector("[data-inbox-open-body]")],
+    settled: ([line, name, ...rest]) =>
+      line?.startsWith(`Deleted by ${NAMED} · `) === true && name === NAMED && rest.length === 0,
+    waiting: (root) => root.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null,
+  });
+});
 
 const LONG_LABEL = `Delayed option${" words".repeat(400)}`;
 const OPTION_WORDS = `${LONG_LABEL}A formatted description.`;
 
-test(
-  "an option row's text is built tagged inside the row that keeps its input, and built again once its pending part completes, timed or not",
-  async () => {
-    await drawsTheSameTimedOrNot({
-      allowed: (words) => words === OPTION_WORDS,
-      arrange: () => {
-        const worker = installFakeParseWorker();
-        return {
-          client: heldClient(),
-          settle: async () => {
-            await onRealTurns(() => worker.requests.length > 0, "the label's parse asked", {
-              each: () => act(() => jest.advanceTimersByTime(1)),
-            });
-            void worker.answer(0);
-          },
-        };
-      },
-      draw: () => (
-        <AskChoiceRow
-          checked={false}
-          multiple={false}
-          name="option"
-          onChange={() => {}}
-          option={{ description: "A **formatted** description.", label: LONG_LABEL }}
-          renderText={markdownText}
-        />
-      ),
-      focus: (root) =>
-        root.querySelector("[data-markdown-pending]") === null
-          ? root.querySelector<HTMLElement>("input[type=radio]")
-          : null,
-      kept: (root) => [root.querySelector("label"), root.querySelector("input[type=radio]")],
-      settled: (words) => words.join("|") === OPTION_WORDS,
-    });
-  },
-  FOUR_RUNS_MS
-);
+test("an option row's text is built tagged inside the row that keeps its input, and built again once its pending part completes, timed or not", async () => {
+  await drawsTheSameTimedOrNot({
+    allowed: (words) => words === OPTION_WORDS,
+    arrange: () => {
+      const worker = installFakeParseWorker();
+      return {
+        client: heldClient(),
+        settle: async () => {
+          await onRealTurns(() => worker.requests.length > 0, "the label's parse asked", {
+            each: () => act(() => jest.advanceTimersByTime(1)),
+          });
+          void worker.answer(0);
+        },
+      };
+    },
+    draw: () => (
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ description: "A **formatted** description.", label: LONG_LABEL }}
+        renderText={markdownText}
+      />
+    ),
+    focus: (root) =>
+      root.querySelector("[data-markdown-pending]") === null
+        ? root.querySelector<HTMLElement>("input[type=radio]")
+        : null,
+    kept: (root) => [root.querySelector("label"), root.querySelector("input[type=radio]")],
+    settled: (words) => words.join("|") === OPTION_WORDS,
+  });
+});
 
 test("an option row's text box is built again when its pending part completes, though no open is timed", async () => {
   const worker = installFakeParseWorker();
@@ -534,46 +519,42 @@ const composerField = (root: HTMLElement) =>
 const sendButton = (root: HTMLElement) =>
   root.querySelector<HTMLButtonElement>("[data-inbox-agent-composer] button[type=submit]");
 
-test(
-  "an Agent thread's composer, drawn once the registry answers for its session, builds its Send label tagged, and a reselection keeps its draft, focus and caret, timed or not",
-  async () => {
-    await drawsTheSameTimedOrNot({
-      allowed: (words) => words === UNNAMED || words === NAMED || words === SEND,
-      arrange: () => {
-        const client = heldClient();
-        client.setQueryData(agentMessagesQuery("planner").queryKey, [
-          {
-            message: message("message-1", "Have a look at the build"),
-            replies: [
-              message("reply-1", "Looked at it.", {
-                author: PLANNER,
-                created_at: "2026-10-12T01:00:00Z",
-                in_reply_to: "message-1",
-              }),
-            ],
-          } satisfies MessageRead,
-        ]);
-        return { client, settle: heldRegistry() };
-      },
-      draw: () => <ThreadBody thread={plannerAgentRow({ unread_reply_ids: [] })} />,
-      focus: (root) => (sendButton(root) === null ? null : composerField(root)),
-      hold: async (field) => {
-        await userOnFakeClock().type(field, DRAFT);
-        (field as HTMLTextAreaElement).setSelectionRange(2, 7);
-      },
-      kept: (root) => {
-        const field = composerField(root);
-        return [field, sendButton(root), field?.value, field?.selectionStart, field?.selectionEnd];
-      },
-      // The reply's byline, the composer's "Replying to" name, and Send's words.
-      settled: (words) => words.join("|") === [NAMED, NAMED, SEND].join("|"),
-      waiting: (root) =>
-        root.querySelector(`[data-inbox-thread="message-1"][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !==
-        null,
-    });
-  },
-  FOUR_RUNS_MS
-);
+test("an Agent thread's composer, drawn once the registry answers for its session, builds its Send label tagged, and a reselection keeps its draft, focus and caret, timed or not", async () => {
+  await drawsTheSameTimedOrNot({
+    allowed: (words) => words === UNNAMED || words === NAMED || words === SEND,
+    arrange: () => {
+      const client = heldClient();
+      client.setQueryData(agentMessagesQuery("planner").queryKey, [
+        {
+          message: message("message-1", "Have a look at the build"),
+          replies: [
+            message("reply-1", "Looked at it.", {
+              author: PLANNER,
+              created_at: "2026-10-12T01:00:00Z",
+              in_reply_to: "message-1",
+            }),
+          ],
+        } satisfies MessageRead,
+      ]);
+      return { client, settle: heldRegistry() };
+    },
+    draw: () => <ThreadBody thread={plannerAgentRow({ unread_reply_ids: [] })} />,
+    focus: (root) => (sendButton(root) === null ? null : composerField(root)),
+    hold: async (field) => {
+      await userOnFakeClock().type(field, DRAFT);
+      (field as HTMLTextAreaElement).setSelectionRange(2, 7);
+    },
+    kept: (root) => {
+      const field = composerField(root);
+      return [field, sendButton(root), field?.value, field?.selectionStart, field?.selectionEnd];
+    },
+    // The reply's byline, the composer's "Replying to" name, and Send's words.
+    settled: (words) => words.join("|") === [NAMED, NAMED, SEND].join("|"),
+    waiting: (root) =>
+      root.querySelector(`[data-inbox-thread="message-1"][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !==
+      null,
+  });
+});
 
 function leadDocument(): Artifact {
   return {
@@ -625,34 +606,30 @@ const APPROVE = "Approve";
 const approveButton = (root: HTMLElement) =>
   root.querySelector<HTMLElement>("[data-approval-request-approve]");
 
-test(
-  "an approval request's Approve, drawn once its document's read says it waits, builds its label tagged inside the button it keeps, timed or not",
-  async () => {
-    const ask = approvalRow();
-    const documents = (
-      settled: boolean
-    ): ComponentProps<typeof ApprovalRequestReview>["documents"] => [
-      { document: SPEC, state: settled ? "awaiting" : "pending" },
-    ];
-    await drawsTheSameTimedOrNot({
-      allowed: (words) => words === APPROVE,
-      arrange: () => ({ client: heldClient(), settle: async () => {} }),
-      draw: (settled) => (
-        <ApprovalRequestReview
-          artifact={leadDocument()}
-          ask={ask}
-          documents={documents(settled)}
-          onAnswered={() => {}}
-        />
-      ),
-      focus: approveButton,
-      kept: (root) => [approveButton(root)],
-      settled: (words) => words.join("|") === APPROVE,
-      waiting: (root) => approveButton(root) === null,
-    });
-  },
-  FOUR_RUNS_MS
-);
+test("an approval request's Approve, drawn once its document's read says it waits, builds its label tagged inside the button it keeps, timed or not", async () => {
+  const ask = approvalRow();
+  const documents = (
+    settled: boolean
+  ): ComponentProps<typeof ApprovalRequestReview>["documents"] => [
+    { document: SPEC, state: settled ? "awaiting" : "pending" },
+  ];
+  await drawsTheSameTimedOrNot({
+    allowed: (words) => words === APPROVE,
+    arrange: () => ({ client: heldClient(), settle: async () => {} }),
+    draw: (settled) => (
+      <ApprovalRequestReview
+        artifact={leadDocument()}
+        ask={ask}
+        documents={documents(settled)}
+        onAnswered={() => {}}
+      />
+    ),
+    focus: approveButton,
+    kept: (root) => [approveButton(root)],
+    settled: (words) => words.join("|") === APPROVE,
+    waiting: (root) => approveButton(root) === null,
+  });
+});
 
 /** The block a malformed decision's early form draws the content of (`BlockContent`). */
 function malformedBlock(): ProseMirrorNode {
