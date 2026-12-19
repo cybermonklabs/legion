@@ -716,8 +716,10 @@ printf 'PASS: a --before-window script exiting 0 runs after reset with the step 
 
 # (s) A root from an older Postgres must be refused without changing its data.
 native_root="${temporary_dir}/native-pg/root"
-# stack.sh on the native root, with the saved installation and no override.
-native_stack=(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh")
+# stack.sh on the native root, with the saved installation and no override. It runs with no time
+# limit: each command starts dozens of processes, which a busy box stretches past any fixed limit,
+# and stack.sh bounds its own waits (stop_one waits 60 s for a process, then kills it).
+native_stack=(env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh")
 native_bin="${temporary_dir}/native-pg/install/bin"
 mkdir -p "$native_bin" "$native_root/pg/data"
 printf '16\n' >"$native_root/pg/data/PG_VERSION"
@@ -725,17 +727,21 @@ jq -n --arg b "$native_bin" '{pg_bindir: $b, postgres_version: "postgres (Postgr
 before=$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")
 rc=0
 out=$("${native_stack[@]}" start 2>&1) || rc=$?
-if ((rc == 0 || rc == 124)) || [[ $out != *"holds PostgreSQL 16 data"* || $out != *"fresh LOADTEST_ROOT"* ]] ||
+if ((rc == 0)) || [[ $out != *"holds PostgreSQL 16 data"* || $out != *"fresh LOADTEST_ROOT"* ]] ||
   [[ $before != "$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")" ]]; then
   printf 'FAIL: a mismatched root was not refused unchanged: %s\n' "$out" >&2
   exit 1
 fi
 # (t) A stale pidfile must not make stop signal a different root's process using the same native
-# executable.
+# executable. Each fake postgres takes SIGINT, stack.sh's stop signal for postgres, at its default
+# (env --default-signal), as postgres handles it whatever its parent ignored: an asynchronous
+# command ignores SIGINT, and a test started as a background job runs with SIGINT ignored, which its
+# bash cannot reset with trap. So a stop that signals a fake ends it at once.
 ln -s "$(type -P bash)" "$native_bin/postgres"
 mkfifo "${temporary_dir}/native-pg/hold"
 # shellcheck disable=SC2016 # $1 belongs to the fake's bash, which expands it.
-"$native_bin/postgres" -c 'read -r _ <"$1"' _ "${temporary_dir}/native-pg/hold" -D "${temporary_dir}/native-pg/other-data" &
+env --default-signal=INT "$native_bin/postgres" -c 'read -r _ <"$1"' _ "${temporary_dir}/native-pg/hold" \
+  -D "${temporary_dir}/native-pg/other-data" &
 foreign_pid=$!
 mkdir -p "$native_root/run"
 printf '%s\n' "$foreign_pid" >"$native_root/run/postgres.pid"
@@ -753,18 +759,15 @@ printf 'PASS: old Postgres data is refused unchanged and stop leaves another roo
 # (u) The positive control of (t): stop still stops this root's own postgres, a process of the
 # recorded executable whose -D is this root's data directory, which pid_of requires of both. The
 # fake writes its pid into the pidfile as its first act, so stop runs only once the process's
-# command line is the fake's. A subshell starts it and waits on it, so SIGINT, stack.sh's stop
-# signal for postgres, ends a process that its parent reaps at once and /proc no longer holds when
-# stop_one looks; the subshell first restores SIGINT's default, which an asynchronous command
-# ignores.
+# command line is the fake's. A subshell starts it and waits on it, so SIGINT ends a process that
+# its parent reaps at once and /proc no longer holds when stop_one looks.
 own_data="$(cd "$native_root" && pwd -P)/pg/data"
 own_pidfile="$native_root/run/postgres.pid"
 mkfifo "${temporary_dir}/native-pg/own-hold"
 (
-  trap - INT
   # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
-  "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' _ "$own_pidfile" \
-    "${temporary_dir}/native-pg/own-hold" -D "$own_data"
+  env --default-signal=INT "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' _ \
+    "$own_pidfile" "${temporary_dir}/native-pg/own-hold" -D "$own_data"
 ) &
 own_parent=$!
 own_pid=""
