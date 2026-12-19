@@ -1996,7 +1996,7 @@ Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
+assignee (`internal/dispatch/store/README.md`), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
 its servers.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
@@ -2384,7 +2384,7 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENC
 It reads the titles and specs of 200 issues of the largest project, each as one create, once with nothing warmed and then in two warm rounds, and prints p50, p95 and p99 of each step and of each create's gate and check together.
 It holds that sum, over the warm rounds, to 250 ms at p95 and 1 s at p99, and prints the plan of the count statement of the slowest warm pick.
 It drains `search_items_queue` first and fails where the search items fill is not done, and it needs `DISPATCH_BENCH_TIMING` set as well.
-The database at production's counts is `cmd/dispatch-seed --profile expert-press --scale 1` (`cmd/dispatch/README.md`, "Expert press corpus").
+The database at production's counts is `cmd/dispatch-seed --profile expert-press --scale 1` (`docs/site/src/content/docs/dispatch/server/large-test-database.md`, "Expert press corpus").
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
