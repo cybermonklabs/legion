@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -18,44 +19,72 @@ import (
 // measure of every one of its blocks sums to (totalsOfTree).
 func measuredTotalsOf(tb testing.TB, service *Service, artifactID string) (string, pmdoc.DocumentTotals) {
 	tb.Helper()
-	var tree *pmdoc.Node
-	if err := joinedWrite(service, func(ctx context.Context) (err error) {
-		tree, err = service.docTree(ctx, artifactID)
-		return err
-	}); err != nil {
+	tree, err := serviceTree(service, artifactID)
+	if err != nil {
 		tb.Fatalf("read document %s: %v", artifactID, err)
 	}
 	return totalsOfTree(tb, tree)
 }
 
+// serviceTree is the tree service holds of artifactID.
+func serviceTree(service *Service, artifactID string) (tree *pmdoc.Node, err error) {
+	err = joinedWrite(service, func(ctx context.Context) (err error) {
+		tree, err = service.docTree(ctx, artifactID)
+		return err
+	})
+	return tree, err
+}
+
 // totalsOfTree is the rendering of tree and the totals a measure of every one of its blocks sums
-// to (pmdoc.Layout.WithMeasuredTotals): what an edit that met that rendering with no stored totals
-// would measure, and what the version an edit leaves it at must store.
+// to: what an edit that met that rendering with no stored totals would measure, and what the
+// version an edit leaves it at must store.
 func totalsOfTree(tb testing.TB, tree *pmdoc.Node) (string, pmdoc.DocumentTotals) {
 	tb.Helper()
-	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
+	markdown, totals, err := measureTreeTotals(tree)
 	if err != nil {
-		tb.Fatalf("render the document: %v", err)
-	}
-	measured, err := layout.WithMeasuredTotals(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil })
-	if err != nil {
-		tb.Fatalf("measure the document: %v", err)
-	}
-	totals, held := measured.DocumentTotals()
-	if !held {
-		tb.Fatal("the measured layout holds no totals")
+		tb.Fatal(err)
 	}
 	return markdown, totals
 }
 
-// seedVersionTotals stores the totals of the rendering service holds of artifactID, as the version
-// an earlier agent edit of it stores them (storeVersionTotals), so the edit a test measures next
-// starts from a rendering whose totals are stored - an agent editing a document an agent edit last
-// wrote - rather than measuring them once, which TestAnEditOfAnUntotalledRenderingMeasuresItOnce
-// holds on its own.
+// measureTreeTotals is the rendering of tree and the totals of its blocks as
+// pmdoc.Layout.WithMeasuredTotals measures them, and the error a rendering the measure refuses
+// answers: one whose blocks do not read as their own bytes, where an index pass stores nothing
+// (recordVersionTotals).
+func measureTreeTotals(tree *pmdoc.Node) (string, pmdoc.DocumentTotals, error) {
+	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		return "", pmdoc.DocumentTotals{}, fmt.Errorf("render the document: %w", err)
+	}
+	measured, err := layout.WithMeasuredTotals(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil })
+	if err != nil {
+		return "", pmdoc.DocumentTotals{}, fmt.Errorf("measure the document: %w", err)
+	}
+	totals, held := measured.DocumentTotals()
+	if !held {
+		return "", pmdoc.DocumentTotals{}, errors.New("the measured layout holds no totals")
+	}
+	return markdown, totals, nil
+}
+
+// seedVersionTotals stores the totals of the rendering service holds of artifactID, as the index
+// pass of the version an edit starts from records them (recordVersionTotals), so the edit a test
+// measures next starts from a rendering whose totals are stored rather than measuring them once,
+// which TestAnEditOfAnUntotalledRenderingMeasuresItOnce holds on its own. A rendering the measure
+// refuses - a guarded document, whose blocks do not read as their own bytes - stores nothing, as
+// the index pass stores nothing for it, and the edit takes its whole path for the guard's cause.
 func seedVersionTotals(tb testing.TB, service *Service, artifactID string) {
 	tb.Helper()
-	markdown, totals := measuredTotalsOf(tb, service, artifactID)
+	tree, err := serviceTree(service, artifactID)
+	if err != nil {
+		tb.Logf("seed no totals of document %s: %v", artifactID, err)
+		return
+	}
+	markdown, totals, err := measureTreeTotals(tree)
+	if err != nil {
+		tb.Logf("seed no totals of document %s: %v", artifactID, err)
+		return
+	}
 	storeTotalsRow(tb, service.store.Pool, artifactID, markdown, totals)
 }
 
