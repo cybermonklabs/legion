@@ -75,6 +75,25 @@ func (r mergedHeadsRecord) queuedStart(key, tree, head string) {
 	})
 }
 
+// nextChange writes key as a root on its next change, generation 2, whose branch starts from the
+// issue's own pull request number, merged at head (record.Issue.NextChangeStart).
+func (r mergedHeadsRecord) nextChange(key string, number int, head string) {
+	r.t.Helper()
+	putRunIssue(r.t, r.st, record.Issue{Key: key, Project: "LEGION", Tree: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+		DefaultBranch: "main", Title: key, Phase: phase.Admitted, Generation: 2, NextChange: 2, NextChanges: 1, Status: "todo", Rank: "U",
+		LastDispatchSeq: 1, NextChangeStart: record.Merge{Number: number, Base: "main", Head: head}})
+}
+
+// linkedMerge records, as key's merge snapshot, the merge at head of pull request number of
+// acme/deploy, another repository than key's, whose pull request key links.
+func (r mergedHeadsRecord) linkedMerge(key string, number int, head string) {
+	r.t.Helper()
+	r.write("record the linked merge of "+key, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		_, err := records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: number, Head: head, SHA: mergedHead("e"), Base: "main", Repo: "acme/deploy"})
+		return err
+	})
+}
+
 // delivery puts a claim of role on key in tree holding a pending task that starts the working copy
 // at the issue's branch with head as its merged head ("" for a task that starts nothing).
 func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head string) {
@@ -100,18 +119,21 @@ func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head stri
 
 // MergedHeads answers each merged head the issue's record names, each once and sorted, from every
 // place the record keeps one: the merge snapshot's head, also while a new pull request of the
-// issue stands open on its branch; a head a start was written with that no other place names, in
-// a queued start's outbox row and in a pending task delivery of one of the issue's claims, a claim
-// of a child issue whose tree is its root's among them; and the final head of a task's pull request
-// that merged, never an open or a closed one's. A record that names no merged head, or names only
-// a value that is no commit id, answers none, and so does an issue of another project or another
-// issue's record. Each case fails where the read drops the place it names, reads one place too many,
-// or answers a head twice.
+// issue stands open on its branch; the head of the merge a next change starts its branch from,
+// which a snapshot of a linked merge of another repository does not name, once the change's start
+// has cleared that merge's row and its queued start and delivery have ended; a head a start was
+// written with that no other place names, in a queued start's outbox row and in a pending task
+// delivery of one of the issue's claims, a claim of a child issue whose tree is its root's among
+// them; and the final head of a task's pull request that merged, never an open or a closed one's.
+// A record that names no merged head, or names only a value that is no commit id, answers none,
+// and so does an issue of another project or another issue's record. Each case fails where the
+// read drops the place it names, reads one place too many, or answers a head twice.
 func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	r := mergedHeadsRecord{t: t, st: st}
 	snapshot, started, delivered, task := mergedHead("9"), mergedHead("1"), mergedHead("2"), mergedHead("3")
+	startMerge, linked := mergedHead("a"), mergedHead("b")
 	for _, tc := range []struct {
 		name  string
 		issue string
@@ -133,6 +155,15 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 				r.issue(issue, issue)
 				r.merged(issue, 7, snapshot)
 				r.queuedStart(issue, issue, started)
+			}},
+		{name: "the head of the merge a next change starts from, beside a snapshot of a linked merge of another repository", issue: "LEGION-811",
+			want: []string{startMerge, linked},
+			seed: func(issue string) {
+				// The run the change left merged the issue's own #7 and then acme/deploy#6990, the
+				// snapshot; the change's start cleared #7's row, and its queued start and that start's
+				// delivery have ended, so only the start merge names #7's head.
+				r.nextChange(issue, 7, startMerge)
+				r.linkedMerge(issue, 6990, linked)
 			}},
 		{name: "a head only a pending delivery of a claim of the issue names, beside the snapshot's", issue: "LEGION-805", want: []string{delivered, snapshot},
 			seed: func(issue string) {

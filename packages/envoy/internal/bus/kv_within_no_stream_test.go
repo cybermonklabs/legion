@@ -1,0 +1,183 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// modernOpsNoStream drops only the selected modern method's first call. It does
+// not invoke the real handle for that call, so no write is stored. Every later
+// call delegates to the real jetstream handle with its context and arguments.
+// The legacy handle stays unwrapped so its stated leader-read policy survives.
+type modernOpsNoStream struct {
+	jetstream.KeyValue
+	method string
+	sends  int
+}
+
+func (m *modernOpsNoStream) rejectFirst(method string) bool {
+	if method != m.method {
+		return false
+	}
+	m.sends++
+	return m.sends == 1
+}
+
+func (m *modernOpsNoStream) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if m.rejectFirst("Create") {
+		return 0, jetstream.ErrNoStreamResponse
+	}
+	return m.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (m *modernOpsNoStream) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if m.rejectFirst("Update") {
+		return 0, jetstream.ErrNoStreamResponse
+	}
+	return m.KeyValue.Update(ctx, key, value, last)
+}
+
+func modernNoStreamBucket(t *testing.T, bucket string, opts ...ConnectOption) KeyValue {
+	t.Helper()
+	base := withinBucket(t, testnats.URL(t), bucket, func(config *nats.KeyValueConfig) {
+		config.History = 8
+	}, opts...)
+	if revision, err := base.Legacy().Put("sentinel", []byte("untouched")); err != nil || revision != 1 {
+		t.Fatalf("seed the unrelated key: revision %d, error %v", revision, err)
+	}
+	return base
+}
+
+func modernNoStreamHandle(base KeyValue, method string) (KeyValue, *modernOpsNoStream) {
+	modern := &modernOpsNoStream{KeyValue: base.WatchHandle(), method: method}
+	return NewKeyValue(base.Legacy(), modern, base.Streams()), modern
+}
+
+func modernNoStreamSeed(t *testing.T, base KeyValue, key, value string) uint64 {
+	t.Helper()
+	revision, err := base.Legacy().Put(key, []byte(value))
+	if err != nil || revision == 0 {
+		t.Fatalf("seed %s with %q: revision %d, error %v", key, value, revision, err)
+	}
+	return revision
+}
+
+func modernNoStreamEntry(entry nats.KeyValueEntry, err error, bucket, key, value string, revision uint64) bool {
+	return err == nil && entry != nil && entry.Bucket() == bucket && entry.Key() == key &&
+		entry.Operation() == nats.KeyValuePut && string(entry.Value()) == value && entry.Revision() == revision
+}
+
+func modernNoStreamSentinel(t *testing.T, base KeyValue) {
+	t.Helper()
+	entry, err := base.Legacy().Get("sentinel")
+	if !modernNoStreamEntry(entry, err, base.Bucket(), "sentinel", "untouched", 1) {
+		t.Fatalf("a modern operation changed the unrelated key: entry %v, error %v", entry, err)
+	}
+}
+
+// A CreateWithin whose first modern call draws "no response from stream" is sent again and
+// stored at the revision it returns, on a plain handle and on one that reads from the stream
+// leader (WithStreamMessageReads), and a CreateWithin over the live key, whose first modern call
+// draws the same answer, is still refused with the server's wrong-last-sequence error.
+func TestACreateWithinNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.T) {
+	t.Parallel()
+	for _, leader := range []bool{false, true} {
+		name := "plain"
+		if leader {
+			name = "leader"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var opts []ConnectOption
+			if leader {
+				opts = append(opts, WithStreamMessageReads())
+			}
+			base := modernNoStreamBucket(t, "kv_within_no_stream_create_"+name, opts...)
+			method := "Create"
+			if leader {
+				// createFromLeader writes through the modern Update twin. Its
+				// first no-stream answer reads a genuinely absent key, so the
+				// callee cannot store over a marker before writtenWithin retries.
+				method = "Update"
+			}
+			kv, fault := modernNoStreamHandle(base, method)
+			if kv.readsFromLeader() != leader {
+				t.Fatal("the modern fault wrapper changed the handle's leader-read policy")
+			}
+			ctx := testwait.Context(t)
+			const key = "create.target"
+			const value = "created\x00payload\nwith UTF-8: \u03bb"
+			revision, writeErr := kv.CreateWithin(ctx, key, []byte(value))
+			entry, readErr := base.Legacy().Get(key)
+			if revision != 2 || writeErr != nil || !modernNoStreamEntry(entry, readErr, base.Bucket(), key, value, revision) {
+				t.Fatalf("L1 CreateWithin: a no-stream create must store its value at the returned revision: revision %d, write %v, sends %d, entry %v, read %v", revision, writeErr, fault.sends, entry, readErr)
+			}
+			if fault.sends != 2 {
+				t.Fatalf("CreateWithin must drop one modern call and delegate its retry: sends %d, want 2", fault.sends)
+			}
+
+			// A separately faulted live-key create must still lose at the real
+			// server; returning success or replacing Create with Put cannot pass.
+			conflicting, conflictFault := modernNoStreamHandle(base, method)
+			conflictRevision, conflict := conflicting.CreateWithin(ctx, key, []byte("must not replace the created value"))
+			kept, keptErr := base.Legacy().Get(key)
+			var apiErr *nats.APIError
+			if conflictRevision != 0 || !errors.Is(conflict, nats.ErrKeyExists) || !IsCASConflict(conflict) ||
+				!errors.As(conflict, &apiErr) || apiErr.ErrorCode != nats.JSErrCodeStreamWrongLastSequence ||
+				conflictFault.sends != 2 || !modernNoStreamEntry(kept, keptErr, base.Bucket(), key, value, revision) {
+				t.Fatalf("L1 CreateWithin conflict: retry must refuse a live key and retain its value/revision: revision %d, conflict %v, sends %d, entry %v, read %v", conflictRevision, conflict, conflictFault.sends, kept, keptErr)
+			}
+			modernNoStreamSentinel(t, base)
+		})
+	}
+}
+
+// An UpdateWithin whose first modern call draws "no response from stream" is sent again with the
+// last revision it was given: at the key's current revision it stores its value, and at a stale
+// one the server refuses it with a revision mismatch and the key keeps its current value and
+// revision.
+func TestAnUpdateWithinNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
+	t.Parallel()
+	base := modernNoStreamBucket(t, "kv_within_no_stream_update")
+	const key = "update.target"
+	const value = "updated\x00payload\nwith UTF-8: \u03bb"
+	older := modernNoStreamSeed(t, base, key, "older")
+	current := modernNoStreamSeed(t, base, key, "current")
+	kv, fault := modernNoStreamHandle(base, "Update")
+	ctx := testwait.Context(t)
+	revision, writeErr := kv.UpdateWithin(ctx, key, []byte(value), current)
+	entry, readErr := base.Legacy().Get(key)
+	if revision != current+1 || writeErr != nil || !modernNoStreamEntry(entry, readErr, base.Bucket(), key, value, revision) {
+		t.Fatalf("L1 UpdateWithin: a no-stream update must store its value at the returned revision: revision %d, write %v, sends %d, entry %v, read %v", revision, writeErr, fault.sends, entry, readErr)
+	}
+	if fault.sends != 2 {
+		t.Fatalf("UpdateWithin must drop one modern call and delegate its retry: sends %d, want 2", fault.sends)
+	}
+
+	// The real stream must reject the stale, nonzero last argument after its
+	// own dropped first call. Zeroing last, using the current revision instead,
+	// or replacing the operation with Put cannot preserve this result.
+	conflicting, conflictFault := modernNoStreamHandle(base, "Update")
+	conflictRevision, conflict := conflicting.UpdateWithin(ctx, key, []byte("must not replace the updated value"), older)
+	kept, keptErr := base.Legacy().Get(key)
+	var apiErr *nats.APIError
+	if conflictRevision != 0 || !errors.Is(conflict, nats.ErrKeyRevisionMismatch) || !errors.Is(conflict, nats.ErrKeyExists) || !IsCASConflict(conflict) ||
+		!errors.As(conflict, &apiErr) || apiErr.ErrorCode != nats.JSErrCodeStreamWrongLastSequence ||
+		conflictFault.sends != 2 || !modernNoStreamEntry(kept, keptErr, base.Bucket(), key, value, revision) {
+		t.Fatalf("L1 UpdateWithin last: retry must retain the stale nonzero revision and leave the current value/revision: revision %d, conflict %v, sends %d, entry %v, read %v", conflictRevision, conflict, conflictFault.sends, kept, keptErr)
+	}
+	modernNoStreamSentinel(t, base)
+}

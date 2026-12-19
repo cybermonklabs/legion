@@ -54,7 +54,7 @@ func insertResolverIssue(t *testing.T, tx pgx.Tx, key string, number int) {
 }
 
 // storedRefs is every edge stored for one source, in kind then id order.
-func storedRefs(t *testing.T, q Queryer, fromKind, fromID string) []Target {
+func storedRefs(t *testing.T, q store.Queryer, fromKind, fromID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 order by to_kind, to_id
@@ -528,7 +528,7 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 	ctx := context.Background()
 	databases := []struct {
 		name string
-		q    Queryer
+		q    store.Queryer
 	}{
 		{"failing its query", failingQueryer{}},
 		{"failing its scan", failingScanQueryer{}},
@@ -599,7 +599,7 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 		for _, resolve := range resolves {
 			var texts [2]string
 			for index, asked := range resolve.pair {
-				_, err := ResolvePrefix(ctx, database.q, prefixAuthor, resolve.kind, asked.scope, asked.prefix, Viewer{})
+				_, err := ResolvePrefix(ctx, database.q, prefixAuthor, resolve.kind, asked.scope, asked.prefix, Viewer{Projects: everyProject})
 				if err == nil {
 					t.Errorf("the %s %q resolved with the database %s", resolve.kind, asked.prefix, database.name)
 					continue
@@ -631,7 +631,7 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 
 // loggedErrors is every error a resolver over q logs as it reads body, failing t on a logged
 // error attribute that holds no error.
-func loggedErrors(t *testing.T, q Queryer, body string) []error {
+func loggedErrors(t *testing.T, q store.Queryer, body string) []error {
 	t.Helper()
 	recorder := &logtest.Recorder{}
 	restore := logtest.Swap(t, recorder)
@@ -705,7 +705,7 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 		t.Errorf("the body logged %q; want nothing logged", record.Message)
 	}
 
-	_, err = ResolvePrefix(ctx, tx, prefixAuthor, "ask", Scope{IssueKey: issue}, shared, Viewer{})
+	_, err = ResolvePrefix(ctx, tx, prefixAuthor, "ask", Scope{IssueKey: issue}, shared, Viewer{Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous
 	if !errors.As(err, &ambiguous) || ambiguous.Prefix != shared || len(ambiguous.Candidates) != 2 ||
 		ambiguous.Candidates[0].ID != resolverAmbiguous || ambiguous.Candidates[1].ID != resolverTwin {
@@ -715,7 +715,7 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 
 // countingQueryer counts every read one resolver makes.
 type countingQueryer struct {
-	Queryer
+	store.Queryer
 	reads *int
 }
 

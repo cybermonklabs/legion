@@ -34,6 +34,12 @@
         "board_rank_alone"
       ],
       "type": "string"
+    },
+    "rank_revision": {
+      "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

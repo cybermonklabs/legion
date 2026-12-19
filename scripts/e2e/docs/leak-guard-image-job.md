@@ -17,6 +17,12 @@
   - One more case, `jj-push-author-from-trailer`, drives the push step of `legion jj` in a repository of its own whose one remote is a local bare repository: one identity makes a commit with `jj new`, the implementer's identity describes it with `jj commit -m` and a `Legion-Role: implementer` trailer, and `jj git push --bookmark` sends it with `LEGION_ROLE_IDENTITIES` set for that push alone and no shared check or rule file named.
     The remote commit's author must be the implementer's identity, which the step sets, and the push must print the step's `legion jj: implementer: ` line and no `LEAK CHECK` line: the head's hook clears the push, and the control's guard finds nothing to say of it.
 
+  - Where `kubectl`'s current context is a MultiKueue manager, the create answers `spec.managedBy: kueue.x-k8s.io/multikueue`, and the manager holds the Job and its Workload and no pod: the worker that the Workload's `status.clusterName` names runs a copy of the Job and the copy's pod, and deletes both, with the pod's log, seconds after the Job ends.
+    So the harness waits for that placement with no bound of its own but `kubectl wait`'s longest, a week, since a Job in the manager's queue has not failed, and reads the pod in the one context of `KUBECONFIG` whose name is the worker's or ends in `_<worker>`: it watches the pod's states there and follows its log while its container runs, and it creates, reads and deletes the Job on the manager.
+    A worker that no context names, or that two name, or whose context is the manager's own, is refused with exit 2, and so is a Job that another controller manages; the Job is then deleted, and no pod is read anywhere else.
+    Under a manager, run it as `KUBECONFIG=<manager kubeconfig>:<worker kubeconfigs> bash scripts/e2e/leak-guard-image-job.sh --namespace <build namespace> …`, with the manager's kubeconfig first, so that its context is the current one.
+    `scripts/leak-guard-image-job.test.sh` runs the harness against a stand-in `kubectl` that answers as such a manager and its worker do, and as a cluster that runs its Job itself.
+
   The Job runs no launcher, so the daemon hands it neither the shared check nor the deployment's rule file.
   It writes a stand-in of each into its `emptyDir`:
   a shared check that clears every call, and a rule file of one rule, for the invented host, which k1's cases name in `LEGION_PRIVATE_NAME_RULES_FILE`.

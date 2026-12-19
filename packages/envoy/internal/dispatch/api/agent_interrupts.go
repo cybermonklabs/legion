@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type agentInterruptInput struct {
@@ -63,12 +64,12 @@ type pressTime struct {
 // ends by deadline, the Stop's answer deadline, so a late answer finds it ended. It is detached
 // from the request (detachedFrom): a keyed Stop whose handler returns early does not cut the read
 // mid-query and lose its pool connection. It runs on a hold mark of its own
-// (store.ForConcurrentWorker): the request's own mark can hold a connection while it runs, once
+// (poolguard.ForConcurrentWorker): the request's own mark can hold a connection while it runs, once
 // the handler has answered and the keyed write records that answer.
 func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTime {
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.clock()
-	read, cancel := clock.WithDeadline(store.ForConcurrentWorker(detachedFrom(ctx)), deadline)
+	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
 	// A read worker, not detached work that shutdown waits out: it only reads, and it ends by
 	// deadline.
 	s.goReadWorker(func() {
@@ -114,6 +115,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
 	}
+	warnOfALoneCR(r, "turn_id", input.TurnID)
 	if s.deps.AgentStream == nil {
 		writeError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
@@ -129,7 +131,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
-		s.detached.goDetached(func() {
+		s.detached.Go(func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -153,6 +155,10 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
+	// The stop reaches the session through the agent stream, a frame with no event, and a write's
+	// recipients are read from its events alone (recordWithdrawals appends one only for a message
+	// the session withdrew), so the answer cannot name who the write reaches.
+	partialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
@@ -194,7 +200,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	// An unbuffered handoff gives the HTTP handler ownership only if it is
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
-	s.detached.goDetached(func() {
+	s.detached.Go(func() {
 		defer cancelReply()
 		var answer result
 		select {
@@ -255,7 +261,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	if answer.Outcome == agentstream.Stopped {
 		// This is not the keyed handler's commit. It must not share the
 		// handler's connection mark or try to change its already decided answer.
-		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
 		cancelWrite()
 	}
@@ -300,7 +306,7 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 	if recordError {
 		attrs = append(attrs, slog.Bool("record_error", true))
 	}
-	slog.LogAttrs(ctx, slog.LevelInfo, message, attrs...)
+	s.log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks
