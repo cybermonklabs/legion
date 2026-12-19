@@ -67,7 +67,10 @@ func TestForcedOrderALameDuckReleasesTheHoldOnItsServer(t *testing.T) {
 		released := hold.Released()
 		hold.Release()
 		select {
-		case <-returned:
+		case err := <-returned:
+			if err != nil {
+				t.Errorf("the lame duck ended after the test's own release: %v", err)
+			}
 		case <-time.After(stopWithin):
 			t.Errorf("the lame duck did not end within %s of the test's own release either", stopWithin)
 		}

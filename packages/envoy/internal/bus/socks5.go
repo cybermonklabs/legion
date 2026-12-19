@@ -77,7 +77,7 @@ func dnsName(host string) bool {
 			return false
 		}
 		for _, b := range []byte(label) {
-			if !('a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '-' || b == '_') {
+			if (b < 'a' || 'z' < b) && (b < 'A' || 'Z' < b) && (b < '0' || '9' < b) && b != '-' && b != '_' {
 				return false
 			}
 		}

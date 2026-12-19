@@ -108,6 +108,8 @@ func TestForcedOrderACreateDuringADeleteOfItsNameResumesTheDeletedDurable(t *tes
 	}
 	hold.Release()
 	answered(t, deleted, "the released delete")
+	// The resumed durable delivers, if at all, on its consumer's goroutine, which no round trip on
+	// another connection orders, so the window held is the proof that message 2 stays pending.
 	if msg, err := sub.NextMsg(held); err == nil {
 		meta, _ := msg.Metadata()
 		t.Fatalf("the resumed durable delivered %+v to the new subscriber within %s, want message 2 held pending until its ack wait", meta, held)

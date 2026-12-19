@@ -218,7 +218,7 @@ func (a *unansweredRelease) AddConsumer(stream string, config *nats.ConsumerConf
 	if a.hold == nil || a.hold.Released() {
 		return info, err
 	}
-	if !(errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)) {
+	if !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, context.DeadlineExceeded) {
 		a.hold.Release()
 		a.t.Fatalf("AddConsumer returned %v while the meta leader's apply was held, want its consumer-info request to draw no answer", err)
 	}

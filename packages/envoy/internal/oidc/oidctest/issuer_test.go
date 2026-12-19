@@ -2,6 +2,7 @@ package oidctest
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,8 +22,10 @@ func authorizeAt(t *testing.T, issuer *Issuer, clientID, redirectURI string) (st
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
-	raw, _ := io.ReadAll(response.Body)
+	raw, err := io.ReadAll(response.Body)
+	if err = errors.Join(err, response.Body.Close()); err != nil {
+		t.Fatalf("read the authorization's answer: %v", err)
+	}
 	return response.StatusCode, response.Header.Get("Location"), string(raw)
 }
 
@@ -143,8 +146,7 @@ func TestADeviceCodeExpires(t *testing.T) {
 		DeviceCode string `json:"device_code"`
 		UserCode   string `json:"user_code"`
 	}
-	err = json.NewDecoder(response.Body).Decode(&authorization)
-	response.Body.Close()
+	err = errors.Join(json.NewDecoder(response.Body).Decode(&authorization), response.Body.Close())
 	if err != nil || authorization.DeviceCode == "" || authorization.UserCode == "" {
 		t.Fatalf("the device authorization answered %+v (%v), want a device code and a user code", authorization, err)
 	}
@@ -164,9 +166,8 @@ func TestADeviceCodeExpires(t *testing.T) {
 	var answer struct {
 		Error string `json:"error"`
 	}
-	err = json.NewDecoder(response.Body).Decode(&answer)
+	err = errors.Join(json.NewDecoder(response.Body).Decode(&answer), response.Body.Close())
 	status := response.StatusCode
-	response.Body.Close()
 	if err != nil || status != http.StatusBadRequest || answer.Error != "expired_token" {
 		t.Fatalf("the poll after the device code expired: status %d, %+v (%v), want 400 expired_token", status, answer, err)
 	}

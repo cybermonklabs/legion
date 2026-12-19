@@ -175,7 +175,7 @@ func DecodeRevision(subject string, data []byte) (Revision, error) {
 		canonicalErr error
 	)
 	if textErr == nil && text.Kind == revisionKind {
-		problem = text.Revision.problem()
+		problem = text.problem()
 		if problem == "" {
 			own = HeadSubject(text.Head())
 			if own == subject {

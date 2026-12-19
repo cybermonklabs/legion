@@ -72,7 +72,7 @@ func TestRecordAndCheckRunWithoutAKubeconfig(t *testing.T) {
 func TestKubectlRecordWaitsForTheControllerToObserveTheSpec(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
-	defer src.Close()
+	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	back := h.atEnv()
 	defer back()
 	write := func(generation, observed int) {
@@ -101,7 +101,7 @@ func TestKubectlRecordWaitsForTheControllerToObserveTheSpec(t *testing.T) {
 func TestKubectlRecordNeedsBothHalvesOfAFinishedRoll(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
-	defer src.Close()
+	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	back := h.atEnv()
 	defer back()
 	write := func(current string, pod2Revision string) {
@@ -135,7 +135,7 @@ func TestKubectlRecordNeedsBothHalvesOfAFinishedRoll(t *testing.T) {
 func TestKubectlRecordRefusesARollThatHasNotFinished(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
-	defer src.Close()
+	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	back := h.atEnv()
 	defer back()
 	routeEnv := []any{

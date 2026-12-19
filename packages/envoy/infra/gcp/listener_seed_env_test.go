@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -71,7 +70,7 @@ func seedEnv(t *testing.T, f *fakeGCP) seedEnvRun {
 func TestListenerSeedEnvWritesTheSeedAsOneVariableReadableByRootAlone(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
-	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fmt.Fprint(w, accessResponse(seed)) })
+	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fakeAnswer(w, accessResponse(seed)) })
 	run := seedEnv(t, f)
 
 	require.Equal(t, 0, run.exitCode, "stderr: %s", run.stderr)
@@ -94,7 +93,7 @@ func TestListenerSeedEnvRefusesASeedOfMoreThanOneLine(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
-		fmt.Fprint(w, accessResponse(seed+"\nENVOY_API_TOKEN=x"))
+		fakeAnswer(w, accessResponse(seed+"\nENVOY_API_TOKEN=x"))
 	})
 	run := seedEnv(t, f)
 
@@ -112,7 +111,7 @@ func TestListenerSeedEnvFailsWhenTheFetchFails(t *testing.T) {
 	t.Parallel()
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, permissionDenied)
+		fakeAnswer(w, permissionDenied)
 	})
 	run := seedEnv(t, f)
 

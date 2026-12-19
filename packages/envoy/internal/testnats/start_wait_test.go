@@ -24,7 +24,11 @@ func TestAServerThatCannotOpenAListenerFailsItsStartAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold a port for the server's leafnode listener: %v", err)
 	}
-	defer held.Close()
+	defer func() {
+		if err := held.Close(); err != nil {
+			t.Errorf("close the held leafnode listener: %v", err)
+		}
+	}()
 	recorder := &fatalRecorder{TB: t}
 	done := make(chan struct{})
 	go func() {
@@ -112,7 +116,11 @@ func TestAServerThatLoggedAFatalErrorFailsItsStartEvenOnceReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold a port for the server's profiler: %v", err)
 	}
-	defer held.Close()
+	defer func() {
+		if err := held.Close(); err != nil {
+			t.Errorf("close the held profiler listener: %v", err)
+		}
+	}()
 	at := held.Addr().(*net.TCPAddr)
 	srv, err := natsserver.NewServer(&natsserver.Options{Host: at.IP.String(), Port: -1, ProfPort: at.Port, NoSigs: true})
 	if err != nil {

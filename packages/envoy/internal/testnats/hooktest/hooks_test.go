@@ -116,6 +116,8 @@ func (c *heldConsumer) awaitFloor(t *testing.T, file string, floor uint64) {
 // staysBelow watches C's file for held, and fails when it reaches the ack floor floor.
 func (c *heldConsumer) staysBelow(t *testing.T, file string, floor uint64) {
 	t.Helper()
+	// A hold that holds leaves the file as it was. No read tells that from a write still to come,
+	// and the held write runs on the server's own goroutine, which no other connection orders.
 	for end := time.Now().Add(held); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		if state := c.state(t, file); state != nil && state.AckFloor.Stream >= floor {
 			t.Fatalf("C's %s reached ack floor %d while the write was held: %+v", file, state.AckFloor.Stream, state)
@@ -223,7 +225,9 @@ func answered(t *testing.T, done <-chan error, what string) {
 	}
 }
 
-// unanswered fails t when done answers within held.
+// unanswered fails t when done answers within held. The window is this package's subject, that a
+// hold holds: a held request answers, if at all, on the server goroutine the hold parks, which no
+// request on another connection orders, and one on the same path waits behind the held one.
 func unanswered(t *testing.T, done <-chan error, what string) {
 	t.Helper()
 	select {
@@ -451,6 +455,8 @@ func TestForcedOrderALateShutdownOfAnEndedRunHoldsNothing(t *testing.T) {
 	// The request reaches api.worker either way; with the store left stopping it is answered
 	// through the hold rather than parked there.
 	hooks.Await(t, testnats.APIWorker, testnats.Subject(subject))
+	// A parked request answers, if at all, on the goroutine the hold parks, which nothing the test
+	// sends later orders, so the window held is the proof that the hold parks it.
 	select {
 	case err := <-done:
 		if timedOut(err) {
@@ -497,6 +503,8 @@ func TestForcedOrderTwoRunsOnOneStoreKeepTheirOwnShutdowns(t *testing.T) {
 	report(&natsserver.MeasureEvent{Point: string(testnats.ServerDown), Server: "A", ServerID: "run-a", Store: store})
 	returned := publish()
 	t.Logf("held once A is down %s", hold.Reached(t))
+	// The held publish returns, if at all, on its own goroutine, which nothing else the test does
+	// orders, so the window held is the proof that the hold parks it.
 	select {
 	case <-returned:
 		t.Fatal("the held publish returned before its release")
@@ -539,6 +547,8 @@ func TestForcedOrderAReleasedHoldTakesNoEventFromTheNextHold(t *testing.T) {
 			}
 			returned := publish()
 			escaped := false
+			// The first publish returns, if at all, on its own goroutine, which nothing else the
+			// test does orders, so the window held is the proof that the live hold parks it.
 			select {
 			case <-returned:
 				// Send a second publish, so the live hold is reached and the test fails on the
@@ -650,6 +660,8 @@ func TestForcedOrderHoldsAPublishBeforeItIsMatched(t *testing.T) {
 		t.Fatalf("publish the held message: %v", err)
 	}
 	t.Logf("held %s", hold.Reached(t))
+	// The held publish escapes, if at all, on the publisher's client goroutine, which no round trip
+	// on another connection orders, so the window held is the proof that the hold holds it.
 	if got, err := receive(held); err == nil {
 		t.Fatalf("the held publish was delivered (%q) while held", got)
 	}
@@ -750,6 +762,8 @@ func TestForcedOrderHoldsACommittedEntryBeforeItsLeaderStoresIt(t *testing.T) {
 	if reached.Server != leader.Name() || reached.Seq != 2 {
 		t.Fatalf("held %s, want stream sequence 2 on the leader, %s", reached, leader.Name())
 	}
+	// The acknowledgement comes, if at all, from the leader's apply the hold parks, which no request
+	// on another connection orders, so the window held is the proof that the hold holds it.
 	select {
 	case got := <-ack.Ok():
 		t.Fatalf("the publish was acknowledged (sequence %d) while its leader's apply was held", got.Sequence)

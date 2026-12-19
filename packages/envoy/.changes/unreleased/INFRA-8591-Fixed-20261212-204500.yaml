@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `logging.Logger`'s `LogEvent`, and so `Info`, `Warn` and `Error`, hands its slog handler
+  `context.Background()` where it handed a nil context, which a handler that reads its context
+  would panic on.
+  `envoy-infra render` fails when stdout refuses its rendering. Route and topology commands
+  report output or cleanup failures without changing their recorded operation's verdict.
+time: 2026-12-12T20:45:00Z
+custom:
+    Issue: INFRA-8591

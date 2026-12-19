@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
@@ -990,7 +990,9 @@ describe("a ! command in envoy.json", () => {
     const stop = answerWaitingCommands(signals);
     try {
       // The control: the same command waited for synchronously holds the loop, so no tick answers
-      // it, and its bound ends it still waiting. Read before the loop runs again.
+      // it, and its bound ends it still waiting. Read before the loop runs again. The bound is
+      // spawnSync's own, in real time: a synchronous wait holds every timer of this process, a fake
+      // clock's too, so only that bound can end it.
       const held = Bun.spawnSync(["/bin/sh", "-c", waiting("control", "x").slice(1)], {
         timeout: 2_000,
       });
@@ -1162,14 +1164,22 @@ describe("a ! command in envoy.json", () => {
     });
     const resolve = async () =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }));
-    const start = Date.now();
+    // The limit is a timer, and the fake clock holds it: the row moves the clock to the limit once
+    // the command has started, which is after the read armed the timer, in the same run as its
+    // spawn. The fake clock then stands where the run ran out, the time its outcome is kept at, and
+    // the row steps it from there past the 60 s a failure that ended on its own is kept for.
+    jest.useFakeTimers();
     try {
-      // The clock stands still from here, so the kept outcome is stamped at `start`: the first run
-      // takes the whole 10 s timeout, and the 61 s step would otherwise land inside a 60 s window.
-      setSystemTime(new Date(start));
-      const first = await resolve();
+      const running = resolve();
+      await turnsUntil(
+        "the command to record its run",
+        () => existsSync(runs) && readFileSync(runs, "utf-8") === "run\n"
+      );
+      jest.advanceTimersByTime(commandTimeoutMs(env));
+      const first = await running;
+      const ranOut = Date.now();
       for (const later of [61_000, 24 * 60 * 60_000]) {
-        setSystemTime(new Date(start + later));
+        setSystemTime(new Date(ranOut + later));
         expect(await resolve()).toEqual(first);
       }
       expect(readFileSync(runs, "utf-8")).toBe("run\n");
@@ -1179,7 +1189,7 @@ describe("a ! command in envoy.json", () => {
         error: `${file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
       });
     } finally {
-      setSystemTime();
+      jest.useRealTimers();
     }
   }, 45_000);
 
@@ -1514,43 +1524,79 @@ describe("a ! command in envoy.json", () => {
     ).toEqual(bounds);
 
     const home = tempDir();
-    const read = async (bound: string, command: string) => {
+    /** A read, on Bun's fake clock, of a command run with `bound` that waits on a FIFO for the
+     *  row's go and then prints its value. Once the command has started (and so the read has armed
+     *  its limit), the row moves the clock to `ms`, the read still waiting 1 ms before it, and only
+     *  then gives the go: so the read gives the value if the limit had not run out by `ms`, and its
+     *  error if it had. The row holds both ends of the FIFO, so the go never blocks, even once the
+     *  limit has killed the command. */
+    const readAfter = async (bound: string, ms: number) => {
       // A file of its own for each read, since a command's outcome is kept by command and file.
-      const file = writeFile(path.join(tempDir(), "envoy.json"), {
-        dispatch: { ...dispatchOn, token: `!${command}` },
+      const directory = tempDir();
+      const started = path.join(directory, "started");
+      const go = path.join(directory, "go");
+      expect(Bun.spawnSync(["mkfifo", go]).exitCode).toBe(0);
+      const file = writeFile(path.join(directory, "envoy.json"), {
+        dispatch: {
+          ...dispatchOn,
+          token: `!touch ${shellQuote(started)}; read -r _ < ${shellQuote(go)}; printf ${USER_TOKEN}`,
+        },
       });
       const env = { ...commandEnvironment(home), ENVOY_COMMAND_TIMEOUT_MS: bound };
-      return {
-        file,
-        settings: await dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() })),
-      };
+      const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
+      const gate = openSync(go, constants.O_RDWR | constants.O_NONBLOCK);
+      jest.useFakeTimers();
+      try {
+        const reading = dispatchSettings(env, config);
+        let completed = false;
+        void reading.then(
+          () => {
+            completed = true;
+          },
+          () => {
+            completed = true;
+          }
+        );
+        await turnsUntil("the command to start", () => existsSync(started));
+        jest.advanceTimersByTime(ms - 1);
+        await turn();
+        expect(completed).toBe(false);
+        jest.advanceTimersByTime(1);
+        writeSync(gate, "\n");
+        return { file, settings: await reading };
+      } finally {
+        closeSync(gate);
+        jest.useRealTimers();
+      }
     };
-    const short = await read("300", `sleep 5 # ${home}`);
-    expect(short.settings).toEqual({
-      enabled: false,
-      notice: null,
-      error: `${short.file}: dispatch.token's command did not finish within 0.3 s, and does not run again in this process`,
-    });
-    // A value refused keeps the 10 s itself, not merely no other bound: a 30 s command ends, named
-    // as having run out of 10 s, and not before 10 s.
-    for (const bound of ["0", ""]) {
-      const started = Date.now();
-      const refused = await read(bound, `sleep 30 # ${bound === "" ? "empty" : bound} ${home}`);
-      const elapsed = Date.now() - started;
-      expect(refused.settings).toEqual({
+    const finished = { enabled: true, token: USER_TOKEN };
+    // Each limit runs out at its last ms and not before: a command given its go 1 ms short of it
+    // gives its value, and one given its go at it was ended, named as having run out of it. A value
+    // refused keeps the 10 s itself, not merely no other bound.
+    for (const [bound, ms, named] of [
+      ["300", 300, "0.3"],
+      ["0", 10_000, "10"],
+      ["", 10_000, "10"],
+    ] as const) {
+      expect((await readAfter(bound, ms - 1)).settings).toMatchObject(finished);
+      const ended = await readAfter(bound, ms);
+      expect(ended.settings).toEqual({
         enabled: false,
         notice: null,
-        error: `${refused.file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
+        error: `${ended.file}: dispatch.token's command did not finish within ${named} s, and does not run again in this process`,
       });
-      expect(elapsed).toBeGreaterThanOrEqual(10_000);
     }
-    // The longest bound the runner keeps, and the values `setTimeout` would cut to 1 ms, all let a
-    // 0.5 s command finish.
-    for (const bound of ["2147483647", "2147483648", "4294967296", "4294967297"]) {
-      expect((await read(bound, `sleep 0.5; printf ${USER_TOKEN}`)).settings).toMatchObject({
-        enabled: true,
-        token: USER_TOKEN,
-      });
+    // The longest limit the runner keeps, and the values `setTimeout` would cut to 1 ms, each let a
+    // command given its go 1 ms short of the limit the runner keeps for it give its value. Bun's
+    // fake `setTimeout` cuts a delay of 2^31 ms or more to 1 ms, as the real one does, so a runner
+    // that armed one would end the command at the first ms here too.
+    for (const [bound, ms] of [
+      ["2147483647", 2_147_483_647],
+      ["2147483648", 10_000],
+      ["4294967296", 10_000],
+      ["4294967297", 10_000],
+    ] as const) {
+      expect((await readAfter(bound, ms - 1)).settings).toMatchObject(finished);
     }
   }, 45_000);
 
@@ -2128,7 +2174,9 @@ describe("a leftover askgate section", () => {
 // a FIFO, whose read waits until something writes it, and two writers race for it: this process's
 // own 10 ms interval, which writes it itself at the first tick a reader has it open, and a writer
 // started beside it that writes other text after `LATE_WRITER_MS`. What the read gets says whether
-// the event loop ran while it waited, however loaded the machine.
+// the event loop ran while it waited, however loaded the machine. Both writers run on real time:
+// the race is between this process's loop and another process, and a fake clock would tick when
+// the row told it to, which shows nothing of the loop.
 describe("a file the settings read reads", () => {
   /** When the late writer writes. A read that waits without holding the event loop gets the
    *  tick's text within one tick of its open: from the race's start to the tick's write took 10 to

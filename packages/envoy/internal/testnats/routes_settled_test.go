@@ -73,7 +73,7 @@ func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 			// settledMeta also asks the live meta group; a leader change under load must not fail
 			// a row with an error of its own, so each row starts once metaReady holds, and the
 			// changing row's count of reads starts again here.
-			until(t, boundOf(t), "metaReady to hold before the row", func() (error, bool) {
+			untilErr(t, boundOf(t), "metaReady to hold before the row", func() (error, bool) {
 				err := cluster.metaReady(peerRecords)
 				return err, err == nil
 			})
@@ -123,7 +123,7 @@ func TestAwaitReadyAfterARestartReturnsOnceTheMembersRoutesHaveSettled(t *testin
 		cluster.Servers[2].Stop(t)
 		cluster.AwaitReady(t)
 		cluster.Servers[2].Start(t)
-		until(t, boundOf(t), "metaReady to hold after member "+member+"'s restart", func() (error, bool) {
+		untilErr(t, boundOf(t), "metaReady to hold after member "+member+"'s restart", func() (error, bool) {
 			err := cluster.metaReady(peerRecords)
 			return err, err == nil
 		})

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -38,6 +39,12 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -prepare <dir>   runs no test and takes no package: builds the hooked copy and the copied
+#                    workspace file in <dir>, an existing directory, as before a test run, and
+#                    prints `GOWORK=<that file>`, so another command (the sleep check, //.github/scripts:check_test_sleeps)
+#                    can load the odatrace files against the hooked nats-server. A missing <dir>
+#                    is refused, and so is a module with no workspace, which no workspace file
+#                    builds.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -64,12 +71,15 @@ die() {
 
 usage() {
   echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+preparing=""
+prepare=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -95,6 +105,12 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -prepare)
+      [ $# -ge 2 ] || usage
+      preparing=1
+      prepare="$2"
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -103,14 +119,24 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ -n "$preparing" ]; then
+  [ $# -eq 0 ] || usage
+  [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
+  prepare="$(cd "$prepare" && pwd)"
+else
+  [ $# -ge 1 ] || usage
+fi
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+if [ -n "$preparing" ]; then
+  work="$prepare"
+else
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+fi
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
 # a workspace that does not use it, or a workspace that replaces a module with a directory (whose
@@ -135,6 +161,8 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
   [ "$path_replaces" = 0 ] ||
     die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
+[ -z "$preparing" ] || [ -n "$in_workspace" ] ||
+  die "-prepare prints a workspace file, and $module builds with no workspace"
 
 # The copy every go command of this script reads and may write in place of the repository's own
 # files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
@@ -236,6 +264,10 @@ else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+if [ -n "$preparing" ]; then
+  echo "GOWORK=$work/go.work"
+  exit 0
+fi
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.

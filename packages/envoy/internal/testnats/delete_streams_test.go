@@ -154,6 +154,8 @@ func (r *delayedReplies) answer(m *natsgo.Msg, after time.Duration, body string,
 		return
 	}
 	r.pending.Add(1)
+	// The late answer against the cleanup's bound is the row's subject. Every caller runs the
+	// stand-in inside testwait.Bubble, so after passes on the bubble's clock.
 	timer := time.AfterFunc(after, func() {
 		defer r.pending.Done()
 		r.respond(m, body, answered)

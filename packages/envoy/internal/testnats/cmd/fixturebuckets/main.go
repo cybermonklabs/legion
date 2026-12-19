@@ -74,6 +74,6 @@ func run(args []string, stdout io.Writer) error {
 	if err := bustest.Provision(conn, *replicas); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)
-	return nil
+	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)
+	return err
 }

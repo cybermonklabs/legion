@@ -240,16 +240,15 @@ func TestALameDuckMemberSendsItsClientsToAnotherMember(t *testing.T) {
 	}
 
 	// The lame duck runs on a goroutine of its own, since the client's move is awaited meanwhile.
-	down := make(chan struct{})
-	go func() {
-		defer close(down)
-		cluster.Servers[0].LameDuck()
-	}()
+	down := make(chan error, 1)
+	go func() { down <- cluster.Servers[0].LameDuck() }()
 	until(t, boundOf(t), fmt.Sprintf("the client to move off %s to another member of the cluster", cluster.Name(0)), func() (clientPlace, bool) {
 		place := clientPlace{Status: conn.Status(), Server: conn.ConnectedServerName()}
 		return place, place.Status == natsgo.CONNECTED && cluster.Member(place.Server) > 0
 	})
-	receive(t, boundOf(t), "the lame duck of the member the client was on to finish", down)
+	if err := receive(t, boundOf(t), "the lame duck of the member the client was on to finish", down); err != nil {
+		t.Fatalf("the lame duck of %s: %v", cluster.Name(0), err)
+	}
 	cluster.Servers[0].Start(t)
 	cluster.AwaitReady(t)
 }

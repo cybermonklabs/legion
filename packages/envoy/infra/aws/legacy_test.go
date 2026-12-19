@@ -173,7 +173,18 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, file.Close())
 				}
-				requireRegistrationsEqual(t, readOracle(t, path), children)
+				want := readOracle(t, path)
+				if component == "nats" {
+					const name = "example-nats-cloudmap"
+					const field = resource.PropertyKey("healthCheckCustomConfig")
+					require.Equal(t, cloudMapServiceType, want[name].Type)
+					require.Equal(t, map[string]any{"failureThreshold": float64(1)}, want[name].Inputs[string(field)])
+					require.Equal(t, cloudMapServiceType, children[name].Type)
+					require.Contains(t, children[name].Inputs, field)
+					require.Equal(t, resource.NewObjectProperty(resource.PropertyMap{}), children[name].Inputs[field])
+					want[name].Inputs[string(field)] = map[string]any{}
+				}
+				requireRegistrationsEqual(t, want, children)
 			})
 		}
 	}

@@ -1,0 +1,203 @@
+name: AWS provider
+
+# Builds the corrected Pulumi AWS plugin with packages/envoy/infra/aws-provider/build.sh: prepare
+# writes the corresponding source archive, one build job per target of
+# .github/envoy-infra-targets.json builds that target's plugin archive from the tree the source
+# archive records, one verify job per target runs that binary on a runner of its own platform, and
+# assemble hands the six files over as the aws-provider-assets artifact.
+# release-envoy-infra.yaml calls it when its aws-provider job decides to build, on main and on a
+# branch's workflow_dispatch; only main's run publishes what it hands over. No pull request runs it.
+# No job holds more than the read of the repository.
+on:
+  workflow_call:
+
+permissions: {}
+
+env:
+  # release-envoy-infra.yaml's env says why `|direct`.
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  # The targets, each with the runner its verify job runs on: one of the target's own platform,
+  # since the check runs the binary. Every build runs on linux/amd64, as Pulumi's release builds.
+  targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      version: ${{ steps.targets.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            packages/envoy/infra/aws-provider
+      - id: targets
+        run: |
+          version=$(jq -er .version packages/envoy/infra/aws-provider/pins.json)
+          targets=$(jq -er '.["envoy-infra"][]' .github/envoy-infra-targets.json)
+          rows=()
+          for target in $targets; do
+            case $target in
+              linux/amd64) runner=ubuntu-24.04 ;;
+              linux/arm64) runner=ubuntu-24.04-arm ;;
+              darwin/amd64) runner=macos-15-intel ;;
+              darwin/arm64) runner=macos-15 ;;
+              *) echo "::error::no runner of $target to run its plugin on"; exit 1 ;;
+            esac
+            rows+=("$(jq -cn --arg target "$target" --arg name "${target/\//-}" --arg runner "$runner" \
+              '{target: $target, name: $name, runner: $runner}')")
+          done
+          matrix=$(printf '%s\n' "${rows[@]}" | jq -cs '{include: .}')
+          {
+            echo "version=$version"
+            echo "matrix=$matrix"
+          } >> "$GITHUB_OUTPUT"
+
+  prepare:
+    needs: targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The provider's module and build caches outgrow the runner's free disk.
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - id: go
+        run: echo "version=$(jq -er .goVersion packages/envoy/infra/aws-provider/pins.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Prepare the patched source and compare its schema with the stock release's
+        run: >-
+          packages/envoy/infra/aws-provider/build.sh prepare
+          --work-dir "$RUNNER_TEMP/work" --output-dir "$RUNNER_TEMP/source"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aws-provider-source
+          path: ${{ runner.temp }}/source/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: [targets, prepare]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The provider's module and build caches outgrow the runner's free disk.
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - id: go
+        run: echo "version=$(jq -er .goVersion packages/envoy/infra/aws-provider/pins.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: aws-provider-source
+          path: ${{ runner.temp }}/source
+      - name: Build ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+          NAME: ${{ matrix.name }}
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          packages/envoy/infra/aws-provider/build.sh build --work-dir "$RUNNER_TEMP/work" --output-dir "$RUNNER_TEMP/out" \
+            --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" --target "$TARGET"
+          cp "$RUNNER_TEMP/work/records/$NAME.json" "$RUNNER_TEMP/out/"
+          jq -r '"\(.target): built in \(.seconds) s, archive sha256 \(.archiveSha256)"' "$RUNNER_TEMP/out/$NAME.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aws-provider-${{ matrix.name }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: verify ${{ matrix.target }}
+    needs: [targets, build]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/envoy/infra/aws-provider
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: aws-provider-source
+          path: ${{ runner.temp }}/source
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: aws-provider-${{ matrix.name }}
+          path: ${{ runner.temp }}/target
+      - name: Check the schema the ${{ matrix.target }} binary returns
+        env:
+          NAME: ${{ matrix.name }}
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          packages/envoy/infra/aws-provider/build.sh verify --work-dir "$RUNNER_TEMP/work" \
+            --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" \
+            --archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"
+
+  assemble:
+    needs: [targets, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            packages/envoy/infra/aws-provider
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: aws-provider-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/parts
+      - name: Write the build record beside the archives
+        env:
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          mkdir "$RUNNER_TEMP/assets"
+          mv "$RUNNER_TEMP/parts/pulumi-resource-aws-v$VERSION-"*.tar.gz "$RUNNER_TEMP/assets/"
+          packages/envoy/infra/aws-provider/build.sh record \
+            --source-archive "$RUNNER_TEMP/assets/pulumi-resource-aws-v$VERSION-source.tar.gz" \
+            --records "$RUNNER_TEMP/parts" --output-dir "$RUNNER_TEMP/assets"
+          ls -l "$RUNNER_TEMP/assets"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aws-provider-assets
+          path: ${{ runner.temp }}/assets/
+          if-no-files-found: error
+          retention-days: 7
