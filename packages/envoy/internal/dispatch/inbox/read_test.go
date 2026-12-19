@@ -98,7 +98,7 @@ func request(reader, waitingOn, state string) inbox.Request {
 
 // TestReadKeepsTheViewersProjects: a viewer that does not see project SECRET gets none of its
 // asks under waiting_on anyone or waiting_on the person they wait on, and none of the reader's
-// threads of it, while a thread of no project stays; a viewer that sees every project gets them.
+// threads of it, while CORE's ask and thread stay; a viewer that sees every project gets them.
 func TestReadKeepsTheViewersProjects(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -108,17 +108,11 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	secretAsk := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
 		"question": "Hidden?", "asked_of": bob, "actor": sessionActor,
 	}, "")))
-	var secretThread, looseThread string
+	var secretThread string
 	if err := s.db.Pool.QueryRow(t.Context(), `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
 		values ($1, gen_random_uuid(), 'comment', 'SECRET', $2, now(), now() - interval '1 day')
 		returning thread_id::text`, alice, secretKey).Scan(&secretThread); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.db.Pool.QueryRow(t.Context(), `
-		insert into user_threads (login, thread_id, kind, replied_at, read_through)
-		values ($1, gen_random_uuid(), 'message', now(), now() - interval '1 day')
-		returning thread_id::text`, alice).Scan(&looseThread); err != nil {
 		t.Fatal(err)
 	}
 	holdsAsk := func(page inbox.Page, id string) bool {
@@ -138,9 +132,9 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 				t.Fatalf("%s, waiting on %s: SECRET's ask held %t, its thread held %t; want %t", test.name, waitingOn,
 					holdsAsk(page, secretAsk), holdsThread(page, secretThread), test.sees)
 			}
-			if !holdsThread(page, looseThread) || !holdsAsk(page, s.others[0]) {
-				t.Fatalf("%s, waiting on %s: the thread of no project held %t, CORE's ask held %t; want both", test.name, waitingOn,
-					holdsThread(page, looseThread), holdsAsk(page, s.others[0]))
+			if !holdsThread(page, s.unread) || !holdsAsk(page, s.others[0]) {
+				t.Fatalf("%s, waiting on %s: CORE's thread held %t, CORE's ask held %t; want both", test.name, waitingOn,
+					holdsThread(page, s.unread), holdsAsk(page, s.others[0]))
 			}
 		}
 	}

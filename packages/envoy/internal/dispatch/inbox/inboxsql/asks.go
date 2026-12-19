@@ -213,12 +213,11 @@ func ProjectVisible(projectExpr, viewer string) string {
 	return `(` + access.ProjectClause(projectExpr, viewer) + ` or (` + projectExpr + ` is null and ` + access.OpenClause(viewer) + `))`
 }
 
-// ThreadVisible passes a thread row u (user_threads) of a project the viewer bound at viewer sees,
-// or of no project: the row is the reader's own, and a thread of no project is a conversation the
-// reader wrote in, which no project's access list governs. A thread of a project the reader
-// lost, or never saw, keeps no subject and no newest reply on their Inbox.
+// ThreadVisible passes a thread row u (user_threads) of a project the viewer bound at viewer sees.
+// Every row names its project (user_threads.project_key is not null), so a thread of a project the
+// reader lost, or never saw, keeps no subject and no newest reply on their Inbox.
 func ThreadVisible(viewer string) string {
-	return `(u.project_key is null or ` + access.ProjectClause("u.project_key", viewer) + `)`
+	return access.ProjectClause("u.project_key", viewer)
 }
 
 // AskThreadTypeOf is the type an ask's thread row carries (displaymodel.MyReplyRow.AskType) for the ask
