@@ -365,10 +365,10 @@ func expectTaken(t *testing.T, what string, answer httpAnswer, want int) {
 // widenedEdits tries every edit of the spec that would introduce a shape through w's process, and
 // requires each refused: the edits route's insert of each whole widened block and of each shape's
 // content into its block, an anchored insert of a list into a requirement, the retype of a
-// decision holding a list into a requirement, the move of a list into a requirement, a replace
-// that writes a list where a one-paragraph requirement's text stands, and an accepted suggestion
-// whose replacement does the same. It runs before ordinary, whose edits change the text they aim
-// at.
+// decision holding a list into a requirement, the move of a list into a requirement, and a replace
+// that writes a list where a one-paragraph requirement's text stands. An accepted suggestion that
+// writes a list after a requirement's text must store no list inside it. It runs before ordinary,
+// whose edits change the text they aim at.
 func (w *rollWriter) widenedEdits(t *testing.T) {
 	t.Helper()
 	build := w.b.buildName(w.p)
@@ -388,8 +388,19 @@ func (w *rollWriter) widenedEdits(t *testing.T) {
 		w.edit(t, map[string]any{"op": "move", "block": w.blockID(t, "bullet_list", movedItem(s)), "after": moveTargetWords(s)}))
 	expectRefused(t, build+": the edits route's replace of a one-paragraph requirement's text with a list",
 		w.edit(t, map[string]any{"op": "replace", "find": replacedWords(s), "with": "- listed-replaced" + s + "\n"}))
-	expectRefused(t, build+": the accept of a suggestion that puts a list in a requirement",
-		w.suggestAndAccept(t, suggestedWords(s), suggestedWords(s)+"\n\n- listed-suggested"+s+"\n"))
+	// Both builds take this accept (200); what it must not do is store a list inside the
+	// requirement, which the stored load answers.
+	accepted := w.suggestAndAccept(t, suggestedWords(s), suggestedWords(s)+"\n\n- listed-suggested"+s+"\n")
+	t.Logf("%s: the accept of a suggestion that writes a list after a requirement's text: %s", build, accepted)
+	if accepted.status < 300 {
+		tree, err := pmdoc.Read(checkedPageStored(t, w.b.database, w.id).GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Fatalf("%s: the stored load after the accept does not read: %v", build, err)
+		}
+		if widened := widenedBlocks(tree); len(widened) > 0 {
+			t.Errorf("%s: the accept of a suggestion stored %v, blocks whose children break their type's paragraph+", build, widened)
+		}
+	}
 }
 
 // widenedUploads tries, through w's process, an upload of each widened block into the notes
