@@ -746,14 +746,14 @@
 // nothing; LEGION 2026-12-17 22:52Z), and row, the implementer's row at rolePlace(T, implementer),
 // holds a completion (a Commit or a Record): where PullRequest is closed without merging (a reopen is
 // a new pull request), or merged (into any branch) at another head than row's Commit, and the tree
-// does not linger, the event ends the hold (LEGION 2026-12-18 16:29Z and 17:48Z): where T's work is
-// on main (T on main, or PullRequest merged to main), T moves on as a report's move does, carrying
-// row's report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where
-// that head was already its PassedHead (the loader computes the fact at the passed head), the held
-// Commit staying in row and in the run's end for the close's unmerged heads (LEGION 20:12Z: no more
-// work is asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again
-// moved back with no report, its start owed with the words of the refusal the completion would have
-// had (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
+// does not linger, the event ends the hold (LEGION 2026-12-18 16:29Z and 17:48Z): where T's work is on
+// main (T on main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
+// report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
+// head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
+// staying in row and in the run's end for the close's unmerged heads (LEGION 20:12Z: no more work is
+// asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again moved
+// back with no report, its start owed with the words of the refusal the completion would have had
+// (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
 // place. Else at p's Head equal to row's Commit, T moves on as a report's move does, carrying row's
 // report under the implement word, telling Owner phase-finished and ending row's run, where the tree
 // does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at

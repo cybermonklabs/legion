@@ -108,7 +108,9 @@ func TestFixedSeedsReachEveryR9Input(t *testing.T) {
 		}
 	}
 	for _, c := range stepCases() {
-		walk(c.start, c.events)
+		for _, r := range c.runs() {
+			walk(r.start, r.events)
+		}
 	}
 	var missed []string
 	for _, input := range r9WorkflowInputs {
