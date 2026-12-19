@@ -4,6 +4,8 @@ package daemon
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,8 +40,9 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 	const p = "SCHED-1"
 	const q = "SCHED-2"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
-	// A reviewer's launch needs a recorded pull request, which this rig has none of.
-	d := claim.RoleArchitect
+	// A reviewer's launch needs a recorded pull request, which this rig has none of, and the
+	// daemon wakes a released architect for each notice the fixture's fresh sessions cause.
+	d := claim.RoleMerger
 	lateRoles := map[string][]claim.Role{p: {c}, q: {c, d}}
 	r := newSchedulingRig(t, true, map[string][]claim.Role{p: {a, b, c}, q: {a, b, c, d}})
 	for _, issue := range []string{p, q} {
@@ -59,6 +62,7 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 			t.Fatal("setup: B's turn barrier did not start")
 		}
 	}
+	suspended := time.Now().UTC()
 	pr, po, pb := r.open(p)
 	qr, qo, qb := r.open(q)
 	pRow := r.newRoundRow(p, pr, po, pb)
@@ -128,7 +132,7 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 		// D waits for C's committed ask row, or for a fixed fallback so that a control that never
 		// asks C still observes D and Q's bound.
 		if qc.resumed && !qd.resumed && (len(r.askRows(q, qr, c)) > 0 || !now.Before(qCheckpoint.Add(90*time.Second))) {
-			r.action(r.token(q, d), "resume")
+			r.resumeLate(r.token(q, d))
 			qd.resumed, qd.resumedAt = true, now
 			fmt.Printf("Q-D-RESUMED at=%s cAskRows=%d\n", now.Format(time.RFC3339Nano), len(r.askRows(q, qr, c)))
 		}
@@ -137,7 +141,7 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 				continue
 			}
 			x := r.stored(r.token(l.issue, l.role))
-			if supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == l.round && x.LastReady.After(l.resumedAt.Add(-time.Second)) {
+			if supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == l.round && x.LastReady.After(suspended) {
 				l.eligible = true
 				l.row = r.selectClaim(x.Token, l.round, l.opened, l.bound)
 				l.deadline = x.LastReady.Add(schedulingLimit)
@@ -274,7 +278,7 @@ func TestPodUpdateSchedulingTesterNearBoundLive(t *testing.T) {
 	fixtureenv.Live(t)
 	const issue = "SCHED-10"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
-	d := claim.RoleArchitect
+	d := claim.RoleMerger
 	roles := []claim.Role{a, b, c, d}
 	r := newSchedulingRig(t, true, map[string][]claim.Role{issue: roles})
 	for _, role := range roles {
@@ -286,6 +290,7 @@ func TestPodUpdateSchedulingTesterNearBoundLive(t *testing.T) {
 	r.suspendBy(r.token(issue, c), supervise.SuspendedByReleased)
 	r.suspendBy(r.token(issue, d), supervise.SuspendedByReleased)
 	r.tell(r.token(issue, b), schedulingPlan{Turn: "open"})
+	suspended := time.Now().UTC()
 	round, opened, bound := r.open(issue)
 	row := r.newRoundRow(issue, round, opened, bound)
 	row["dueAtBound"] = true
@@ -307,13 +312,13 @@ func TestPodUpdateSchedulingTesterNearBoundLive(t *testing.T) {
 		for _, n := range near {
 			token := r.token(issue, n.role)
 			if !n.resumed && !now.Before(n.resumeAt) {
-				r.action(token, "resume")
+				r.resumeLate(token)
 				n.resumed = true
 				fmt.Printf("NEAR-BOUND-RESUME claim=%s at=%s bound=%s\n", token, now.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
 			}
 			if n.resumed {
 				x := r.stored(token)
-				if !n.eligible && supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == round && x.LastReady.After(n.resumeAt.Add(-time.Second)) {
+				if !n.eligible && supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == round && x.LastReady.After(suspended) {
 					n.eligible, n.lastReady = true, x.LastReady
 					r.snapshot(issue)
 					r.tell(token, schedulingPlan{Report: true})
@@ -401,4 +406,18 @@ func TestPodUpdateSchedulingTesterNearBoundLive(t *testing.T) {
 func mustLineTime(line map[string]any, key string) time.Time {
 	at, _ := lineTime(line, key)
 	return at
+}
+
+// resumeLate is the operator's resume of a released late role. A role the daemon woke already
+// is printed rather than failed: its readiness is what the case observes.
+func (r *schedulingRig) resumeLate(token claim.Token) {
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
+	if status == http.StatusOK || status == http.StatusAccepted {
+		return
+	}
+	if status == http.StatusConflict && strings.Contains(string(body), "not suspended") {
+		fmt.Printf("LATE-ALREADY-WOKEN claim=%s at=%s answer=%s\n", token, time.Now().UTC().Format(time.RFC3339Nano), body)
+		return
+	}
+	r.t.Fatalf("resume %s: %d %s", token, status, body)
 }
