@@ -142,8 +142,8 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // Phase is the issue phase the task was queued for, which is what says whether the task is still
 // the work to do: it is carried here, persisted, because the task text is the workflow's to write.
 // A delivery of no phase — an operator's own, an architect's — is never dropped for the phase its
-// issue reaches, and a suspension does not take it either: it waits the suspension out and goes on
-// the resume (settle).
+// issue reaches, and an end of the claim's session does not take it either: it waits that end out
+// and goes on the start that brings the claim back (settle).
 type Delivery struct {
 	ID   string
 	Task string
@@ -223,8 +223,8 @@ type Delivery struct {
 	MarkedBy    string
 	ConfirmedAt time.Time
 	// Interrupted says a turn of the task was running when the process the claim recorded was let
-	// go (interrupted) — a death, a displacement, a repoint, a stall, a stale plugin, a held
-	// suspension's stop — so the task is sent behind the sentence that says so from then on: the
+	// go (interrupted) — a death, a displacement, a repoint, a stall, a stale plugin, an end
+	// that cuts turns — so the task is sent behind the sentence that says so from then on: the
 	// claim's untold record of that let-go while it tells, and interruptedTask after (message). The
 	// task text stays as the workflow wrote it.
 	Interrupted bool
@@ -1392,7 +1392,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		return m.relaunchAfterDrop(ctx)
 	}
 	// Nothing is sent to a process under a session its claim does not hold (holdRecorded, plan E's
-	// t-e-54): a claim the boot could not suspend, its stop refused, keeps its live process, and a
+	// t-e-54): a claim the boot could not end, its stop refused, keeps its live process, and a
 	// task sent to it would put that process to work under another claim's session, or one no claim
 	// holds (review round 12 of #4220). The task waits, unsent and charged nothing, and the next
 	// decision asks again, so an operator's settle of the name sends it. A store that does not
@@ -1951,7 +1951,7 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 // The task goes whether or not a turn has taken it. Unsent, every send already drops it while
 // the issue waits (sendPending asks StepStands first), but the return puts the issue back in that
 // same phase at the same run, where the step stands again, and a task held back the whole
-// wait — behind a suspension, an answered update round, a paced launch, a stale plugin or a turn
+// wait — behind a session's end, an answered update round, a paced launch, a stale plugin or a turn
 // that outlives the wait — would then reach the worker before the return's own start is given
 // its slot. Taken, the turn that took it runs on, and a death that takes it back marked
 // interrupted would send it again the same way. So it goes here, as a newer task retires one a
@@ -2011,7 +2011,7 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 }
 
 // RetireLookTask retires the pending task of look when the look fence rejects it, and answers
-// whether it retired one. It runs in every state of a claim (suspended, failed, idle included).
+// whether it retired one. It runs in every state of a claim (queued, failed, idle included).
 // It answers ErrTaskSending while a send of that task is in flight, leaves a confirmed task to
 // settle at its turn's end, and otherwise retires the task, disarms TimerTurn, clears
 // answeredBusy, answers the restart's question and gives a claim left holding nothing its
@@ -2825,9 +2825,9 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 }
 
 // settle retires a delivery whose life is over, and runs around every decision. The first two rules
-// hold however the claim got where it is — the turn ending, a suspension — and hold again at once
-// for a claim restored from a store a crash left in between: a confirmed delivery lives exactly as
-// long as its turn, and a suspended claim holds no task the suspension finished. A death takes
+// hold however the claim got where it is — the turn ending, an end of the session — and hold again
+// at once for a claim restored from a store a crash left in between: a confirmed delivery lives
+// exactly as long as its turn, and a queued claim holds no task its end finished. A death takes
 // the task whose turn it ended back first (interrupted), so the confirmed-turn rule finds nothing
 // to retire. A death that leaves the claim failed can still reach the conditional ended-look rule
 // below. An update round's replacement holds the process it is about to end
@@ -2963,7 +2963,7 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 // so the agent is told to carry on from where the turn stopped, not start over. It is the record's
 // own sentence for a task whose turn was cut off (relaunchSentence), under cause, the cause the
 // claim's record names (EndedWork.Cause): the let-go that took the task back, whichever path that
-// was — a death, a displacement, a repoint, a stall, a stale plugin, a suspension — rather than
+// was — a death, a displacement, a repoint, a stall, a stale plugin, an end of the session — rather than
 // the last death's words, which named a death for every one of them. It says what that end took
 // with it: a tool call in flight answered nobody, and the daemon cannot say which subagents and
 // background jobs went with the process, so it says that every one of them is gone, none of which

@@ -17,14 +17,14 @@ package supervise
 // (podStartFailed ends a hold whose start failed), and from that start until its load ends,
 // which is podLoadSettle after its agent's registration (register moves the claim out of
 // booting, and a timer of the gate's own ends the load: PodStarts.settle), or an end of the
-// process before that: a death, a relaunch at a new generation, a failure, a suspension or a
-// retirement. Every decision of a machine ends by reading which (Machine.unlock, endPodLoad),
+// process before that: a death, a relaunch at a new generation, a failure or an end of the
+// claim's session. Every decision of a machine ends by reading which (Machine.unlock, endPodLoad),
 // so a path added later keeps the rule by ending its decision, as the refresh lane's credit is
 // kept (endRefreshLane).
 //
 // No start waits under its machine's lock. A start the gate cannot grant where it asks parks on
 // the machine, as the wake pacing parks a launch (askPod, wake.park): the claim stays written
-// launching with no process and the decision ends, so a suspension, a release or a close of the
+// launching with no process and the decision ends, so a session's end, a release or a close of the
 // claim, and every reader of it, finds the machine free, and the outbox row that raised the
 // launch finishes and frees its issue's lane. The grant reaches the machine as a timer's firing
 // does, an event of its own (TimerPodStart) posted from a goroutine outside the gate's lock, and
@@ -41,9 +41,9 @@ package supervise
 // carries the hold the machine recorded (Machine.unlock, endPodPark), as it reads the end of a
 // load, so a path added later that drops or replaces the wake takes the start out by ending its
 // decision. The cut names its end in the line of a launch cut short, read from what the decision
-// left of the claim: a suspension, including a pause's stop, as a suspension; a retirement —
-// a close of the issue or of the tree, an operator's close — as a
-// retirement; a failure of the claim as an end of its process; and a claim still live — a park
+// left of the claim: an end of its session — a stop, a pause's stop, a close of the issue or of
+// the tree, an operator's close — as an end; a failure of the claim as an end of its process;
+// and a claim still live — a park
 // that replaced this one, the pause's gate holding the launch at its grant, a relaunch, the
 // daemon's stop — as a failed launch. A start still waiting leaves the queue; one granted and not
 // yet run gives the pod on, and the start granted next at once names that end as what ended its
@@ -129,7 +129,7 @@ const (
 )
 
 // podLaunchCutShortLine is the line of a parked start that something took out of the gate before
-// it ran, naming what did by the end its cut passes (endPodPark): a suspension, a retirement, a
+// it ran, naming what did by the end its cut passes (endPodPark): an end of its claim's session, a
 // failure of its claim, or anything that leaves the claim live — a park that replaced it, the
 // pause's gate at its grant, a relaunch, the daemon's stop.
 const podLaunchCutShortLine = "supervise: launch cut short while it waited for its issue pod's start; its start left the gate"
@@ -393,7 +393,7 @@ func (g *PodStarts) started(h *podHold, line podLoadLine) {
 }
 
 // settle is h's agent registered: its load ends the gate's loadSettle from now (settled), unless
-// an end of its process, its suspension or its retirement comes first (end), and a settle already
+// an end of its process or of its claim's session comes first (end), and a settle already
 // under way is left as it is. The registration stops the bound, which holds a load only until its
 // agent registers (podLoadBound): the pod is held until the settle ends. It answers whether the
 // load has ended already, which the machine reads as its record of the load to drop.
@@ -422,7 +422,7 @@ func (g *PodStarts) settled(h *podHold) {
 }
 
 // end is h's hold ended by its machine, for why: a start that failed (podStartFailed), or a load
-// an end of its process, its suspension or its retirement ended (endLoad). A load its settle
+// an end of its process or of its claim's session ended (endLoad). A load its settle
 // ended already is left as it is (finish).
 func (g *PodStarts) end(h *podHold, why podHoldEnd) {
 	g.mu.Lock()
@@ -611,7 +611,7 @@ func (m *Machine) adoptPodLoad() {
 // A try that waits stops the process its launch let go as it parks (stopLetGo), as a try whose
 // start failed stops it: that process is let go and still running (letGo, previous), and what
 // replaces it in the runtime is the grant's start, so a park that something ends before its grant
-// — a suspension, a retirement, a relaunch — would leave it running with no claim recording it,
+// — an end of the claim's session, a relaunch — would leave it running with no claim recording it,
 // and while the park lasts it would hold what the other role's load needs. A stop the runtime
 // refuses, or that the try's own context cuts short, leaves the try parked all the same, as every
 // caller of stopPrevious goes on: the refusal is recorded (stopUnconfirmed) and logged at Warn,
@@ -686,14 +686,14 @@ func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHo
 
 // endPodPark takes the start this machine parked at its issue pod's gate (Machine.podPark) out of
 // the gate once the wake that carried it is off the machine: dropped or replaced by the decision
-// that is ending, whatever path did so — a suspension, a retirement, a let-go of the claim's
+// that is ending, whatever path did so — an end of the claim's session, a let-go of the claim's
 // process, a park of the wake pacing's or of the pause's gate, the daemon's stop (podStartDue) —
 // or by an earlier launch's let-go that a new try now replaces (askPod). A wake that still
 // carries the hold keeps it, and the grant clears the record as it runs the start (podStartDue).
 // It is the end of every decision (Machine.unlock), so no path that drops the wake has to name it.
 //
-// The end the cut passes is read from what the decision left of the claim: suspended is a
-// suspension, retired a retirement, failed an end of the process the launch was to start, and a
+// The end the cut passes is read from what the decision left of the claim (podEndFor): queued is
+// an end of its session, failed an end of the process the launch was to start, and a
 // claim still live a failed launch. A start still waiting leaves the queue, and one granted that
 // its machine has not run yet gives the pod to the next start, whose start line names that end as
 // what ended its wait (PodStarts.cancel). The grant's arming goes with the record (TimerPodStart),
@@ -747,11 +747,11 @@ func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 // decision, a launch owed (pauseGate, pauseStopDue).
 //
 // A grant whose start's work the issue left during the park starts nothing either, by the rule
-// every park's end keeps (startLeftWhileParked): the claim is suspended for the daemon, and the
-// hold, which the wake gave up but the machine still records, leaves the gate at the end of this
-// decision as a suspension's (endPodPark), so the pod goes to the next start that waits. The
-// exception is that rule's own: a claim that holds a task of work its issue still holds, queued
-// during the park, goes on with the granted launch, for that task.
+// every park's end keeps (startLeftWhileParked): the daemon ends the claim's session and leaves
+// it queued, and the hold, which the wake gave up but the machine still records, leaves the gate
+// at the end of this decision as an end's (endPodPark), so the pod goes to the next start that
+// waits. The exception is that rule's own: a claim that holds a task of work its issue still
+// holds, queued during the park, goes on with the granted launch, for that task.
 func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	if waiting == nil || waiting.park == nil {
@@ -824,7 +824,7 @@ func (m *Machine) podStartFailed(hold *podHold) {
 // records. A claim still booting with that load's process is loading still. One registered or
 // later with it settles: its load ends podLoadSettle after the registration, at a timer of the
 // gate's own (PodStarts.settle), and the record is dropped once the gate says that settle ended
-// it, which writes nothing here. Anything else ends the load now: a claim suspended or queued,
+// it, which writes nothing here. Anything else ends the load now: a claim queued,
 // or one whose process ended — it died, its claim failed, or a relaunch moved the claim past it —
 // during its load or its settle alike. A process the runtime has reported gone ended its load
 // whatever state the claim still reads (processGone): a relaunch the wake pacing parks keeps the

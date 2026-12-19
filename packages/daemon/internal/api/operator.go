@@ -357,9 +357,9 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // asked nothing of the machine.
 //
 // The decision runs on a context of its own (decision), so the route's answer does not cancel it:
-// it outlives the caller's connection, it ends at the daemon's drain, and a suspension cancels the
-// start it runs, as it cancels every start (supervise's stopStart). It takes a store mark of its
-// own (pg.Worker), because it runs on a goroutine beside the request. The claim
+// it outlives the caller's connection, it ends at the daemon's drain, and an end of the claim's
+// session cancels the start it runs, as it cancels every start (supervise's stopStart). It takes a
+// store mark of its own (pg.Worker), because it runs on a goroutine beside the request. The claim
 // stays recorded as a route's decision (RouteDecisions) until that decision ends, as it stayed
 // while the route waited for it, so the daemon's stop treats the claim as it did before. Where
 // the route answered before the end, the end is logged (logStartEnded), and the claim's state —
@@ -632,7 +632,7 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
 // in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) shown claims whose token
 // sorts after `after` in byte order. A page names the next token while more follow. Without a
-// parameter, the route returns all shown claims: live claims and retired claims of open or
+// parameter, the route returns all shown claims: live claims and over claims of open or
 // lingering trees. A token or an issue beside another parameter, or an invalid limit, is
 // refused with 400.
 //

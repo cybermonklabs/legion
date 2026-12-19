@@ -324,7 +324,7 @@ lingering it reports a real look pending, holds another role's turn, and proves 
 control pod is released while that role's pod stays. It then stops both roles and checks that a
 real changed jj workspace makes the launcher's unowned-pod read decline the release. The decline's
 workspace-kept notice then keeps the pod by a different hold per standing: outside a lingering tree
-it waits for the suspended architect, and that pending delivery to a role of the pod keeps the pod
+it waits for the queued architect, and that pending delivery to a role of the pod keeps the pod
 before its disk is weighed (`IdleHoldUnownedDelivery`, `workflow/idle.go`); in a lingering tree the
 notice goes to the controller, and the decline itself keeps the pod (`IdleHoldUnownedUnpushedWork`).
 After the change clears and a real checker turn makes the decline stale, a lingering tree's pod goes

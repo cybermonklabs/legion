@@ -242,7 +242,7 @@ type RoleClaim struct {
 	// that reading found background work of the session's own running; and when the phase
 	// reminder armed in that session is due, zero when none was live. The kinds that report
 	// named (activity_kinds) are no part of this read: a rule over a run asks whether such work
-	// is running, never what it is, where the idle release names the kinds in the hold it
+	// is running, never what it is, where the close of a left pod names the kinds in the hold it
 	// records.
 	//
 	// A report an earlier process of this claim made is no report, and these three read as the

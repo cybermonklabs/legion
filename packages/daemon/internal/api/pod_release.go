@@ -17,7 +17,7 @@ import (
 )
 
 // The routes of a person's confirmation that the workspace of an issue pod no path can read may go
-// (the workspace-release-confirmation entry). An idle release, the close of a left pod and an
+// (the workspace-release-confirmation entry). The unowned-pod release, the close of a left pod and an
 // update round over a drift that does not break the pod each read the issue's workspace before they
 // delete the pod's disk. Where no path of the pod can make that read, the daemon keeps the pod,
 // records the observation and tells the issue's architect and the project's controller once

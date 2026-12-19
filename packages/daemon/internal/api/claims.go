@@ -37,7 +37,7 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	// ShownClaims is the live claims and over claims of open or lingering trees.
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	// ShownClaimsPage is a keyset page of the same claims.
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
@@ -48,7 +48,7 @@ type Supervisor interface {
 	// the placement of a caller by its pod's issue.
 	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
 	// TreeLiveClaims is the claims of tree the store reads through its claims_live index, which
-	// leaves none out now that no claim is retired: what an operator's close of the tree reads, of
+	// leaves out every over claim (claims.over): what an operator's close of the tree reads, of
 	// which it stops each whose session has not ended (treeOthers).
 	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
 	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
@@ -512,13 +512,14 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // container outlived its stop — would otherwise add its provider's refusals to the run the daemon
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
-// answered 409 CLAIM_RETIRED, whether the daemon still holds the claim's machine (supervise refuses
-// the report) or not (the stored claim is read). A token of an earlier launch is refused
-// InvalidBootToken; a report for another generation is refused StaleGeneration while the machine
-// is held and InvalidBootToken once it is not. The visibility route uses the same check so a
-// stale pane cannot read through the newer launch; its retired claim's 409 says the read was
-// refused rather than that a report was not recorded (bootOperation.retiredRefusal).
+// turnOutcome). The current boot token of a claim whose session has ended (queued), reporting for
+// that launch's generation, is answered 409 CLAIM_RETIRED, the code's wire name, whether the
+// daemon still holds the claim's machine (supervise refuses the report) or not (the stored claim
+// is read). A token of an earlier launch is refused InvalidBootToken; a report for another
+// generation is refused StaleGeneration while the machine is held and InvalidBootToken once it
+// is not. The visibility route uses the same check so a stale pane cannot read through the newer
+// launch; its 409 for a claim whose session has ended says the read was refused rather than that
+// a report was not recorded (bootOperation.endedRefusal).
 func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
 	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
@@ -806,10 +807,11 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // of those claims for its contract: the stale-plugin lane posts them nothing and their stale
 // registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
 // supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
-// issue gets after its idle release is what brings one: a pod on an older image opens no update
-// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
-// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
+// sweep would ever make it true. Only a new image moves such a worker's plugin, and the issue's
+// next pod — made after a backlog and todo, a pod loss, or an update round that breaking drift
+// opens — is what brings one: a pod on an older image opens no update round and keeps working
+// (dispatch://INFRA-4754), so a refusal here would hold the worker's grants, its handoff_complete
+// and its ready for as long as its pod runs. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it
 // already speaks to, so while the round is open the daemon serves the claim on its previous

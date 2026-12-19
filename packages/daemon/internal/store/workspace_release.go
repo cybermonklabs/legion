@@ -25,8 +25,8 @@ import (
 // (WorkspaceReleaseRecordsOfProjectTx). Migration 20261207034849_workspace_no_reader made the two
 // tables. Nothing deletes a row: the records outlive the decline and the pod.
 
-// PodReleaseAct is an act that deletes an issue pod's disk after it reads the workspace: the idle
-// release, the close of a left pod, and an update round over a drift that does not break the pod.
+// PodReleaseAct is an act that deletes an issue pod's disk after it reads the workspace: the
+// unowned-pod release, the close of a left pod, and an update round over a drift that does not break the pod.
 // It is what an observation says read the pod (workspace_no_reader_observations.operation) and the
 // act a confirmation last let through at that act's decision
 // (workspace_release_confirmations.used_act).
