@@ -482,6 +482,7 @@ func (tr *tracer) site(pos token.Pos) report.Site {
 // exportSinks exports the object fact of each exported function, field and variable of the
 // package the rule followed, so the packages that import it follow what they pass and store there.
 func (tr *tracer) exportSinks() {
+	tr.sinkParams, tr.sinkVars = nil, nil // control (j): the package exports no sink fact
 	for fn, params := range tr.sinkParams {
 		fact := &sinkParams{}
 		for _, index := range slices.Sorted(maps.Keys(params)) {
