@@ -3,7 +3,6 @@ package storetest
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -11,11 +10,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -66,9 +62,7 @@ var teardownEndBound = regexp.MustCompile(`storetest: drop database (\S+): still
 // Once the child has ended, any binary's sweep may drop the databases it left. The row drops them
 // itself, on the server directly, passing over each that is already gone (dropDatabases), and
 // reads only the child's: the drops of the child's run that the relay held, and the template the
-// child names, never another statement the relay held. On Linux, where storetest reads run
-// records (runs_linux.go), a sweep in this process of the child's records, in a TMPDIR of the
-// row's own, drops them first, and the row's drops must still pass.
+// child names, never another statement the relay held.
 //
 // It waits about 90 s, to the child's bound, and only on its child, so it runs beside this
 // package's other rows that only wait on a child (t.Parallel), which Go starts once the package's
@@ -92,7 +86,6 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	server := shared.server
 	server.Host = relay.address()
 	direct := openPostgresConn(t)
-	temp := t.TempDir()
 	var output bytes.Buffer
 	var left []string
 	testcleanup.Add(t, func() { dropDatabases(t, direct, left...) })
@@ -100,7 +93,7 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	bound := teardownEndChildTimeout + testdb.TeardownGrace
 	ctx := testwait.Context(t)
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTheTeardownEndsAtItsBoundChild$", "-test.timeout="+teardownEndChildTimeout.String(), "-test.v")
-	child.Env = append(os.Environ(), DatabaseURLEnv+"="+server.String(), teardownEndChildEnv+"=1", "TMPDIR="+temp)
+	child.Env = append(os.Environ(), DatabaseURLEnv+"="+server.String(), teardownEndChildEnv+"=1")
 	child.Stdout, child.Stderr = &output, &output
 	err := child.Run()
 	for _, hold := range relay.holds() {
@@ -162,16 +155,6 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 		}
 	}
 	t.Logf("the child's Run named %s at its teardown's bound, which its lines say came %s after its tests began (the bound: %s)", strings.Join(named, " and "), came[named[0]], bound)
-	if runtime.GOOS != "linux" {
-		return
-	}
-	var swept bytes.Buffer
-	sweepOrphans(context.Background(), direct, filepath.Join(temp, "storetest-runs-"+strconv.Itoa(os.Geteuid())), "", &swept)
-	for _, name := range named {
-		if databaseExists(t, direct, name) {
-			t.Fatalf("a sweep of the ended child's records kept %s:\n%s", name, &swept)
-		}
-	}
 }
 
 // TestTheTeardownEndsAtItsBoundChild is the child of

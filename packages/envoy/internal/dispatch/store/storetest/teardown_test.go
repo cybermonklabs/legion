@@ -1,5 +1,3 @@
-//go:build linux
-
 package storetest
 
 import (
@@ -7,22 +5,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -30,14 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of this file read the sweep of the databases that ended runs left (sweepOrphans). A
-// row that starts copies of this test binary gives them a TMPDIR of the row's own (runsTemp), so
-// their run records are there and only the row's copies read them: a binary beside the row, under
-// another TMPDIR, keeps each of the copies' databases, whose binary it cannot tell has ended. A
-// row that sweeps in this process makes its records in a directory of its own in the same way.
+// The rows of this file read the sweep of the databases that ended runs left (sweepOrphans) and
+// the run's lock that a binary's owner connection holds (claimRun). A row that starts copies of
+// this test binary gives each a TMPDIR of its own, as each sandboxed test action of a Bazel run
+// has: what a copy's sweep reads is on the server, not in a directory two copies share.
 
 // runsChildEnv selects TestARunsDatabasesChild in a copy of this test binary and names its part:
-// "holder", "sweeper", "starter" or "user".
+// "holder" or "sweeper".
 const runsChildEnv = "STORETEST_RUNS_CHILD"
 
 // runsGatesEnv names the directory of the gate files a runs copy waits for.
@@ -45,19 +39,6 @@ const runsGatesEnv = "STORETEST_RUNS_GATES"
 
 // runsResweepEnv, where set, has a holder sweep again once its resweep gate exists.
 const runsResweepEnv = "STORETEST_RUNS_RESWEEP"
-
-// runsUserURLEnv and runsUserMarkEnv name, to the process a starter starts (the user), the URL of
-// the starter's clone and the row the starter wrote in it.
-const (
-	runsUserURLEnv  = "STORETEST_RUNS_USER_URL"
-	runsUserMarkEnv = "STORETEST_RUNS_USER_MARK"
-)
-
-// runsStarted is the line in which a starter names its user's pid and the clone the user reads.
-var runsStarted = regexp.MustCompile(`storetest runs: the starter started its user, pid (\d+), on (\S+)`)
-
-// runsUserRead is the line a user writes once it has read the starter's row.
-const runsUserRead = "storetest runs: the user read the starter's row"
 
 // runsFromKey is the key of the template of a holder's own (OpenFrom).
 const runsFromKey = "storetest runs: OpenFrom"
@@ -73,10 +54,7 @@ const sweepEnded = "storetest: the sweep of the databases that ended runs left e
 // clone of that (OpenFrom), and writes runsReady once its own sweep has ended. It then waits for
 // its continue gate, sweeping again first where runsResweepEnv says, and reads its row and clones
 // its template again, which fails where a sweep dropped either. A sweeper opens a store, so its
-// sweep runs, and waits for its exit gate once that sweep has ended. A starter opens a store,
-// writes a row in it and starts a user, a process of this test binary that opens no store of its
-// own and holds no session on the starter's clone, then waits to be killed. A user waits for its
-// use gate, then reads the starter's row on a connection of its own. It runs only in a process
+// sweep runs, and waits for its exit gate once that sweep has ended. It runs only in a process
 // that one of those rows starts.
 func TestARunsDatabasesChild(t *testing.T) {
 	part := os.Getenv(runsChildEnv)
@@ -85,20 +63,6 @@ func TestARunsDatabasesChild(t *testing.T) {
 	}
 	gates := os.Getenv(runsGatesEnv)
 	ctx := context.Background()
-	if part == "user" {
-		awaitGateFile(t, "the user's use", filepath.Join(gates, "use"))
-		conn, err := pgx.Connect(ctx, os.Getenv(runsUserURLEnv))
-		if err != nil {
-			t.Fatalf("connect to the starter's clone: %v", err)
-		}
-		defer conn.Close(ctx)
-		var read string
-		if err := conn.QueryRow(ctx, "select mark from storetest_runs_mark").Scan(&read); err != nil || read != os.Getenv(runsUserMarkEnv) {
-			t.Fatalf("read the starter's row: %q, %v; want %q", read, err, os.Getenv(runsUserMarkEnv))
-		}
-		t.Log(runsUserRead)
-		return
-	}
 	database := Open(t)
 	if part == "sweeper" {
 		awaitSweepsEnded(t)
@@ -116,22 +80,6 @@ func TestARunsDatabasesChild(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, "select current_database()").Scan(&clone); err != nil {
 		t.Fatalf("read the name of the copy's clone: %v", err)
 	}
-	if part == "starter" {
-		log, err := os.Create(filepath.Join(gates, "user.log"))
-		if err != nil {
-			t.Fatalf("make the user's log: %v", err)
-		}
-		user := exec.Command(os.Args[0], "-test.run=^TestARunsDatabasesChild$", "-test.v", "-test.timeout="+rowChildTimeout.String())
-		user.Env = append(os.Environ(), runsChildEnv+"=user", runsUserURLEnv+"="+databaseURL(shared.server, clone), runsUserMarkEnv+"="+mark)
-		user.Stdout, user.Stderr = log, log
-		if err := user.Start(); err != nil {
-			t.Fatalf("start the user: %v", err)
-		}
-		_ = log.Close()
-		t.Logf("storetest runs: the starter started its user, pid %d, on %s", user.Process.Pid, clone)
-		awaitGateFile(t, "the starter's exit, which the row never opens,", filepath.Join(gates, "exit"))
-		return
-	}
 	OpenFrom(t, runsFromKey, rowMigrate)
 	templates.Lock()
 	template := templates.byKey[runsFromKey].name
@@ -145,9 +93,6 @@ func TestARunsDatabasesChild(t *testing.T) {
 		awaitSweepsEnded(t)
 	}
 	awaitGateFile(t, "the holder's continue", filepath.Join(gates, "continue"))
-	// The row ended every session of this copy, and a pool can hand out a connection whose session
-	// the server ended, so the holder reads on connections of its own, as a process that
-	// reconnects does.
 	conn, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, clone)))
 	if err != nil {
 		t.Fatalf("connect to the holder's clone %s once the sweeps ended: %v", clone, err)
@@ -177,52 +122,14 @@ func awaitSweepsEnded(t *testing.T) {
 	})
 }
 
-// runsTemp is a directory of the row's own on a local filesystem, where a run record's lock is the
-// kernel's alone (untrustedRecords): the test's temporary directory, or one under /tmp where that
-// is not on one, as in a pod whose TMPDIR is on 9p. A row skips outside CI where neither is.
-func runsTemp(t *testing.T) string {
+// startRunsChild starts a copy that runs TestARunsDatabasesChild as part, with env added, under a
+// TMPDIR of its own, which holds its gate files too, and answers that TMPDIR.
+func startRunsChild(t *testing.T, admin *pgx.Conn, s scheme, digest, name, part string, env ...string) (*rowChild, string) {
 	t.Helper()
-	dir := t.TempDir()
-	if onLocalFilesystem(dir) {
-		return dir
-	}
-	made, err := os.MkdirTemp("/tmp", "storetest-runs-row-")
-	if err != nil {
-		t.Fatalf("make a directory of the row's own under /tmp: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = os.RemoveAll(made) })
-	if !onLocalFilesystem(made) {
-		testdb.SkipOutsideCI(t, "neither %s nor %s is on a local filesystem, where a run record's lock is the kernel's alone", dir, made)
-	}
-	return made
-}
-
-func onLocalFilesystem(dir string) bool {
-	var stat unix.Statfs_t
-	return unix.Statfs(dir, &stat) == nil && localFilesystems[int64(stat.Type)]
-}
-
-// recordsIn is the run records' directory of a binary whose TMPDIR is temp (runRecords), made.
-func recordsIn(t *testing.T, temp string) string {
-	t.Helper()
-	dir := filepath.Join(temp, "storetest-runs-"+strconv.Itoa(os.Geteuid()))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("make the run records' directory %s: %v", dir, err)
-	}
-	return dir
-}
-
-// startRunsChild starts a copy that runs TestARunsDatabasesChild as part, under the TMPDIR temp,
-// with the gates of a directory of its own under temp, and with env added.
-func startRunsChild(t *testing.T, admin *pgx.Conn, s scheme, digest, temp, name, part string, env ...string) (*rowChild, string) {
-	t.Helper()
-	gates := filepath.Join(temp, "gates-"+name)
-	if err := os.Mkdir(gates, 0o700); err != nil {
-		t.Fatalf("make the gates of the copy %s: %v", name, err)
-	}
+	temp := t.TempDir()
 	child := startRowChild(t, admin, name, rowSet(s, digest, ""), []string{"-test.run=^TestARunsDatabasesChild$", "-test.v"},
-		append([]string{runsChildEnv + "=" + part, runsGatesEnv + "=" + gates, "TMPDIR=" + temp}, env...)...)
-	return child, gates
+		append([]string{runsChildEnv + "=" + part, runsGatesEnv + "=" + temp, "TMPDIR=" + temp}, env...)...)
+	return child, temp
 }
 
 // openGate makes the gate file name in gates.
@@ -245,20 +152,16 @@ func holderDatabases(t *testing.T, child *rowChild) []string {
 	return []string{clones[0].database, clones[1].database, clones[1].template}
 }
 
-// endSessions ends every backend of the copy child, its admin, template and sweep connections and
-// each connection to one of databases, as a server that restarts or an idle_session_timeout ends a
-// running binary's sessions, and waits until Postgres lists none of them.
-func endSessions(t *testing.T, admin *pgx.Conn, child *rowChild, databases []string) {
+// awaitSessionsEnd waits until Postgres lists no session of the copy child that exited: none of its
+// owner, admin, template and sweep connections, and none on one of databases. The server ends a
+// session of a killed process once it reads the closed socket, and only then lets its locks go.
+func awaitSessionsEnd(t *testing.T, admin *pgx.Conn, child *rowChild, databases []string) {
 	t.Helper()
 	pid := child.cmd.Process.Pid
-	applications := []string{"storetest admin " + strconv.Itoa(pid), templateApplicationName(pid), sweepApplicationName(pid)}
-	const theirs = `pid <> pg_backend_pid() and (application_name = any($1) or datname = any($2))`
-	if _, err := admin.Exec(context.Background(), "select pg_terminate_backend(pid) from pg_stat_activity where "+theirs, applications, databases); err != nil {
-		t.Fatalf("end the sessions of the copy %s: %v", child.name, err)
-	}
+	applications := []string{ownerApplicationName(pid), "storetest admin " + strconv.Itoa(pid), templateApplicationName(pid), sweepApplicationName(pid)}
 	testwait.Until(t, "the sessions of the copy "+child.name+" to end", func() (int, bool) {
 		var left int
-		if err := admin.QueryRow(context.Background(), "select count(*) from pg_stat_activity where "+theirs, applications, databases).Scan(&left); err != nil {
+		if err := admin.QueryRow(context.Background(), "select count(*) from pg_stat_activity where application_name = any($1) or datname = any($2)", applications, databases).Scan(&left); err != nil {
 			t.Fatalf("count the sessions of the copy %s: %v", child.name, err)
 		}
 		return left, left == 0
@@ -266,31 +169,40 @@ func endSessions(t *testing.T, admin *pgx.Conn, child *rowChild, databases []str
 }
 
 // TestABinaryKilledMidRunLeavesDatabasesTheNextBinaryDrops: a binary killed while it runs leaves
-// its databases on the server, and the next binary's sweep drops them once nothing holds the
-// killed binary's run record. A copy (the holder) clones Open's template, makes a template of its
-// own and clones that, and is killed. Its three databases must still be on the server then, since
-// no binary but the row's copies reads the row's records. A second copy's sweep must drop each of
-// them, write a line naming it, and remove the killed copy's record. A sweep that keeps the
-// databases of every run fails here, as main's binaries, which sweep none, would.
+// its databases on the server, and the next binary's sweep drops them once the server has ended
+// the killed binary's owner session, whatever temporary directory either runs in. A copy (the
+// holder) clones Open's template, makes a template of its own and clones that, and is killed. Its
+// three databases must still be on the server once the server has ended its sessions. A second
+// copy, under another TMPDIR, as a second sandboxed test action of a Bazel run has, must drop each
+// of them with its sweep and write a line naming it. A sweep that keeps the databases of every
+// run fails here, as main's binaries, which sweep none, would, and so does one that reads a record
+// of the run in its own TMPDIR. Both copies sign in as a login of the row's own (rowLogin), so no
+// sweep of another binary on the server, whose login is another, drops the killed copy's databases
+// before the second copy's sweep reads them.
 func TestABinaryKilledMidRunLeavesDatabasesTheNextBinaryDrops(t *testing.T) {
 	t.Parallel()
+	role, password := rowLogin(t, openPostgresConn(t), "login createdb")
+	server := shared.server
+	server.User = url.UserPassword(role, password)
+	signIn := DatabaseURLEnv + "=" + server.String()
 	s := rowScheme(t)
 	admin := rowAdmin(t, s)
 	digest := rowDigest(t)
-	temp := runsTemp(t)
-	killed, _ := startRunsChild(t, admin, s, digest, temp, "killed", "holder")
+	killed, killedTemp := startRunsChild(t, admin, s, digest, "killed", "holder", signIn)
 	left := holderDatabases(t, killed)
 	run := runOf(t, left[0])
 	if err := killed.cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the copy %s: %v", killed.name, err)
 	}
 	testwait.Receive(t, "the killed copy to exit", killed.exited)
+	awaitSessionsEnd(t, admin, killed, left)
 	for _, name := range left {
 		if !databaseExists(t, admin, name) {
 			t.Fatalf("the killed copy's database %s was gone before the next binary started, so this row proves nothing:\n%s", name, killed.report())
 		}
 	}
-	sweeper, gates := startRunsChild(t, admin, s, digest, temp, "sweeper", "sweeper")
+	sweeper, sweeperTemp := startRunsChild(t, admin, s, digest, "sweeper", "sweeper", signIn)
+	t.Logf("storetest runs: the killed copy ran under TMPDIR %s, and the next binary runs under TMPDIR %s", killedTemp, sweeperTemp)
 	testwait.Until(t, "the next binary's sweep to end", func() (string, bool) {
 		sweeper.mustRun(t, "its sweep ended")
 		return "", strings.Contains(sweeper.output.String(), sweepEnded)
@@ -304,10 +216,7 @@ func TestABinaryKilledMidRunLeavesDatabasesTheNextBinaryDrops(t *testing.T) {
 			t.Fatalf("the next binary's sweep wrote no line %q for the database it dropped:\n%s", line, sweeper.report())
 		}
 	}
-	if record := filepath.Join(recordsIn(t, temp), run); fileExists(t, record) {
-		t.Fatalf("the killed copy's record %s is still there once no database of its run is left", record)
-	}
-	openGate(t, gates, "exit")
+	openGate(t, sweeperTemp, "exit")
 	if err := sweeper.wait(t); err != nil {
 		t.Fatalf("the copy %s failed: %v\n%s", sweeper.name, err, sweeper.report())
 	}
@@ -315,26 +224,23 @@ func TestABinaryKilledMidRunLeavesDatabasesTheNextBinaryDrops(t *testing.T) {
 }
 
 // TestTwoBinariesRunsNeverDropEachOthers: a binary's sweep never drops a database of a binary that
-// still runs, even once the server has ended every session of that binary, since a run is kept
-// while a process holds its record, whatever Postgres says. Two copies (holders) each clone Open's
-// template and write a row in that clone, and make a template of their own, closed to connections,
-// and a clone of that. The row ends every session of the first, then starts the second, whose
-// sweep reads the first's databases; it ends every session of the second, then has the first sweep
-// again, reading the second's. Every database of both must then still be on the server, no sweep
-// may have written a line that dropped one, and each copy must read its row back and clone its
-// template again. A sweep that took a lost session for a binary's end fails here.
+// still runs, since that binary's owner connection holds its run's lock. Two copies (holders), each
+// under a TMPDIR of its own, each clone Open's template and write a row in that clone, and make a
+// template of their own, closed to connections, and a clone of that. The row starts the first, then
+// the second, whose sweep reads the first's databases, then has the first sweep again, reading the
+// second's. Every database of both must then still be on the server, no sweep may have written a
+// line that dropped one, and each copy must read its row back and clone its template again. A
+// sweep that drops a run without holding its lock fails here: it drops at least the other copy's
+// template, which no session uses.
 func TestTwoBinariesRunsNeverDropEachOthers(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
 	admin := rowAdmin(t, s)
 	digest := rowDigest(t)
-	temp := runsTemp(t)
-	first, firstGates := startRunsChild(t, admin, s, digest, temp, "first", "holder", runsResweepEnv+"=1")
+	first, firstGates := startRunsChild(t, admin, s, digest, "first", "holder", runsResweepEnv+"=1")
 	firstDatabases := holderDatabases(t, first)
-	endSessions(t, admin, first, firstDatabases)
-	second, secondGates := startRunsChild(t, admin, s, digest, temp, "second", "holder")
+	second, secondGates := startRunsChild(t, admin, s, digest, "second", "holder")
 	secondDatabases := holderDatabases(t, second)
-	endSessions(t, admin, second, secondDatabases)
 	openGate(t, firstGates, "resweep")
 	testwait.Until(t, "the first copy's second sweep to end", func() (int, bool) {
 		first.mustRun(t, "its second sweep ended")
@@ -361,130 +267,161 @@ func TestTwoBinariesRunsNeverDropEachOthers(t *testing.T) {
 	t.Logf("neither sweep dropped %s or %s", strings.Join(firstDatabases, ", "), strings.Join(secondDatabases, ", "))
 }
 
-// TestAProcessABinaryStartedKeepsItsRunAfterTheBinaryEnds: a binary's run record stays locked
-// while a process the binary started still runs, since that process holds the record's
-// descriptor, so a database it may use outlives the binary until it ends too, and is then dropped.
-// A copy (the starter) writes a row in its clone and starts a process (the user) that holds no
-// session on the clone and waits; the row kills the starter. A second copy's sweep must keep the
-// clone. The row then lets the user read its row, which must still be there, and waits until the
-// user has ended. A third copy's sweep must then drop the clone. A sweep that took the starter's
-// death for its run's end fails at the second copy; one that keeps every run fails at the third.
-func TestAProcessABinaryStartedKeepsItsRunAfterTheBinaryEnds(t *testing.T) {
+// rowIdleTimeout is the idle_session_timeout and idle_in_transaction_session_timeout that
+// TestALiveRunIsKeptWhereTheServerEndsIdleSessions sets on its login.
+const rowIdleTimeout = time.Second
+
+// TestALiveRunIsKeptWhereTheServerEndsIdleSessions: a binary's owner connection stays open however
+// long it is idle, whatever idle timeouts the server sets, since it sets its own to 0 as it opens
+// (claimRun), so the run's lock stays held and no sweep drops the run's databases while the binary
+// runs. The row makes a login of its own, R, on which the server sets both idle timeouts to
+// rowIdleTimeout, and opens as R an owner connection (claimRun), then a plain session, the probe.
+// It makes two databases of the owner's run, R's (isolateSweep). The server must end the probe
+// once it is idle past R's timeout; once the owner, idle since before the probe opened, has been
+// idle 3 s past that timeout too, a sweep must keep both databases without a word. The row then
+// closes the owner, as a binary's exit does, and a second sweep must drop both. An owner session
+// that keeps the server's idle timeout ends before the probe does, and the first sweep then drops
+// the run's databases.
+func TestALiveRunIsKeptWhereTheServerEndsIdleSessions(t *testing.T) {
 	t.Parallel()
-	s := rowScheme(t)
-	admin := rowAdmin(t, s)
-	digest := rowDigest(t)
-	temp := runsTemp(t)
-	starter, gates := startRunsChild(t, admin, s, digest, temp, "starter", "starter")
-	started := testwait.Until(t, "the starter to start its user", func() ([]string, bool) {
-		starter.mustRun(t, "it started its user")
-		match := runsStarted.FindStringSubmatch(starter.output.String())
-		return match, match != nil
-	})
-	user, err := strconv.Atoi(started[1])
-	if err != nil {
-		t.Fatalf("read the user's pid %q: %v", started[1], err)
+	conn := openPostgresConn(t)
+	ctx := context.Background()
+	role, password := rowLogin(t, conn, "login createdb")
+	for _, setting := range []string{"idle_session_timeout", "idle_in_transaction_session_timeout"} {
+		if _, err := conn.Exec(ctx, "alter role "+role+" set "+setting+" = "+strconv.Itoa(int(rowIdleTimeout.Milliseconds()))); err != nil {
+			t.Fatalf("set %s on the login %s: %v", setting, role, err)
+		}
 	}
-	clone := started[2]
-	userEnded := false
+	isolateSweep(t, role, conn)
+	server := shared.server
+	server.User = url.UserPassword(role, password)
+	end, bounded := testdb.ConnectEnd(t)
+	owner, run, err := claimRun(server, end, bounded)
+	if err != nil {
+		t.Fatalf("claim a run as %s: %v", role, err)
+	}
+	ownerOpen := true
 	testcleanup.Add(t, func() {
-		if !userEnded {
-			_ = unix.Kill(user, unix.SIGKILL)
+		if ownerOpen {
+			closeWithin(owner)
 		}
 	})
-	record := filepath.Join(recordsIn(t, temp), runOf(t, clone))
-	userLog := func() string {
-		written, _ := os.ReadFile(filepath.Join(gates, "user.log"))
-		return string(written)
+	ownerPID := int(owner.PgConn().PID())
+	probe, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(server, "postgres")))
+	if err != nil {
+		t.Fatalf("open the probe as %s: %v", role, err)
 	}
-	if err := starter.cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the starter: %v", err)
-	}
-	testwait.Receive(t, "the killed starter to exit", starter.exited)
-	if err := unix.Kill(user, 0); err != nil {
-		t.Fatalf("the starter's user %d ended with the starter (%v), so this row proves nothing:\n%s", user, err, userLog())
-	}
-	keeper, keeperGates := startRunsChild(t, admin, s, digest, temp, "keeper", "sweeper")
-	testwait.Until(t, "the sweep of the binary after the starter to end", func() (string, bool) {
-		keeper.mustRun(t, "its sweep ended")
-		return "", strings.Contains(keeper.output.String(), sweepEnded)
-	})
-	if !databaseExists(t, admin, clone) || strings.Contains(keeper.output.String(), "storetest: swept "+clone+",") {
-		t.Fatalf("a sweep dropped %s, the clone of the killed starter, while the starter's user, which may use it, ran:\n%s", clone, keeper.report())
-	}
-	openGate(t, keeperGates, "exit")
-	if err := keeper.wait(t); err != nil {
-		t.Fatalf("the copy %s failed: %v\n%s", keeper.name, err, keeper.report())
-	}
-	openGate(t, gates, "use")
-	testwait.Until(t, "the user to read the starter's row and end", func() (string, bool) {
-		if !strings.Contains(userLog(), runsUserRead) {
-			return "the user has not read the starter's row", false
+	testcleanup.Add(t, func() { closeWithin(probe) })
+	names := []string{runDatabase(t, conn, "test", run), runDatabase(t, conn, "template", run)}
+	awaitBackendEnd(t, conn, int(probe.PgConn().PID()), "the probe, a session of "+role+" idle past its timeout")
+	t.Logf("storetest idle: the server ended the probe, a session of the login %s idle past its timeout of %s", role, rowIdleTimeout)
+	owned := testwait.Until(t, "the owner session to be idle 3 s past the login's timeout, or to end", func() (string, bool) {
+		var state string
+		var idle float64
+		err := conn.QueryRow(ctx, "select state, extract(epoch from clock_timestamp() - state_change)::float8 from pg_stat_activity where pid = $1", ownerPID).Scan(&state, &idle)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "the owner session has ended", true
 		}
-		fd, err := unix.Open(record, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 		if err != nil {
-			t.Fatalf("open the starter's record %s: %v", record, err)
+			t.Fatalf("read the owner session %d: %v", ownerPID, err)
 		}
-		defer unix.Close(fd)
-		held := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
-		return fmt.Sprintf("lock of the starter's record: %v", held), held == nil
+		return fmt.Sprintf("the owner session is %s, for %.1f s", state, idle), state == "idle" && idle > (rowIdleTimeout+3*time.Second).Seconds()
 	})
-	userEnded = true
-	reclaimer, reclaimerGates := startRunsChild(t, admin, s, digest, temp, "reclaimer", "sweeper")
-	testwait.Until(t, "the sweep of the binary after the user to end", func() (string, bool) {
-		reclaimer.mustRun(t, "its sweep ended")
-		return "", strings.Contains(reclaimer.output.String(), sweepEnded)
+	written := sweepOn(t, conn, "")
+	for _, name := range names {
+		if !databaseExists(t, conn, name) {
+			t.Fatalf("the sweep dropped %s, of the live run %s, whose owner session the server's idle timeout must not end (%s):\n%s", name, run, owned, written)
+		}
+		if strings.Contains(written, name) {
+			t.Fatalf("the sweep wrote of %s, of the live run %s, which it keeps without a word:\n%s", name, run, written)
+		}
+	}
+	closeWithin(owner)
+	ownerOpen = false
+	awaitBackendEnd(t, conn, ownerPID, "the closed owner session")
+	written = sweepOn(t, conn, "")
+	for _, name := range names {
+		if databaseExists(t, conn, name) {
+			t.Fatalf("the sweep after the owner session ended kept %s, of run %s:\n%s", name, run, written)
+		}
+		if line := "storetest: swept " + name + ", of run " + run + ","; !strings.Contains(written, line) {
+			t.Fatalf("the sweep wrote no line %q for a database it dropped", line)
+		}
+	}
+}
+
+// rowLogin makes a role of the row's own, with options (create role's, such as "login createdb")
+// and a random password, grants it to conn's login, which so may act as it, drop its databases and
+// read its sessions, and drops it when t ends. Where the server refuses conn's login a role (no
+// CREATEROLE), the row skips outside CI and fails on GitHub Actions, whose login is a superuser
+// (testdb.SkipOutsideCI).
+func rowLogin(t *testing.T, conn *pgx.Conn, options string) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	login := currentLogin(t, conn)
+	role := "storetest_row_" + randomHex(t, 4)
+	password := randomHex(t, 16)
+	if _, err := conn.Exec(ctx, "create role "+role+" "+options+" password '"+password+"'"); err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "42501" {
+			testdb.SkipOutsideCI(t, "the server refuses the login %s a role of the row's own (%s), so the row has no second login", login, pgError.Message)
+		}
+		t.Fatalf("make the login %s: %v", role, err)
+	}
+	testcleanup.Add(t, func() {
+		if _, err := conn.Exec(context.Background(), "drop role if exists "+role); err != nil {
+			t.Errorf("drop the login %s: %v", role, err)
+		}
 	})
-	if databaseExists(t, admin, clone) || !strings.Contains(reclaimer.output.String(), "storetest: swept "+clone+",") {
-		t.Fatalf("the sweep after the starter and its user ended kept %s:\n%s", clone, reclaimer.report())
+	if _, err := conn.Exec(ctx, "grant "+role+" to current_user with inherit true"); err != nil {
+		t.Fatalf("grant the login %s to %s: %v", role, login, err)
 	}
-	openGate(t, reclaimerGates, "exit")
-	if err := reclaimer.wait(t); err != nil {
-		t.Fatalf("the copy %s failed: %v\n%s", reclaimer.name, err, reclaimer.report())
-	}
-	t.Logf("the killed starter's clone %s stayed while its user ran and was dropped once the user ended:\n%s", clone, userLog())
+	return role, password
 }
 
-// fileExists reports whether path names a file, failing t where it cannot tell.
-func fileExists(t *testing.T, path string) bool {
+// isolateSweep has each of conns act as role (set role), a role of the row's own (rowLogin), so the
+// databases they make are role's and a sweep on one of them selects role's alone: no sweep of
+// another row or binary, whose login is another, drops one of the row's databases or holds the lock
+// of one of its runs while the row reads them. Call it before the row makes a database: each conn
+// acts as its own login again when t ends, once the row's databases are dropped and before role
+// is.
+func isolateSweep(t *testing.T, role string, conns ...*pgx.Conn) {
 	t.Helper()
-	_, err := os.Lstat(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("look for %s: %v", path, err)
+	for _, conn := range conns {
+		if _, err := conn.Exec(context.Background(), "set role "+role); err != nil {
+			t.Fatalf("act as %s: %v", role, err)
+		}
+		testcleanup.Add(t, func() {
+			if _, err := conn.Exec(context.Background(), "reset role"); err != nil {
+				t.Errorf("act as this login again, not %s: %v", role, err)
+			}
+		})
 	}
-	return err == nil
 }
 
-// sweepRecords is a run records' directory of the row's own (runsTemp, recordsIn) and the
-// running kernel's boot id, which a record the row makes carries.
-func sweepRecords(t *testing.T) (string, string) {
+// holdRunLock takes run's lock (runKey) on a session of the row's own and holds it until t ends,
+// as a running binary's owner connection does.
+func holdRunLock(t *testing.T, run string) {
 	t.Helper()
-	boot, err := bootID()
-	if err != nil {
-		t.Fatalf("%v", err)
+	holder := openPostgresConn(t)
+	if _, err := holder.Exec(context.Background(), "select pg_advisory_lock($1)", runKey(run)); err != nil {
+		t.Fatalf("take the lock of run %s: %v", run, err)
 	}
-	return recordsIn(t, runsTemp(t)), boot
 }
 
-// endedRecord makes run's record in dir, carrying boot, and lets its lock go, as a binary that
-// ended does.
-func endedRecord(t *testing.T, dir, run, boot string) {
+// tryRunLock answers whether conn takes run's lock without waiting, and lets it go where it does.
+func tryRunLock(t *testing.T, conn *pgx.Conn, run string) bool {
 	t.Helper()
-	fd, _, err := makeRunRecord(dir, run, boot)
-	if err != nil {
-		t.Fatalf("make the record of run %s: %v", run, err)
+	var took bool
+	if err := conn.QueryRow(context.Background(), "select pg_try_advisory_lock($1)", runKey(run)).Scan(&took); err != nil {
+		t.Fatalf("try the lock of run %s: %v", run, err)
 	}
-	_ = unix.Close(fd)
-}
-
-// heldRecord makes run's record in dir and holds its lock until t ends, as a running binary does.
-func heldRecord(t *testing.T, dir, run, boot string) {
-	t.Helper()
-	fd, _, err := makeRunRecord(dir, run, boot)
-	if err != nil {
-		t.Fatalf("make the record of run %s: %v", run, err)
+	if took {
+		if _, err := conn.Exec(context.Background(), "select pg_advisory_unlock($1)", runKey(run)); err != nil {
+			t.Fatalf("let go of the lock of run %s: %v", run, err)
+		}
 	}
-	testcleanup.Add(t, func() { _ = unix.Close(fd) })
+	return took
 }
 
 // runDatabase makes, on conn, a database of run of kind ("test" or "template"), named as
@@ -502,61 +439,48 @@ func namedDatabase(t *testing.T, conn *pgx.Conn, name string) string {
 	return name
 }
 
-// sweepOn runs a sweep of the records in dir on conn as the run own, and answers what it wrote.
-func sweepOn(t *testing.T, conn *pgx.Conn, dir, own string) string {
+// sweepOn runs a sweep on conn as the run own, and answers what it wrote.
+func sweepOn(t *testing.T, conn *pgx.Conn, own string) string {
 	t.Helper()
 	var written bytes.Buffer
-	sweepOrphans(context.Background(), conn, dir, own, &written)
+	sweepOrphans(context.Background(), conn, own, &written)
 	t.Logf("the sweep wrote:\n%s", &written)
 	return written.String()
 }
 
-// TestASweepDropsOnlyTheDatabasesOfARunWhoseProcessesAllEnded: a sweep drops a run's databases
-// only where it can take the run's record, which shows that every process that held it has ended.
-// The row makes, in a directory of its own, the records of a run that ended, of a run whose record
-// it holds, of a run made on another kernel and of one in no record's form, and no record for a run
-// it names; and on the server, databases of each of those runs and of the sweep's own, and
-// databases whose names carry the ended run but are not runName's: the names of a sweep that took
-// a free Postgres lock for a binary's end, the store package's single-segment names, and near
-// misses. The sweep must drop the ended run's two databases, write a line for each and remove the
-// record, and keep every other database, writing why for the runs it cannot tell have ended.
-func TestASweepDropsOnlyTheDatabasesOfARunWhoseProcessesAllEnded(t *testing.T) {
+// TestASweepDropsOnlyTheDatabasesOfARunWhoseLockNoSessionHolds: a sweep drops a run's databases
+// only where it takes the run's lock, which no session then holds. The row holds the lock of one
+// run on a session of its own, as a running binary's owner connection does, and holds none of
+// another, ended run; it makes, as a role of its own (isolateSweep), databases of each of those
+// runs and of the sweep's own, and databases whose names carry the ended run but are not runName's:
+// the names of a sweep that drops with force, the store package's single-segment names, and near
+// misses. The sweep must drop the ended run's two databases and write a line for each, and keep
+// every other database without a word.
+func TestASweepDropsOnlyTheDatabasesOfARunWhoseLockNoSessionHolds(t *testing.T) {
 	t.Parallel()
 	conn := openPostgresConn(t)
-	dir, boot := sweepRecords(t)
-	ended, held, unrecorded, otherKernel, unreadable, own := randomHex(t, 8), randomHex(t, 8), randomHex(t, 8), randomHex(t, 8), randomHex(t, 8), randomHex(t, 8)
-	endedRecord(t, dir, ended, boot)
-	heldRecord(t, dir, held, boot)
-	endedRecord(t, dir, otherKernel, "a boot id of another kernel")
-	if err := os.WriteFile(filepath.Join(dir, unreadable), []byte("not a run record\n"), 0o600); err != nil {
-		t.Fatalf("write a file in no record's form: %v", err)
-	}
+	role, _ := rowLogin(t, conn, "nologin createdb")
+	isolateSweep(t, role, conn)
+	ended, held, own := randomHex(t, 8), randomHex(t, 8), randomHex(t, 8)
+	holdRunLock(t, held)
 	dropped := []string{runDatabase(t, conn, "test", ended), runDatabase(t, conn, "template", ended)}
 	kept := map[string]string{
-		runDatabase(t, conn, "test", held):                                          "whose record a process holds",
+		runDatabase(t, conn, "test", held):                                          "whose lock a session holds",
 		runDatabase(t, conn, "template", own):                                       "of the sweep's own run",
-		namedDatabase(t, conn, "dispatch_test_"+ended+"_"+randomHex(t, 8)):          "in the names of a sweep that read a Postgres lock",
+		namedDatabase(t, conn, "dispatch_test_"+ended+"_"+randomHex(t, 8)):          "in the names of a sweep that drops with force",
 		namedDatabase(t, conn, "dispatch_test_"+ended):                              "in the store package's single-segment names",
 		namedDatabase(t, conn, "dispatch_test_run_"+ended+"_"+randomHex(t, 8)[:15]): "with 15 hex past the run",
 		namedDatabase(t, conn, "dispatch_test_run_"+ended+"_"+randomHex(t, 8)+"0"):  "with 17 hex past the run",
 		namedDatabase(t, conn, "dispatch_tests_run_"+ended+"_"+randomHex(t, 8)):     "of another kind",
 	}
-	why := map[string]string{
-		runDatabase(t, conn, "test", unrecorded):  "no record of it is in " + dir,
-		runDatabase(t, conn, "test", otherKernel): "was made on the kernel of boot a boot id of another kernel",
-		runDatabase(t, conn, "test", unreadable):  "is no record of the form",
-	}
-	written := sweepOn(t, conn, dir, own)
+	written := sweepOn(t, conn, own)
 	for _, name := range dropped {
 		if databaseExists(t, conn, name) {
-			t.Fatalf("the sweep kept %s, of run %s, whose record no process holds", name, ended)
+			t.Fatalf("the sweep kept %s, of run %s, whose lock no session holds", name, ended)
 		}
 		if line := "storetest: swept " + name + ", of run " + ended + ","; !strings.Contains(written, line) {
 			t.Fatalf("the sweep wrote no line %q for a database it dropped", line)
 		}
-	}
-	if fileExists(t, filepath.Join(dir, ended)) {
-		t.Fatalf("the record of run %s is still there once no database of its run is left", ended)
 	}
 	for name, which := range kept {
 		if !databaseExists(t, conn, name) {
@@ -566,46 +490,24 @@ func TestASweepDropsOnlyTheDatabasesOfARunWhoseProcessesAllEnded(t *testing.T) {
 			t.Fatalf("the sweep wrote of %s, a database %s, which it keeps without a word", name, which)
 		}
 	}
-	for name, reason := range why {
-		if !databaseExists(t, conn, name) {
-			t.Fatalf("the sweep dropped %s, whose run it cannot tell has ended (%s)", name, reason)
-		}
-		prefix := "storetest: kept " + name + ", of run " + runOf(t, name) + ", whose binary this sweep cannot tell has ended: "
-		if line := lineWith(written, prefix); !strings.Contains(line, reason) {
-			t.Fatalf("the sweep wrote %q for %s; want a line %q that says %q", line, name, prefix, reason)
-		}
-	}
-	if !fileExists(t, filepath.Join(dir, held)) {
-		t.Fatalf("the sweep removed the record of run %s, which a process holds", held)
-	}
 }
 
-// lineWith is the first line of written that begins with prefix, or "".
-func lineWith(written, prefix string) string {
-	for line := range strings.Lines(written) {
-		if strings.HasPrefix(line, prefix) {
-			return line
-		}
-	}
-	return ""
-}
-
-// TestASweepHoldsTheRecordOfARunThroughEachOfItsDrops: a sweep keeps the record of an ended run
-// locked from its decision through each drop of the run, so no other sweep decides on the run
-// beside it. The row has a sweep drop the database of an ended run through a relay that holds that
-// drop's statement, and while the relay holds it, tries to lock the run's record on a descriptor
-// of its own. The lock must be refused; the sweep must then drop the database and remove the
-// record.
-func TestASweepHoldsTheRecordOfARunThroughEachOfItsDrops(t *testing.T) {
+// TestASweepHoldsTheLockOfARunThroughEachOfItsDrops: a sweep holds the lock of an ended run from its
+// decision through each drop of the run, so no other sweep decides on the run beside it, and lets
+// it go after. The row has a sweep drop the database of an ended run, as a role of its own
+// (isolateSweep), through a relay that holds that drop's statement, and while the relay holds it,
+// tries the run's lock on a session of its own. The lock must be refused; the sweep must then drop
+// the database, and once it has ended, the row's session must take the lock.
+func TestASweepHoldsTheLockOfARunThroughEachOfItsDrops(t *testing.T) {
 	t.Parallel()
 	conn := openPostgresConn(t)
 	upstream, why := plainServerAddress(shared.server)
 	if why != "" {
 		t.Skip(why)
 	}
-	dir, boot := sweepRecords(t)
+	role, _ := rowLogin(t, conn, "nologin createdb")
+	isolateSweep(t, role, conn)
 	ended := randomHex(t, 8)
-	endedRecord(t, dir, ended, boot)
 	name := runDatabase(t, conn, "test", ended)
 	heldDrop := make(chan struct{})
 	release := make(chan struct{})
@@ -629,65 +531,45 @@ func TestASweepHoldsTheRecordOfARunThroughEachOfItsDrops(t *testing.T) {
 		t.Fatalf("connect the sweep through the relay: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = sweeper.Close(context.Background()) })
+	isolateSweep(t, role, sweeper)
 	done := make(chan string, 1)
 	go func() {
 		var written bytes.Buffer
-		sweepOrphans(context.Background(), sweeper, dir, "", &written)
+		sweepOrphans(context.Background(), sweeper, "", &written)
 		done <- written.String()
 	}()
 	testwait.Receive(t, "the sweep's drop of "+name+" to reach the relay", heldDrop)
-	other, err := unix.Open(filepath.Join(dir, ended), unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("open the record of run %s while the sweep drops its database: %v", ended, err)
-	}
-	took := unix.Flock(other, unix.LOCK_EX|unix.LOCK_NB)
-	_ = unix.Close(other)
+	took := tryRunLock(t, conn, ended)
 	releaseOnce.Do(func() { close(release) })
 	written := testwait.Receive(t, "the sweep to end", done)
 	t.Logf("the sweep wrote:\n%s", written)
-	if took == nil {
-		t.Fatalf("a descriptor of the row's took the record of run %s while the sweep's drop of %s waited: the sweep did not hold the record through its drop", ended, name)
-	}
-	if !errors.Is(took, unix.EWOULDBLOCK) {
-		t.Fatalf("lock the record of run %s: %v", ended, took)
+	if took {
+		t.Fatalf("a session of the row's took the lock of run %s while the sweep's drop of %s waited: the sweep did not hold the lock through its drop", ended, name)
 	}
 	if databaseExists(t, conn, name) {
-		t.Fatalf("the sweep kept %s, of run %s, whose record no process held:\n%s", name, ended, written)
+		t.Fatalf("the sweep kept %s, of run %s, whose lock no session held:\n%s", name, ended, written)
 	}
-	if fileExists(t, filepath.Join(dir, ended)) {
-		t.Fatalf("the record of run %s is still there once no database of its run is left", ended)
+	if !tryRunLock(t, conn, ended) {
+		t.Fatalf("the sweep still held the lock of run %s once it had ended", ended)
 	}
 }
 
 // TestASweepDropsOnlyTheDatabasesItsLoginOwns: a sweep drops only databases its own login owns. The
-// row makes a login of its own, B, and grants it to the row's login, A, which so may drop B's
-// databases: a sweep that dropped every database of a run could, and no refusal of the server's
-// would hide that. One database of an ended run is A's and one is B's. A's sweep must drop A's
-// and keep B's, and keep the record, since a database of the run is left; B's sweep must then drop
-// B's and remove the record. Where the server refuses A a role (no CREATEROLE), the row skips
-// outside CI and fails on GitHub Actions, whose login is a superuser (testdb.SkipOutsideCI).
+// row makes two roles of its own, A and B, and grants B to A, which so may drop B's databases: a
+// sweep that dropped every database of a run could, and no refusal of the server's would hide that.
+// One database of an ended run is A's, made by the row acting as A (isolateSweep), and one is B's,
+// made by a session signed in as B. A's sweep must drop A's and keep B's; B's sweep must then drop
+// B's.
 func TestASweepDropsOnlyTheDatabasesItsLoginOwns(t *testing.T) {
 	t.Parallel()
 	conn := openPostgresConn(t)
 	ctx := context.Background()
-	login := currentLogin(t, conn)
-	role := "storetest_row_" + randomHex(t, 4)
-	password := randomHex(t, 16)
-	if _, err := conn.Exec(ctx, "create role "+role+" login createdb password '"+password+"'"); err != nil {
-		var pgError *pgconn.PgError
-		if errors.As(err, &pgError) && pgError.Code == "42501" {
-			testdb.SkipOutsideCI(t, "the server refuses the login %s a role of the row's own (%s), so the row has no second login", login, pgError.Message)
-		}
-		t.Fatalf("make the login %s: %v", role, err)
+	login, _ := rowLogin(t, conn, "nologin createdb")
+	role, password := rowLogin(t, conn, "login createdb")
+	if _, err := conn.Exec(ctx, "grant "+role+" to "+login+" with inherit true"); err != nil {
+		t.Fatalf("grant %s to %s, so %s may drop its databases: %v", role, login, login, err)
 	}
-	testcleanup.Add(t, func() {
-		if _, err := conn.Exec(context.Background(), "drop role if exists "+role); err != nil {
-			t.Errorf("drop the login %s: %v", role, err)
-		}
-	})
-	if _, err := conn.Exec(ctx, "grant "+role+" to current_user with inherit true"); err != nil {
-		t.Fatalf("grant the login %s to %s, so %s may drop its databases: %v", role, login, login, err)
-	}
+	isolateSweep(t, login, conn)
 	server := shared.server
 	server.User = url.UserPassword(role, password)
 	other, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(server, "postgres")))
@@ -695,67 +577,54 @@ func TestASweepDropsOnlyTheDatabasesItsLoginOwns(t *testing.T) {
 		t.Fatalf("sign in as %s: %v", role, err)
 	}
 	testcleanup.Add(t, func() { _ = other.Close(context.Background()) })
-	dir, boot := sweepRecords(t)
 	ended := randomHex(t, 8)
-	endedRecord(t, dir, ended, boot)
 	own := runDatabase(t, conn, "test", ended)
 	theirs := "dispatch_test_run_" + ended + "_" + randomHex(t, 8)
 	testcleanup.Add(t, func() { dropDatabases(t, conn, theirs) })
 	createRowDatabase(t, other, theirs)
-	written := sweepOn(t, conn, dir, "")
+	written := sweepOn(t, conn, "")
 	if databaseExists(t, conn, own) {
 		t.Fatalf("%s's sweep kept %s, its own database of the ended run %s:\n%s", login, own, ended, written)
 	}
 	if !databaseExists(t, conn, theirs) {
 		t.Fatalf("%s's sweep dropped %s, a database its login does not own, but %s:\n%s", login, theirs, role, written)
 	}
-	if !fileExists(t, filepath.Join(dir, ended)) {
-		t.Fatalf("%s's sweep removed the record of run %s, though %s's database %s of that run is left", login, ended, role, theirs)
-	}
-	written = sweepOn(t, other, dir, "")
+	written = sweepOn(t, other, "")
 	if databaseExists(t, conn, theirs) {
 		t.Fatalf("%s's sweep kept %s, its own database of the ended run %s:\n%s", role, theirs, ended, written)
-	}
-	if fileExists(t, filepath.Join(dir, ended)) {
-		t.Fatalf("the record of run %s is still there once no database of its run is left", ended)
 	}
 }
 
 // TestASweepKeepsADatabaseASessionStillUses: a sweep drops a database plainly, never with force, so
-// a database that a session still uses stays, though its run ended, and a later sweep drops it
-// once that session is gone. The row keeps a session on the database of an ended run and sweeps:
-// the database and the record must stay, with a line that says why. It ends the session and sweeps
-// again: the database must go and the record with it.
+// a database that a session still uses stays, though no session holds its run's lock, and a later
+// sweep drops it once that session is gone: a process that a killed binary started and that still
+// uses one of its databases keeps that database. The row keeps a session on the database of an
+// ended run, made as a role of its own (isolateSweep), and sweeps: the database must stay, with a
+// line that says why. It ends the session and sweeps again: the database must go.
 func TestASweepKeepsADatabaseASessionStillUses(t *testing.T) {
 	t.Parallel()
 	conn := openPostgresConn(t)
-	dir, boot := sweepRecords(t)
+	role, _ := rowLogin(t, conn, "nologin createdb")
+	isolateSweep(t, role, conn)
 	ended := randomHex(t, 8)
-	endedRecord(t, dir, ended, boot)
 	name := runDatabase(t, conn, "test", ended)
 	session, err := pgx.Connect(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
 	if err != nil {
 		t.Fatalf("open a session on %s: %v", name, err)
 	}
 	pid := int(session.PgConn().PID())
-	written := sweepOn(t, conn, dir, "")
+	written := sweepOn(t, conn, "")
 	if !databaseExists(t, conn, name) {
 		t.Fatalf("the sweep dropped %s, which a session still used:\n%s", name, written)
 	}
-	if line := "storetest: kept " + name + ", of run " + ended + ", whose record no process holds, since a session still uses it"; !strings.Contains(written, line) {
+	if line := "storetest: kept " + name + ", of run " + ended + ", whose lock no session holds, since a session still uses it"; !strings.Contains(written, line) {
 		t.Fatalf("the sweep did not write %q", line)
-	}
-	if !fileExists(t, filepath.Join(dir, ended)) {
-		t.Fatalf("the sweep removed the record of run %s, though its database %s is left", ended, name)
 	}
 	_ = session.Close(context.Background())
 	awaitBackendEnd(t, conn, pid, "the session on "+name)
-	written = sweepOn(t, conn, dir, "")
+	written = sweepOn(t, conn, "")
 	if databaseExists(t, conn, name) {
 		t.Fatalf("the later sweep kept %s, which no session uses any longer:\n%s", name, written)
-	}
-	if fileExists(t, filepath.Join(dir, ended)) {
-		t.Fatalf("the record of run %s is still there once no database of its run is left", ended)
 	}
 }
 
@@ -823,7 +692,7 @@ func TestASweepThatFailsOrIsStillRunningLeavesTheTestsExitCode(t *testing.T) {
 			s := rowScheme(t)
 			admin := rowAdmin(t, s)
 			child := startRowChild(t, admin, row.how, rowSet(s, rowDigest(t), ""), []string{"-test.run=^TestASweepsEndChild$", "-test.v"},
-				sweepEndChildEnv+"="+row.how, "TMPDIR="+runsTemp(t))
+				sweepEndChildEnv+"="+row.how)
 			err := child.wait(t)
 			output := child.output.String()
 			if !strings.Contains(output, "--- PASS: TestASweepsEndChild (") {

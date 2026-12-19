@@ -56,14 +56,14 @@
 //
 // Each private test database (dispatch_test_run_<run>_<suffix>) and each template of the binary's
 // own (dispatch_template_run_<run>_<suffix>: OpenFrom's, each Filled's and each Built's) carries
-// the binary's 16-hex run, and the binary holds the flock of its run's record, a file in the
-// temporary directory, from before the first of them exists until it and every process it started
-// have ended (claimRun). A database a binary leaves on the server, because it was killed or its
-// teardown stopped waiting for a drop (Run), is dropped by the next storetest binary that finds
-// the record unlocked (startSweep, sweepOrphans). A run whose record a process holds keeps its
-// databases, and so does a run whose record that binary cannot read on its own kernel: a lost
-// Postgres session says nothing of whether a process runs. Shared Open templates
-// (dispatch_shared_v1_…) belong to the server and are never selected by this sweep.
+// the binary's 16-hex run, and the binary's owner connection holds the run's session advisory lock
+// in the server's postgres database from before the first of them exists until the binary ends
+// (claimRun). A database a binary leaves on the server, because it was killed or its teardown
+// stopped waiting for a drop (Run), is dropped by the next storetest binary on that server that
+// takes the lock (startSweep, sweepOrphans), whatever machine or temporary directory it runs in. A
+// run whose lock a session holds keeps its databases, and so does a database a session still uses:
+// each drop is plain. Shared Open templates (dispatch_shared_v1_…) belong to the server and are
+// never selected by this sweep.
 //
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
@@ -122,8 +122,10 @@ var shared struct {
 	server url.URL
 	admin  *pgxpool.Pool
 	// run names this binary's private test databases and templates of its own
-	// (runDatabaseName), and its record (claimRun).
-	run string
+	// (runDatabaseName), and owner is the connection that holds the run's lock while the binary
+	// runs (claimRun).
+	run   string
+	owner *pgx.Conn
 	// sweeping counts this binary's sweeps not yet ended (startSweep), which Run reads once the
 	// drops' wait is over.
 	sweeping atomic.Int32
@@ -1225,11 +1227,11 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // since every test has reported by then. It leaves the admin pool open, because closing it waits
 // for the connections those drops hold; the process's exit closes them, and a database whose drop
 // the server never read stays on the server under the name Run printed until a sweep of a later
-// binary drops it, once this binary and every process it started have ended (sweepOrphans). Where
-// every drop ended and none failed, so no database of this binary's run is left, Run removes the
-// run's record (removeRunRecord). Where this binary's sweep of the databases that ended runs left
-// has not ended once the drops' wait is over, Run writes a line that says so, and waits for it no
-// longer: what that sweep did not reach is the next sweep's, and the exit code stays the tests'.
+// binary drops it, once this binary's owner connection has ended (sweepOrphans). Where every drop
+// ended, Run closes the owner connection, and so lets the run's lock go. Where this binary's sweep
+// of the databases that ended runs left has not ended once the drops' wait is over, Run writes a
+// line that says so, and waits for it no longer: what that sweep did not reach is the next
+// sweep's, and the exit code stays the tests'.
 //
 // Where every drop ended and the process opened a template connection, it then writes one more
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
@@ -1322,11 +1324,7 @@ func runPackage(run func() int, from []From, filled []Filled, built []Built) int
 		}
 		if ended = awaitDrops(started, bound); ended {
 			shared.admin.Close()
-			shared.dropMu.Lock()
-			if len(shared.dropFails) == 0 {
-				removeRunRecord()
-			}
-			shared.dropMu.Unlock()
+			closeWithin(shared.owner)
 		}
 	}
 	if shared.sweeping.Load() != 0 {
@@ -1562,13 +1560,13 @@ func dropThenForce(name, what string) string {
 // through, starts the sweep of the databases that ended runs left (startSweep), and keeps raw as
 // the server's URL (shared.server), with no bound of this package's; Open's template, the
 // server's, is made on the template connection instead (templateConn). The run is claimed first,
-// so its record is locked before any database of the run exists. The pool outlives whoever opens
-// it, the first test that asks (ready), RunEager where it makes Filled templates, or RunEagerBuilt
-// where it makes Built templates, and makes connections for later tests, so a connection's
-// connect timeout is not one fixed when the pool opened: each new connection a test's statement
-// asks for takes the seconds left until end, the opener's connect end, as it is made
-// (testdb.TimeoutUntil), so one made late ends on pgx's own error with testwait's margin left, not
-// after go test's alarm.
+// under the opener's connect end, so its lock is held before any database of the run exists. The
+// pool outlives whoever opens it, the first test that asks (ready), RunEager where it makes Filled
+// templates, or RunEagerBuilt where it makes Built templates, and makes connections for later
+// tests, so a connection's connect timeout is not one fixed when the pool opened: each new
+// connection a test's statement asks for takes the seconds left until end, the opener's connect
+// end, as it is made (testdb.TimeoutUntil), so one made late ends on pgx's own error with
+// testwait's margin left, not after go test's alarm.
 // A connection a drop asks for (teardown) takes testdb.NoDeadlineConnectTimeout instead, as at
 // main: Run waits for the drops after the tests, when go test's alarm has stopped, and once end
 // has passed the tests' bound is a second (TimeoutUntil's floor), which a loaded server's login
@@ -1589,12 +1587,13 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	}
 	shared.server = *server
 	ctx := context.Background()
-	run, err := claimRun()
+	owner, run, err := claimRun(shared.server, end, bounded)
 	if err != nil {
 		return err
 	}
 	config, err := pgxpool.ParseConfig(databaseURL(shared.server, "postgres"))
 	if err != nil {
+		closeWithin(owner)
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
 	// The name each admin connection gives the server, this binary's alone, so a row can hold
@@ -1615,9 +1614,10 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	}
 	admin, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
+		closeWithin(owner)
 		return fmt.Errorf("open admin pool: %w", err)
 	}
-	shared.run, shared.admin = run, admin
+	shared.owner, shared.run, shared.admin = owner, run, admin
 	startSweep(shared.server, run, end, bounded)
 	return nil
 }
@@ -1626,6 +1626,20 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 // its connect bounded by end (testdb.WithConnectEnd), or by testdb.NoDeadlineConnectTimeout
 // without bounded. what names the connection in any error ("sweep", "template").
 func connectPostgres(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.Conn, error) {
+	config, err := postgresConfig(server, application, what, end, bounded)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		return nil, fmt.Errorf("open the %s connection: %w", what, err)
+	}
+	return conn, nil
+}
+
+// postgresConfig is the configuration of a connection connectPostgres opens, for a caller that
+// adds to it.
+func postgresConfig(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.ConnConfig, error) {
 	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
 	if err != nil {
 		return nil, err
@@ -1635,11 +1649,7 @@ func connectPostgres(server url.URL, application, what string, end time.Time, bo
 		return nil, fmt.Errorf("parse the %s connection's URL: %w", what, err)
 	}
 	config.RuntimeParams["application_name"] = application
-	conn, err := pgx.ConnectConfig(context.Background(), config)
-	if err != nil {
-		return nil, fmt.Errorf("open the %s connection: %w", what, err)
-	}
-	return conn, nil
+	return config, nil
 }
 
 // closeWithin closes conn, waiting no more than a second for a server that no longer answers.
