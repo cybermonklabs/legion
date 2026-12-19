@@ -56,7 +56,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/delivery/deploys.go":                          {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
-	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf"},
+	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf", "lockWindowFacts", "windowFactsLock"},
 	"internal/dispatch/docs/conditional_edit_queue.go":               {"conditionalEditQueueLock", "lockConditionalEditQueue"},
 	"internal/dispatch/docs/copied_asks.go":                          {"lockProjectCopies", "projectCopiesLock"},
 	"internal/dispatch/docs/decision_step.go":                        {"lock"},
@@ -157,9 +157,11 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/delivery/window_mergeable.go": {
 		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_reconcile.go": {
-		"markUnread":    {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
-		"parkLinkReads": {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
-		"writePull":     {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
+		"keepChecksFailure":       {{"select version is not distinct from $4::bigint from pull_request_window_checks", rowLockReadsItsAnswer}},
+		"markUnread":              {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
+		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
+		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_window_checks", rowLockReadsItsAnswer}},
+		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/block_index_roll.go": {
 		"markVersionedDocuments": {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}},
 		"readEventsAfterCursor":  {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}}},
@@ -195,6 +197,12 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"resetCursor": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/discard.go": {
+		"DiscardStaging": {{"select discarded_at is not null,ended_at is not null from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergebot/mergebotstore/landing.go": {
+		"FailLanding": {{"select landing_failure from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for update", rowLockReadsItsAnswer}},
+		"IntendMerge": {{"with authority as ( select s.repo,s.id from merge_bot_stagings s", lockInsideALargerStatement}},
+		"updateMerge": {{"from merge_bot_merges where id=$1 and staging is not null for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/staging.go": {
 		"StartStaging": {{"select id from merge_bot_stagings where repo=$1 and ended_at is null for update", rowLockReadsItsAnswer}},
 		"transition":   {{"select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},

@@ -2135,6 +2135,13 @@ const windowChecksVersionLock = `select version is not distinct from $4::bigint 
 // windowFactsLock locks a pull request's facts row.
 const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
 
+// lockWindowFacts takes #number's facts row lock (windowFactsLock) and waits for a settlement
+// whose approval check ask holds it. The wait lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, windowFactsLock, repo, number)
+}
+
 // windowChecksCauses is #$2's checks reasons (keys with prefix $4) replaced by $3's reason $5.
 const windowChecksCauses = `(coalesce(unread_causes, '{}'::jsonb)
 	- array(select k from jsonb_object_keys(coalesce(unread_causes, '{}'::jsonb)) k where starts_with(k, $4)))
@@ -2176,7 +2183,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 			return err
 		}
 	} else {
-		if _, err := tx.Exec(ctx, windowFactsLock, repo.full, number); err != nil {
+		if err := lockWindowFacts(ctx, tx, repo.full, number); err != nil {
 			return err
 		}
 		var inserted bool

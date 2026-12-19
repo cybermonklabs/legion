@@ -531,10 +531,13 @@
 //     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
 //     locks of accessrule.RecordReachedProjects.
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
-//     kept CI runs (lockMergedHeadCI) and the heads of the stored pull requests a pass writes
-//     (lockStoredPullRequestHeads). In mergebotstore: a repository's staging starts
-//     (lockStagingStarts) and a staging half's pull requests (lockStagingPullRequests). In
-//     prioritystore: the priority order's rank allocation.
+//     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
+//     (lockStoredPullRequestHeads), and a pull request's facts row, which a settlement holding its
+//     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
+//     staging starts (lockStagingStarts) and a staging half's pull requests
+//     (lockStagingPullRequests); its staging, merge and landing row locks (DiscardStaging,
+//     updateMerge, FailLanding, and IntendMerge's with … for update) read their answer, so they stay
+//     under the default. In prioritystore: the priority order's rank allocation.
 //   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
 //     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
 //     snippet cache's publication (lockSnippetCachePublication); and a pending GitHub link's row,
