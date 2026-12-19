@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // streamLines is every line of the shim's log about its daemon stream.
@@ -101,10 +103,9 @@ func TestAStreamFailureOfAnotherTextIsLoggedAtOnce(t *testing.T) {
 	}
 }
 
-// A stream the daemon acks after failures logs one line that counts them, before the child it
-// spawns, and starts the count again: the drop of that connection is logged, the redial is made at
-// once, and a hello the daemon then closes unacked is the first failure since the ack and waits
-// 200 ms.
+// Each acknowledgement starts a new failure count and timestamp. After the first acknowledged
+// connection drops and a subsequent hello is refused, the next acknowledgement must report only
+// those two failures, dated from the drop rather than the startup failure.
 func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T) {
 	path := socketPath(t)
 	clock := newClock()
@@ -117,18 +118,28 @@ func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T
 	last.elapse()
 	p := daemon.accept(t)
 	p.open(t)
+	clock.Advance(10 * time.Second)
+	secondOutage := clock.Now()
 
 	_ = p.conn.Close()
 	p = daemon.accept(t)
 	p.expectHello(t)
 	clock.idle(t)
 	_ = p.conn.Close()
-	clock.next(t, 200*time.Millisecond)
+	clock.next(t, 200*time.Millisecond).elapse()
+	p = daemon.accept(t)
+	p.expectHello(t)
+	p.send(t, shimwire.HelloAck{})
+	p.send(t, shimwire.GetState{ID: "redial-probe"})
+	if got, ok := p.next(t).(shimwire.Response); !ok || got.ID != "redial-probe" {
+		t.Fatalf("the shim's answer after the second acknowledgement was %#v", got)
+	}
 	want := []string{
 		fmt.Sprintf("[worker-shim] daemon stream %s unavailable (%s); retrying in 200ms", path, failed),
 		fmt.Sprintf("[worker-shim] daemon stream %s connected after 2 failures since %s", path, start.Format(time.RFC3339)),
 		fmt.Sprintf("[worker-shim] daemon stream %s closed (EOF); reconnecting", path),
 		fmt.Sprintf("[worker-shim] daemon stream %s unavailable (stream closed before hello_ack: EOF); retrying in 200ms", path),
+		fmt.Sprintf("[worker-shim] daemon stream %s connected after 2 failures since %s", path, secondOutage.Format(time.RFC3339)),
 	}
 	if got := streamLines(sh.log); !slices.Equal(got, want) {
 		t.Errorf("the shim logged:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
