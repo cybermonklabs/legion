@@ -113,9 +113,10 @@ const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]
 // another, a unix time as a string or as a number, a space for the T, an empty string, a month
 // that does not exist) holds null and names its field; so do previous_read_at set on seq 1 or null
 // on a later seq, leaving absent, a window's reset and a hold's until out of the form, a status
-// class GitHub's answers do not name, and a source that is not the program. A time in the form
-// reads to the nanosecond and names nothing. Each message is the case's first under a seq of its
-// own, built by the github-rate route and inserted as the reader inserts.
+// class the intake plan does not name, and a source that is not the program. A time in the form
+// reads to the nanosecond and names nothing, and so does the status class refused, a call the
+// program refused locally under a hold (the plan's v23). Each message is the case's first under a
+// seq of its own, built by the github-rate route and inserted as the reader inserts.
 // Control: the view with its time rule read best effort, as a table that took two encodings would
 // read it, stores the unix-seconds string as a time and names nothing, so the check can fail.
 func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
@@ -157,6 +158,7 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		{29, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "2xx", "count": "1"}}}}), "", inForm, "['callers.calls.count']"},
 		{30, set("holds_set", []any{map[string]any{"hold_id": "installation:171974194@1797588090000", "scope_kind": "installation", "scope_id": "171974194",
 			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "until": "2026-12-18T10:01:30Z", "cause": "primary_limit", "detail": map[string]any{"strikes": 3}}}), "", inForm, "['holds_set.detail']"},
+		{31, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "refused", "count": 2}}}}), "", inForm, "[]"},
 	}
 	insert := "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"
 	var want strings.Builder

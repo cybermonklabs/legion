@@ -96,9 +96,11 @@ func TestAWorkflowJobPublishIsTheEnvelopeTheCILaneStores(t *testing.T) {
 // the subject I1 gives each scope, the account made one subject token; source the payload's
 // program; source_event_id and dedupe_key the id I3 builds, with process_started_at in unix
 // nanoseconds; event_id and trace_id 32 lowercase hex; the summary worded as the lane's example of
-// the kind words it, with the calls and holds the payload counts; and the payload compact. Each
-// build mints a new event_id, which names no copy: the id stays. Where the publish gives a
-// subject, an id or a source, the message takes it instead.
+// the kind words it, with the calls and holds the payload counts, where a call refused locally
+// under a hold (status class refused, the plan's v23) is no call, as the example's 57 calls leave
+// its 3 refused out; and the payload compact. Each build mints a new event_id, which names no
+// copy: the id stays. Where the publish gives a subject, an id or a source, the message takes it
+// instead.
 func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 	t.Parallel()
 	payload := func(scopeKind, scopeID string) json.RawMessage {
@@ -106,7 +108,7 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 			"account": "acme.widgets", "deployment": "dispatch", "project": "", "program": "dispatch", "process": "dispatch-6b9f7c-x2k4p/1",
 			"process_started_at": "2026-12-18T09:58:00.123456789Z", "seq": 7, "read_at": "2026-12-18T10:06:30Z",
 			"previous_read_at": "2026-12-18T10:05:30Z", "leaving": false, "windows": [],
-			"callers": [{"caller": "api", "calls": [{"resource": "core", "status_class": "2xx", "count": 40}, {"resource": "core", "status_class": "304", "count": 2}]}, {"caller": "idle", "calls": []}],
+			"callers": [{"caller": "api", "calls": [{"resource": "core", "status_class": "2xx", "count": 40}, {"resource": "core", "status_class": "304", "count": 2}, {"resource": "core", "status_class": "refused", "count": 5}]}, {"caller": "idle", "calls": []}],
 			"holds_set": [{"hold_id": "installation:171974194@1797588090000"}]}`)
 	}
 	const started = "1797587880123456789"

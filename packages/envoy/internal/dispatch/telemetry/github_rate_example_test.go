@@ -14,9 +14,9 @@ import (
 )
 
 // githubRateExample is INFRA-3663's example of a github_rate message, checked in as it is published
-// in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 2 (kinds.github_rate), with
-// intake plan v17: its subject, its Nats-Msg-Id, every envelope field and every payload key. The
-// one-record case publishes it as its message 14.
+// in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 7 (kinds.github_rate, which
+// version 8 leaves as it is), with intake plan v23: its subject, its Nats-Msg-Id, every envelope
+// field and every payload key. The one-record case publishes it as its message 14.
 var githubRateExample = filepath.Join("testdata", "ci_lane_examples", "github_rate.json")
 
 // githubRateNullable are the payload keys whose value may be JSON null where the example's is not:
