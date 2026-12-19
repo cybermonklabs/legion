@@ -796,7 +796,7 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 
 // speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
 // since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers, a time and the reader's visibility (the JSON of
+// strings, a list of numbers, a time and the reader's visibility (the JSON of
 // access.VisibilityArgument, which an /api/v2 listing binds and casts to jsonb) are every value
 // the arguments of the reads counted here hold, and any other stops the test rather than be
 // written wrong. Each is written as pgx sends it: a nil list of strings and a nil time as null, as
@@ -832,10 +832,11 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, "array["+strings.Join(elements, ", ")+"]")
 		case []int16:
-			if len(value) > 0 {
-				t.Fatalf("write %v as a literal: only the empty list is written", value)
+			elements := make([]string, 0, len(value))
+			for _, element := range value {
+				elements = append(elements, strconv.Itoa(int(element)))
 			}
-			literals = append(literals, "'{}'")
+			literals = append(literals, "'{"+strings.Join(elements, ",")+"}'")
 		case *time.Time:
 			if value == nil {
 				literals = append(literals, "null")

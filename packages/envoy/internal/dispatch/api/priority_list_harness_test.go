@@ -53,6 +53,19 @@ func plainV2KeysTexts() []string {
 	return texts
 }
 
+// plainV2CountTexts are the count texts of the plain /api/v2 set the builder writes: the count a
+// page that does not count in its keys read sends after it in its transaction, as every page that
+// names priority= or advances= does.
+func plainV2CountTexts() []string {
+	var texts []string
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.hasFilter() && key.count {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
 // statements are texts' twelve texts, the four shapes of each source.
 func (texts listingTexts) statements() []string {
 	var all []string
@@ -95,6 +108,12 @@ func isPriorityPageText(statement string) bool {
 // statement, and are no listing of their own.
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
 	t.Helper()
+	return requestStatement(t, handler, trace, target, listingStatements)
+}
+
+// requestStatement is listingRequest for the one statement of texts the server sent for target.
+func requestStatement(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, speedStatement) {
+	t.Helper()
 	trace.take()
 	request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -104,11 +123,11 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
 	}
 	sent, _ := trace.take()
-	listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(listingStatements, statement.sql) })
-	if len(listings) != 1 {
-		t.Fatalf("%s sent %d listing statements of the %d statements the trace saw, want one", target, len(listings), len(sent))
+	matched := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(texts, statement.sql) })
+	if len(matched) != 1 {
+		t.Fatalf("%s sent %d of the statements read here of the %d statements the trace saw, want one", target, len(matched), len(sent))
 	}
-	return response, listings[0]
+	return response, matched[0]
 }
 
 // newGeneralListingServer keeps every request on the general listing statement.
