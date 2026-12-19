@@ -80,6 +80,112 @@ const (
 // pauseRigReason is the reason the rig's operator gives for every pause.
 const pauseRigReason = "the model provider is refusing every request"
 
+// rigTrace keeps what the rig's waits read of the statements its daemon sends
+// (overrides.storeTracer, through rigTracer): the moment each wake tick read, which the tick's read
+// of the backstops due then carries (store.Store.DuePodBackstops, whose one caller is the tick's
+// fireDueBackstops), and each outbox lane's passes. A pass lists the lane's due rows
+// (record.Postgres.DueRows of one issue), runs each row it listed, lists again until a list is
+// empty, and then reads when the lane is next due (record.Postgres.NextDue). A daemon's wake ticks
+// run one after another on one goroutine, and so do one lane's statements, so a statement's start
+// says that every statement its goroutine sent before it has ended.
+type rigTrace struct {
+	mu    sync.Mutex
+	ticks []time.Time
+	lanes map[record.LaneKey]*lanePasses
+}
+
+// lanePasses is how many lists of its due rows a lane has begun, and how many of those a read of
+// its next due moment has followed: the passes of those lists have ended.
+type lanePasses struct{ listed, ended int }
+
+// The fragments rigTrace knows the statements it reads by, each sent by no other statement.
+const (
+	traceDueBackstops   = "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"
+	traceDueRowsOfIssue = "from outbox where issue = $10::text"
+	traceNextDue        = "select min(next_at) from outbox"
+)
+
+func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	switch args := data.Args; {
+	case strings.Contains(data.SQL, traceDueBackstops) && len(args) == 2:
+		if at, ok := args[1].(time.Time); ok {
+			tr.ticks = append(tr.ticks, at)
+		}
+	case strings.Contains(data.SQL, traceDueRowsOfIssue) && len(args) == 10:
+		if passes := tr.laneLocked(args[9], args[8]); passes != nil {
+			passes.listed++
+		}
+	case strings.Contains(data.SQL, traceNextDue) && len(args) == 3:
+		if passes := tr.laneLocked(args[0], args[1]); passes != nil {
+			passes.ended = passes.listed
+		}
+	}
+}
+
+// laneLocked is the passes of the lane a lane statement's issue and kinds name, nil where they
+// are not an issue and the text of its kinds. Under mu.
+func (tr *rigTrace) laneLocked(issue, kinds any) *lanePasses {
+	key, ok := issue.(string)
+	names, listed := kinds.([]string)
+	if !ok || !listed || len(names) == 0 {
+		return nil
+	}
+	lane := record.LaneKey{Issue: key, Lane: record.LaneOf(record.OutboxKind(names[0]))}
+	if tr.lanes == nil {
+		tr.lanes = map[record.LaneKey]*lanePasses{}
+	}
+	if tr.lanes[lane] == nil {
+		tr.lanes[lane] = &lanePasses{}
+	}
+	return tr.lanes[lane]
+}
+
+// tickedSince is how many wake ticks read a moment at or after at.
+func (tr *rigTrace) tickedSince(at time.Time) int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	n := 0
+	for _, read := range tr.ticks {
+		if !read.Before(at) {
+			n++
+		}
+	}
+	return n
+}
+
+// passes is key's lane's passes so far.
+func (tr *rigTrace) passes(key record.LaneKey) lanePasses {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if passes := tr.lanes[key]; passes != nil {
+		return *passes
+	}
+	return lanePasses{}
+}
+
+// rigTracer is the tracer each boot of the rig hands its daemon: trace reads every statement, and
+// also, the test's own tracer (pauseDaemonRig.o.storeTracer), nil for none, sees it too.
+type rigTracer struct {
+	trace *rigTrace
+	also  pgx.QueryTracer
+}
+
+func (t rigTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	t.trace.read(data)
+	if t.also != nil {
+		return t.also.TraceQueryStart(ctx, conn, data)
+	}
+	return ctx
+}
+
+func (t rigTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if t.also != nil {
+		t.also.TraceQueryEnd(ctx, conn, data)
+	}
+}
+
 // pauseRuntime is the fake runtime with the moment of every launch on the test clock, as
 // waveRuntime has it (wake_wave_test.go), and the calls an issue pod's idle release makes of a
 // Kubernetes runtime, as releaseRuntime has them (idle_release_test.go): whether a pod runs the
@@ -364,7 +470,8 @@ func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 	return to
 }
 
-// pauseDaemonRig is the daemon of the pause's checks and everything it reads.
+// pauseDaemonRig is the daemon of the pause's checks and everything it reads. trace is what its
+// daemons' statements say of their wake ticks and outbox lanes (rigTrace).
 type pauseDaemonRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -382,6 +489,7 @@ type pauseDaemonRig struct {
 	built   *built
 	o       overrides
 	d       *daemon
+	trace   *rigTrace
 	// waitFor is the wait a test sets in place of the binary's deadline (eventually), before the
 	// boot; nil for none.
 	waitFor func(what string, holds func() bool)
@@ -440,7 +548,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	}
 	t.Cleanup(st.Close)
 	r := &pauseDaemonRig{t: t, ctx: ctx, cfg: cfg, pool: pool, st: st, records: record.NewStore(), clock: clock,
-		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
+		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}, trace: &rigTrace{}}
 	r.o = fakeRuntime(r.rt, r.built)
 	r.o.clock = clock
 	r.o.idleTick = pauseRigTick
@@ -579,7 +687,8 @@ func (r *pauseDaemonRig) reportListener() {
 }
 
 // boot runs the daemon over the rig until the test ends or restarts it, returning once it answers
-// /healthz and has handed the seam its supervisor.
+// /healthz and has handed the seam its supervisor. The daemon's statements go through the rig's
+// trace, and on to the test's own tracer where it set one (overrides.storeTracer).
 func (r *pauseDaemonRig) boot() {
 	r.t.Helper()
 	r.mu.Lock()
@@ -587,7 +696,9 @@ func (r *pauseDaemonRig) boot() {
 	r.mu.Unlock()
 	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
+	o := r.o
+	o.storeTracer = rigTracer{trace: r.trace, also: r.o.storeTracer}
+	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 	r.eventually("run to hand the rig its supervisor", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -731,7 +842,7 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 }
 
 // advance moves the test clock on by d, the listener reporting all the while, and waits until the
-// daemon's idle and wake passes have each run twice at the new moment.
+// daemon's idle pass has run twice and its wake tick once wholly at the new moment.
 func (r *pauseDaemonRig) advance(d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
@@ -740,15 +851,15 @@ func (r *pauseDaemonRig) advance(d time.Duration) {
 }
 
 // awaitPasses waits until the daemon's idle pass has run twice wholly after the call, at the
-// clock's new moment. A pass writes one line for each pod it keeps (releaseIdlePod,
-// releaseUnownedPod) and one for the unowned pass as a whole (releaseUnownedPods), so each such
-// line comes once a pass: the first of one after the call may belong to a pass that read the
-// clock before it moved, and its second and third to passes that began after it. The wake tick
-// runs beside the idle tick on a ticker of its own and writes nothing when nothing is due, so two
-// more of the tick's periods are slept for it to have read the clock's new moment too.
+// clock's new moment, and its wake tick once (awaitWakeTick). A pass writes one line for each pod
+// it keeps (releaseIdlePod, releaseUnownedPod) and one for the unowned pass as a whole
+// (releaseUnownedPods), so each such line comes once a pass: the first of one after the call may
+// belong to a pass that read the clock before it moved, and its second and third to passes that
+// began after it. The wake tick runs beside the idle tick on a ticker of its own and writes nothing
+// when nothing is due, so its wait reads the moment each tick read from the rig's trace.
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
-	since := r.mark()
+	since, moved := r.mark(), r.clock.Now()
 	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
 		seen := map[string]int{}
 		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
@@ -763,7 +874,58 @@ func (r *pauseDaemonRig) awaitPasses() {
 		}
 		return false
 	})
-	time.Sleep(2 * pauseRigTick)
+	r.awaitWakeTick(moved)
+}
+
+// awaitWakeTick waits until a wake tick of the daemon that read the clock at or after at has
+// ended (workflowRuntime.wakeTick: the backstops due then fired, and the resumes stuck then
+// warned of): two ticks have read such a moment (rigTrace), and the ticks run one after another,
+// so the first had ended when the second began.
+func (r *pauseDaemonRig) awaitWakeTick(at time.Time) {
+	r.t.Helper()
+	r.eventually("a whole wake tick at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
+		return r.trace.tickedSince(at) >= 2
+	})
+}
+
+// awaitLanePass waits until a pass of the lane that runs kind for issue, begun after the call,
+// has ended (rigTrace): its list read every row committed before the call, and it ran each row
+// that list gave before it read when the lane is next due. A row written behind the daemon
+// (enqueue) wakes its lane only at the outbox's next sweep, every pauseRigOutboxSweep.
+func (r *pauseDaemonRig) awaitLanePass(issue string, kind record.OutboxKind) {
+	r.t.Helper()
+	key := record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)}
+	listed := r.trace.passes(key).listed
+	r.eventually(fmt.Sprintf("a pass of %s's %s lane begun after list %d", issue, key.Lane, listed), func() bool {
+		return r.trace.passes(key).ended > listed
+	})
+}
+
+// settled waits until token's machine has decided every event posted to it so far and ended the
+// sends and registration events those started (claimSettled).
+func (r *pauseDaemonRig) settled(token claim.Token) {
+	r.t.Helper()
+	claimSettled(r.t, r.supervisor(), token)
+}
+
+// claimSettled waits, to the test binary's deadline, until token's machine under sup has decided
+// every event posted to it so far (supervisor.drained) and ended every send and registration
+// event it started (supervise.Machine.Wait).
+func claimSettled(t *testing.T, sup *supervisor, token claim.Token) {
+	t.Helper()
+	handled := make(chan struct{})
+	sup.drained(token, handled)
+	testwait.Receive(t, "the events posted to "+string(token)+" handled", handled)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatalf("the daemon supervises no machine of %s", token)
+	}
+	waited := make(chan struct{})
+	go func() {
+		machine.Wait()
+		close(waited)
+	}()
+	testwait.Receive(t, "the work of "+string(token)+"'s machine ended", waited)
 }
 
 // awaitFullSweep waits until one whole pass of the daemon's sweep has run since the call
@@ -781,8 +943,8 @@ func (r *pauseDaemonRig) awaitFullSweep() {
 
 // eventually waits until holds reports true, under the rig's own wait where the test set one
 // (waitFor), and otherwise until the binary's deadline (testwait.Eventually). The rig's waits for
-// its daemon (boot, awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
-// awaitState) wait through it.
+// its daemon (boot, awaitState, awaitPasses, awaitWakeTick, awaitLanePass, awaitFullSweep, makeDue,
+// awaitLaunch, and ready through awaitState) wait through it.
 func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
 	r.t.Helper()
 	if r.waitFor != nil {
