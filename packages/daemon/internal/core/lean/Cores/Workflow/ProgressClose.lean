@@ -58,14 +58,16 @@ pass's own moves made finishable, rejoinable or movable stays as it is until the
 the settle fixpoint (`infra-6532/settle-fixpoint`: the pass again until it changes nothing). -/
 def SettleUnfixed (Z : Stepping) : Prop := (settleAttestations Z).s.tasks ≠ Z.s.tasks
 
-/-- **SHARED stall (row "Merger report with no pull request", ClassifyB).** The task stands idle at its merge, the
+/-- **SHARED stall (`classification-2026-12-18` row "Merger report with no pull request", added 2026-12-19: SHARED,
+after the cutover).** The task stands idle at its merge, the
 merger's report of its run is taken (`ReportTaken`), and the task's own pull request is neither open, nor merged, nor
 closed: the record holds no pull request of the task. #10082's `report` takes a merger's completion at the merge and
 moves nothing (`Step.lean` has no branch for `Merging`), the settle and `agentAvailable` do not move a task idle at its
 merge, and no case of `NextMove` reads that configuration: M8 needs the own pull request open, M7's
 `mergedIntoIssueBase` and `closeHeld` need it merged, and M7's `pullRequestClosed` needs it closed. Main leaves the same
 (test `TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove`, `origin/infra-6532/classify-merge-closed-pull`
-e7e63fbe). After-cutover PR: p-after-cutover's "merger report with no pull request refused". -/
+e7e63fbe). After the cutover: `infra-6532/merger-no-pull-refused` 1921529e and `infra-6532/merge-closed-pull`
+990193e6 (its Go, `infra-6532/merge-closed-pull-go` 88ffa61d). -/
 def MergeAtClosedPull (s : State) (t : Task) : Prop :=
   Idle t ∧ ReportTaken s t ∧ phaseAt t = Merging ∧ t.pullState ≠ PullRequestOpen ∧
     t.pullState ≠ PullRequestMerged ∧ t.pullState ≠ PullRequestClosed

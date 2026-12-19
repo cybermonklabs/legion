@@ -718,8 +718,9 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- `Workflow.Progress.Stalls.settleFixpoint_stalls`
     sorry
   by_cases h1 : ∃ t ∈ (closeFact step s «at» mid post).tasks, MergeAtClosedPull (closeFact step s «at» mid post) t
-  · -- SHARED stall: Merger report with no pull request (ClassifyB). After-cutover PR: p-after-cutover's merger report
-    -- with no pull request refused. Reached by: `Workflow.Progress.Stalls.mergeAtClosedPull_stalls`
+  · -- SHARED stall: the classification-2026-12-18 row "Merger report with no pull request" (ClassifyB). After the
+    -- cutover: infra-6532/merger-no-pull-refused 1921529e, infra-6532/merge-closed-pull 990193e6. Reached by:
+    -- `Workflow.Progress.Stalls.mergeAtClosedPull_stalls`
     sorry
   by_cases h2 : ∃ t ∈ (closeFact step s «at» mid post).tasks, ReviewRoundOpen (closeFact step s «at» mid post) t
   · -- SHARED stall: Review round. After-cutover PR: the round's runner effect (`infra-6532/s3-round`). Reached by:
