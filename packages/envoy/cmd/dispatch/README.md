@@ -4878,6 +4878,12 @@ A release deletes the row and notifies `dispatch_duty_holds` with the name in on
 It creates a table and touches no row, and the release before it neither reads nor writes it.
 Its identifier is the UTC moment it was created, as every migration added since the numbered series closed is (Database migrations, above).
 
+Migration `20261219060036_duty_holds_token_write` adds the nullable `token_write`, the id of the write that last set a hold's token: the take's, or a `SetToken`'s (`duty.Hold.SetToken`).
+A token write lands only while the row is its holder's and records the id of a write of its own hold that it expects, the last one it saw land or one that got no answer, so a statement the holder gave up on that the database runs after a later write or a later take changes nothing, whatever token that later write recorded.
+A delivery intake's late record of its deliver subject could otherwise erase the take-over start that a later write recorded.
+During the rolling release that ships it, a holder still on the release before writes its token as before, guarded by the holder alone, so the fix holds once every process runs this release.
+The release before it names its columns in every statement on the table and neither reads nor writes `token_write`; the migration's comment holds its by-hand rollback.
+
 Migration `20261118020802_github_read_attempts` creates `github_read_attempts`, the newest attempt of each GitHub read Dispatch makes under a lease, which `/healthz` answers as `github` (see `cmd/dispatch` command documentation).
 The key is `read`, and a check holds it to the four names `webhook_redelivery`, `architecture_import`, `delivery_reconcile` and `ci_reconcile`.
 `at` is when the attempt was recorded, by the database's clock, `succeeded` whether it sent requests to GitHub and noted no failure, and `cause` the text of its first failure, at most 1,024 bytes;
