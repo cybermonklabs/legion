@@ -51,7 +51,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 // decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570.
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
-		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t)) &&
+		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
 
@@ -63,7 +63,7 @@ func returnsLacking(s State, t Task) bool {
 // 22fa0ba1, which joins again such a task at its gate too). INFRA-3570.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
-		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t)) &&
+		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		!implements(t) && unreadable(s, t)
 }
 

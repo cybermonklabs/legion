@@ -752,7 +752,7 @@ func (st *stepping) passAttested(ti int) bool {
 		}
 		t.JoinedHead, changed = head, true
 	}
-	if st.s.Attests && merges(t) && lastStep && t.At < int64(len(t.Line)) {
+	if st.s.Attests && Merges(t) && lastStep && t.At < int64(len(t.Line)) {
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		if !st.mergeAttested(ti) {
 			st.waitAttestation(ti)
@@ -771,13 +771,14 @@ func (st *stepping) passAttested(ti int) bool {
 // doneState is the state of t past its last place: passed, waiting for attestation, on an
 // attesting plan where t does not merge, since only the merge's gate attests the task that merges.
 func doneState(s State, t Task) TaskState {
-	if s.Attests && !merges(t) {
+	if s.Attests && !Merges(t) {
 		return TaskPassed
 	}
 	return TaskDone
 }
 
-func merges(t Task) bool {
+// Merges says whether t merges: a place of its line is the merge.
+func Merges(t Task) bool {
 	return slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })
 }
 
@@ -815,7 +816,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 // copy's GateRead and wait). The runner loads such a task's own pull request at a Settle, so the move
 // into its merge takes a merge already made (LEGION's decision of 2026-12-17 05:01Z, INFRA-3570).
 func WaitsAtMergeGate(t Task) bool {
-	return t.Wait == WaitAttestation && merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
+	return t.Wait == WaitAttestation && Merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
 		t.At < int64(len(t.Line))
 }
 

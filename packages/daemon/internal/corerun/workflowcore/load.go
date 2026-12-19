@@ -177,7 +177,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 // whatever the record holds.
 func mergeContract(tasks []workflow.Task) error {
 	for _, t := range tasks {
-		if t.State == workflow.TaskPassed && slices.ContainsFunc(t.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Merging }) {
+		if t.State == workflow.TaskPassed && workflow.Merges(t) {
 			return fmt.Errorf("task %s merges and is stored passed", t.ID)
 		}
 		if t.Wait == workflow.WaitAttestation && t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Merging {
