@@ -160,16 +160,21 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 
-	// The pair's both-or-neither rule lives in internal/oidc so the listener
-	// applies the same one; oidc.New stays out of this function, which reads
-	// the environment and returns errors and nothing else.
-	boot.OIDCIssuer, boot.OIDCAudience, err = oidc.ConfigFromEnv(env.get,
-		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
+	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
+	// verifier is built here, since this function reads the environment and returns errors and
+	// nothing else.
+	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
 	if err != nil {
 		return bootConfig{}, err
 	}
-	if readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")); len(readers) > 0 {
-		boot.ProjectRepositoryReaders = readers
+	if boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers); err != nil {
+		return bootConfig{}, err
+	}
+	boot.OIDCAudience = audience
+	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
+		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
+		return bootConfig{}, err
 	}
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")

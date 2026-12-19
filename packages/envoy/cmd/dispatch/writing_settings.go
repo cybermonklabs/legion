@@ -101,9 +101,10 @@ var (
 )
 
 // answererLeastCharge is the least the answerer's calls are charged: the estimated tokens of what
-// every call of its run sends (going.LeastCallRunes), and no reply bound, since its request names
-// none. No rule set changes it.
-var answererLeastCharge = modelpace.Charge(going.LeastCallRunes(), 0)
+// every call sends (going.LeastCallChars). It reserves the prompt alone before each attempt and
+// settles the reservation to the call's reported usage after the model call
+// (modelpace.Reservation.Settle). No reviewer rule set changes it.
+var answererLeastCharge = modelpace.Charge(going.LeastCallChars(), 0)
 
 // leastChargeText is the least the calls of spec are charged under reviewer.DefaultRules.
 func leastChargeText(spec modelGroupSpec) string {
@@ -312,8 +313,9 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 // A group's least charge is its reply bound and the estimated tokens of its shortest system
 // prompt (modelGroupSpec.leastCharge, modelpace.Charge). Rewrite and Define's prompt depends on
 // DISPATCH_REVIEWER_RULES. The records job uses its selection prompt.
-// The answerer's least charge is the estimated tokens of its rules' system message and search
-// tool (going.LeastCallRunes), with no reply bound because its request names none.
+// The answerer's least charge is the estimated tokens of its rules' system message and mandatory
+// search tool, schema included (going.LeastCallChars), with no reply bound because its request
+// names none; each call's reservation is settled to its reported usage later.
 // Before sending a call, the pacer charges its system prompt, user message and whole reply
 // bound. It permanently refuses a call that costs more than a minute's whole quota.
 // Without this boot check, every affected model call would fail without an earlier explanation.
