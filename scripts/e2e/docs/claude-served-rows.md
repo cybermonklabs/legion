@@ -210,14 +210,15 @@ legion-remote-test.sh --ref <commit> --namespace builds-linux --browser --cpus 4
 Each run's `report.json` names the commit its stack was built from (`stack`), and for each pin keeps the row's facts: `plain.draws`, when the live view drew F's answer on the open page, after a reload and in earlier history; `plain.settledAt`, when the page's live socket first carried that answer settled (`streaming: false`); `plain.answer`, the length and sha256 of the text the stand-in answered with, which must agree between the two runs; `plain.socketIn`, the frames and characters each of the page's live sockets received after F's send; and whether F's answer reached Claude Code whole and F ran once.
 
 On this checkout's stack `bound-8mib-plain` also judges that the page's live socket carries F's answer settled and that the live view draws it on the open page, after a reload and in earlier history, in every run.
-Claude Code refuses a `$.http.fetch` body over 4,194,304 characters, and claude-envoy's mod posts each step's snapshot with each part only as far as the live view shows it, so the answer's last snapshot reaches the page.
-On main's stack the row keeps both as facts and judges neither, since that run is the comparison.
-Its control `mod-posts-whole-step` puts back a mod that posts each snapshot whole and every queued event in one body: Claude Code refuses the answer's last snapshot, so the row fails "the page's live socket carries the answer settled", whatever the race of the earlier snapshots draws.
+`bound-8mib-output` judges the same of G's answer over 8 MiB, which comes while the store is stopped and runs through the capture and the bridge's output bound (`output.draws`, `output.settledAt`).
+Claude Code refuses a `$.http.fetch` body over 4,194,304 characters, and claude-envoy's mod posts each step's snapshot with each part only as far as the live view shows it, so the answer's last snapshot reaches the page and no race decides the draw: a miss in `bound-8mib-output` is the bridge's hold path's.
+On main's stack `bound-8mib-plain` keeps both as facts and judges neither, since that run is the comparison; `bound-8mib-output` does not run there.
+The control `mod-posts-whole-step` of both rows puts back a mod that posts each snapshot whole and every queued event in one body: Claude Code refuses the answer's last snapshot, so each row fails "the page's live socket carries the answer settled", whatever the race of the earlier snapshots draws.
 
 ## Evidence
 
 `--out` holds `report.md` and `report.json`, each row's verdict on each pin with the assertion a failed row failed and the values it was judged on; `proof.jsonl`, the run's record; `provider.jsonl`, every model request and when its answer went out; `store.jsonl`, each change of the store proxy; `stack.json` and `launch-builder.json`; `logs/`; and `rows/<row>-<pin>/`, with `facts.json`, the screenshots, each bridge's stderr and frames, each launch's record, and per session its journal (file and store row), transcript and plugin data.
 `answer-resume-overlap` and `answer-resume-overlap-open` also keep the claude-envoy server's stderr (`plugin-stderr-<session>.log`) and every frame of the page's live socket (`socket-<session>.jsonl`), and a failure's facts end with both, so a live answer the page never drew shows where it stopped.
-`bound-8mib-plain` keeps the page's live socket frames as well.
+`bound-8mib-plain` and `bound-8mib-output` keep the page's live socket frames as well.
 
 Exit status: 0 every selected row passed; 1 a row or a step failed (`FAIL <step>: …`); 2 refused.

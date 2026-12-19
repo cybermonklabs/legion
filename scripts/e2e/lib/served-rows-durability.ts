@@ -857,13 +857,18 @@ export async function holdsCaptureOff(ctx: RowContext): Promise<void> {
 
 const NINE_MIB = 9 * 1024 * 1024;
 
-/** Where a run's answer carrying `t` was drawn, as times or undefined: on the open page within
- *  60 s, after a reload within 30 s, and in earlier history. `bound-8mib-plain` judges it; the
- *  other 8 MiB rows keep it as a fact. */
-async function drawsOf(
-  view: LiveView,
-  t: string
-): Promise<{ live?: number; reload?: number; history?: number; presses: number }> {
+/** Where a run's answer was drawn, as times or undefined (`drawsOf`). */
+interface Draws {
+  live?: number;
+  reload?: number;
+  history?: number;
+  presses: number;
+}
+
+/** Where a run's answer carrying `t` was drawn: on the open page within 60 s, after a reload
+ *  within 30 s, and in earlier history. `bound-8mib-output` and `bound-8mib-plain` judge it
+ *  (`checkAnswerOnPage`); `bound-8mib-capture` keeps it as a fact. */
+async function drawsOf(view: LiveView, t: string): Promise<Draws> {
   const live = await view
     .until("the answer to be drawn", () => view.drawn(t), 60_000)
     .catch(() => undefined);
@@ -897,6 +902,31 @@ function settledAt(view: LiveView, t: string, since: number): number | undefined
     if ((Array.isArray(replayed) ? replayed : [data]).some(settled)) return at;
   }
   return undefined;
+}
+
+/**
+ * Judges, on this checkout's stack, that an answer over 8 MiB reached the page: the page's live
+ * socket carried it settled (`settled`, from `settledAt`), and the live view drew it on the open
+ * page, after a reload and in earlier history (`draws`). Claude Code refuses a `$.http.fetch` body
+ * over 4 MiB, and claude-envoy's mod posts each step's snapshot with each part only as far as the
+ * live view shows it, so the answer's last snapshot reaches the page in every run. On main's stack
+ * (`--main-stack`), which only the 8 MiB comparison runs, both stay facts: that run compares the
+ * two stacks.
+ */
+function checkAnswerOnPage(
+  ctx: RowContext,
+  row: string,
+  draws: Draws,
+  settled: number | undefined,
+  facts: Record<string, unknown>
+): void {
+  if (ctx.stack.mainStack) return;
+  check(settled !== undefined, `${row}: the page's live socket carries the answer settled`, facts);
+  check(
+    draws.live !== undefined && draws.reload !== undefined && draws.history !== undefined,
+    `${row}: the answer is drawn on the open page, after a reload and in earlier history`,
+    facts
+  );
 }
 
 /** The records of the journal's local file and of its store row, once they hold the same ones. */
@@ -946,10 +976,12 @@ function unprovedTakes(journal: Record<string, unknown>[], id: string): Record<s
  * record: its reader stops at the cap and Claude Code's writes wait. Once the store returns, no
  * line is lost (the journal's local file and its store row hold the same records, in order), the
  * answer reaches Claude Code whole, G runs once, and no take, settlement or recovery is recorded
- * from the bound hit.
+ * from the bound hit. The page's live socket carries the answer settled, and the live view draws
+ * it on the open page, after a reload and in earlier history (`checkAnswerOnPage`): the mod's
+ * posts leave that to no race, so a miss is the bridge's hold path's defect.
  */
 export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
-  const { session, view } = await ctx.anchored();
+  const { session, view } = await ctx.anchored({}, { socketFrames: true });
   const g = token("G");
   ctx.provider.plan(g, {
     kind: "tool",
@@ -981,6 +1013,7 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
   const returnedAt = Date.now();
   await waitFor("G's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
   const draws = await drawsOf(view, g);
+  const settled = settledAt(view, g, sentG.clickedAt);
   const matched = await fileMatchesStore(session);
   const journal = session.journalFile();
   ctx.facts.output = {
@@ -990,6 +1023,7 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
     returnedAt,
     drawn: draws.live,
     draws,
+    settledAt: settled,
     matched,
     answerChars: assistantChars(session.transcript(), g),
     userRows: session.userRows(g).length,
@@ -1022,6 +1056,7 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
     "8 MiB: no take, settlement or recovery is recorded from the bound hit",
     facts.unproved
   );
+  checkAnswerOnPage(ctx, "8 MiB", draws, settled, facts);
 }
 
 /**
@@ -1103,14 +1138,11 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
 
 /**
  * 8 MiB plain, with no fault: F's answer, over 8 MiB, comes with the store up. It reaches Claude
- * Code whole, F runs once, and the live view draws it on the open page, after a reload and in
- * earlier history, from the step's last snapshot, which the page's live socket carries settled.
- * Claude Code posts no body over 4 MiB, so that snapshot reaches the page only as the part of each
- * text the live view shows. On main's stack (`--main-stack`), which only the 8 MiB comparison
- * runs, where the live view draws the answer is kept as a fact and not judged: that run compares
- * the two stacks. The bytes the stand-in answered with are kept too, since a run on main's stack
- * and one on the head's are compared only where those bytes agree, and so are the page's live
- * socket frames, which say whether Dispatch sent the page an answer it did not draw.
+ * Code whole, F runs once, and the page's live socket carries it settled, and the live view draws
+ * it on the open page, after a reload and in earlier history (`checkAnswerOnPage`). The bytes the
+ * stand-in answered with are kept too, since a run on main's stack and one on the head's are
+ * compared only where those bytes agree, and so are the page's live socket frames, which say
+ * whether Dispatch sent the page an answer it did not draw.
  */
 export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({}, { socketFrames: true });
@@ -1119,6 +1151,7 @@ export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
   const sentF = await view.send(`8 MiB plain row F: reply with ${f}.`);
   await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
   const draws = await drawsOf(view, f);
+  const settled = settledAt(view, f, sentF.clickedAt);
   const answered = ctx.provider.carrying(f).find((r) => !r.toolResult);
   // By the page's socket since F's send: the first is the open page's, each later one a reload's.
   const socketIn: Record<number, { frames: number; chars: number }> = {};
@@ -1132,7 +1165,7 @@ export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
   ctx.facts.plain = {
     sent: sentF,
     draws,
-    settledAt: settledAt(view, f, sentF.clickedAt),
+    settledAt: settled,
     answer: { bytes: answered?.textBytes, sha256: answered?.textSha256 },
     socketIn,
     answerChars: assistantChars(session.transcript(), f),
@@ -1146,17 +1179,7 @@ export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
     facts
   );
   check(facts.userRows === 1 && facts.requests === 1, "8 MiB plain: F runs once", facts);
-  if (ctx.stack.mainStack) return;
-  check(
-    facts.settledAt !== undefined,
-    "8 MiB plain: the page's live socket carries the answer settled",
-    facts
-  );
-  check(
-    draws.live !== undefined && draws.reload !== undefined && draws.history !== undefined,
-    "8 MiB plain: the answer is drawn on the open page, after a reload and in earlier history",
-    facts
-  );
+  checkAnswerOnPage(ctx, "8 MiB plain", draws, settled, facts);
 }
 
 /** Each assistant row of the page whose text holds `token`, by the identity the page gives it. */

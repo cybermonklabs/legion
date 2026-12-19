@@ -359,7 +359,8 @@ const ROWS: Row[] = [
   {
     name: "bound-8mib-output",
     check: "c-output-durability",
-    procedure: "8 MiB: a turn writes more than 8 MiB of lines while the store is stopped",
+    procedure:
+      "8 MiB: a turn writes more than 8 MiB of lines while the store is stopped, and its answer is drawn live, after a reload and in history",
     hooks: "no: the bound is the bridge's reader's, during the turn",
     run: bound8MiBOutput,
   },
@@ -863,7 +864,7 @@ const CONTROLS: Record<string, string[]> = {
     "bound-8mib-capture",
   ],
   "capture-holds-later": ["holds", "bound-8mib-output"],
-  "mod-posts-whole-step": ["bound-8mib-plain"],
+  "mod-posts-whole-step": ["bound-8mib-output", "bound-8mib-plain"],
   "sync-error-ignored": ["transcript-sync-display", "rewrite-sync-display"],
   "stop-names-before-durable": ["unrecorded-local-stop"],
   "rewrite-keeps-all": ["load-stream"],
