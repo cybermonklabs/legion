@@ -226,7 +226,7 @@ spec:
             # which the pod template's theorem.dev/cpu-qos label keeps; every other mode's CPU limit
             # is at least its request + 1, so the CPU-burst policy leaves the request alone.
             # ephemeral-storage: [placeholder] the container's own layer, where the work is on the
-            # claim; the render raises it to 210Gi for load and v2-tenfold, whose work is on a
-            # 200Gi emptyDir, which ephemeral storage counts.
+            # claim; the render asks 550Gi for load and v2-tenfold, whose work is on a 200Gi emptyDir,
+            # more than any build machine without local SSD holds (the render's comment).
             requests: {cpu: "${ISSUE_LIST_CPU_REQUEST}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
             limits: {cpu: "${ISSUE_LIST_CPU_LIMIT}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}

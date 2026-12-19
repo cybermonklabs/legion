@@ -594,11 +594,14 @@ render_mode() {
 # "guaranteed", so the manager's CPU-burst policy keeps that request, and deletes its
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
 # (references/timing.md); the other modes keep gVisor. For a mode whose row sets disk=local-ssd
-# (load and v2-tenfold), it puts the volume scratch on a disk-backed emptyDir in place of the
-# build-scratch claim, and raises the container's ephemeral storage to hold it: on a
-# build-nosandbox machine with local SSD, the kubelet keeps emptyDirs on that SSD array
-# (disk_reading checks it). The container's own script names its variables without braces, so the
-# render leaves it alone; a ${NAME} left in the printed Job is refused.
+# (load and v2-tenfold), it puts the volume scratch on a 200Gi disk-backed emptyDir in place of the
+# build-scratch claim, and asks 550Gi of ephemeral storage: build-nosandbox takes a machine without
+# local SSD when its local-SSD shapes cannot be had, and such a machine's boot disk holds at most
+# 500 GiB, while a 32-vCPU local-SSD shape holds about 737 GB, on which the kubelet keeps emptyDirs
+# (disk_reading checks it). GKE refuses a node selector on the local-SSD label, the machine type or
+# the family beside a ComputeClass, so the request is what picks the machine. The container's own
+# script names its variables without braces, so the render leaves it alone; a ${NAME} left in the
+# printed Job is refused.
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
@@ -650,7 +653,7 @@ render() {
         with(select(strenv(ISSUE_LIST_DISK) == "local-ssd");
           (.spec.template.spec.volumes[] | select(.name == "scratch")) = {"name": "scratch", "emptyDir": {"sizeLimit": "200Gi"}} |
           (.spec.template.spec.containers[0].resources.requests["ephemeral-storage"],
-           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "210Gi")' \
+           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi")' \
       "$job_dir/issue-list-job.yaml"
   ) || return 2
   # shellcheck disable=SC2016 # yq's regular expression
