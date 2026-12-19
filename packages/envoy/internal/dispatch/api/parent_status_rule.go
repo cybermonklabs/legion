@@ -71,6 +71,11 @@ type issueWriter struct {
 	// credential is the credential of the caller that optionalActor resolved, which actor no
 	// longer carries (model.Actor.Recorded). It is nil for the fix, which has no request.
 	credential *model.Credential
+	// caller is the request's caller as optionalActor resolved it, credential included: the
+	// caller the sight gate read what it sees of, so a write that reads that again reads the
+	// request's one read (viewerAt), which a recorded actor does not resolve alike. It is the
+	// zero actor for the fix, which has no request.
+	caller model.Actor
 	// callerProject is the one project the request's credential names (callerProject), empty
 	// for a credential that names none and for the fix. A PATCH (writeIssue) and a status change
 	// (planStatusChangeUnderLocks) ask access.CredentialCovers about each issue of another
@@ -93,7 +98,7 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 		return issueWriter{}, err
 	}
 	callerProject, _ := s.callerProject(r)
-	return issueWriter{actor: actor, credential: caller.Credential, callerProject: callerProject}, nil
+	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, nil
 }
 
 // parentStatusFixWriter is the writer of R25's fix, which only the boot fix uses: Dispatch's
@@ -373,34 +378,52 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 	if len(conflict.issues) == 0 {
 		return nil, nil
 	}
-	conflict.issues = seenConflictIssues(conflict.issues, caller)
+	conflict.issues = seenConflictIssues(ctx, conflict.issues, caller)
 	return conflict, nil
 }
 
-// seenConflictIssues is issues without each issue of a private project that caller, the one
-// project the request's credential names, does not name (seenBy). A caller whose credential names
-// no project sees each issue. The rule has judged every pair already, so a conflict refuses the
-// write whatever this leaves, and its list can be empty. Every builder of a conflict that can list
-// such an issue answers through here (parentStatusConflictOf, openChildrenOfAClose): the parent of
-// a new issue (createParentConflict) is one that the create's read of its parent already covered.
-func seenConflictIssues(issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
-	if caller == "" {
-		return issues
+// seenConflictIssues is issues without each issue of a project that caller, the one project the
+// request's credential names, does not cover (seenBy), and without each issue of a
+// project the request's viewer does not see (seenByViewer). The rule has judged every pair already,
+// so a conflict refuses the write whatever this leaves, and its list can be empty. Every builder
+// of a conflict that can list such an issue answers through here (parentStatusConflictOf,
+// openChildrenOfAClose): the parent of a new issue (createParentConflict) is one that the
+// create's read of its parent already covered.
+func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
+	projectOf := func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private }
+	if caller != "" {
+		issues = seenBy(ctx, caller, issues, projectOf)
 	}
-	return seenBy(caller, issues, func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private })
+	return seenByViewer(ctx, issues, projectOf)
 }
 
-// seenBy is items without each item of a private project that caller, the one project a
-// request's credential names, does not name (access.CredentialCovers), projectOf reading an item's
-// project and whether that project is private. An answer that can name an issue of such a project
-// leaves it out through here: the issues of a 409 PARENT_STATUS_CONFLICT (seenConflictIssues), the
-// children of a 409 FOREIGN_CHILD_OPEN (seenForeignChildren), and the checks that a result's
-// check value matches (resolveCheck). Each caller answers a caller that names no project, "",
-// before it calls this, since such a caller sees every item.
-func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) []T {
+// seenByViewer is items without each item of a project the viewer the sight gate carried on ctx
+// does not see; every item where that viewer sees every row, or ctx carries none.
+func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return items
+	}
+	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
+		project, _ := projectOf(item)
+		return !slices.Contains(viewer.Sees, project)
+	})
+}
+
+// seenBy is items without each item of a project that caller, the one project a request's
+// credential names, does not cover (access.CredentialCovers over listedCredential: a private
+// project it does not name, and for a restricted member's credential any project it does not
+// name), projectOf reading an item's project and whether that project is private. An answer that
+// can name an issue of such a project leaves it out through here: the issues of a 409
+// PARENT_STATUS_CONFLICT (seenConflictIssues), the children of a 409 FOREIGN_CHILD_OPEN
+// (seenForeignChildren), and the checks that a result's check value matches (resolveCheck). Each
+// caller answers a caller that names no project, "", before it calls this, since such a caller
+// sees every item.
+func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
+	credential := listedCredential(ctx, caller)
 	seen := make([]T, 0, len(items))
 	for _, item := range items {
-		if project, private := projectOf(item); access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+		if project, private := projectOf(item); access.CredentialCovers(credential, project, private) {
 			seen = append(seen, item)
 		}
 	}
@@ -436,7 +459,7 @@ func openChildrenOfAClose(ctx context.Context, tx pgx.Tx, key, caller string) (*
 	if len(children) == 0 {
 		return nil, nil
 	}
-	return &parentStatusConflict{issues: seenConflictIssues(children, caller)}, nil
+	return &parentStatusConflict{issues: seenConflictIssues(ctx, children, caller)}, nil
 }
 
 // createParentConflict is the conflict of a new issue, which is in triage, with a parent in

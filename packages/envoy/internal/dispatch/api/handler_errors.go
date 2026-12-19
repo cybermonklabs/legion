@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -145,7 +146,8 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	closed := accesslog.ClosedByClient(w, err)
 	// A refusal of the form of The Spec carries every finding beside its words, so it is written
 	// whole, at 409 SPEC_FORM (spec_form.go), under the name and the status r's version answers it
-	// with.
+	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
+	// request's own transaction, which stands open while this writes it.
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)
@@ -420,14 +422,64 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	// A row a policy refused is one the caller does not see, answered as a missing row; any other
+	// 42501 is a grant the request role lacks, the server's fault.
+	refusal := privilegeRefusal(err)
+	if errors.Is(err, pgx.ErrNoRows) || refusal == refusedByRowSecurity {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
+	if refusal == refusedByGrant {
+		// The line names the table PostgreSQL's refusal names and nothing of the error that wraps
+		// it: a handler's wrapping can carry what the request sent, which no log line holds.
+		s.log().Error("dispatch: API handler met a privilege the request role lacks", "table", missingGrantTable(err))
+		return
+	}
 	if !closed {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
+}
+
+// privilegeKind tells apart the two refusals PostgreSQL answers with one SQLSTATE, 42501
+// (insufficient_privilege) (privilegeRefusal).
+type privilegeKind int
+
+const (
+	// notRefused is an error that is no 42501.
+	notRefused privilegeKind = iota
+	// refusedByRowSecurity is a row a policy refused: "new row violates row-level security
+	// policy", with or without "(USING expression)", which is a row the caller does not see.
+	refusedByRowSecurity
+	// refusedByGrant is every other 42501: a privilege the role running the statement lacks.
+	refusedByGrant
+)
+
+// privilegeRefusal reads which 42501 err is, if any (privilegeKind). PostgreSQL gives the two the
+// same SQLSTATE and tells them apart only in the message, which names the row-level security
+// policy for the first.
+func privilegeRefusal(err error) privilegeKind {
+	var pgError *pgconn.PgError
+	if !errors.As(err, &pgError) || pgError.Code != "42501" {
+		return notRefused
+	}
+	if strings.Contains(pgError.Message, "row-level security policy") {
+		return refusedByRowSecurity
+	}
+	return refusedByGrant
+}
+
+// missingGrantTable is the table a 42501 for a missing grant names: the error's table field where
+// PostgreSQL fills it, else its message ("permission denied for table comments").
+func missingGrantTable(err error) string {
+	var pgError *pgconn.PgError
+	if !errors.As(err, &pgError) {
+		return ""
+	}
+	if pgError.TableName != "" {
+		return pgError.TableName
+	}
+	return pgError.Message
 }
 
 // logHandlerError records only a fault's classes, Go types, code site and registered route.

@@ -373,6 +373,7 @@ func readingServer(t *testing.T, database *store.Store, persist docs.VersionedSt
 	}
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
+		System:   database,
 		Identity: headerIdentity(database),
 		Docs:     service,
 		Events:   broker,

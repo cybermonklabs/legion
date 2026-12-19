@@ -53,6 +53,7 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       second,
+		System:      second,
 		Identity:    headerIdentity(second),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -97,9 +98,10 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 }
 
 // newCountedRelay is a relay of its own on deps' database, on a lifetime the test ends and waits
-// out, whose every page read is reported on reads after it returns. It watches the relay's own
-// read through aroundPage rather than replacing it, so what it counts is the read production
-// makes. Its timers run on the relayClock it returns (eventStreamRelay.clock), which moves only as
+// out, marked as the server's own work as register marks a server's, whose every page read is
+// reported on reads after it returns. It watches the relay's own read through aroundPage rather
+// than replacing it, so what it counts is the read production makes. Its timers run on the
+// relayClock it returns (eventStreamRelay.clock), which moves only as
 // the test moves it: production's coalescing window (eventRelayCoalesce), read retry and gap
 // re-reads, and every wait of its listener at production's durations (pglisten.Listener.Clock),
 // the redial backoff among them. A test moves the clock only to the deadline it means (relayClock),
@@ -107,7 +109,7 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 // statement of the listener.
 func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{}, *relayClock) {
 	t.Helper()
-	lifetime, stop := context.WithCancel(t.Context())
+	lifetime, stop := context.WithCancel(store.WithSystemWork(t.Context()))
 	relay := newEventStreamRelay(directServer(deps), lifetime)
 	fake := newRelayClock(relay)
 	reads := make(chan struct{}, 1024)
@@ -430,15 +432,15 @@ func untilOn(t *testing.T, fake *relayClock, what string, holds func() bool) {
 	})
 }
 
-// recordRelayDials has relay dial its listener connections on deps' pool, as it does by default,
-// and records each one (listenerDials), so a test reads the relay's own connections and their
-// backends alone. A predicate on a backend's last statement, `listen events`, stops naming the
+// recordRelayDials has relay dial its listener connections on deps' system pool, as it does by
+// default, and records each one (listenerDials), so a test reads the relay's own connections and
+// their backends alone. A predicate on a backend's last statement, `listen events`, stops naming the
 // relay's connection once its listener has pinged it, one pglisten.DefaultListenIdle after its last
 // round trip, which a wait behind a held event horizon outlasts: a count that wants none then reads
 // none while the connection stands open, and one that wants it finds nothing to terminate.
 func recordRelayDials(relay *eventStreamRelay, deps Deps) *listenerDials {
 	dials := &listenerDials{}
-	relay.dial = dials.wrap(deps.Store.Pool.Listener)
+	relay.dial = dials.wrap(deps.System.Pool.Listener)
 	return dials
 }
 
@@ -688,6 +690,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The relay reads through a pool of its own, so its acquires are its alone.
 	deps.Store = storetest.SecondProcess(t, database)
+	deps.System = deps.Store
 	issue := createPlainIssue(t, handler, "TEST")
 	other := createPlainIssue(t, handler, "OTHER")
 	relay, reads, fake := newCountedRelay(t, deps)
@@ -1175,6 +1178,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	refused := newRefusedAcquires(t, database)
 	held := clocktest.Held()
 	deps.Store, deps.Clock = refused.store, held
+	deps.System = deps.Store
 	relay, _, polls := newCountedRelay(t, deps)
 	var begun atomic.Int32
 	ended := make(chan struct{}, 16)
@@ -1220,7 +1224,7 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	database := storetest.Open(t)
 	holdEventWrite(t, database)
 	polls := clocktest.New(time.Now())
-	served := directServer(Deps{Store: database, PollClock: polls})
+	served := directServer(Deps{Store: database, System: database, PollClock: polls})
 	type answer struct {
 		head int64
 		err  error

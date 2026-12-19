@@ -464,7 +464,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(ctx, parameters, searchStatementBound)
+	found, err := f.served.runKeywordSearch(store.WithViewer(ctx, viewer), parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -908,7 +908,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table people in access exclusive mode"); err != nil {
 		t.Fatalf("lock people: %v", err)
 	}
-	writer := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
+	writer := context.WithValue(store.WithViewer(t.Context(), *model.ServerViewer), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
 	answered := make(chan *model.Suggestions, 1)
 	go func() {

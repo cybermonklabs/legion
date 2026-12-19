@@ -357,8 +357,8 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+	custom := &server{deps: oneStore(Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)})}
+	genericPlan := &server{deps: oneStore(Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)})}
 	connection, err := corpus.database.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("take a connection of the corpus: %v", err)
@@ -528,7 +528,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read main's delivery facts: %v", err)
 	}
-	facts, err := fixture.server.deliveryIssueFacts(ctx, fixture.keys)
+	facts, err := fixture.server.deliveryIssueFacts(store.WithViewer(ctx, *model.ServerViewer), fixture.keys)
 	if err != nil {
 		t.Fatalf("read the delivery facts: %v", err)
 	}

@@ -730,7 +730,7 @@ func backlogMoveLateral(issue, gate string) string {
 // finish. A read of the record that fails answers false, since the walk answers right on any
 // store, and the next read after fillRecordReread tries again (fillRecordRead.done).
 func (s *server) priorityMembersFilled(ctx context.Context) bool {
-	return s.priorityMembers.done(ctx, s.clock(), s.deps.Store.PriorityMembersFillDone,
+	return s.priorityMembers.done(ctx, s.clock(), s.deps.System.PriorityMembersFillDone,
 		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")
 }
 
@@ -743,7 +743,7 @@ func (s *server) priorityMembersFilled(ctx context.Context) bool {
 // false, since the read that takes the fields from issues answers right before the fill and after
 // it. readPriorities asks it only where priorityMembersFilled answered true, so never at a cut.
 func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
-	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.Store.PriorityMembersFieldsFillDone,
+	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.System.PriorityMembersFieldsFillDone,
 		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
 }
 
@@ -756,7 +756,7 @@ func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 // after it. priorityPageSource asks it only where priorityMembersFilled and
 // priorityMembersFieldsFilled answered true, so never at a cut.
 func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
-	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.Store.PriorityMembersOrderFillDone,
+	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.System.PriorityMembersOrderFillDone,
 		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
 }
 

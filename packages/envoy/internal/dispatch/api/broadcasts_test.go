@@ -539,7 +539,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	// between this send and a selection it never read. A budget of a millisecond would race the
 	// stub's answers, and a read cut off in flight is refused on its own error, whether or not
 	// the count is checked.
-	expired := &server{deps: deps, lifetime: t.Context(), broadcastResolveBudget: time.Nanosecond}
+	expired := &server{deps: deps, lifetime: store.WithSystemWork(t.Context()), broadcastResolveBudget: time.Nanosecond}
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		t.Helper()
 		return postBroadcastKeyed(t, handler, map[string]any{
@@ -547,7 +547,9 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 		}, "alice", "budget-ended-before-every-read")
 	}
 
-	refused := send(http.HandlerFunc(expired.createBroadcast))
+	refused := send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expired.createBroadcast(w, r.WithContext(store.WithViewer(r.Context(), *model.ServerViewer)))
+	}))
 	if refused.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(refused.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a send whose budget ended before every session was read: status=%d body=%s, want 503 ENVOY_UNAVAILABLE",

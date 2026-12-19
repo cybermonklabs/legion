@@ -1062,10 +1062,11 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 // backend it holds, so a call made on it is told from every other by its pid (QueuedBehind). A
 // writer that is not a route runs on it directly; a route runs on the handler built over it
 // (oneConnectionHandler, ask_turn_test.go), which is this store with deps' routes registered on
-// it.
+// it. It copies the system store's configuration: a request pool's sets each connection's role to
+// dispatch_app, which a copy would keep with none of the request pool's wrapper.
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	config := deps.Store.Pool.Config()
+	config := deps.System.Pool.Config()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0

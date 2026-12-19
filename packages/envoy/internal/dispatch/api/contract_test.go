@@ -211,6 +211,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	seedPeople(t, dispatchDB, contractApprover, contractOther)
 	input := DepsInput{
 		Store: dispatchDB, Identity: headerIdentity(dispatchDB),
+		System:    dispatchDB,
 		ServerURL: "https://dispatch.example", Docs: documentService, Events: events.NewBroker(),
 		AgentSecretsURL: brokerServer.URL, AgentSecretsTokenFile: accountTokenFile(t, dispatchToken),
 	}

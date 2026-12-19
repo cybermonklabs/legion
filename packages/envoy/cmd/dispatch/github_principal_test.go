@@ -84,6 +84,7 @@ func (d principalDatabase) process(t *testing.T, pool *oidctest.Issuer, keys aut
 		SignIn:     signInFlow(boot),
 		SigningKey: keys,
 		Store:      d.database,
+		System:     d.database,
 	})
 }
 

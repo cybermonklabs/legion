@@ -1742,6 +1742,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	rig.callStore = storetest.SingleConnection(t, database)
 	callDeps := deps
 	callDeps.Store = rig.callStore
+	callDeps.System = callDeps.Store
 	call := http.NewServeMux()
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.

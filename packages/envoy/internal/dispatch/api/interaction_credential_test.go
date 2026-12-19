@@ -459,7 +459,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 // and reads it as each credential: the store holds its node, and no credential reads it.
 func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, server *server, database *store.Store, readers []interactionCredential) {
 	ctx := context.Background()
-	nobodys, err := server.recordGoingRequest(ctx, model.Actor{}, "", "Whose run is this one?")
+	nobodys, err := server.recordGoingRequest(store.WithViewer(ctx, *model.ServerViewer), model.Actor{}, "", "Whose run is this one?")
 	if err != nil {
 		t.Fatalf("record a run for model.Actor{}: %v", err)
 	}

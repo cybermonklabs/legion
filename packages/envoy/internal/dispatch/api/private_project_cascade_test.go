@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // cascadeFamily is the three issues of one case: own is of the token's project, secret of the
@@ -278,6 +279,7 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 	sendDirect := func(token, key string, body map[string]any) *httptest.ResponseRecorder {
 		request := rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", token, body)
 		request.SetPathValue("key", key)
+		request = request.WithContext(store.WithViewer(request.Context(), *model.ServerViewer))
 		recorder := httptest.NewRecorder()
 		direct(recorder, request)
 		return recorder

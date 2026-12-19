@@ -322,11 +322,14 @@ var MemberKinds = []MemberKind{MemberFull, MemberRestricted}
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
 // sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project at
-// all. Lists is the credential's own list of projects (Credential.Projects) as its caller is told
-// it - every credential's but a broker token's, whose list is answered only while some project is
-// private or its person is a restricted member, as before projects could be private - and nil
-// otherwise: which projects it would see were its person to see them, which tells a read whether
-// the credential read a project before a change took it away. A later slice's whoami answers it.
+// all. Hidden is every private project it does not see, sorted, and EveryProject whether it sees
+// every project of the deployment: the search records' rule judges a record by these two sets, and
+// the request role's settings carry them beside Sees. Lists is the credential's own list of
+// projects (Credential.Projects) as its caller is told it - every credential's but a broker
+// token's, whose list is answered only while some project is private or its person is a restricted
+// member, as before projects could be private - and nil otherwise: which projects it would see
+// were its person to see them, which tells a read whether the credential read a project before a
+// change took it away.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -334,12 +337,27 @@ type Viewer struct {
 	All             bool
 	Sees            []string
 	AnyPrivate      bool
+	Hidden          []string
+	EveryProject    bool
 	Lists           []string
+}
+
+// ReadsEveryRow reports whether v reads every row without a statement asking what it may see: the
+// server's own viewer, and an open viewer of a deployment that holds no private project, which sees
+// every project and every row of no project. It sends no statement, so a viewer that also sees
+// every private project answers false, and its reads take the viewer's rule.
+func (v Viewer) ReadsEveryRow() bool {
+	return v.All || v.Open && !v.AnyPrivate
+}
+
+// RequestSettings is what the request role's settings carry of v (store.Viewer).
+func (v Viewer) RequestSettings() (sees, hidden []string, person, session string, open, everyProject bool) {
+	return v.Sees, v.Hidden, v.Person, v.Session, v.Open, v.EveryProject
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
 // uses gates per viewer where it leaves the server: it sees every project and every party.
-var ServerViewer = &Viewer{Open: true, All: true}
+var ServerViewer = &Viewer{Open: true, All: true, EveryProject: true}
 
 // ServerReader is the server's own reader: an actor that proves no author and carries
 // ServerViewer, for a read the server makes for itself rather than for a caller.

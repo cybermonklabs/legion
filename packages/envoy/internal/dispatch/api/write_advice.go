@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -99,10 +98,12 @@ func (e *adviceQueryError) Unwrap() error {
 }
 
 // sessionWriteTypes are the events session_writes_since_human counts, in the order the predicate
-// of events_issue_session_writes (migration 20261210003352) names them. The count writes them
-// into its text (sessionWritesSinceHumanQuery), so the planner proves that predicate under the
-// generic plan too: a change of this list needs a new index whose predicate holds the new list.
+// of events_issue_session_writes (migration 20261210003352) names them.
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
+
+// sessionWritesSinceHumanLookup is the function, run as its owner, whose walk
+// sessionWritesSinceHumanQuery counts (store/migrations/20261219012102_owner_lookup_session_writes_since_person.up.sql).
+const sessionWritesSinceHumanLookup = "dispatch_session_writes_since_person"
 
 // sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
 // the issue ($1) since the issue's newest event by a person, up to
@@ -114,23 +115,10 @@ var sessionWriteTypes = []string{"message.created", "comment.created", "ask.open
 // entries and heap row versions that are dead or that the write's snapshot does not see, such as
 // the version the outbox's publish update leaves until vacuum removes it, and it promises no bound
 // on those. What still bounds the read is the 500 ms statement_timeout of the advice's savepoint
-// (adviseWrite), past which the advice is omitted and the write commits without it. Each half
-// writes its index's predicate as the migration writes it, the type list among them, and its
-// strict = on issue_key proves the predicate's issue_key is not null, so both are read through
-// their indexes under the generic plan a prepared statement settles on as well as under a plan
-// made for the values (TestSessionWritesSinceHumanReadsThroughItsIndexes).
-var sessionWritesSinceHumanQuery = `
-	select count(*) from (
-		select from events
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
-		  and id > (
-			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
-		  )
-		order by id desc
-		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
-	) writes
+// (adviseWrite), past which the advice is omitted and the write commits without it.
+const sessionWritesSinceHumanQuery = `
+	select count(*) from events
+	where id in (select id from public.` + sessionWritesSinceHumanLookup + `($1, $2))
 `
 
 // adviceOpenAskLimit is how many of the caller's open asks your_open_asks names: the oldest two,

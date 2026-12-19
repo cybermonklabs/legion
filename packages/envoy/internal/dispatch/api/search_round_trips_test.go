@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // searchPlainRoundTrips is what a plain search of the present sends to Postgres once the server
@@ -64,7 +65,7 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 			counter.take()
 			response := countedGet(t, handler, target)
 			served.detached.Wait()
-			trips := counter.take()
+			trips, batched := counter.takeBatched()
 			if response.Code != http.StatusOK {
 				t.Fatalf("the search answered %d: %s", response.Code, response.Body.String())
 			}
@@ -82,6 +83,11 @@ func TestAPlainSearchOfThePresentCostsThirteenRoundTrips(t *testing.T) {
 				}
 				if unwantedSearchRoundTrip(full) {
 					t.Errorf("round trip %d is %q, which a search of the present does not send", at+1, heads[at])
+				}
+			}
+			for _, statement := range batched {
+				if full := strings.Join(strings.Fields(statement), " "); unwantedSearchRoundTrip(full) {
+					t.Errorf("a statement of a pipeline is %q, which a search of the present does not send", full[:min(len(full), 80)])
 				}
 			}
 			if len(trips) != searchPlainRoundTrips {
@@ -119,7 +125,7 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "ENGINE", "Outbox latency", "")
 	drainSearchItems(t, context.Background(), database)
-	ctx := context.WithValue(context.Background(), countedRead{}, true)
+	ctx := context.WithValue(store.WithViewer(context.Background(), *model.ServerViewer), countedRead{}, true)
 	origin := searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
 	response, err := served.runSearch(ctx, origin, searchParameters{
 		text: "outbox latency", limit: searchDefaultLimit, keywordsOnly: true,
@@ -132,8 +138,9 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 		t.Fatalf("answerer search returned %+v, want %s", response.Results, issue.Key)
 	}
 	served.detached.Wait()
+	trips, batched := counter.takeBatched()
 	engines, nodes := 0, 0
-	for _, statement := range counter.take() {
+	for _, statement := range append(trips, batched...) {
 		if statement == searchEngineReadingSQL {
 			engines++
 		}

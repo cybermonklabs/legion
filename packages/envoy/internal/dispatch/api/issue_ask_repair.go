@@ -107,7 +107,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec included, never a set built
 // beside them.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
 	return repair, err
 }
@@ -136,7 +136,7 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // carried issues (no window on its first interval pass, so it sweeps every closed issue whose
 // documents owe a settlement) and never sees these.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	var markedSince *time.Time
 	var unrepaired []string
 	duty.RunLeased(ctx, leases, issueAskRepairLease, IssueAskRepairInterval, duty.TickAfterInterval, func(ctx context.Context) {
@@ -404,13 +404,18 @@ type askRepairHookAnswer struct {
 // run it for every candidate issue, and answers the asks it opened again. Test-only: mounted by
 // routes() only when Deps.TestHooksEnabled is set, so a driver can hold the repair to its rules
 // for an issue it set up, which no route starts otherwise (RunIssueAskRepair). It runs in this
-// process alone: the repair reads and writes only the database, under the issue's owner lock.
+// process alone: the repair reads and writes only the database, under the issue's owner lock. The
+// repair is the server's own work, as the passes it stands for are, so it runs on the server's
+// lifetime (postContext) and ends when the request does.
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	var opened []string
-	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
+	ctx, cancel := context.WithCancel(s.postContext())
+	defer cancel()
+	defer context.AfterFunc(r.Context(), cancel)()
+	if _, err := s.repairIssueAsksOf(ctx, r.PathValue("key"), &opened); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

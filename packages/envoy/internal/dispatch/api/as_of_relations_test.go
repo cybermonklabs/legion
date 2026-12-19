@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -103,6 +104,12 @@ $$`,
 			pgx.Identifier{"asof_probe", relation}.Sanitize(), pgx.Identifier{"public", relation}.Sanitize(),
 			strings.ReplaceAll(named, "'", "''")))
 	}
+	// A read runs on the request pool as store.RequestRole, and PostgreSQL leaves a schema off the
+	// search_path of a role without USAGE on it, silently: without these grants the request role's
+	// bare names would read public, and no probe would fail.
+	statements = append(statements,
+		`grant usage on schema asof_probe to `+store.RequestRole,
+		`grant select on all tables in schema asof_probe to `+store.RequestRole)
 	for _, statement := range statements {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("make the probe: %s: %v", statement, err)
@@ -249,11 +256,29 @@ func (p *relationProbe) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx
 	}
 }
 
-func (p *relationProbe) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+// pipelineQueries counts the queries of a request pool's pipeline (store.RequestPipeline) as pgx
+// reads their results, so the probe records the caller's statements and not the begin, the
+// viewer's settings and the commit around them, which would count as statements a read sent.
+type pipelineQueries struct{ read, callers int }
+
+// pipelineQueriesKey is the key of the pipelineQueries the context of a pipeline carries.
+type pipelineQueriesKey struct{}
+
+func (p *relationProbe) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if queued, pipelined := store.RequestPipeline(data.Batch); pipelined {
+		return context.WithValue(ctx, pipelineQueriesKey{}, &pipelineQueries{callers: len(queued)})
+	}
 	return ctx
 }
 
 func (p *relationProbe) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if pipeline, ok := ctx.Value(pipelineQueriesKey{}).(*pipelineQueries); ok {
+		pipeline.read++
+		// The begin and the settings come first and the commit last (store.RequestPipeline).
+		if pipeline.read <= 2 || pipeline.read > 2+pipeline.callers {
+			return
+		}
+	}
 	if statement := p.record(ctx, data.SQL, data.Args); statement != nil {
 		p.ended(statement, data.Err)
 	}
@@ -371,6 +396,16 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		config.ConnConfig.Tracer = probe
 		config.PrepareConn = probe.prepare
 	}))
+	// A read of the test runs on the request store as store.RequestRole, where PostgreSQL leaves a
+	// schema off the search_path of a role without USAGE on it, silently, so every probe would
+	// read public and none could fail. This read, marked as a read of the test is, must name
+	// asof_probe as its schema, as dispatch_app.
+	var schema, role string
+	marked := context.WithValue(store.WithViewer(t.Context(), *model.ServerViewer), probedRead{}, asOfProbeRead{route: "the probe's own check", caller: "no caller", target: "current_schema()"})
+	if err := rig.deps.Store.Pool.QueryRow(marked, `select current_schema(), current_user`).Scan(&schema, &role); err != nil || schema != "asof_probe" || role != store.RequestRole {
+		t.Fatalf("a marked read on the request store runs in schema %q as %q (%v), want asof_probe as %s: the probe would read public and fail nothing", schema, role, err, store.RequestRole)
+	}
+	probe.take()
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	callers := rig.callers(t)
 	rig.settle(t)

@@ -105,7 +105,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 
 	record := func(words string) goingRequest {
 		t.Helper()
-		run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", words)
+		run, err := rig.server.recordGoingRequest(store.WithViewer(ctx, *model.ServerViewer), goingAsker, "", words)
 		if err != nil {
 			t.Fatalf("record the run asking %q: %v", words, err)
 		}

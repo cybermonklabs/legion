@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -191,6 +193,10 @@ type XidStatement struct {
 	// Wrote is true when the statement's own result says it took a transaction id (xidAssigned):
 	// for a batch, when any query of it did.
 	Wrote bool
+	// Pipeline is true for a request pool's statement under a viewer (store.RequestPipeline): one
+	// batch that begins its transaction, sets the viewer, runs the caller's statements and commits,
+	// so it is a whole transaction of its own, whose window is that one round trip.
+	Pipeline bool
 	// started and ended are the scheduler clocks of the OS thread that sent the statement, read at
 	// Start and at End, which are their stamps (readXidThreadClock); a clock the rig could not read
 	// names no thread. locked is the OS thread the goroutine that began the statement's
@@ -485,6 +491,7 @@ func (x *XidTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pg
 		for _, queued := range data.Batch.QueuedQueries {
 			span.sql = append(span.sql, queued.SQL)
 		}
+		_, span.statement.Pipeline = store.RequestPipeline(data.Batch)
 	}
 	return ctx
 }
@@ -786,6 +793,14 @@ func xidTransactionsOf(statements []XidStatement) []XidTransaction {
 		slices.SortFunc(run, func(a, b XidStatement) int { return a.Start.Compare(b.Start) })
 		var open *XidTransaction
 		for _, statement := range run {
+			if statement.Pipeline {
+				if open != nil {
+					transactions = append(transactions, *open)
+					open = nil
+				}
+				transactions = append(transactions, XidTransaction{PID: pid, Statements: []XidStatement{statement}, Committed: true})
+				continue
+			}
 			switch xidVerb(statement.SQL) {
 			case "begin":
 				if open != nil {

@@ -63,6 +63,11 @@
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
 //
+// request_role names the role every request's statements run as and its facts, read when the
+// request pool opened: name (dispatch_app), superuser, bypassrls and tables_owned. The boot refuses
+// any role but a dispatch_app that is no superuser, has no BYPASSRLS and owns no table of schema
+// public, so a serving process reports those. It is null where no request pool is open.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.

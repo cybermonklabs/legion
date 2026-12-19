@@ -55,7 +55,7 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 		return keptAttempt{
 			post: listenerwire.DispatchPost{Kind: kind, ID: id},
 			settle: func(outcome sendOutcome) (string, error) {
-				settled, err := s.completeCommentDelivery(ctx, comment,
+				settled, err := s.completeCommentDelivery(store.WithSystemWork(ctx), comment,
 					model.CommentDelivery{CommentID: id, Target: target, Attempt: 1, Delivery: "steer"},
 					actor, attemptClaim{attempt: 1, claimedAt: claimed}, outcome)
 				return settled.State, err
@@ -91,7 +91,7 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 	return keptAttempt{
 		post: listenerwire.DispatchPost{Kind: kind, ID: id},
 		settle: func(outcome sendOutcome) (string, error) {
-			settled, err := s.completeMessageDelivery(ctx, message, actor, pendingMessageDelivery{
+			settled, err := s.completeMessageDelivery(store.WithSystemWork(ctx), message, actor, pendingMessageDelivery{
 				attemptClaim: attemptClaim{attempt: 1, claimedAt: claimed},
 				resolved:     ResolvedMention{Target: target, Delivery: "steer"},
 			}, outcome)

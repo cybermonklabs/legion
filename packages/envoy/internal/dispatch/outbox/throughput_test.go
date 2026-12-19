@@ -32,8 +32,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// busyPoolSize is the shared pool's size in the busy case. A full pool is what the case needs, of
-// any size; filling one of production's store.sharedPoolSize would hold that many server
+// busyPoolSize is the system pool's size in the busy case. A full pool is what the case needs, of
+// any size; filling one of production's store.systemPoolSize would hold that many server
 // connections while the other packages' tests share the server, past a default Postgres's
 // hundred.
 const busyPoolSize = 8

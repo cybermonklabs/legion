@@ -29,7 +29,7 @@ func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, project, "The issue a run makes a document on")
-	run, err := directServer(deps).recordGoingRequest(context.Background(), runDocumentAuthor, "", "Make a notes document on the issue.")
+	run, err := directServer(deps).recordGoingRequest(store.WithViewer(context.Background(), *model.ServerViewer), runDocumentAuthor, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}

@@ -114,6 +114,50 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	}
 }
 
+// TestTheViewerCarriesThePrivateProjectsItDoesNotSee holds the two sets Resolve answers beside
+// Sees to the rule's own answer: Hidden is every private project of the seed (PRIV and OTHER) the
+// caller does not see, sorted, and EveryProject is whether it sees all three projects. olga owns
+// every seeded project, so her browser sees each one; in a deployment whose one project is public,
+// a full member sees every project and hides none.
+func TestTheViewerCarriesThePrivateProjectsItDoesNotSee(t *testing.T) {
+	database := seedAccess(t)
+	callers := append(seededCallers(), seededCaller{"olga", cookie(olga), model.Viewer{Person: olga, Open: true, Sees: []string{"OTHER", "PRIV", "PUB"}, AnyPrivate: true}})
+	every := []string{"OTHER", "PRIV", "PUB"}
+	for _, caller := range callers {
+		got, err := Resolve(context.Background(), database.Pool, caller.actor)
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", caller.name, err)
+		}
+		hidden := []string{}
+		for _, private := range []string{"OTHER", "PRIV"} {
+			if !slices.Contains(caller.want.Sees, private) {
+				hidden = append(hidden, private)
+			}
+		}
+		if !slices.Equal(got.Hidden, hidden) {
+			t.Errorf("%s: Resolve's Hidden = %q, want %q, the private projects it does not see", caller.name, got.Hidden, hidden)
+		}
+		if want := slices.Equal(caller.want.Sees, every); got.EveryProject != want {
+			t.Errorf("%s: Resolve's EveryProject = %t, want %t (it sees %q of %q)", caller.name, got.EveryProject, want, caller.want.Sees, every)
+		}
+	}
+
+	public := storetest.Open(t)
+	if _, err := public.Pool.Exec(context.Background(), `
+		insert into people (email, member_kind) values ('alice@example.com', 'full');
+		insert into projects (key, name, default_assignee, visibility) values ('PUB', 'Public', 'olga@example.com', 'public');
+	`); err != nil {
+		t.Fatalf("seed a deployment with one public project: %v", err)
+	}
+	got, err := Resolve(context.Background(), public.Pool, cookie(alice))
+	if err != nil {
+		t.Fatalf("alice in the public deployment: Resolve: %v", err)
+	}
+	if len(got.Hidden) != 0 || !got.EveryProject || !slices.Equal(got.Sees, []string{"PUB"}) {
+		t.Errorf("alice in a deployment whose one project is public: Resolve = %+v, want Sees [PUB], Hidden empty and EveryProject true", got)
+	}
+}
+
 // countingQuerier counts the statements it is asked to run.
 type countingQuerier struct {
 	store.Queryer

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -261,7 +262,7 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := w.served.runKeywordSearch(ctx, searchParameters{
+	answer, err := w.served.runKeywordSearch(store.WithViewer(ctx, *model.ServerViewer), searchParameters{
 		text: w.issue + " -calibration", project: "RIDXC", ownKeys: []string{w.issue},
 		limit: 20, viewer: everyProjectViewer, missingIndexes: missing,
 	}, searchStatementBound)

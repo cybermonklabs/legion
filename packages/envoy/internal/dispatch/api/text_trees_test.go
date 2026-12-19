@@ -261,7 +261,7 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		answer      = "Shipping, as the event says."
 	)
 	served := directServer(deps)
-	served.storeEventDisplayTrees(context.Background(), []model.Event{{
+	served.storeEventDisplayTrees(store.WithViewer(context.Background(), *model.ServerViewer), []model.Event{{
 		Type: "ask.edited",
 		Payload: map[string]any{
 			"question": question,

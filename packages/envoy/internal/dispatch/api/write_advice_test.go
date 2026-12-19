@@ -838,21 +838,27 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 
 // A session's write reports its 5,001 writes as the cap, contracts.SessionWritesSinceHumanMax,
 // even with a long issue history. The count's savepoint must carry the 500 ms statement_timeout.
-// Separately, the count's plan must read events through its two indexes alone, and no more of
+// Separately, the count's walk must read events through its two indexes alone, and no more of
 // their rows than the cap's writes and the person's last event
-// (requireAdviceCountThroughItsIndexes), not the issue's events or the whole log. Read the setting
-// before disabling it for the count and its EXPLAIN, so the result depends on the work done, not
-// on how fast Postgres ran. The write's wall-clock time depends on the machine, so it is a service
-// level that only TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds holds, in benchtime's
-// timing lane.
+// (requireAdviceCountThroughItsIndexes), not the issue's events or the whole log. The write's
+// transaction runs as the request role, under which that walk is the count's lookup's
+// (sessionWritesSinceHumanLookup): so the plan of the statement the write sent must call the
+// lookup and read each event it answers by events_pkey (requireAdviceCountThroughItsLookup), and
+// the plan of the lookup's body, run as its owner on the same savepoint and bound to the same
+// arguments, is the plan held to requireAdviceCountThroughItsIndexes. Read the setting before
+// disabling it for the count and its EXPLAINs, so the result depends on the work done, not on how
+// fast Postgres ran. The write's wall-clock time depends on the machine, so it is a service level
+// that only TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds holds, in benchtime's timing
+// lane.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
 	handler, database, served, issueKey := adviceOnALongIssueHistory(t, probe)
+	body := lookupBody(t, database, sessionWritesSinceHumanLookup)
 
 	// sessionRequest returns after the handler and both hooks have returned.
 	var setting string
-	var plan []byte
+	var plan, walk []byte
 	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
 		switch query {
 		case "session_writes_since_human":
@@ -864,13 +870,32 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 			}
 			probe.next.Store(tx.Conn())
 		case "your_open_asks":
-			// Explain the exact SQL and parameters the preceding count sent, on its savepoint.
+			// Explain the exact SQL and parameters the preceding count sent, on its savepoint, with
+			// sequential scans off: on a corpus this small a scan of every event can cost less than
+			// a hundred probes of events_pkey, where on a log of millions it cannot.
 			statement := probe.count.Load()
 			if statement == nil {
 				return errors.New("the session-write count sent no statement")
 			}
+			if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+				return fmt.Errorf("turn sequential scans off for the count's plan: %w", err)
+			}
 			if err := tx.QueryRow(ctx, `explain (analyze, timing off, format json) `+statement.SQL, statement.Args...).Scan(&plan); err != nil {
 				return fmt.Errorf("explain the session-write count: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `set local enable_seqscan = default`); err != nil {
+				return fmt.Errorf("turn sequential scans back on after the count's plan: %w", err)
+			}
+			// The count's plan shows its lookup as a Function Scan alone, so explain the lookup's
+			// body too, as the lookup runs it: as its owner, bound to the arguments the count sent.
+			if _, err := tx.Exec(ctx, `select set_config('role', 'none', true)`); err != nil {
+				return fmt.Errorf("take the owner's role to explain the walk of %s: %w", sessionWritesSinceHumanLookup, err)
+			}
+			if err := tx.QueryRow(ctx, `explain (analyze, timing off, format json) `+body, statement.Args...).Scan(&walk); err != nil {
+				return fmt.Errorf("explain the walk of %s: %w", sessionWritesSinceHumanLookup, err)
+			}
+			if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, store.RequestRole); err != nil {
+				return fmt.Errorf("take %s back after explaining the walk of %s: %w", store.RequestRole, sessionWritesSinceHumanLookup, err)
 			}
 			if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, adviceStatementTimeout); err != nil {
 				return fmt.Errorf("restore statement_timeout for the remaining advice: %w", err)
@@ -895,7 +920,12 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	if len(plan) == 0 {
 		t.Fatal("the advice answered without checking its session-write count's plan")
 	}
-	requireAdviceCountThroughItsIndexes(t, explaintest.NewIndexKeys(database.Pool), explaintest.OnePlan(t, plan), "the count a session's write sends")
+	if len(walk) == 0 {
+		t.Fatalf("the advice answered without checking the plan of the walk of %s", sessionWritesSinceHumanLookup)
+	}
+	keys := explaintest.NewIndexKeys(database.Pool)
+	requireAdviceCountThroughItsLookup(t, keys, explaintest.OnePlan(t, plan), "the count a session's write sends")
+	requireAdviceCountThroughItsIndexes(t, keys, explaintest.OnePlan(t, walk), "the walk of the count a session's write sends, as its lookup runs it")
 }
 
 // TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is the service level of the row above,

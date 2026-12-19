@@ -411,7 +411,7 @@ func listenerBearers(t *testing.T, overrides map[string]string, taken string) []
 	overrides["ENVOY_URL"] = listener.URL
 	request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice")
 	response := httptest.NewRecorder()
-	routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
+	routerFor(t, resolveWith(t, overrides), oneStore(routes.AppContextOptions{Store: storetest.Open(t)})).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/agents: %d %s", response.Code, response.Body.String())
 	}
@@ -459,6 +459,13 @@ func envoyJSONHome(t *testing.T) string {
 	path := writeFile(t, filepath.Join(".config", "legion", "envoy.json"),
 		`{"envoy": {"natsUrls": ["nats://from-envoy-json:4222"]}, "dispatch": {"serverUrl": "https://from-envoy-json.example"}}`)
 	return filepath.Dir(filepath.Dir(filepath.Dir(path)))
+}
+
+// oneStore is built for a test's router of one database, whose Store the test opened in the
+// expression that names it: its system store is that Store, as main names one store for both.
+func oneStore(built routes.AppContextOptions) routes.AppContextOptions {
+	built.System = built.Store
+	return built
 }
 
 // routerFor is the router main serves for boot, built through appContextOptions as main builds it.
@@ -587,7 +594,7 @@ func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.H
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, oneStore(routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)}))
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
@@ -1073,7 +1080,7 @@ func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	}
 
 	boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": "new-token\nold-token"})
-	handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
+	handler := routerFor(t, boot, oneStore(routes.AppContextOptions{Store: storetest.Open(t)}))
 
 	for _, token := range []string{"new-token", "old-token"} {
 		if response := whoamiAs(handler, token, "198.51.100.9, 203.0.113.7"); !answersSharedToken(response) {

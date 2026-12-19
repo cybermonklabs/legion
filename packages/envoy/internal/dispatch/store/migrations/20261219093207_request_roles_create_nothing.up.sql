@@ -1,0 +1,22 @@
+-- 20261219093207_request_roles_create_nothing.up.sql — neither request role, nor PUBLIC, may create
+-- an object in schema public.
+--
+-- An owner-run (security definer) function resolves every name its body does not qualify through
+-- its own search_path. A role that may create in a schema on that path could put a function or an
+-- operator there that the owner-run function then calls with its owner's rights. Every owner-run
+-- function the plan makes sets `search_path = pg_catalog, public, pg_temp`, so pg_temp is searched
+-- last and never first (store.TestEveryOwnerRunFunctionPinsItsPath). That leaves public, which
+-- this migration closes to the two request roles and to PUBLIC, which every role is a member of:
+-- dispatch_app, the role a request runs as, and dispatch_row_limited, the role the read login is a
+-- member of. store.TestTheRequestRolesCreateNothingInPublic reads has_schema_privilege for both.
+--
+-- Postgres 15 and later already create schema public with no CREATE for PUBLIC, and neither role
+-- has been granted CREATE, so on such a database this revokes nothing that was held. It states the
+-- rule for a database made by an older Postgres, or one a person granted CREATE on. The owner of
+-- schema public (pg_database_owner, the database's owner, whom the migrating login is or is a
+-- member of) keeps CREATE, so migrations still create tables there.
+--
+-- This takes no lock on any table and reads, rewrites and refuses no row. The release before this
+-- one creates nothing in schema public as either role, so it runs as it did; rollback is an image
+-- rollback, which leaves the revoke in place.
+revoke create on schema public from public, dispatch_app, dispatch_row_limited;

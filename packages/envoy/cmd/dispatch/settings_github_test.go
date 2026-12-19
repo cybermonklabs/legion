@@ -297,7 +297,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/projects/ARCH/architecture-sources/acme/arch/sync", nil)
 			request.Header.Set("Authorization", "Bearer agent-token")
 			response := httptest.NewRecorder()
-			routerFor(t, resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": github.URL}), routes.AppContextOptions{App: app, Store: database}).ServeHTTP(response, request)
+			routerFor(t, resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": github.URL}), routes.AppContextOptions{App: app, Store: database, System: database}).ServeHTTP(response, request)
 			select {
 			case got := <-called:
 				if got != "GET /repos/acme/arch/installation" {

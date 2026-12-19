@@ -491,7 +491,7 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 	}
 	countBefore, newestBefore := written()
 
-	served := directServer(Deps{Store: database})
+	served := directServer(Deps{Store: database, System: database})
 	read := func(at time.Time) legionBoardResponse {
 		t.Helper()
 		population, err := served.readLegionBoard(t.Context(), fixture.Project, at)

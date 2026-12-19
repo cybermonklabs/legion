@@ -15,9 +15,23 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
+
+// withRouteOwnerRules serves handler on a context that carries rules, the owner operations the
+// route named name declares its handler may make (routeDecl.OwnerRules, routeRow.OwnerRules), so
+// each one the declaration does not name fails before it sends a statement
+// (store.ErrOwnerRuleNotNamed). routeLayers wraps the route's handler in it and no layer, so a
+// read of several records runs each member's handler under that member's own rules. Work the
+// handler starts keeps the rules, detached work (context.WithoutCancel) included, since it keeps
+// the context's values.
+func withRouteOwnerRules(name string, rules []store.OwnerRule, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(store.WithOwnerRules(r.Context(), name, rules)))
+	}
+}
 
 // routeAuth names who may call a route. It describes the check the handler performs; the
 // handler stays the enforcement point.
@@ -223,9 +237,19 @@ var (
 // route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
 // hook, which is one) and never as a mux.HandleFunc line (routes()).
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Auth        routeAuth
+	Method  string
+	Pattern string
+	Auth    routeAuth
+	// Sight is what a caller that does not see a row the route reads or writes reaches
+	// (sightClass): register refuses a table holding a route that states none
+	// (sightClassRefusals), so a route added later reaches no caller until someone has read its
+	// handler and classed it.
+	Sight sightClass
+	// OwnerRules are the owner operations the route's handler may make (store.OwnerRule): the rule
+	// of each store.AsOwner, store.AsOwnerIn and store.QueueAsOwner it reaches, which read or write
+	// what its caller cannot see. Each one the handler reaches whose rule is not here fails
+	// (withRouteOwnerRules), and TestOwnerReadsAreTheListedRules holds the declarations to the calls.
+	OwnerRules  []store.OwnerRule
 	Description string
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.

@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // timelineJobsRun is one deploy run the timeline-jobs test adds to the deliverytest history: how
@@ -110,7 +112,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 	for _, days := range []int{84, 28, 7} {
 		from, to := fixture.To.AddDate(0, 0, -days), fixture.To
-		pop, err := s.readDeliveryPopulation(ctx, fixture.Settings, from, to, url.Values{}, true)
+		pop, err := s.readDeliveryPopulation(store.WithViewer(ctx, *model.ServerViewer), fixture.Settings, from, to, url.Values{}, true)
 		if err != nil {
 			t.Fatalf("%d days: read the timeline's population: %v", days, err)
 		}

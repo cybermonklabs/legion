@@ -1271,11 +1271,12 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	}
 }
 
-// A URL another issue takes after the patch read the links' owners and before its insert is the
-// unique index's refusal (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the
-// URL, with none of the patch's links written. The other issue's insert is held uncommitted while
-// the patch reads the owners, so the read does not see it and the patch's insert waits on it; its
-// commit is the race.
+// A URL another issue takes after the patch read the links' owners and before its insert is
+// answered 409 EXTERNAL_LINK_TAKEN naming the URL, with none of the patch's links written. The
+// other issue's links are held uncommitted while the patch reads the owners, so the read does not
+// see them and the patch's insert waits on them; their commit is the race. Of two URLs taken, the
+// answer names the first in the insert's order, the order of the URLs (writeExternalLinks): the
+// one the insert met first, not the first the patch listed.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -1294,20 +1295,22 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	}
 	first := create("First")
 	second := create("Second")
-	raced := "https://github.com/owner/repo/pull/9"
+	raced, racedToo := "https://github.com/owner/repo/pull/9", "https://github.com/owner/repo/pull/11"
 	ctx := context.Background()
 	other, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the other issue's link: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
-		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
+	for _, url := range []string{raced, racedToo} {
+		if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, url); err != nil {
+			t.Fatalf("link %s to %s uncommitted: %v", url, first.Key, err)
+		}
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
-			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
+			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}, {"url": racedToo}},
 			"actor":          sessionActor(),
 		})
 	}()
@@ -1319,9 +1322,8 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	// The message names the URL the unique index refused, read from the violation's detail
-	// (takenExternalLink), not every URL the patch named.
-	want := raced + " is already linked from another issue"
+	// pull/11 sorts before pull/9, so the insert met it first; the patch listed pull/9 first.
+	want := racedToo + " is already linked from another issue"
 	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
 	}
@@ -1407,10 +1409,12 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Fatalf("the event's transaction ran no write:%s", listing.String())
 	}
 	// Every read of issue_external_links by URL over the whole transaction: the owners read alone,
-	// before the first write, and no read of one link on either side of it.
+	// before the first write, and no read of one link on either side of it. The owners read joins
+	// each owner's issue for its project, so a link owned by an issue the caller does not see is
+	// answered as a link nobody holds.
 	var byURL []int
 	for index, sql := range statements {
-		if strings.Contains(sql, "issue_external_links where url") {
+		if strings.Contains(sql, "issue_external_links where url") || strings.Contains(sql, "where l.url") {
 			byURL = append(byURL, index)
 		}
 	}
@@ -1419,7 +1423,7 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Errorf("the transaction read issue_external_links by URL in statements %v, want one, the owners read:%s", byURL, listing.String())
 	case byURL[0] >= first:
 		t.Errorf("the transaction read the links' owners in statement %d, not before its first write in statement %d:%s", byURL[0], first, listing.String())
-	case !strings.Contains(statements[byURL[0]], "issue_external_links where url = any"):
+	case !strings.Contains(statements[byURL[0]], "where l.url = any"):
 		t.Errorf("statement %d reads issue_external_links by one URL, want the read of every URL's owner (url = any):%s", byURL[0], listing.String())
 	}
 	var linkWrites []string

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -136,5 +137,57 @@ func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T
 			t.Errorf("statement %d (%s) was read off a thread's clocks (locked to %d, started on %d, ended on %d), want a Record to read none",
 				i, statement.SQL, statement.locked, statement.started.thread, statement.ended.thread)
 		}
+	}
+}
+
+// A request pool's statement under a viewer is one batch that begins its transaction, sets the
+// viewer, runs the statement and commits (store.RequestPipeline), so the tracer answers it as a
+// whole committed transaction of its own, one statement that wrote, and never as a BEGIN whose
+// transaction stays open to take the next statements its backend runs. A transaction the request
+// pool begins explicitly, its BEGIN carrying the viewer's settings, is answered as before: its
+// BEGIN, its write and its COMMIT.
+func TestARecordAnswersARequestPipelineAsATransactionOfItsOwn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := Open(t)
+	if _, err := database.Pool.Exec(ctx, `create table xid_piped (id int primary key)`); err != nil {
+		t.Fatalf("create the table the transactions write: %v", err)
+	}
+	tracer := NewXidTracer()
+	request := Request(t, &store.Store{Pool: Traced(t, database.Pool, tracer, nil)})
+	viewed := MarkXid(store.WithViewer(ctx, model.Viewer{Person: "alice@example.com", Open: true}))
+	transactions := tracer.Record(t, func() {
+		if _, err := request.Pool.Exec(viewed, `insert into xid_piped (id) values (1)`); err != nil {
+			t.Fatalf("write on the request pool under a viewer: %v", err)
+		}
+		tx, err := request.Pool.Begin(viewed)
+		if err != nil {
+			t.Fatalf("begin on the request pool under a viewer: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(viewed, `insert into xid_piped (id) values (2)`); err != nil {
+			t.Fatalf("write in the request pool's transaction: %v", err)
+		}
+		if err := tx.Commit(viewed); err != nil {
+			t.Fatalf("commit the request pool's transaction: %v", err)
+		}
+	})
+	var answered strings.Builder
+	for _, transaction := range transactions {
+		answered.WriteString("\n ")
+		for _, statement := range transaction.Statements {
+			answered.WriteString(" " + statement.SQL + ";")
+		}
+	}
+	if len(transactions) != 2 {
+		t.Fatalf("the Record answered %d transaction(s), want the pipeline's and the explicit one's:%s", len(transactions), answered.String())
+	}
+	piped := transactions[0].Statements
+	if len(piped) != 1 || !piped[0].Pipeline || !piped[0].Wrote || !strings.Contains(piped[0].SQL, "values (1)") {
+		t.Errorf("the first transaction is %d statement(s), want the one pipeline that wrote row 1:%s", len(piped), answered.String())
+	}
+	explicit := transactions[1].Statements
+	if len(explicit) != 3 || xidVerb(explicit[0].SQL) != "begin" || !strings.Contains(explicit[1].SQL, "values (2)") || xidVerb(explicit[2].SQL) != "commit" {
+		t.Errorf("the second transaction is %d statement(s), want its BEGIN, the write of row 2 and its COMMIT:%s", len(explicit), answered.String())
 	}
 }

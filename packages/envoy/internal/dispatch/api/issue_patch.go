@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -420,7 +419,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// writeNeedsChange or validateIssueParent under them. A status change asks the same about
 	// each issue a step of it writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
-	if callerProject != "" && (parentKey != "" || len(targets.targets) > 0) {
+	if (callerProject != "" || viewerHidesRows(ctx)) && (parentKey != "" || len(targets.targets) > 0) {
 		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1517,13 +1516,19 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	for index, link := range links {
 		urls[index] = link.URL
 	}
-	rows, err := tx.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
+	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+		where l.url = any($1) and l.issue_key <> $2`, urls, key)
 	if err != nil {
 		return err
 	}
+	viewer, held := viewerFrom(ctx)
+	hides := held && !viewerSeesEveryRow(viewer)
 	owners := make(map[string]string, len(links))
-	var url, owner string
-	if _, err := pgx.ForEachRow(rows, []any{&url, &owner}, func() error {
+	var url, owner, project string
+	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
+		if hides && !slices.Contains(viewer.Sees, project) {
+			owner = "an issue of another project"
+		}
 		owners[url] = owner
 		return nil
 	}); err != nil {
@@ -1567,19 +1572,31 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
+	// The insert skips a URL another issue holds and answers the first one it skipped in its own
+	// order, the URL its unique violation would have named, rather than fail on the unique index:
+	// under row security PostgreSQL leaves the refused key out of a unique violation's detail.
+	var taken *string
 	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
 			write.Queue("", `
-				insert into issue_external_links (issue_key, url, kind)
-				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
-			`, key, urls, kinds)
+				with written as (
+					insert into issue_external_links (issue_key, url, kind)
+					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+					order by link.url
+					on conflict (url) do nothing
+					returning url
+				)
+				select min(link.url) from unnest($2::text[]) as link(url)
+				where not exists (select from written where written.url = link.url)
+			`, key, urls, kinds).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&taken)
+			})
 		}
 		return nil
 	})
-	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	if err == nil && taken != nil {
+		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", *taken)
 	}
 	return err
 }
@@ -1619,19 +1636,4 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 		changed = append(changed, url)
 	}
 	return changed
-}
-
-// takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,
-// refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
-// URLs joined, where Postgres names none.
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
-		}
-	}
-	return strings.Join(urls, ", ")
 }

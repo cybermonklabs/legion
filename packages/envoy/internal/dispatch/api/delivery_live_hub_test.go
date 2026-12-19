@@ -45,8 +45,8 @@ type hubRig struct {
 	deps     Deps
 	hub      *deliveryHub
 	relay    *eventStreamRelay
-	// hubStore is the store the hub reads through: deps' own, or one of its own on the same
-	// database (newMeasuredHubRig), so that a test measuring what an answer costs counts the
+	// hubStore is the store the hub reads through: deps' system store, or one of its own on the
+	// same database (newMeasuredHubRig), so that a test measuring what an answer costs counts the
 	// hub's connections alone.
 	hubStore *store.Store
 	// clock is the hub's clock; a test dates the rows it writes from it, so where they fall in a
@@ -243,21 +243,23 @@ func (c *fakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []t
 // setup wrote, waits with settle.
 func hubOn(t *testing.T, handler http.Handler, database *store.Store, deps Deps, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
-	return hubOnStore(t, handler, database, deps, deps.Store, clock, configure)
+	return hubOnStore(t, handler, database, deps, deps.System, clock, configure)
 }
 
-// hubOnStore is hubOn with the hub reading through hubStore: deps' own store, but for a test that
-// counts the hub's connections (newMeasuredHubRig), which gives it a pool of its own. The relay
-// keeps deps' store either way, since it is the process's one reader of the event log.
+// hubOnStore is hubOn with the hub reading through hubStore: deps' system store, but for a test
+// that counts the hub's connections (newMeasuredHubRig), which gives it a pool of its own. The
+// relay keeps deps' system store either way, since it is the process's one reader of the event
+// log. Their lifetime is the server's own work, as register marks a server's lifetime.
 func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps Deps, hubStore *store.Store, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
 	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, clock: clock}
-	lifetime, cancel := context.WithCancel(context.Background())
+	lifetime, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	served := directServer(deps)
 	rig.relay = newEventStreamRelay(served, lifetime)
 	served.eventRelay = rig.relay
 	hubDeps := deps
 	hubDeps.Store = hubStore
+	hubDeps.System = hubDeps.Store
 	hubServed := directServer(hubDeps)
 	hubServed.eventRelay = rig.relay
 	rig.hub = newDeliveryHub(hubServed, lifetime, clock)
@@ -2297,8 +2299,9 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 	refused := newRefusedAcquires(t, database)
 	relayDeps := deps
 	relayDeps.Store = refused.store
+	relayDeps.System = relayDeps.Store
 	polls := clocktest.New(time.Now())
-	rig := hubOnStore(t, handler, database, relayDeps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
+	rig := hubOnStore(t, handler, database, relayDeps, database, newStillHubClock(), func(hub *deliveryHub) {
 		hub.server.deps.PollClock = polls
 	})
 	feedReady := func(note deliveryHubNote) bool { return note.what == "feed ready" }
@@ -2421,6 +2424,7 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The hub and its relay read through a pool of their own, so its acquires are theirs alone.
 	deps.Store = storetest.SecondProcess(t, database)
+	deps.System = deps.Store
 	var hubDials listenerDials
 	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(hub *deliveryHub) { hub.dial = hubDials.wrap(hub.dial) })
 	// The relay starts nothing before the hub's first Subscribe.
@@ -2742,6 +2746,7 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		System:    rig.database,
 		ServerURL: "https://dispatch.example", Docs: documents, Events: other,
 	})
 	if err != nil {
@@ -3536,6 +3541,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	deps.Store = &store.Store{Pool: storetest.Planned(t, database.Pool, storetest.SequentialScan)}
+	deps.System = deps.Store
 	rig := hubOn(t, handler, database, deps, newStillHubClock(), nil)
 	seedHubSettings(t, rig.database)
 	ctx := context.Background()

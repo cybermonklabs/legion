@@ -121,8 +121,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+	mergeBase := &server{deps: oneStore(Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)})}
+	generic := &server{deps: oneStore(Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)})}
 
 	largest, second, third := corpus.priorities[0], corpus.priorities[1], corpus.priorities[2]
 	// The corpus starts thirty days before the run, so a moment's text changes from run to run. A
@@ -199,8 +199,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		t.Helper()
 		trace := &speedTrace{}
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-		mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-		generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+		mergeBase := &server{deps: oneStore(Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)})}
+		generic := &server{deps: oneStore(Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)})}
 		return func(target string) listAnswer {
 			t.Helper()
 			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
@@ -585,8 +585,8 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 
 	trace := &speedTrace{}
 	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)}}
+	mergeBase := &server{deps: oneStore(Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)})}
+	generic := &server{deps: oneStore(Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)})}
 
 	// Under rank collate "C": "U" < "Z" < "a-b" < "ab" < "u";
 	// for the tied "U" pair, en_US puts AB1-1 before AB-2 (byte order would put AB-2 first).

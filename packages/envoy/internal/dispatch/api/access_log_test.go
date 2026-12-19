@@ -1346,6 +1346,7 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	deps.Store = callStore
+	deps.System = deps.Store
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun
@@ -1972,7 +1973,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	before := len(accessLines(t, logged))
 	found := 0
 	accesslog.HandlerFuncOn(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(r.Context(), "lighthouse")
+		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(store.WithViewer(r.Context(), *model.ServerViewer), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}

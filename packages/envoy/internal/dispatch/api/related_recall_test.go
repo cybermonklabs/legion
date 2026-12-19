@@ -295,12 +295,13 @@ func recallOldQuery(text string) string {
 // the preparation runSearch makes (prepareSearchOfThePresent): no test server runs a search items
 // worker, so the issues loadRecallCorpus writes and the vectors recallStagePair empties reach
 // search_items only through that preparation's drain of search_items_queue. It answers nothing for
-// a text with no word (recallOldKeywordSearch).
+// a text with no word (recallOldKeywordSearch). Each read of the recall harness runs under a
+// viewer, as the search's request carries one.
 func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	if recallOldQuery(text) == "" {
 		return nil, nil
 	}
-	if _, err := srv.prepareSearchOfThePresent(ctx); err != nil {
+	if _, err := srv.prepareSearchOfThePresent(store.WithViewer(ctx, *model.ServerViewer)); err != nil {
 		return nil, err
 	}
 	return recallOldKeywordSearch(ctx, srv, project, text)
@@ -311,6 +312,7 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 // the normal statement bound. It ranks by BM25 over search_items, which the database measured must
 // hold filled, not by the weighted statement runFusedSearch ran.
 func recallOldKeywordSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
+	ctx = store.WithViewer(ctx, *model.ServerViewer)
 	query := recallOldQuery(text)
 	if query == "" {
 		return nil, nil
@@ -355,7 +357,7 @@ func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 
 // recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words.
 func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
-	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, probeUnknownTerms)
+	return srv.pickRelatedTerms(store.WithViewer(ctx, *model.ServerViewer), srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, probeUnknownTerms)
 }
 
 // recallNewSearch runs the check's keyword statement (relatedKeywordQuery) over the picked
@@ -365,7 +367,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil)
+	response, err := srv.relatedSearch(store.WithViewer(ctx, *model.ServerViewer), srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil)
 	return response.Results, err
 }
 
@@ -397,7 +399,7 @@ func (item recallItem) String() string { return item.owner + "(" + item.kind + "
 // done issue owns, and the best three of those.
 func recallListed(ctx context.Context, srv *server, project, query string, results []displaymodel.SearchResult) []recallItem {
 	suggestions := &model.Suggestions{}
-	srv.fillRelatedItems(ctx, relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
+	srv.fillRelatedItems(store.WithViewer(ctx, *model.ServerViewer), relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
 	listed := make([]recallItem, 0, len(suggestions.Related))
 	for _, item := range suggestions.Related {
 		owner := item.Owner.ArtifactID

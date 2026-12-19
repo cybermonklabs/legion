@@ -696,7 +696,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
 	defer cancel()
-	tag, err := s.deps.Store.Pool.Exec(ctx, `
+	tag, err := s.deps.System.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and leased_at is not null
 	`, claim.login, claim.key, claim.attempt)

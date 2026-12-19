@@ -178,7 +178,9 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	handler, database, deps := newTestServer(t, testServerOptions{tracer: trace, embedder: &fakeEmbedder{}})
 	createInteractionIssue(t, handler, "ORRERY", "Orrery calibration", "The orrery drifts by a degree.")
 	createInteractionIssue(t, handler, "ASTROLABE", "Astrolabe beside the orrery", "The astrolabe sits by the orrery.")
-	ctx := context.Background()
+	// The searches run on the request store, so their statements need a viewer; the test's own
+	// reads of the item queue run on the system store (drainSearchItems takes database).
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	drainSearchItems(t, ctx, database)
 	showWorkMem := func(t *testing.T, q queryer, where string) string {
 		t.Helper()
@@ -188,7 +190,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		}
 		return memory
 	}
-	pooled := showWorkMem(t, database.Pool, "before any search")
+	pooled := showWorkMem(t, deps.Store.Pool, "before any search")
 	if pooled == searchCountWorkMemSize {
 		t.Fatalf("work_mem = %q on the pool, want a default other than a scoped count's, or this test reads nothing", pooled)
 	}

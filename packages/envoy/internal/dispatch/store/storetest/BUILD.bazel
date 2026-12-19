@@ -49,8 +49,10 @@ go_library(
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
+        "pipeline.go",
         "plans.go",
         "question_map_revisions.go",
+        "request.go",
         "rollback.go",
         "second.go",
         "send_request_key_column.go",
@@ -143,6 +145,7 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",

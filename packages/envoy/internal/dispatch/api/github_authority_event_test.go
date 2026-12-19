@@ -80,7 +80,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	hub.OnDisconnected(func() { disconnected <- struct{}{} })
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
-	go func() { defer close(loopDone); served.runGitHubSnippetEvictions(ctx, wake) }()
+	go func() { defer close(loopDone); served.background().RunGitHubSnippetEvictions(ctx, wake) }()
 	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "authority listener stopped", hubDone)

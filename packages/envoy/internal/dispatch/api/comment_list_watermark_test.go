@@ -75,7 +75,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	before := commentListValidator(t, handler, target, "GET "+target)
 	lastSeq := issueLastSeq(t, database, issue.Key)
 
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
@@ -109,7 +109,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment whose delivery is about to be resolved.")
 	target := commentListOf(issue.Key)
 
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	tx, err := served.begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
@@ -208,7 +208,9 @@ func TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator(t *testing.T)
 // validator is read with and nothing else: no comment row, no mention, no delivery attempt, and
 // so no shape, no encode and no compression either. This is the whole point of the watermark -
 // the validator over the answer's own bytes could only be known by building the answer - and the
-// count below is the number that says the build is gone.
+// count below is the number that says the build is gone. The sight gate's resolve of the
+// caller's viewer, which every request of the route sends before the handler, is left out
+// (withoutViewerResolve), as the sign-in lookup is.
 func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -231,7 +233,7 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	answered := served.listAnswers.answered()
 	counter.take()
 	second := listRead(t, handler, target, listReadOptions{trees: true, counted: true})
-	counted := counter.take()
+	counted := withoutViewerResolve(t, counter.take())
 
 	if got := listETagOf(t, second, "the second read of "+target); got != etag {
 		t.Fatalf("the second read of %s answers %s, want the %s the first gave", target, got, etag)
@@ -381,7 +383,7 @@ func TestTwoWritersCommittingAtOnceEachKeepTheirBump(t *testing.T) {
 	target := commentListOf(issue.Key)
 	before := commentListValidator(t, handler, target, "GET "+target)
 	start := commentWatermark(t, database, issue.Key)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 
 	writer, err := database.Pool.Begin(ctx)
 	if err != nil {

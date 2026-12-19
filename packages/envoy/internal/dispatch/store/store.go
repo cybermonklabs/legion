@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,7 +63,7 @@ type Store struct {
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
-// index build's lock watch's wait for a connection of the shared pool (searchIndexWatchConn), of
+// index build's lock watch's wait for a connection of the system pool (searchIndexWatchConn), of
 // the held time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions
 // fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other
 // timer of the store: the Clock of locking, the clock a test set, or clock.Real where none is set,
@@ -77,7 +78,7 @@ func (s *Store) clk() clock.Clock {
 
 // lockTimeout is the bound the store gives each wait of its own that pgmigrate's lock discipline
 // bounds for the runner: the close of a connection whose session state is unknown (closeAndDrop),
-// the search index build's wait for a connection of the shared pool for its lock watch
+// the search index build's wait for a connection of the system pool for its lock watch
 // (searchIndexWatchConn), and the read and the close that end an outlived build
 // (logOutlivedBuildEnd, buildOutlivingContext). It is the Timeout of locking, the one a test set,
 // or pgmigrate.LockTimeout where none is set, as in every Store Open returns, which is every
@@ -95,12 +96,12 @@ func (s *Store) lockTimeout() time.Duration {
 var migrationFiles embed.FS
 
 // poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
-// ceiling from production's sizes or a test budget, not the connection string. Silently
+// ceilings from production's sizes or a test budget, not the connection string. Silently
 // ignoring a connection string's pool size would leave the operator tuning a number nobody
 // reads.
 //
-// The other pool parameters are not refused because they are not ignored: the shared pool
-// keeps whatever minimums the connection string sets, and every separate pool resets both
+// The other pool parameters are not refused because they are not ignored: the system and request
+// pools keep whatever minimums the connection string sets, and every separate pool resets both
 // minimums to zero (Pool.openSeparateLocked).
 const poolSizeParam = "pool_max_conns"
 
@@ -129,9 +130,10 @@ func WithPoolBudget(budget int) OpenOption {
 	}
 }
 
-// WithMaxConnIdleTime retires idle connections in Open's shared pool and every pool copied from
-// its configuration (Pool.separate, Pool.healthPool and Pool.Config) after idle, and sets their
-// HealthCheckPeriod to max(idle/5, time.Second). cmd/dispatch passes it only under
+// WithMaxConnIdleTime retires idle connections in Open's system pool and every pool copied from
+// its configuration (OpenRequestPool, Pool.separate, Pool.healthPool and Pool.Config) after idle,
+// subject to each pool's minimums, and sets their HealthCheckPeriod to max(idle/5, time.Second).
+// The request pool keeps its requestPoolMinConns floor. cmd/dispatch passes it only under
 // DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_IDLE set, which no deployment sets. A non-positive
 // duration is refused.
 func WithMaxConnIdleTime(idle time.Duration) OpenOption {
@@ -141,14 +143,14 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	}
 }
 
-// Open connects to databaseURL and verifies the database is reachable. The pool's size is
-// sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
+// Open connects to databaseURL and verifies the database is reachable. The system pool's size is
+// systemPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
 // PoolConfig's, so every connection it opens scans timestamptz in UTC and carries sessionSettings,
 // as every connection opened from Pool.Config does; each also adds each statement and each wait
 // for a connection a request makes to that request's access-log line (requestTimer), and gives
 // back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
-// pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
+// pools OpenRequestPool and Pool.separate copy from it do all four, and inherit MaxConnIdleTime and
 // HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
 // where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
 // before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
@@ -176,7 +178,7 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 }
 
 // open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
+// idle retirement applied before the system pool is created.
 func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
@@ -187,14 +189,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, sizes.Shared)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceilings are %d for the system pool and %d for the request pool. Remove the parameter",
+			poolSizeParam, sizes.System, sizes.Request)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.Shared
+	config.MaxConns = sizes.System
 	if maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
@@ -212,8 +214,8 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
-// its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
-// among them, and so every pool Pool.separate copies from its configuration and every connection
+// its startup message (applySessionSettings): every pool PoolConfig configures, Open's system pool
+// among them, and so every pool OpenRequestPool and Pool.separate copy from it, every connection
 // opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
 // the test helpers' pools), and every connection opened from ConnConfig (CheckVersions,
 // the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
@@ -265,6 +267,148 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	}
 	applySessionSettings(config)
 	return config, nil
+}
+
+// OpenRequestPool opens the request pool beside system, after Migrate has run on system, since on a
+// fresh database the migrations make RequestRole. Its connections run as RequestRole,
+// and it hands out no separate pool. It refuses, closing the pool, unless the role facts it reads
+// on one of its connections pass checkRequestRole. system closes it with itself, counts its
+// connections in Use and answers its facts (Pool.RequestRole).
+func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
+	return openRequestPool(ctx, system, asRequestRole, false)
+}
+
+// OpenRequestPoolForTest is OpenRequestPool for a test's own database (storetest.Request): the
+// same pool, but of no more connections than system's own pool holds, so a test that pins its
+// system store to fewer connections than requestPoolSize - one, to read what a single connection
+// prepared or planned - gets a request store pinned the same way, and with system's idle floor in
+// place of requestPoolMinConns, since a test's pool keeps none open (testdb) and a test's server
+// then holds no connection its test did not take. Nothing that serves calls it.
+func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
+	return openRequestPool(ctx, system, asRequestRole, true)
+}
+
+// OpenRequestPoolAsOwnerForTest is OpenRequestPoolForTest on connections that run as the table
+// owner: the same viewer settings, met by no policy, and no role facts (storetest.RequestAsOwner).
+func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
+	return openRequestPool(ctx, system, asOwnerForTest, true)
+}
+
+// openRequestPool opens a request pool beside system whose transactions begin with the settings
+// statement of form: the request role's, which runs as RequestRole on connections set to it and
+// checked at the open, or the owner's, which changes no role and checks none. It is
+// system.Sizes().Request connections (requestPoolSize, scaled where WithPoolBudget opened system)
+// keeping requestPoolMinConns of them open while idle, or system's own floor where that is larger;
+// a test's (forTest) holds no more than system's MaxConns and keeps system's floor alone.
+func openRequestPool(ctx context.Context, system *Pool, form settingsForm, forTest bool) (*Pool, error) {
+	if system == nil || system.IsRequest() {
+		return nil, errors.New("store: a request pool opens beside the system pool (store.Open), not beside another request pool")
+	}
+	asRole := form == asRequestRole
+	config := system.Config()
+	size, floor := system.Sizes().Request, int32(requestPoolMinConns)
+	if forTest {
+		size, floor = min(size, config.MaxConns), 0
+	}
+	config.MaxConns = size
+	config.MinConns = min(max(config.MinConns, floor), size)
+	config.MinIdleConns = min(config.MinIdleConns, size)
+	config.AfterConnect = scanTimestampsInUTC
+	if asRole {
+		// pgxpool's Config copies the map, so the system pool's connections keep their own role.
+		config.ConnConfig.RuntimeParams["role"] = RequestRole
+	}
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("store: open the request pool: %w", err)
+	}
+	var role *RequestRoleFacts
+	if asRole {
+		facts, err := readRequestRoleFacts(ctx, opened)
+		if err == nil {
+			err = checkRequestRole(facts)
+		}
+		if err != nil {
+			opened.Close()
+			return nil, err
+		}
+		role = &facts
+	}
+	pool := &Pool{pool: opened, request: &requestPart{system: system, form: form, role: role}, sizes: system.Sizes()}
+	if err := system.adoptRequestPool(pool); err != nil {
+		opened.Close()
+		return nil, fmt.Errorf("store: open the request pool: %w", err)
+	}
+	return pool, nil
+}
+
+// RequestRoleFacts is what OpenRequestPool read, on one of its connections, of the role they run
+// as. Under a role that is not RequestRole, is a superuser, bypasses row security or owns a
+// relation, row security would not hold the requests' statements (checkRequestRole).
+type RequestRoleFacts struct {
+	Name        string `json:"name"`
+	Superuser   bool   `json:"superuser"`
+	BypassRLS   bool   `json:"bypassrls"`
+	TablesOwned int    `json:"tables_owned"`
+}
+
+// RequestRole is the facts of the newest request pool opened beside p that read them, and false
+// where none is open; on a request pool, its own facts, and false on the test-only pool that runs
+// as the owner, which reads none.
+func (p *Pool) RequestRole() (RequestRoleFacts, bool) {
+	if p.request != nil {
+		if p.request.role == nil {
+			return RequestRoleFacts{}, false
+		}
+		return *p.request.role, true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return RequestRoleFacts{}, false
+	}
+	for _, request := range slices.Backward(p.requests) {
+		if facts, ok := request.RequestRole(); ok {
+			return facts, true
+		}
+	}
+	return RequestRoleFacts{}, false
+}
+
+// readRequestRoleFacts reads the RequestRoleFacts of the role q runs as, counting any relation of
+// schema public it owns, a table, view, sequence or index, since none belongs to the request role.
+func readRequestRoleFacts(ctx context.Context, q Queryer) (RequestRoleFacts, error) {
+	var facts RequestRoleFacts
+	err := q.QueryRow(ctx, `
+		select r.rolname::text, r.rolsuper, r.rolbypassrls,
+			(select count(*) from pg_class c where c.relowner = r.oid and c.relnamespace = 'public'::regnamespace)
+		from pg_roles r where r.rolname = current_user`).Scan(&facts.Name, &facts.Superuser, &facts.BypassRLS, &facts.TablesOwned)
+	if err != nil {
+		return RequestRoleFacts{}, fmt.Errorf("store: read the role the request pool runs as: %w", err)
+	}
+	return facts, nil
+}
+
+// checkRequestRole refuses, naming each, the facts under which row security would not hold.
+func checkRequestRole(facts RequestRoleFacts) error {
+	var refused []string
+	if facts.Name != RequestRole {
+		refused = append(refused, "is not "+RequestRole)
+	}
+	if facts.Superuser {
+		refused = append(refused, "is a superuser")
+	}
+	if facts.BypassRLS {
+		refused = append(refused, "has BYPASSRLS")
+	}
+	if facts.TablesOwned > 0 {
+		refused = append(refused, fmt.Sprintf("owns %d relations of schema public", facts.TablesOwned))
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return fmt.Errorf("store: the request pool runs as the role %q, which %s: row security would not hold the requests' statements under it, so Dispatch refuses to serve",
+		facts.Name, strings.Join(refused, " and "))
 }
 
 // scanTimestampsInUTC makes every timestamptz a connection scans come back in UTC, whatever zone
@@ -521,7 +665,7 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 // migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
 // connection that serves nothing else while it is held: prepareVersionTable and
 // applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on a connection of
-// the shared pool it closes rather than give back (freeKeyThenClose). The auto-deployer
+// the system pool it closes rather than give back (freeKeyThenClose). The auto-deployer
 // (deploy/scripts/autodeploy.sh, schema_applied) polls the same key before reading
 // schema_migrations and reads only once a try of its own is granted, so a migration in flight when
 // it starts is waited out only if it ends inside the deployer's 60-second deadline. That read ends
@@ -683,7 +827,7 @@ func unlockMigrations(conn *pgxpool.Conn) {
 	}
 }
 
-// closeAndDrop ends pooled, a connection of the shared pool whose session state is unknown or holds
+// closeAndDrop ends pooled, a connection of the system pool whose session state is unknown or holds
 // what no later caller may meet: it closes the connection, then releases it, which a closed
 // connection makes the pool drop rather than hand on. Until the close the connection is one of the
 // pool's, which ConnectionsPerProcess counts; pgxpool's Hijack would free its place in the pool for

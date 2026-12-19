@@ -56,7 +56,11 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database           *store.Store
+	database *store.Store
+	// requests is database with the request pool in place of its own (store.OpenRequestPool): the
+	// store every request's statements run on, as dispatch_app under the request's viewer
+	// (api.Deps.Store), while the server's own work keeps database (api.Deps.System).
+	requests           *store.Store
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time

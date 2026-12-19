@@ -109,7 +109,9 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	deps := served.deps
+	deps.Store = deps.System
+	r.settler = newCheckStatesSettler(deps, leases, checkStatesTestSchedule, checkStatesHooks{})
 	r.settle(t)
 	return r
 }

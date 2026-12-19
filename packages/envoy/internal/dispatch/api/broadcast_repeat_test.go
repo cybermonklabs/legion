@@ -219,7 +219,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(store.WithViewer(context.Background(), *model.ServerViewer))
 
 	// The send as the stopped process left it: writeBroadcast commits the broadcast and one
 	// pending, unclaimed attempt per recipient, the key holds the broadcast as its recovery point

@@ -21,11 +21,17 @@ import (
 // with and whatever change configure makes to a copy of it, and closes it after t ends
 // (closeThroughTheSharedWait). The production pool is built in store.Open and is not a seam a test
 // may configure, so every test that needs a pool of its own shape opens it here: Traced, Reopened,
-// SingleConnection and SecondProcess.
+// SingleConnection and SecondProcess. It refuses a request pool, whose copy would run as
+// dispatch_app with none of its wrapper, and wraps a tracer that is no pgx.BatchTracer
+// (statementsOfPipelines).
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
 	t.Helper()
+	if pool.IsRequest() {
+		t.Fatal("storetest: a pool is reopened from the system pool's configuration alone; reopen the system store and open a request pool beside it (storetest.Request)")
+	}
 	config := pool.Config()
 	configure(config)
+	config.ConnConfig.Tracer = statementsOfPipelines(config.ConnConfig.Tracer)
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)
@@ -61,6 +67,8 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 // is given it, so everything tracer sees is that code's. pgx reports one query start per statement
 // sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
 // implements pgx.BatchTracer counts a read's round trips.
+// A request pool opened beside it (Request) is traced too, its pipeline under a viewer one batch
+// whose caller's statements store.RequestPipeline reads.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {
@@ -147,6 +155,7 @@ func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window 
 }
 
 // StatementRecorder records the SQL of every statement run on the pool it traces (Traced).
+// Of a request pool's pipeline it records the caller's statements alone (store.RequestPipeline).
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string
@@ -160,6 +169,23 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 }
 
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	queued, pipelined := store.RequestPipeline(data.Batch)
+	if !pipelined {
+		return ctx
+	}
+	r.mu.Lock()
+	for _, statement := range queued {
+		r.sql = append(r.sql, statement.SQL)
+	}
+	r.mu.Unlock()
+	return ctx
+}
+
+func (r *StatementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *StatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // Statements is the SQL of every statement r has recorded, in the order they started.
 func (r *StatementRecorder) Statements() []string {

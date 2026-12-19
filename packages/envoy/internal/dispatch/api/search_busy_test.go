@@ -266,7 +266,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	}
 
 	// Each deadline stands in for the meaning allowance its caller gives it.
-	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	stageDeadline, endStage := context.WithTimeout(store.WithViewer(t.Context(), *model.ServerViewer), 100*time.Millisecond)
 	defer endStage()
 	local := srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", everyProjectViewer, nil, nil)
 	if local.reason != relatedReasonMeaningTimeout {
@@ -276,7 +276,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 		t.Errorf("the stage whose deadline ended while it waited for a slot warned %q, want its error to say it waited for a meaning-search slot, "+
 			"not only that its deadline ended, which a slow embedding or statement says too", warning)
 	}
-	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	legDeadline, endLeg := context.WithTimeout(store.WithViewer(t.Context(), *model.ServerViewer), 100*time.Millisecond)
 	defer endLeg()
 	if _, crossErr := srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", e.Identity(), everyProjectViewer); !errors.Is(crossErr, context.DeadlineExceeded) {
 		t.Errorf("cross-project related search returned %v with all four slots held until its deadline, want the deadline's end", crossErr)
@@ -417,7 +417,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- srv.relatedMeaningStage(t.Context(), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil)
+		answered <- srv.relatedMeaningStage(store.WithViewer(t.Context(), *model.ServerViewer), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	// t.Context() ends before these run, which ends a stage still waiting; releaseAll runs first.
@@ -500,7 +500,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		checked <- srv.decisionBlockChecks(store.WithViewer(context.Background(), *model.ServerViewer), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 				return srv.viewerOf(ctx, model.BrowserActor("alice"))
 			})
@@ -635,7 +635,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	meaning, endMeaning := context.WithCancel(t.Context())
+	meaning, endMeaning := context.WithCancel(store.WithViewer(t.Context(), *model.ServerViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
@@ -694,7 +694,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		return ctx.Err()
 	}
 	mark := logged.Len()
-	meaning, endMeaning := context.WithCancel(t.Context())
+	meaning, endMeaning := context.WithCancel(store.WithViewer(t.Context(), *model.ServerViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 

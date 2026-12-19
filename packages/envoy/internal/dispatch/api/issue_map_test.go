@@ -22,6 +22,8 @@ import (
 type issueMapFixture struct {
 	handler  http.Handler
 	database *store.Store
+	// requests is the request store every request of handler runs on.
+	requests *store.Store
 	keys     map[string]string
 }
 
@@ -32,8 +34,8 @@ func newIssueMapFixture(t *testing.T) issueMapFixture {
 
 func newIssueMapFixtureWithOptions(t *testing.T, options testServerOptions) issueMapFixture {
 	t.Helper()
-	handler, database, _ := newTestServer(t, options)
-	fixture := issueMapFixture{handler: handler, database: database, keys: map[string]string{}}
+	handler, database, deps := newTestServer(t, options)
+	fixture := issueMapFixture{handler: handler, database: database, requests: deps.Store, keys: map[string]string{}}
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "MAP", "name": "Maps"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", response.Code, response.Body.String())
@@ -187,7 +189,7 @@ func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 				f := newIssueMapFixtureWithOptions(t, testServerOptions{
 					store: database, tracer: mapReadTransactionTracer{}, issueMapWalkLimit: test.walkLimit,
 				})
-				if size := f.database.Pool.Config().MaxConns; size != 1 {
+				if size := f.requests.Pool.Config().MaxConns; size != 1 {
 					t.Fatalf("the request pool has %d connections, want 1", size)
 				}
 				root := f.create(t, "R", "", "")

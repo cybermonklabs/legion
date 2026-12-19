@@ -292,6 +292,9 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
+//
+// `request_role` is what the request pool read of its role when it opened (store.RequestRoleFacts),
+// null where none is open; it adds no statement to the database and never decides `ok`.
 func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
@@ -359,28 +362,35 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 		case streamMissing:
 			missingStreams = notificationStream
 		}
+		var requestRole *store.RequestRoleFacts
+		if database != nil && database.Pool != nil {
+			if facts, open := database.Pool.RequestRole(); open {
+				requestRole = &facts
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
-			OK              bool               `json:"ok"`
-			DB              bool               `json:"db"`
-			NATS            *bool              `json:"nats"`
-			MissingStreams  []string           `json:"missing_streams"`
-			Files           *bool              `json:"files"`
-			SignIn          *bool              `json:"signin"`
-			ServiceTokens   *bool              `json:"service_tokens"`
-			GitHub          *gitHubReadsMember `json:"github"`
-			Commit          *string            `json:"commit"`
-			FleetCommit     *string            `json:"fleet_commit"`
-			SchemaVersion   *int               `json:"schema_version"`
-			OutboxPublisher bool               `json:"outbox_publisher"`
-			IdempotencyKeys bool               `json:"idempotency_keys"`
+			OK              bool                    `json:"ok"`
+			DB              bool                    `json:"db"`
+			NATS            *bool                   `json:"nats"`
+			MissingStreams  []string                `json:"missing_streams"`
+			Files           *bool                   `json:"files"`
+			SignIn          *bool                   `json:"signin"`
+			ServiceTokens   *bool                   `json:"service_tokens"`
+			GitHub          *gitHubReadsMember      `json:"github"`
+			Commit          *string                 `json:"commit"`
+			FleetCommit     *string                 `json:"fleet_commit"`
+			SchemaVersion   *int                    `json:"schema_version"`
+			OutboxPublisher bool                    `json:"outbox_publisher"`
+			IdempotencyKeys bool                    `json:"idempotency_keys"`
+			RequestRole     *store.RequestRoleFacts `json:"request_role"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
-			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
+			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, RequestRole: requestRole,
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})

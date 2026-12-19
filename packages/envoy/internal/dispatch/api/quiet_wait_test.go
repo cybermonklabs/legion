@@ -116,7 +116,7 @@ func quietWaitReadWorker(t *testing.T) {
 	if served.readWorkers == nil {
 		t.Fatal("a registered server counts no read workers, want the registry to count them")
 	}
-	database := served.deps.Store
+	database := served.deps.System
 	ctx, cancel := context.WithCancel(context.Background())
 	read := make(chan routeRoster, 1)
 	go func() { read <- readRoster(t, served, ctx) }()

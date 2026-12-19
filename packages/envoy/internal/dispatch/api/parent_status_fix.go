@@ -62,7 +62,7 @@ func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases
 	}
 	// The fix writes with the rule on, so a step that would break the rule is refused.
 	deps.ParentStatusRule = parentStatusRuleOn()
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	pool, err := s.readyPool()
 	if err != nil {
 		return ParentStatusRule{}, err

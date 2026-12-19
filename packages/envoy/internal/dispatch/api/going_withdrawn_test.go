@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -289,7 +290,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	}
 	testwait.Receive(t, "the end of the open stream after the delete", served)
 
-	ending, err := readGoingTerminalEvent(ctx, rig.server.deps.Store.Pool, run.ID)
+	ending, err := readGoingTerminalEvent(ctx, rig.server.deps.System.Pool, run.ID)
 	if err != nil {
 		t.Fatalf("read the run's ending: %v", err)
 	}
@@ -442,14 +443,14 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	const phrase = "zarquonunendedcomment"
 	body := "The " + phrase + " drifted."
 	comment := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": body}, "alice")
-	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "GWE", "what does the note say about "+phrase+"?")
+	run, err := rig.server.recordGoingRequest(store.WithViewer(ctx, *model.ServerViewer), goingAsker, "GWE", "what does the note say about "+phrase+"?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	// What a run does before it stores a frame of the text it read: it records the post it is given
 	// (goingBodies), and then stores the frame.
 	given := going.Hit{Kind: "comment", ID: comment.ID}
-	if err := rig.server.recordGoingPosts(ctx, run.ID, []going.Hit{given}, map[string]string{given.Key(): body}); err != nil {
+	if err := rig.server.recordGoingPosts(store.WithSystemWork(ctx), run.ID, []going.Hit{given}, map[string]string{given.Key(): body}); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {

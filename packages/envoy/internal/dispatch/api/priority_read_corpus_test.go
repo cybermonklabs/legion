@@ -244,11 +244,12 @@ func withJITOff(t *testing.T, database *store.Store) *store.Store {
 }
 
 // requireReadCorpusJITOff prints `jit = <value>` as show jit reads it on a connection of
-// database, and stops the test unless it is off.
+// database, and stops the test unless it is off. It reads under a viewer, which a request store
+// runs the statement under on its own connection and a system store passes over.
 func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 	t.Helper()
 	var jit string
-	if err := database.Pool.QueryRow(context.Background(), "show jit").Scan(&jit); err != nil {
+	if err := database.Pool.QueryRow(store.WithViewer(context.Background(), *model.ServerViewer), "show jit").Scan(&jit); err != nil {
 		t.Fatalf("show jit on the connections of %s: %v", what, err)
 	}
 	t.Logf("jit = %s on the connections of %s (show jit)", jit, what)

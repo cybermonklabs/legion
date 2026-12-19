@@ -32,7 +32,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// as one during the registry's admission wait in serve is; a step that fails ends the boot with
 	// no record, and the next boot plans again from what stands.
 	parentStatusRule, err := api.RunParentStatusFixAtBoot(poolguard.WithTransactionTracking(ctx),
-		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
+		api.Deps{Store: database, System: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped while waiting for the parent status fix")

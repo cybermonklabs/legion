@@ -127,6 +127,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		GitHubLink:    GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
 		GitHubAPIBase: server.URL,
 		Store:         served,
+		System:        served,
 		Lifetime:      t.Context(),
 	}))
 	if err != nil {

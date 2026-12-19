@@ -2569,7 +2569,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	// version's route reads at a cut: GET /api/v2/search-results holds no history (its row's Read),
 	// so no cut reaches its handler.
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		versions, err := s.deps.System.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
 		var notReached *store.TextVersionsNotReachedError
 		switch {
 		case errors.As(err, &notReached):

@@ -1272,10 +1272,48 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	}
 }
 
+// /healthz names the role a request runs as and what the request pool read of it when it opened
+// (store.RequestRoleFacts), from the request pool open beside the probed store's pool: null before
+// one opens, and dispatch_app, no superuser, no BYPASSRLS and no table owned once one has.
+func TestHealthzNamesTheRequestRole(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	probe := func() any {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var health map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+			t.Fatalf("decode health response: %v", err)
+		}
+		role, present := health["request_role"]
+		if response.Code != http.StatusOK || !present {
+			t.Fatalf("healthz = %d %#v, want 200 with a request_role member", response.Code, health)
+		}
+		return role
+	}
+	if role := probe(); role != nil {
+		t.Fatalf("healthz request_role with no request pool open = %#v, want null", role)
+	}
+	storetest.Request(t, database)
+	want := map[string]any{"name": "dispatch_app", "superuser": false, "bypassrls": false, "tables_owned": float64(0)}
+	role, ok := probe().(map[string]any)
+	if !ok || len(role) != len(want) {
+		t.Fatalf("healthz request_role with the request pool open = %#v, want %v", role, want)
+	}
+	for field, value := range want {
+		if role[field] != value {
+			t.Fatalf("healthz request_role.%s = %#v, want %#v", field, role[field], value)
+		}
+	}
+}
+
 // A binary the image build did not stamp says so: null, never an empty string or a guess. So does
 // a process with no announcement of the fleet's build to report. Every field is always present,
 // the ones nothing filled as null, outbox_publisher false - a process with NATS disabled publishes
-// nothing - and idempotency_keys true, the binary's own fact.
+// nothing - idempotency_keys true, the binary's own fact, and request_role null where no request
+// pool is open.
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
@@ -1287,7 +1325,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false,
-		"idempotency_keys": true,
+		"idempotency_keys": true, "request_role": nil,
 	}
 	for field, value := range want {
 		if got, found := health[field]; !found || got != value {

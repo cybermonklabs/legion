@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -156,6 +159,53 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
+// TestARowSecurityRefusalAnswersAsAMissingRow: a row a policy refuses is a row the caller does not
+// see, so writeHandlerError answers PostgreSQL's row-security 42501 with the very status and bytes
+// it answers pgx.ErrNoRows with on the same request; any other 42501, a grant the request role
+// lacks, answers 500 INTERNAL and logs one line, which names the table and holds nothing of the
+// error the handler wrapped it in, since a handler's wrapping can carry what the request sent.
+func TestARowSecurityRefusalAnswersAsAMissingRow(t *testing.T) {
+	t.Parallel()
+	const sent = "the comment the request sent"
+	var logged bytes.Buffer
+	s := &server{deps: Deps{Logger: slog.New(slog.NewTextHandler(&logged, nil))}}
+	answer := func(err error) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		s.writeHandlerError(response, httptest.NewRequest(http.MethodPost, "/api/v1/issues/DISP-1/comments", nil), err)
+		return response
+	}
+	missing := answer(fmt.Errorf("write the comment %q: %w", sent, pgx.ErrNoRows))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("pgx.ErrNoRows answered %d %s, want 404", missing.Code, missing.Body)
+	}
+	logged.Reset()
+
+	refused := answer(fmt.Errorf("write the comment %q: %w", sent, &pgconn.PgError{
+		Code: "42501", Message: `new row violates row-level security policy for table "comments"`,
+	}))
+	if refused.Code != missing.Code {
+		t.Fatalf("a row-security refusal answered %d %s, want %d, the status a missing row answers", refused.Code, refused.Body, missing.Code)
+	}
+	if !bytes.Equal(refused.Body.Bytes(), missing.Body.Bytes()) {
+		t.Fatalf("a row-security refusal answered %s, want %s, the bytes a missing row answers", refused.Body, missing.Body)
+	}
+	if logged.Len() != 0 {
+		t.Fatalf("a row-security refusal logged %q, want nothing, as a missing row logs nothing", logged.String())
+	}
+
+	ungranted := answer(fmt.Errorf("write the comment %q: %w", sent, &pgconn.PgError{
+		Code: "42501", Message: "permission denied for table comments",
+	}))
+	if internal := apicode.InternalError.V1Name(); ungranted.Code != http.StatusInternalServerError || !strings.Contains(ungranted.Body.String(), `"code":"`+internal+`"`) {
+		t.Fatalf("a missing grant answered %d %s, want 500 %s", ungranted.Code, ungranted.Body, internal)
+	}
+	lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "comments") || strings.Contains(lines[0], sent) {
+		t.Fatalf("a missing grant logged %q, want one line naming the table comments and nothing of %q", lines, sent)
+	}
+}
+
 // A cancel the client did not cause leaves the request's own context live, so writeHandlerError
 // still answers it 500 with its ERROR line and the request line reads 500: a handler's context
 // the server cancelled, a handler's own deadline, and a failure of the handler's own after its
@@ -226,7 +276,9 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 // to finish: the write commits, its key stores the answer, which a repeat under the key is
 // replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
 // the close. The insert waits on a lock this test holds on projects, so the close lands while the
-// write runs.
+// write runs. The lock is SHARE, which stops every write of projects and no read of it: the sight
+// gate reads projects to resolve the caller's viewer before the write, and an ACCESS EXCLUSIVE
+// lock would stop that read instead, before the keyed layer is reached.
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
@@ -236,7 +288,7 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 		t.Fatalf("begin the lock's transaction: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
+	if _, err := lock.Exec(t.Context(), `lock table projects in share mode`); err != nil {
 		t.Fatalf("lock projects: %v", err)
 	}
 

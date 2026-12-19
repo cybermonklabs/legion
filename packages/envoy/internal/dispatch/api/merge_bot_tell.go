@@ -25,7 +25,7 @@ var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
 // NewMergeBotTeller uses the same dependencies and comment write path as the API.
 func NewMergeBotTeller(deps Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{deps: deps}}
+	return &MergeBotTeller{s: &server{deps: deps.systemWork()}}
 }
 
 // Tell records a departure even when it has no issue. A failed comment leaves

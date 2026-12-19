@@ -96,7 +96,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 		}
 	}
 	cut := takeCut()
-	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	awaitDatabasePast(t, world.served.deps.System, cut.Time())
 
 	for _, deleted := range []string{"/api/v1/comments/" + comment, "/api/v1/comments/" + remark, "/api/v1/messages/" + message} {
 		asOfWrite(t, handler, http.MethodDelete, deleted, nil, "alice")
@@ -335,7 +335,7 @@ func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	present := listETagOf(t, thenRead, "the issue's log at the cut")
 	then := thenRead.Body.Bytes()
 	cut := takeCut()
-	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
+	awaitDatabasePast(t, world.served.deps.System, cut.Time())
 
 	read := func(what, target, etag string) (int, string, []byte) {
 		t.Helper()

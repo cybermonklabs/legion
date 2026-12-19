@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -147,7 +148,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
-	ctx := context.Background()
+	ctx := store.WithViewer(context.Background(), *model.ServerViewer)
 	pool := deps.Store.Pool
 	issue, progress, err := served.loadIssueWithProgress(ctx, pool, key)
 	if err != nil {
@@ -424,7 +425,10 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 // statement run on its own and one for each batch, whatever that batch holds. It also keeps each
 // batched statement's SQL and counts, apart, the settings a batch executed as pgx reads the
 // results: queueLocalSetting's statement (localSettingSQL), and a SET command tag, the `set local`
-// the helper replaced, which no batch on the pool should send.
+// the helper replaced, which no batch on the pool should send. A request pool's pipeline
+// (store.RequestPipeline) counts as the round trip its caller sent: a statement alone, under its
+// own SQL, or a batch of the caller's statements, whose SQL alone it keeps, without the begin, the
+// viewer's settings and the commit the pool sends around them.
 type roundTrips struct {
 	mu            sync.Mutex
 	statements    []string
@@ -476,14 +480,46 @@ func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	r.record(ctx, "batch of "+strconv.Itoa(data.Batch.Len())+" statements")
-	return ctx
+	queued, pipelined := store.RequestPipeline(data.Batch)
+	if !pipelined {
+		r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
+		return ctx
+	}
+	kept := len(queued)
+	if kept == 1 {
+		r.record(ctx, queued[0].SQL)
+		kept = 0
+	} else {
+		r.record(ctx, "batch of "+strconv.Itoa(kept)+" statements")
+	}
+	return context.WithValue(ctx, pipelineReadKey{}, &pipelineRead{before: data.Batch.Len() - len(queued) - 1, kept: kept})
+}
+
+// pipelineRead is a request pool's pipeline as a tracer reads its results (TraceBatchQuery):
+// before is how many of them the pool sent ahead of its caller's statements, kept how many of the
+// caller's the tracer keeps, and read how many it has read.
+type pipelineRead struct {
+	before, kept, read int
+}
+
+type pipelineReadKey struct{}
+
+// keeps reports whether the result pgx reads next is one of the caller's statements the tracer
+// keeps, and counts it read.
+func (p *pipelineRead) keeps() bool {
+	index := p.read
+	p.read++
+	return index >= p.before && index < p.before+p.kept
 }
 
 // TraceBatchQuery keeps the SQL of one statement of a counted batch: pgx calls it with the
-// context TraceBatchStart returned, the request's own.
+// context TraceBatchStart returned, the request's own. Of a pipeline whose caller sent one
+// statement alone it keeps none, since TraceBatchStart counted that statement as sent on its own.
 func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if ctx.Value(countedRead{}) == nil {
+		return
+	}
+	if pipeline, ok := ctx.Value(pipelineReadKey{}).(*pipelineRead); ok && !pipeline.keeps() {
 		return
 	}
 	r.mu.Lock()
@@ -548,7 +584,8 @@ func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps D
 }
 
 // The issue read costs two round trips, and one for an issue with nothing the second batch is
-// for, where the sequential loaders spent a statement on each part of the answer.
+// for, where the sequential loaders spent a statement on each part of the answer. Neither counts
+// the sight gate's resolve of the caller's viewer (withoutViewerResolve).
 func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -558,6 +595,7 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 
 	response := countedIssueRead(t, handler, fixture.key)
 	trips, batched := counter.takeBatched()
+	trips = withoutViewerResolve(t, trips)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -571,7 +609,7 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 
 	bareKey := bareIssue(t, handler, database, deps)
 	bareRead := countedIssueRead(t, handler, bareKey)
-	bareTrips := counter.take()
+	bareTrips := withoutViewerResolve(t, counter.take())
 	if bareRead.Code != http.StatusOK {
 		t.Fatalf("read the bare issue: status=%d body=%s", bareRead.Code, bareRead.Body.String())
 	}
@@ -614,14 +652,45 @@ func issueReadStatementNames(statements []string) []string {
 	return names
 }
 
+// isViewerResolve is whether statement is the one that resolves what the caller sees
+// (access.Resolve, which sends access.VisibleProjectsSQL as the whole of one statement): the
+// statement the sight gate sends, on the server's own pool, for every route it judges before the
+// route's handler runs (holdToSight through requestViewer), and which every reader behind it takes
+// from the request rather than read again (viewerFrom). It is the gate's cost of a request, the
+// same for every route, and no read's own, as the sign-in lookup is.
+func isViewerResolve(statement string) bool {
+	return statement == access.VisibleProjectsSQL
+}
+
+// withoutViewerResolve is statements without the sight gate's resolve of the caller's viewer
+// (isViewerResolve), which it requires among them exactly once: a counted request of a route the
+// gate judges sends it before the handler, and a read's own cost is what is left. A request that
+// sent none, or a second (a reader behind the gate resolving again), fails here, so the resolve is
+// counted as one known statement and never dropped unseen.
+func withoutViewerResolve(t *testing.T, statements []string) []string {
+	t.Helper()
+	resolves := 0
+	for _, statement := range statements {
+		if isViewerResolve(statement) {
+			resolves++
+		}
+	}
+	if resolves != 1 {
+		t.Fatalf("the request resolved its caller's viewer %d times, want the sight gate's once:\n%s",
+			resolves, strings.Join(roundTripLines(statements), "\n"))
+	}
+	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
+}
+
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
 // is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
 // comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
 // batch of the row's statement and its external links', whatever the issue holds: an issue with
 // two documents of two versions each, a file, three asks and a child with a grandchild runs no
-// statement on any of them. Each reader the detail takes reads it alike - a person, an agent's
-// bearer, and a broker-issued token, the Legion daemon's - and a key no issue carries answers 404
-// ISSUE_NOT_FOUND.
+// statement on any of them. Beside it stands the sight gate's one resolve of the caller's viewer,
+// sent before the handler (withoutViewerResolve), which the count requires once and leaves out.
+// Each reader the detail takes reads it alike - a person, an agent's bearer, and a broker-issued
+// token, the Legion daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -632,6 +701,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 
 	response := countedGet(t, rig.handler, target)
 	trips, batched := counter.takeBatched()
+	trips = withoutViewerResolve(t, trips)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
@@ -644,7 +714,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
-	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
+	issue, err := directServer(rig.deps).loadIssue(store.WithViewer(context.Background(), *model.ServerViewer), rig.deps.Store.Pool, fixture.key)
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
 	}
@@ -773,6 +843,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
 	deps.Store = storetest.SingleConnection(t, database)
+	deps.System = deps.Store
 	served := directServer(deps)
 	ctx := context.Background()
 

@@ -44,6 +44,7 @@ func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) htt
 	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store: database, Identity: identity.HeaderIdentity{People: people},
+		System:      database,
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
 	})
 	if err != nil {
