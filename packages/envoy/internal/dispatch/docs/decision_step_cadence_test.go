@@ -150,9 +150,10 @@ func TestRunEveryReturnsOnceItsContextEndsAndTicksNoMore(t *testing.T) {
 		})
 	}()
 	testwait.Receive(t, "the first tick", ticked)
-	// runEvery reads ctx once a tick returns and then waits for the next tick; this lets it reach
-	// that wait, an hour off, so the context ends during the wait.
-	time.Sleep(100 * time.Millisecond)
+	// runEvery reads ctx once a tick returns and then waits for the next tick; this span lets it
+	// reach that wait, an hour off, so the context ends during the wait.
+	testwait.Quiet(t, "a second tick", ticked, 100*time.Millisecond,
+		"runEvery's wait for its next tick changes no state the test can read, so only a span lets it reach that wait")
 	cancel()
 	select {
 	case <-returned:

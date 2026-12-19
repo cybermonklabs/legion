@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -424,6 +427,103 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase reads real commits through the
+// route and a real conflict worker. base_merges_only is true for a two-parent merge of the base
+// whatever tree it records: a clean merge, a merge that resolves a conflict at s5, which p11 and
+// the base both edit, and a merge that adds a file neither parent has. It is false for an
+// ordinary commit. forward_merge_only is true for the clean merge alone. The route's fake GitHub
+// serves acme/widgets, so the worker in front of the real one asks it about the origin fixture's
+// repository.
+func TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	// s.txt as testdata/origin.sh writes it, with line 5 replaced: p11 sets it to "s5 priority",
+	// and p14 leaves s.txt alone.
+	s5 := func(line string) string { return "s1\ns2\ns3\ns4\n" + line + "\ns6\ns7\ns8\ns9\n" }
+	base := o.Commit(t, work, o.SHA("main"), "the base edits s5", map[string]string{"s.txt": s5("s5 base")})
+	// mergeBase merges base into from, from first, writing files over from's tree or, with clean,
+	// over the tree a clean merge of the two writes. It leaves work at the merge, so the next
+	// checkout meets no change of its own.
+	mergeBase := func(from string, clean bool, files map[string]string) string {
+		o.Git(t, work, "checkout", "--quiet", "--detach", from)
+		if clean {
+			o.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o.Git(t, work, "add", "-A")
+		sha := o.Git(t, work, "commit-tree", "-m", "merge the base", "-p", from, "-p", base, o.Git(t, work, "write-tree"))
+		o.Push(t, work, sha)
+		o.Git(t, work, "checkout", "--quiet", "--detach", sha)
+		return sha
+	}
+	clean := mergeBase(o.SHA("p14"), true, nil)
+	resolved := mergeBase(o.SHA("p11"), false, map[string]string{"s.txt": s5("s5 base and priority")})
+	edited := mergeBase(o.SHA("p14"), true, map[string]string{"edit.txt": "an edit the merge adds\n"})
+	ordinary := o.Commit(t, work, o.SHA("p14"), "an ordinary commit", map[string]string{"own.txt": "own\n"})
+
+	realServer := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	testcleanup.Add(t, realServer.Close)
+	realWorker := conflicts.NewClient(realServer.URL, realServer.Client())
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid worker request", http.StatusBadRequest)
+			return
+		}
+		req.Repo = mergewindowtest.Repo
+		answer, err := realWorker.ForwardMerges(r.Context(), req)
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "forward-merge read failed", http.StatusBadGateway)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Error(err)
+		}
+	}))
+	testcleanup.Add(t, worker.Close)
+	githubURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{baseSHA: base, mintedToken: "ghs_forward_merge_contents_token"})
+	handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, worker.Client()), true)
+	for _, row := range []struct {
+		name, from, to string
+		baseOnly, only bool
+		conflicts      []string
+	}{
+		{"a clean merge of the base", o.SHA("p14"), clean, true, true, []string{}},
+		{"a merge of the base that resolves a conflict", o.SHA("p11"), resolved, true, false, []string{resolved}},
+		{"a merge of the base that adds a file neither parent has", o.SHA("p14"), edited, true, false, []string{edited}},
+		{"an ordinary commit", o.SHA("p14"), ordinary, false, false, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, forwardMergePath("acme", "widgets", "main", row.from, row.to), nil, "agent-token")
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			// BaseMergesOnly is a pointer so an answer that leaves base_merges_only out fails.
+			var got struct {
+				Read             bool     `json:"read"`
+				ForwardMergeOnly bool     `json:"forward_merge_only"`
+				BaseMergesOnly   *bool    `json:"base_merges_only"`
+				ConflictMerges   []string `json:"conflict_merges"`
+				Reason           string   `json:"reason"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !got.Read || got.Reason != "" || got.BaseMergesOnly == nil || *got.BaseMergesOnly != row.baseOnly ||
+				got.ForwardMergeOnly != row.only || got.ConflictMerges == nil || !slices.Equal(got.ConflictMerges, row.conflicts) {
+				t.Fatalf("answer = %s, want read=true base_merges_only=%t forward_merge_only=%t conflict_merges=%v", response.Body.String(), row.baseOnly, row.only, row.conflicts)
+			}
+		})
+	}
 }
 
 func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary(t *testing.T) {

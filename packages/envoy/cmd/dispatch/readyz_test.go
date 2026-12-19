@@ -306,7 +306,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	waitReadyz(t, p, "registry", "database")
 	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")
-		time.Sleep(testwait.Poll)
+		testwait.Span(t, testwait.Poll, "the readiness poll runs in the server process, which neither the test's state nor synctest.Wait reaches, and a poll that leaves the diagnostic shows no effect to wait on, so a span between reads holds that it stays")
 	}
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {

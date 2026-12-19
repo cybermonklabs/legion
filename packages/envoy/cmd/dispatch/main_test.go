@@ -1906,9 +1906,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 // socket, so the wait is not a connection the client sees refused; it is the answer taking its time.
 func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
 	defer client.Close()
-	for blackholed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
+	holdWhileBlackholed(blackholed)
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1918,6 +1916,14 @@ func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomi
 	go pumpUntilBlackholed(server, client, blackholed, done)
 	go pumpUntilBlackholed(client, server, blackholed, done)
 	<-done
+}
+
+// holdWhileBlackholed returns once the link is no longer black-holed: a dropped packet is held, not
+// refused, so the proxy waits rather than closing anything.
+func holdWhileBlackholed(blackholed *atomic.Bool) {
+	for blackholed.Load() {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // pumpUntilBlackholed copies src to dst, freezing while the link is black-holed rather than
@@ -1936,9 +1942,7 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 		read, err := src.Read(buffer)
 		if read > 0 {
 			// The link may have been cut while Read was waiting for these bytes.
-			for blackholed.Load() {
-				time.Sleep(20 * time.Millisecond)
-			}
+			holdWhileBlackholed(blackholed)
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
