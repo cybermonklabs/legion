@@ -32,7 +32,6 @@ func openLabelTestStore(t *testing.T) *Store {
 			t.Fatalf("%s: %v", statement.why, err)
 		}
 	}
-	liftMeaningVectorAttachBounds(database)
 	attachMeaningVectorPartitions(t, database)
 	return database
 }
@@ -41,8 +40,33 @@ func openLabelTestStore(t *testing.T) *Store {
 // that has none, as the index pass does within a minute of a project's creation.
 func attachMeaningVectorPartitions(t *testing.T, database *Store) {
 	t.Helper()
+	slowFirstOTHRCreate(t, database)
 	if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
 		t.Fatalf("attach the meaning vector partitions: %v", err)
+	}
+}
+
+// slowFirstOTHRCreate makes the first create of OTHR's partition take 300 ms, past the attach's
+// default 100 ms step bound, so that attach rolls back at its statement_timeout (57014) unless the
+// store's bounds are lifted.
+func slowFirstOTHRCreate(t *testing.T, database *Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `do $$ begin
+		if not exists (select from pg_event_trigger where evtname = 'control_slow_first_othr_create') then
+		  create sequence control_first_othr_create;
+		  create function control_slow_first_othr_create() returns event_trigger language plpgsql as $f$
+		  begin
+		    if current_query() like '%meaning_vectors_p_othr%' then
+		      if nextval('control_first_othr_create') = 1 then
+		        perform pg_sleep(0.3);
+		      end if;
+		    end if;
+		  end $f$;
+		  create event trigger control_slow_first_othr_create on ddl_command_start when tag in ('CREATE TABLE')
+		    execute function control_slow_first_othr_create();
+		end if;
+	end $$`); err != nil {
+		t.Fatalf("install the slow first create of OTHR's partition: %v", err)
 	}
 }
 
