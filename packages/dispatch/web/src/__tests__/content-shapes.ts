@@ -11,7 +11,7 @@ import { compiledBlockSchema } from "../features/doc/schema";
 
 /** The one place the web suites read the corpus of widened typed blocks from. */
 const CONTENT_SHAPES_CORPUS = new URL(
-  "../../../../envoy/internal/dispatch/pmdoc/testdata/content-versions/",
+  "../../../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/",
   import.meta.url
 );
 

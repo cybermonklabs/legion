@@ -177,9 +177,10 @@ func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 	}
 }
 
-// contentVersionsCorpus is pmdoc's corpus of typed blocks whose content follows a wider rule than
-// their type's own: a list in a requirement, a check, a plan task or a reading.
-const contentVersionsCorpus = "../pmdoc/testdata/content-versions"
+// contentVersionsCorpus is pmdoc's directory of the shapes a reader is shown and no writer stores,
+// which holds the corpus of typed blocks whose content follows a wider rule than their type's own:
+// a list in a requirement, a check, a plan task or a reading.
+const contentVersionsCorpus = "../pmdoc/testdata/corpus-display"
 
 // contentVersionsShape is one file of contentVersionsCorpus that holds one typed block: its
 // markdown, and the block's body, what stands between its opening line and its closing fence.

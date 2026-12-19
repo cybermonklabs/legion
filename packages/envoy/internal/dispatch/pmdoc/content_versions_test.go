@@ -18,13 +18,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// contentVersionsCorpus holds the Markdown of each node type that a manifest gives
-// content_versions: for each shape of contentVersionShapes, content-versions-<type>-<shape>.md
-// holds blocks of that type whose children keep the wider rule and break the type's own, each
-// with a word late in its lists (late-<type>-<n>) that no other file holds, which a bounded
-// reader cuts and a full-text reader keeps. A type that names parents stands under each of
-// them in every file.
-const contentVersionsCorpus = "testdata/content-versions"
+// contentVersionsCorpus is the directory of the shapes a reader is shown and no writer stores
+// (displayCorpusDocuments). For each node type that a manifest gives content_versions and each
+// shape of contentVersionShapes, its content-versions-<type>-<shape>.md holds blocks of that type
+// whose children keep the wider rule and break the type's own, each with a word late in its lists
+// (late-<type>-<n>) that no other file holds, which a bounded reader cuts and a full-text reader
+// keeps. A type that names parents stands under each of them in every file.
+const contentVersionsCorpus = "testdata/corpus-display"
 
 // contentVersionShapes is each shape of a widened block that its corpus holds: a paragraph then a
 // bullet list; a list and nothing else; an ordered list nested in a bullet list beside a task
@@ -509,6 +509,38 @@ func TestAListOnlyBodyKeepsItsExactTree(t *testing.T) {
 			}
 			if _, _, err := ParseWrittenAsReplacement(file.markdown); err != nil {
 				t.Fatalf("the write's read-back of the rendering: %v", err)
+			}
+		})
+	}
+}
+
+// The browser editor's engine reads each corpus file to the tree Go reads: gen.ts's headless
+// engine, built with the shipped manifest, keeps each widened block typed with every block of its
+// body, puts no empty paragraph ahead of a list-only body, and names each block as Go does. Each
+// file is asked as a named-markdown question under its file name.
+func TestContentVersionsReadAsTheBrowserEngineReadsThem(t *testing.T) {
+	t.Parallel()
+	files := widenedCorpus(t)
+	names := make([]string, len(files))
+	markdowns := make([]string, len(files))
+	for index, file := range files {
+		names[index], markdowns[index] = file.name, file.markdown
+	}
+	readings := engineNamedReadings(t, names, markdowns)
+	for index, file := range files {
+		t.Run(file.name, func(t *testing.T) {
+			doc, err := ParseWithBlockIDs(file.markdown, counterBlockIDs())
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			engine := readings[index]
+			if engine == nil {
+				t.Fatal("the engine reads no tree Go's schema takes")
+			}
+			if !doc.EqualWithBlockIDs(engine) {
+				goJSON, _ := doc.JSON()
+				engineJSON, _ := engine.JSON()
+				t.Errorf("Go reads\n%s\nthe engine\n%s", goJSON, engineJSON)
 			}
 		})
 	}

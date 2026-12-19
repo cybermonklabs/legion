@@ -7,9 +7,10 @@ import (
 	"testing"
 )
 
-// contentVersionsCorpus is pmdoc's corpus of the typed blocks whose children follow a wider rule
-// than the type's own, a list among them.
-const contentVersionsCorpus = "../internal/dispatch/pmdoc/testdata/content-versions"
+// contentVersionsCorpus is pmdoc's directory of the shapes a reader is shown and no writer stores,
+// which holds the corpus of the typed blocks whose children follow a wider rule than the type's
+// own, a list among them.
+const contentVersionsCorpus = "../internal/dispatch/pmdoc/testdata/corpus-display"
 
 // aVersion is a document version as Dispatch stores one: requirement blocks, checks whose
 // `serves` names blocks of an issue's primary document, of another of its documents and of a

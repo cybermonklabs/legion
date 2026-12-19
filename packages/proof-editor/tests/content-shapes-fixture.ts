@@ -12,9 +12,10 @@ import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
-/** The one place this package's suites read the corpus from. */
+/** The one place this package's suites read the corpus from: pmdoc's directory of the shapes a
+ *  reader is shown and no writer stores, whose `content-versions-` files are the corpus. */
 export const CONTENT_SHAPES_CORPUS = new URL(
-  "../../envoy/internal/dispatch/pmdoc/testdata/content-versions/",
+  "../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/",
   import.meta.url
 );
 
@@ -110,7 +111,7 @@ export interface CorpusFile {
 /** Every file of the corpus, in name order. */
 export function corpusFiles(): CorpusFile[] {
   return readdirSync(CONTENT_SHAPES_CORPUS)
-    .filter((name) => name.endsWith(".md"))
+    .filter((name) => name.startsWith("content-versions-"))
     .sort()
     .map((name) => {
       const match = /^content-versions-(requirement|check|plan_task|reading)-(.+)\.md$/.exec(name);
