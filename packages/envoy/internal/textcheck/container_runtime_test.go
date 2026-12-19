@@ -33,7 +33,8 @@ const (
 // containers (packages/daemon/internal/testnats, container.go), and internal/eventstoreimage,
 // which runs the event store's ClickHouse beside the NATS server it reads and its reader for the
 // tests of cmd/dispatch and cmd/listener (internal/dispatch/telemetry/telemetrytest, storeimage.go):
-// each is a command, which only a test starts; and
+// each is a command, which only a test starts, and internal/containerhelper/containerlog, the
+// log consumer only those two commands import; and
 // internal/dockercanary, the canary of the requires-docker contract (bazel/sh/defs.bzl), whose
 // subject is the container runtime itself: it starts busybox to check what a container is given.
 // The NATS rig itself, internal/testnats, is not among them: its container half (image.go,
@@ -43,6 +44,7 @@ const (
 // a NATS container, and testcontainers.Run(ctx, testnats.Image) is the one that needs no such
 // import.
 var containerRigs = []string{
+	envoyModule + "/internal/containerhelper/containerlog",
 	envoyModule + "/internal/dockercanary",
 	envoyModule + "/internal/eventstoreimage",
 	envoyModule + "/internal/testnats/cmd/natsimage",

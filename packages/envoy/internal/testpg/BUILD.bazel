@@ -15,10 +15,13 @@ go_library(
 )
 
 # Its subject is the image itself, the extensions this copy preloads, so it starts the image rather
-# than a rules_itest server.
+# than a rules_itest server; image_test.go, the image tag rule (ImageFor), starts nothing.
 go_test(
     name = "testpg_test",
-    srcs = ["textsearch_test.go"],
+    srcs = [
+        "image_test.go",
+        "textsearch_test.go",
+    ],
     embed = [":testpg"],
     env = {"LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"]},
     images = ["//bazel/images:ci_pgvector_textsearch"],
@@ -28,13 +31,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
-)
-
-# The image tag rule (ImageFor), which starts nothing.
-go_test(
-    name = "testpg_image_test",
-    srcs = ["image_test.go"],
-    embed = [":testpg"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its

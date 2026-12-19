@@ -206,11 +206,6 @@ var envoySupportList = []supportListEntry{
 		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
 	},
 	{
-		kind:   entryNamedMain,
-		entry:  "internal/eventstoreimage",
-		reason: "Runs the event store's containers for the test binary that starts it (internal/dispatch/telemetry/telemetrytest), so that binary links no testcontainers-go.",
-	},
-	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
