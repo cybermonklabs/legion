@@ -170,6 +170,9 @@ import Cores.Workflow.MergeOnMainRules
 import Cores.Workflow.Faults.MergeOnMainOwesMerger
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
