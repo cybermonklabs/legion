@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load(":test_groups.bzl", "GROUPS")  # keep
 
 # These go list tests are compiled only by listener_source_guards_test.
@@ -135,8 +136,9 @@ go_binary(
 )
 
 # These binaries are the exact builds requested by cmdtest in the sandboxed listener tests, and in
-# listener_natslive_test, which inherits listener_test's ENVOY_TEST_BINARIES: relay_check is the
-# relay socket's live rows' build (relay_socket_live_test.go, relaySocketCheckBuild).
+# listener_natslive_test, which passes listener_test's ENVOY_TEST_BINARIES (_ENVOY_TEST_BINARIES):
+# relay_check is the relay socket's live rows' build (relay_socket_live_test.go,
+# relaySocketCheckBuild).
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
@@ -279,6 +281,11 @@ _LISTENER_BINARIES = [
     }
     for name, defs in _LISTENER_DEFS.items()
 ]
+
+_ENVOY_TEST_BINARIES = json.encode({
+    "command": "envoy-listener",
+    "binaries": _LISTENER_BINARIES,
+})
 
 go_test(
     name = "listener_test",
@@ -652,6 +659,7 @@ go_test(
         "subject_not_deployed_routes_test.go",
         "sweep_phase_test.go",
         "test_build_test.go",
+        "testmain_natslive_test.go",
         "testmain_test.go",
         "thermo_ops_test.go",
         "topology_bucket_test.go",
@@ -701,10 +709,7 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":listener_lib"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "envoy-listener",
-        "binaries": _LISTENER_BINARIES,
-    })},  # keep
+    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
@@ -728,6 +733,7 @@ go_test(
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -774,6 +780,7 @@ go_test(
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
@@ -797,22 +804,28 @@ go_test(
 
 # The tests of listener_test's //go:build natslive files, in its build with that tag. They take the
 # listener from listener_test's ENVOY_TEST_BINARIES, which the Bazel builds above answer (the relay
-# socket's live rows ask for relay_check), so no go runs. They test the deployed NATS image
-# (testnats.HubImage, pulled from its registry) through the host Docker daemon, and the real broker
-# on the job's Postgres (BROKER_TEST_DATABASE_URL), so they run outside the sandbox with the
-# network (no-sandbox, requires-network) and start no server of listener_test's.
+# socket's live rows ask for relay_check), so no go runs. They start the deployed NATS image
+# (testnats.HubImage), and the binary starts one Postgres of testpg's image for the real broker
+# of the relay socket's live rows (BROKER_TEST_DATABASE_URL, testmain_natslive_test.go), both from
+# //bazel/images. No test of theirs reads Dispatch's store, so DISPATCH_TEST_DATABASE_URL stays
+# unset. They start no server of listener_test's.
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
     deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {
+        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
+        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
+        "LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+    },
+    images = [
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_pgvector_textsearch",
+    ],
     services = [],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
 )
 
 # The tests of listener_test's //go:build serverchange files, in its build with that tag. They

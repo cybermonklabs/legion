@@ -603,7 +603,7 @@ harness_test(
 # (dispatch_next_release_builds), a Postgres server of their own and the pinned Bun. No row builds
 # anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change. The
 # newest-release scenario builds from git history with the host go in the checkout (testcheckout),
-# reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
+# so it starts its Postgres server outside the sandbox and stays external. It reads
 # _TWO_BUILD_DATA beyond its inner's data. Its current-build receipts (twobuild_consumption_test.go)
 # record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
 # puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
@@ -781,7 +781,8 @@ dispatch_build_test(
 # (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
 # is the checkout's, as every release comparison's was: the host go builds the server, and
 # build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
-# native form (builder, commit and tree status of the checkout).
+# native form (builder, commit and tree status of the checkout). Its Postgres server is its own, as
+# its siblings' is: dispatch_build_test starts it outside the sandbox beside the build it prepares.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -795,6 +796,7 @@ dispatch_build_test(
     deadline = 1800,
     env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
     tag = "twobuild",
     tags = [
         "merge-group-excluded",

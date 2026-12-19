@@ -18,15 +18,19 @@ wrapper: over the tag's tests (wrapper.sh --tagged), or over one named test, whi
 require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
 the go_test of the package compiled with the tag, which go_tagged_inner (//bazel/go:defs.bzl)
 writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
-under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
-sandbox under block-network, composed as every shell service owner's is (service_runner_test,
-//bazel/sh:defs.bzl). With a deadline the whole run, the builds' preparation and the
+under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), composed as
+every shell service owner's is (service_runner_test, //bazel/sh:defs.bzl): in the sandbox under
+block-network, or, for a target that prepares a build, outside the sandbox with its exits and
+external kept (service_runner_test's outside_sandbox), since the preparation reads the checkout's
+git history and runs the host's go. With a deadline the whole run, the builds' preparation and the
 servers' start included, runs under //bazel/sh:deadline.sh, and the test is tagged
 deadline:<seconds>.
 
 Everything of the target is on the public test: its tags (no-sandbox where it prepares a build,
-and the class tag), its env, env_inherit, data, size, timeout and deadline. No test depends on
-another having run, and no two write one directory, so the scenarios run in any order and at once.
+and the class tag), its env, env_inherit, data, size, timeout and deadline. The program it runs is
+a Go test, so it inherits none of the job's server URLs, and an external one inherits the job's
+PATH (go_program_inherit, //bazel/sh:defs.bzl). No test depends on another having run, and no two
+write one directory, so the scenarios run in any order and at once.
 
 dispatch_release_source: one commit of this repository, fetched for an offline build: a tar of the
 commit's tree (git archive), a tar of its install (bun install --frozen-lockfile, every
@@ -72,7 +76,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/sh:defs.bzl", "deadline_test", "go_program_inherit", "service_runner_test", "test_tags")
 
 # The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
 # in main's history, which no pin names.
@@ -134,8 +138,10 @@ def dispatch_build_test(
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
       env_inherit: variables the tests read from the leg, beyond the two the preparation reads
-        (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
-      services: the servers the target starts before the tests (bazel/go/services.bzl).
+        (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release); none of the
+        URLs of the servers a CI job runs, which go_program_inherit refuses.
+      services: the servers the target starts before the tests (bazel/go/services.bzl), outside
+        the sandbox where the runner prepares a build.
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
@@ -185,6 +191,7 @@ def dispatch_build_test(
         inner_args.append("-test.v=test2json")
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
+    caller = "dispatch_build_test //%s:%s" % (native.package_name(), name)
     inherited = list(env_inherit)
     if prepared:
         inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
@@ -206,14 +213,16 @@ def dispatch_build_test(
             args = runner_args,
             data = files,
             env = env,
-            env_inherit = job_url_inherit(inherited, test_tags(tags)),
+            env_inherit = go_program_inherit(caller, inherited, "external" in test_tags(tags)),
             tags = test_tags(tags),
             **kwargs
         )
         return
 
-    # The servers start inside the sandbox under block-network, through the composition every
-    # shell service owner shares (service_runner_test): the target reads no job's server.
+    # The servers start through the composition every shell service owner shares
+    # (service_runner_test), the target's own, so it reads no job's server: in the sandbox under
+    # block-network, or outside it where the runner prepares a build from the checkout's git history
+    # with the host's go, which no sandbox holds.
     service_runner_test(
         name = name,
         runner = _RUNNER,
@@ -223,8 +232,9 @@ def dispatch_build_test(
         tags = tags,
         deadline = deadline,
         services = services,
-        caller = "dispatch_build_test //%s:%s" % (native.package_name(), name),
-        env_inherit = inherited,
+        caller = caller,
+        env_inherit = go_program_inherit(caller, inherited, False),
+        outside_sandbox = bool(prepared),
         **kwargs
     )
 

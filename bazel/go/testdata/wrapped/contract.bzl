@@ -5,7 +5,7 @@ consume; each public test also executes the declared pipeline. No fixture replac
 """
 
 load("//bazel/go:defs.bzl", "go_test", "go_test_part")
-load("//bazel/go:services.bzl", "SANDBOX_EXITS")
+load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "REQUIRES_DOCKER", "docker_refusal")
 
@@ -13,14 +13,25 @@ def _require(value, message):
     if not value:
         fail("wrapper contract: " + message)
 
-def _owner_external(name, external, why, network = False):
+def _owner_external(name, external, why):
     """The service owner `name` runs in the sandbox under its tags less the sandbox exits, and is
-    external exactly when `external` is: a sandbox exit says its tests read what no key holds. An
-    owner that reads a job's server (`network`) carries requires-network instead, to reach it."""
+    external exactly when `external` is: a sandbox exit says its tests read what no key holds."""
     tags = native.existing_rule(name)["tags"]
     _require(("external" in tags) == external, "%s is %s, want %s: %s, got %r" % (name, "external" if "external" in tags else "cacheable", "external" if external else "cacheable", why, tags))
-    _require(not [tag for tag in tags if tag in SANDBOX_EXITS and not (network and tag == "requires-network")], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
-    _require(("requires-network" in tags) == network, "%s %s requires-network, want it %s, got %r" % (name, "has" if "requires-network" in tags else "lacks", "present" if network else "absent", tags))
+    _require(not [tag for tag in tags if tag in SANDBOX_EXITS], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
+
+def _no_job_urls(name):
+    """The test `name` inherits none of JOB_URLS, external or not."""
+    env_inherit = native.existing_rule(name)["env_inherit"]
+    _require(not [key for key in env_inherit if key in JOB_URLS], "%s inherits the URL of a server a CI job runs, got env_inherit %r" % (name, env_inherit))
+
+def _external_go_test(name):
+    """The external test `name`, whose program is a Go test and which starts no services, inherits
+    the job's PATH, which holds the job's tools, and none of JOB_URLS."""
+    public = native.existing_rule(name)
+    _require("external" in public["tags"], "%s is no external test, got %r" % (name, public["tags"]))
+    _require("PATH" in public["env_inherit"], "%s does not inherit the job's PATH, got env_inherit %r" % (name, public["env_inherit"]))
+    _no_job_urls(name)
 
 def shell_service_contract():
     for name, external, why in [
@@ -168,25 +179,17 @@ def wrapper_contract_tests():
             srcs = ["pipeline_test.go"],
             args = ["-test.run", "^TestFixedServiceVariables$$"],
             env = {
-                "LEGION_TEST_NATS_URL": "private-fixture",
+                "LEGION_TEST_NATS_URL": "nats://127.0.0.1:1",
                 "LEGION_TEST_NATS_MONITOR_URL": "",
             },
             deadline = deadline,
             tags = ["requires-network"],
         )
-        public = native.existing_rule(name)
-        _require("LEGION_TEST_NATS_URL" not in public["env_inherit"], name + " inherited a fixed NATS URL")
-        _require("LEGION_TEST_NATS_MONITOR_URL" not in public["env_inherit"], name + " inherited a fixed NATS monitor URL")
-        _require("LEGION_TEST_PG_DSN" in public["env_inherit"], name + " lost unrelated job service inputs")
     go_test_part(
         name = "fixed_part_test",
         of = "fixed_wrapped_test",
         args = ["-test.run", "^TestFixedServiceVariables$$"],
     )
-    fixed_part = native.existing_rule("fixed_part_test")
-    _require("LEGION_TEST_NATS_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS URL")
-    _require("LEGION_TEST_NATS_MONITOR_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS monitor URL")
-    _require("LEGION_TEST_PG_DSN" in fixed_part["env_inherit"], "part lost unrelated job service inputs")
     go_test(
         name = "service_pipeline_test",
         srcs = ["pipeline_test.go"],
@@ -226,17 +229,6 @@ def wrapper_contract_tests():
         tools = ["go"],
         tags = ["external"],
         cacheable = True,
-    )
-
-    # Its own empty tags keep service_pipeline_test's external off it, so only its job's server
-    # makes it external.
-    go_test_part(
-        name = "job_service_test",
-        of = "service_pipeline_test",
-        args = ["-test.run", "^TestServicesTools$$"],
-        tools = ["go"],
-        job_services = ["postgres_pg_stat"],
-        tags = [],
     )
     go_test_part(
         name = "no_service_part_test",
@@ -278,9 +270,9 @@ def wrapper_contract_tests():
         ("cacheable_service_test", False, "cacheable lifts local's external"),
         ("tagged_service_test", False, "it has no sandbox exit"),
         ("external_service_test", True, "cacheable does not lift an explicit external"),
-        ("job_service_test", True, "it reads a job's server, whose state no key holds"),
     ]:
-        _owner_external(name, external, why, network = name == "job_service_test")
+        _owner_external(name, external, why)
+        _no_job_urls(name + "_service")
 
     for name in ["full_deadline_test", "pipeline_test", "part_test", "part_tools_test", "explicit_external_test"]:
         deadline = "480" if name == "full_deadline_test" else "65"
@@ -336,6 +328,17 @@ def wrapper_contract_tests():
         "-test.run",
         "^TestTools$$",
     ], "a wrapper without a deadline gained a Go timeout or reordered args")
+    for name in [
+        "pipeline_test",
+        "fixed_plain_test",
+        "fixed_wrapped_test",
+        "explicit_external_test",
+        "network_cacheable_test",
+        "fixed_part_test",
+    ]:
+        _external_go_test(name)
+    for name in ["plain_test", "part_test", "shared_tools_part_test"]:
+        _no_job_urls(name)
     docker_contract()
     shared_contract()
     inherited_tool_contract()

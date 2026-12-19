@@ -207,7 +207,9 @@ Give each run its own database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+container tests in Envoy's `internal/dispatch/files` package. Envoy's `internal/tests3`
+one-collection tests start SeaweedFS from the pinned weed instead: give them `TESTS3_WEED`, the
+runfiles path of `//bazel/seaweedfs:weed`, with `RUNFILES_DIR` set.
 
 The Bun test scripts that run a package's files side by side name their worker count:
 `--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
@@ -240,13 +242,12 @@ Use the test result's `test.log` URI to locate its testlogs directory if the con
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
-Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
-`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-shows; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
-nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
-(eight, for tests that hold servers at once) runs, and the few that test a published release itself
-run containers of it through the image helper. A `go test`
+Under `bazel test`, a Go test target reads no server a CI job starts: it starts each server it
+needs inside itself or, for an image-subject target, on the host's Docker, in one of the forms
+[docs/testing/running-tests-with-bazel.md](docs/testing/running-tests-with-bazel.md#the-servers-a-test-reads)
+lists. CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6
+with pgvector and `pg_textsearch` 1.5.1 preloaded), serves only the external non-Go tests that
+still read it; a plan test can fail on another major. A `go test`
 outside Bazel has no service, and uses a running nats-server with JetStream instead when
 `LEGION_TEST_NATS_URL` (its client URL) and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring
 endpoint) are both set. Test binaries in one network namespace (every role of an issue pod shares

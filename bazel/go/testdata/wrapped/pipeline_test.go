@@ -53,7 +53,7 @@ func TestNoServices(t *testing.T) {
 }
 
 func TestFixedServiceVariables(t *testing.T) {
-	if got := os.Getenv("LEGION_TEST_NATS_URL"); got != "private-fixture" {
+	if got := os.Getenv("LEGION_TEST_NATS_URL"); got != "nats://127.0.0.1:1" {
 		t.Fatalf("NATS URL = %q, want the target's fixed value", got)
 	}
 	if got := os.Getenv("LEGION_TEST_NATS_MONITOR_URL"); got != "" {

@@ -79,7 +79,9 @@ harness_test(
 # bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
 # what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
 # Bun install. It stays external on the host go: it builds pmdoc at the change's base, which differs
-# in every merge group, and that base's modules need not be in the declared module proxy.
+# in every merge group, and that base's modules need not be in the declared module proxy. The cases
+# it reports are pmdoc's Go tests (TestDifferentialDump, TestDifferentialCompare, run from the
+# binaries `go test -c` builds), so it inherits the job's PATH and no server URL (go_program).
 step_test(
     name = "differential",
     command = [
@@ -99,6 +101,7 @@ step_test(
     deadline = 180,
     directory = "packages/envoy/internal/dispatch/pmdoc",
     env_inherit = ["LEGION_BASE_SHA"],
+    go_program = True,
     tags = [
         "no-sandbox",
         "requires-network",

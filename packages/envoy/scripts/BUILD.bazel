@@ -391,6 +391,7 @@ tool_harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    go_program = True,
     tools = [
         "go",
         "patch",
@@ -676,6 +677,7 @@ tool_harness_test(
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
+    go_program = True,
     tags = ["x86_64"],
     tools = [
         "go",
@@ -715,6 +717,7 @@ tool_harness_test(
     ],
     deadline = 1800,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    go_program = True,
     services = ["postgres"],
     tools = [
         "go",
@@ -749,6 +752,7 @@ tool_harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    go_program = True,
     tools = [
         "go",
         "patch",

@@ -37,7 +37,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "go_program_inherit", "job_url_inherit", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -330,7 +330,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, deadline_variable = None, go_program = False, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
@@ -338,11 +338,20 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     from the runfiles tree, as harness_test runs one. data, every file it reads; args, its
     arguments. parts and deadline_variable are harness_test's: the flag that makes src list its
     parts, each run as one call of src over the target's shard_count shards, and the variable each
-    part reads its deadline from. A tool's own repository is not copied: harness.sh copies the main
-    tree alone. A requires-docker harness names its images (with_tools_test), with tools = [] where
-    it runs no tool."""
+    part reads its deadline from. go_program is harness_test's too: the program the harness runs is
+    a Go test, so its env_inherit takes go_program_inherit's rule. A tool's own repository is not
+    copied: harness.sh copies the main tree alone. A requires-docker harness names its images
+    (with_tools_test), with tools = [] where it runs no tool."""
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
+    public_tags = test_tags(tags, cacheable = cacheable)
+    if go_program:
+        env_inherit = go_program_inherit("tool_harness_test //%s:%s" % (native.package_name(), name), kwargs.pop("env_inherit", None), not kwargs.get("services") and "external" in public_tags)
+    elif kwargs.get("services"):
+        # A service owner runs in the sandbox, and inherits only what it names.
+        env_inherit = kwargs.pop("env_inherit", [])
+    else:
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), public_tags)
     if src.startswith("//"):
         if parts:
             fail("%s: parts takes src as a file of this package" % name)
@@ -360,7 +369,7 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         tools = tools,
         args = runner_args + args,
         data = runner_data + data + ["//:bazel_pins"],
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        env_inherit = env_inherit,
         tags = tags,
         cacheable = cacheable,
         **kwargs
