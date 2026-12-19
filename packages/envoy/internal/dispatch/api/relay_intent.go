@@ -80,7 +80,19 @@ var (
 // that try resolved.
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
-) (model.IntentOutcome, error) {
+) (relayed model.IntentOutcome, err error) {
+	// CONTROL (never merged): a try that did not settle gives the attempt's claim back, as the
+	// base's sender stood down; the claim checks of the exit-cutoff tests and row (8c) must fail.
+	defer func() {
+		if err != nil || relayed.Retry {
+			_, _ = s.deps.Store.Pool.Exec(context.Background(),
+				`update comment_deliveries set claimed_at = null where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'`,
+				intent.PostID, intent.Target, intent.Attempt)
+			_, _ = s.deps.Store.Pool.Exec(context.Background(),
+				`update message_deliveries set claimed_at = null where message_id = $1 and attempt = $2 and state = 'pending'`,
+				intent.PostID, intent.Attempt)
+		}
+	}()
 	ctx = store.OnRelayPool(ctx)
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
