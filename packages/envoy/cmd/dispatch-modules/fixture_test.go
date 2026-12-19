@@ -25,7 +25,7 @@ const (
 var fixtureMarkers = tables.EnvoyTree + "/" + lintPackagesDir
 
 // handLintFile is a lint file with rules and exclusions written by hand before and after each pair
-// of markers.
+// of markers, and nothing between them, as the lint file is committed.
 var handLintFile = `version: "2"
 linters:
   default: none
@@ -39,8 +39,6 @@ linters:
             - pkg: example.com/forbidden
               desc: written by hand
         ` + rulesSection.begin + `
-        stale-rule-that-write-replaces:
-          files: ['$all']
         ` + rulesSection.end + `
     forbidigo:
       forbid:
@@ -148,33 +146,50 @@ func runCommandOutput(t *testing.T, root string, args ...string) (int, string, s
 	return status, stdout.String(), stderr.String()
 }
 
-// mustWrite runs write in the fixture, fails the test where it fails, and returns the rules it
-// wrote, by name.
+// mustWrite runs write in the fixture, fails the test where it fails, and returns the rules that
+// lint fills in its copy of the lint file, by name.
 func mustWrite(t *testing.T, root string) map[string]rule {
 	t.Helper()
 	if status, stderr := runCommand(t, root, "write"); status != 0 {
 		t.Fatalf("write exits %d: %s", status, stderr)
 	}
-	rules, _ := readFixtureLint(t, root)
+	rules, _ := readConfig(t, root)
 	return rules
 }
 
-// readFixtureLint reads back the rules and the depguard exclusions of the fixture's lint file.
-func readFixtureLint(t *testing.T, root string) (map[string]rule, []exclusion) {
+// mustConfig gives the fixture's lint file with its sections filled as lint fills its copy
+// (lintConfigOf over write's model), and fails the test where the model or the fill fails.
+func mustConfig(t *testing.T, root string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fixtureLint)))
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules, exclusions, err := readLintFile(data)
+	m, err := buildModel(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := lintConfigOf(repo, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// readConfig reads back the rules, by name, and the depguard exclusions of the lint file that lint
+// fills in the fixture (mustConfig).
+func readConfig(t *testing.T, root string) (map[string]rule, []exclusion) {
+	t.Helper()
+	rules, exclusions, err := readLintFile(mustConfig(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return rules, exclusions
 }
 
-// outputs returns the bytes of write's outputs in the fixture, by their names from its root: the
-// lint file, the baseline and each file of the marker directory.
+// outputs returns the bytes of the files that write writes or must leave as they are in the
+// fixture, by their names from its root: the lint file, which write leaves as committed, the
+// baseline and each file of the marker directory.
 func outputs(t *testing.T, root string) map[string]string {
 	t.Helper()
 	names := []string{fixtureLint, fixtureBase}

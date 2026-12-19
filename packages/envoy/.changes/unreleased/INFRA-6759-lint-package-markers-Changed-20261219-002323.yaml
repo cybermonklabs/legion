@@ -2,6 +2,9 @@ kind: Changed
 body: |-
     The packages that the lint "Dispatch reaches Envoy through public packages" loads are one marker file each in `internal/dispatch/tables/lint-packages/`, which holds the package's pattern, in place of the list `internal/dispatch/tables/lint-packages.txt`: two pull requests that each add a package each add a file, and no longer collide.
     `go run ./cmd/dispatch-modules write` writes a marker for each pattern and removes each other file there, and `check --exact` fails on a marker that differs from write's, is absent or is one that write does not write.
+    `.golangci-boundaries.yml` is committed with nothing between the markers of its module rules and its baseline exclusions, so a new package no longer edits it: the new `go run ./cmd/dispatch-modules lint [--exact] [--golangci-lint <path>]` runs `check`, then fills those sections in a temporary copy from the module notes, the source tree and `cmd/dispatch-modules/baseline.txt`, and runs golangci-lint with that copy over the markers' packages, in CI and locally alike; with no `--golangci-lint` it builds the pinned release from `tools/pinned/golangci-lint`.
+    `write` no longer writes the lint file, `check` fails on a line committed between those markers in place of comparing the sections with write's, and `check --exact` compares the markers and the baseline alone.
+    The lint file sets `run.relative-path-mode: gomod`, so its exclusion paths stay relative to `packages/envoy` in the copy.
 time: 2026-12-19T00:23:23Z
 custom:
     Issue: INFRA-6759

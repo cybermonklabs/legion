@@ -24,7 +24,8 @@ type output struct {
 
 // runWrite is write: it makes every output before it writes any, so a refusal writes nothing, and
 // then writes each output whose bytes differ and removes each marker that is no output, naming
-// each file.
+// each file. It writes no byte of the lint file, whose two sections lint fills in the copy it
+// lints with.
 func runWrite(dir string, args []string, stdout io.Writer) error {
 	if len(args) > 0 {
 		return fmt.Errorf("%w: write takes no argument, and got %q", errUsage, args)
@@ -33,7 +34,11 @@ func runWrite(dir string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	outputs, err := writeOutputs(repo)
+	m, err := buildModel(repo)
+	if err != nil {
+		return err
+	}
+	outputs, err := outputsOf(m)
 	if err != nil {
 		return err
 	}
@@ -91,35 +96,14 @@ func staleMarkers(repo repository, outputs []output) ([]string, error) {
 	return stale, nil
 }
 
-// writeOutputs makes write's outputs, writing nothing: the lint file with its two generated
-// sections, a marker for each lint pattern, and the baseline with its lines sorted.
-func writeOutputs(repo repository) ([]output, error) {
-	m, err := buildModel(repo)
-	if err != nil {
-		return nil, err
-	}
-	return outputsOf(repo, m)
-}
-
-// outputsOf prints the model into write's outputs, writing nothing.
-func outputsOf(repo repository, m *model) ([]output, error) {
-	data, err := os.ReadFile(filepath.Join(repo.envoy, lintFile))
-	if err != nil {
-		return nil, err
-	}
-	lint, err := fillSections(lintFile, data, m.Rules, m.Exclusions)
-	if err != nil {
-		return nil, err
-	}
-	if err := readBack(lintFile, lint, m); err != nil {
-		return nil, err
-	}
+// outputsOf prints the model into write's outputs, writing nothing: a marker for each lint
+// pattern, and the baseline with its lines sorted.
+func outputsOf(m *model) ([]output, error) {
 	markers, err := lintMarkers(m.Patterns)
 	if err != nil {
 		return nil, err
 	}
-	outputs := append([]output{{lintFile, lint}}, markers...)
-	return append(outputs, output{baselineFile, formatBaseline(m.Baseline)}), nil
+	return append(markers, output{baselineFile, formatBaseline(m.Baseline)}), nil
 }
 
 // lintMarkers gives the marker of each lint pattern, in lintPackagesDir, which holds the pattern.

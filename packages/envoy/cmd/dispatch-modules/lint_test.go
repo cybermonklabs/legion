@@ -1,0 +1,232 @@
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
+)
+
+// lintStub writes a golangci-lint into a directory of the test's that prints version for version
+// --short and, for any other command line, writes its working directory and then each argument on
+// a line of the file log, copies the file that -c names to the file copied, and runs then, a shell
+// script. It returns the executable, log and copied.
+func lintStub(t *testing.T, version, then string) (exe, log, copied string) {
+	t.Helper()
+	bin := t.TempDir()
+	log, copied = filepath.Join(bin, "calls.log"), filepath.Join(bin, "copied.yml")
+	exe = writeStub(t, bin, golangciName, `if [ "$1" = version ]; then echo '`+version+`'; exit 0; fi
+pwd -P > '`+log+`'
+printf '%s\n' "$@" >> '`+log+`'
+if [ "$2" = -c ]; then cp "$3" '`+copied+`'; fi
+`+then)
+	return exe, log, copied
+}
+
+// treeBytes gives every file under root and its bytes, by its path.
+func treeBytes(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	if err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(file)
+		files[file] = string(data)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// lintRepo is check's fixture with write's outputs written and the pin of golangci-lint.
+func lintRepo(t *testing.T) string {
+	t.Helper()
+	files := checkFiles()
+	files[golangciPinFile] = "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n"
+	root := writeRepo(t, moduleRepo(checkModules(), files))
+	mustWrite(t, root)
+	return root
+}
+
+func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a run with no finding", func(t *testing.T) {
+		t.Parallel()
+		root := lintRepo(t)
+		exe, log, copied := lintStub(t, "2.15.0", "echo 'the stub found nothing'\n")
+		before := treeBytes(t, root)
+		status, stdout, stderr := runCommandOutput(t, root, "lint", "--golangci-lint", exe)
+		if status != 0 || stderr != "" {
+			t.Fatalf("lint exits %d: %s; want 0", status, stderr)
+		}
+		if want := "golangci-lint: " + exe + ", version 2.15.0\nthe stub found nothing\n"; stdout != want {
+			t.Errorf("lint prints %q; want the executable, its version and the stub's output, %q", stdout, want)
+		}
+		if after := treeBytes(t, root); !maps.Equal(before, after) {
+			t.Errorf("lint changed the checkout")
+		}
+
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		envoy, err := filepath.EvalSymlinks(filepath.Join(root, tables.EnvoyTree))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lines) < 5 || lines[0] != envoy || lines[1] != "run" || lines[2] != "-c" {
+			t.Fatalf("the stub ran as %q; want run -c <file> <patterns> in %s", lines, envoy)
+		}
+		if file := lines[3]; strings.HasPrefix(file, root) || strings.HasPrefix(file, envoy) {
+			t.Errorf("-c names %s, inside the checkout; want a temporary file", file)
+		} else if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("-c names %s, which is there after lint: %v; want it removed", file, err)
+		}
+		repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
+		if err != nil {
+			t.Fatal(err)
+		}
+		patterns, err := loadingPatterns(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := lines[4:]; len(patterns) < 4 || !slices.Equal(got, patterns) {
+			t.Errorf("the stub got the patterns %q; want those that patterns prints, %q", got, patterns)
+		}
+
+		filled, err := os.ReadFile(copied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := buildModel(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := fillSections(lintFile, []byte(handLintFile), m.Rules, m.Exclusions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(filled) != string(want) {
+			t.Errorf("the file that -c names is\n%s\nwant the committed file with the sections that fillSections prints for write's model:\n%s", filled, want)
+		}
+		sections, err := readSections(lintFile, filled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sections.rules) == 0 || len(sections.exclusions) == 0 {
+			t.Errorf("the file that -c names holds %d rules and %d exclusions between its markers; want both sections filled", len(sections.rules), len(sections.exclusions))
+		}
+		if got := outsideMarkers(string(filled)); got != handLintFile {
+			t.Errorf("the file that -c names is, outside its markers,\n%s\nwant the committed file:\n%s", got, handLintFile)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, then string
+		// want is the text that lint's stdout and its error each hold.
+		stdout, stderr string
+	}{
+		{"a run with a finding", "echo 'internal/dispatch/asks/asks.go:3:8: a finding (depguard)'\nexit 1\n",
+			"internal/dispatch/asks/asks.go:3:8: a finding (depguard)", "golangci-lint reports the findings above"},
+		{"a run that fails", "echo 'Error: cannot read the config' >&2\nexit 3\n", "Error: cannot read the config", "golangci-lint exited 3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := lintRepo(t)
+			exe, _, _ := lintStub(t, "2.15.0", tc.then)
+			status, stdout, stderr := runCommandOutput(t, root, "lint", "--golangci-lint="+exe)
+			if status != 1 || !strings.Contains(stdout, tc.stdout) || !strings.Contains(stderr, tc.stderr) {
+				t.Errorf("lint exits %d, prints %q and says %q; want 1, the stub's output %q and %q", status, stdout, stderr, tc.stdout, tc.stderr)
+			}
+		})
+	}
+
+	t.Run("a package missing from the markers", func(t *testing.T) {
+		t.Parallel()
+		root := lintRepo(t)
+		removeFiles(t, root, fixtureMarkers+"/internal--cistore")
+		exe, log, _ := lintStub(t, "2.15.0", "exit 0\n")
+		status, stdout, stderr := runCommandOutput(t, root, "lint", "--golangci-lint", exe)
+		if want := tables.EnvoyTree + "/internal/cistore: the second list covers it and the first does not"; status != 1 || !strings.Contains(stderr, "check found") || !strings.Contains(stderr, want) {
+			t.Errorf("lint exits %d: %s; want 1, with check naming %q", status, stderr, want)
+		}
+		if _, err := os.Stat(log); err != nil || !strings.Contains(stdout, "golangci-lint: "+exe) {
+			t.Errorf("the stub ran golangci-lint run: %v, and lint printed %q; want golangci-lint run after the check that failed", err, stdout)
+		}
+	})
+
+	t.Run("two markers whose patterns are swapped, with and without --exact", func(t *testing.T) {
+		t.Parallel()
+		root := lintRepo(t)
+		swapMarkers(t, root)
+		exe, _, _ := lintStub(t, "2.15.0", "exit 0\n")
+		if status, stderr := runCommand(t, root, "lint", "--golangci-lint", exe); status != 0 {
+			t.Errorf("lint exits %d: %s; want 0, as check passes", status, stderr)
+		}
+		status, stderr := runCommand(t, root, "lint", "--golangci-lint", exe, "--exact")
+		if want := lintPackagesDir + "/cmd--dispatch differs from the marker that write writes"; status != 1 || !strings.Contains(stderr, want) {
+			t.Errorf("lint --exact exits %d: %s; want 1, naming %q as check --exact does", status, stderr, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		version string
+		// after changes the fixture after write ran.
+		after func(t *testing.T, root string)
+		want  []string
+	}{
+		{name: "another release of golangci-lint", version: "2.14.0", want: []string{"is the release 2.14.0", "pins v2.15.0"}},
+		{name: "a lint file without a marker", version: "2.15.0", after: func(t *testing.T, root string) {
+			editText(t, root, fixtureLint, func(text string) string { return strings.Replace(text, rulesSection.begin+"\n", "", 1) })
+		}, want: []string{lintFile, rulesSection.begin, "absent"}},
+		{name: "notes with an order problem", version: "2.15.0", after: func(t *testing.T, root string) {
+			modules := checkModules()
+			modules["asks"].deps = append(modules["asks"].deps, "dispatch-posts")
+			putFiles(t, root, moduleNotes(modules))
+		}, want: []string{"the module notes break the module order", "dispatch-asks -> dispatch-posts -> dispatch-asks"}},
+		{name: "a rule written by hand with the name of a rule that lint fills in", version: "2.15.0", after: func(t *testing.T, root string) {
+			editText(t, root, fixtureLint, func(text string) string {
+				return strings.Replace(text, "        hand-written-before:\n", "        "+orderPrefix+"lib:\n", 1)
+			})
+		}, want: []string{lintFile + " does not read as YAML once written", orderPrefix + "lib"}},
+		{name: "markers that load no package", version: "2.15.0", after: func(t *testing.T, root string) {
+			editList(t, root, func(string) string { return "./internal/dispatch/zzgone/...\n" })
+		}, want: []string{"hold no pattern that covers a package, so the lint would load nothing"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := lintRepo(t)
+			if tc.after != nil {
+				tc.after(t, root)
+			}
+			exe, log, _ := lintStub(t, tc.version, "exit 0\n")
+			before := treeBytes(t, root)
+			status, stderr := runCommand(t, root, "lint", "--golangci-lint", exe)
+			if status != 1 {
+				t.Errorf("lint exits %d: %s; want 1", status, stderr)
+			}
+			for _, part := range tc.want {
+				if !strings.Contains(stderr, part) {
+					t.Errorf("lint says %q; want it to hold %q", stderr, part)
+				}
+			}
+			if _, err := os.Stat(log); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the stub ran golangci-lint run (%v); want lint to refuse before it", err)
+			}
+			if after := treeBytes(t, root); !maps.Equal(before, after) {
+				t.Errorf("a lint that refused changed the checkout")
+			}
+		})
+	}
+}
