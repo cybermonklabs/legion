@@ -148,8 +148,7 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 // newTestServerOf is newProfiledTestServer on clk and arm in place of its clock adapter and arm.
 // clk is the clock the answer recorder reads each request's arrival on (answer.MiddlewareOn) and
 // the server's (api.Deps.Clock), which counts a held read's wait and arms each route's bound
-// (WithTimeout); nil is clock.Real(). The identity keys deadline is the request's deadline less a
-// reserve, so it follows that bound. A test of the hold hands it a clocktest.Fake
+// (WithTimeout); nil is clock.Real(). A test of the hold hands it a clocktest.Fake
 // (newHoldServer). arm reaches the exchange's keys deadline and the issuer reads of this server's
 // Kubernetes provider and of its OAuth provider's registry (kubernetes.Config.WaitArm,
 // ciphertest.WithKeysWaitArm); nil keeps their production bounds. Tests of those bounds pass a nil

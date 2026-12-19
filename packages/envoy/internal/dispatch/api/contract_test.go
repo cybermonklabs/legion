@@ -191,9 +191,9 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// local issuer's keys, which a loaded machine can slow and no contract test measures. So that
 	// read waits until t's give-up at each bound on its way: the provider's own reads
 	// (ciphertest.ClusterCallers); each route's bound, with every other WithTimeout of the server's
-	// clock (clocktest.TimeoutsAtGiveUp, whose other operations stay the wall clock's), and with it
-	// the broker's identity keys deadline, the request's deadline less a reserve; and Dispatch's
-	// call of the broker, armed below. stamps stays the clock of every request's and login's stamps.
+	// clock (clocktest.TimeoutsAtGiveUp, whose other operations stay the wall clock's), and
+	// Dispatch's call of the broker, armed below. stamps stays the clock of every request's and
+	// login's stamps.
 	brokerapi.Register(brokerMux, brokerapi.Deps{
 		PublicURL:   brokerServer.URL,
 		APIAccounts: map[identity.Account]brokerapi.Account{ciphertest.ClusterAccount(t, contractDispatchAccount): ciphertest.Caller(t, "dispatch")},
