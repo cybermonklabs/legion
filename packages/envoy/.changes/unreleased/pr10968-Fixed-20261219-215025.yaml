@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Dispatch delivery intake whose run ends while its take of a durable's hold is still in the
+  database no longer leaves that hold held for 15 s after it stops. The take commits only while the
+  intake waits for it, and a take whose commit answer never arrived is lapsed when the intake
+  stops, so a standby takes the durable over at its next try.
+time: 2026-12-19T21:50:25Z
+custom:
+    Issue: pr10968
