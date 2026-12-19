@@ -3841,3 +3841,77 @@ func TestLean_Faults_MergePullIgnored_refutes(t *testing.T) {
 func TestLean_Faults_MergePullIgnored_control(t *testing.T) {
 	faultsMergePullIgnored.Check(t, "Workflow.Faults.MergePullIgnored.control")
 }
+
+var signOffRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRules",
+	"Workflow.SignOffRules.passHead_signOff",
+	"Workflow.SignOffRules.passHead_implements",
+	"Workflow.SignOffRules.passHead_other",
+	"Workflow.SignOffRules.pass_records_passHead",
+	"Workflow.SignOffRules.signOff_records",
+	"Workflow.SignOffRules.sign_off_moves",
+	"Workflow.SignOffRules.record_before_implements")
+
+func TestLean_SignOffRules_passHead_signOff(t *testing.T) {
+	signOffRules.Check(t, "Workflow.SignOffRules.passHead_signOff")
+}
+
+func TestLean_SignOffRules_passHead_implements(t *testing.T) {
+	signOffRules.Check(t, "Workflow.SignOffRules.passHead_implements")
+}
+
+func TestLean_SignOffRules_passHead_other(t *testing.T) {
+	signOffRules.Check(t, "Workflow.SignOffRules.passHead_other")
+}
+
+func TestLean_SignOffRules_pass_records_passHead(t *testing.T) {
+	signOffRules.Check(t, "Workflow.SignOffRules.pass_records_passHead")
+}
+
+func TestLean_SignOffRules_signOff_records(t *testing.T) {
+	signOffRules.Check(t, "Workflow.SignOffRules.signOff_records")
+}
+
+func TestLean_SignOffRules_sign_off_moves(t *testing.T) {
+	signOffRules.Check(t, "Workflow.SignOffRules.sign_off_moves")
+}
+
+func TestLean_SignOffRules_record_before_implements(t *testing.T) {
+	signOffRules.Check(t, "Workflow.SignOffRules.record_before_implements")
+}
+
+var faultsSignOffRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffRefused",
+	"Workflow.Faults.SignOffRefused.copy_planner_line",
+	"Workflow.Faults.SignOffRefused.copy_acceptance_alone",
+	"Workflow.Faults.SignOffRefused.plant_planner_line",
+	"Workflow.Faults.SignOffRefused.plant_acceptance_alone",
+	"Workflow.Faults.SignOffRefused.refutes",
+	"Workflow.Faults.SignOffRefused.refutes_alone",
+	"Workflow.Faults.SignOffRefused.control")
+
+func TestLean_Faults_SignOffRefused_copy_planner_line(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.copy_planner_line")
+}
+
+func TestLean_Faults_SignOffRefused_copy_acceptance_alone(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.copy_acceptance_alone")
+}
+
+func TestLean_Faults_SignOffRefused_plant_planner_line(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.plant_planner_line")
+}
+
+func TestLean_Faults_SignOffRefused_plant_acceptance_alone(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.plant_acceptance_alone")
+}
+
+func TestLean_Faults_SignOffRefused_refutes(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.refutes")
+}
+
+func TestLean_Faults_SignOffRefused_refutes_alone(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.refutes_alone")
+}
+
+func TestLean_Faults_SignOffRefused_control(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.control")
+}
