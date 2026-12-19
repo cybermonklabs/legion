@@ -311,15 +311,15 @@ create function public.dispatch_keys_of_write_suggestion() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  perform public.dispatch_share_item_name(new.suggested_kind, new.suggested_id);
-  perform public.dispatch_share_item_session_keys(array['document', 'ask', new.suggested_kind],
-    array[new.source_artifact_id::text, new.source_ask_id::text, new.suggested_id]);
   perform 1 from public.issues i
   where i.key in (new.source_issue_key, new.suggested_issue_key,
       (select k.issue_key from public.asks k where k.id = new.source_ask_id),
       case when new.suggested_kind = 'issue' then new.suggested_id end)
   order by i.key
   for key share;
+  perform public.dispatch_share_item_name(new.suggested_kind, new.suggested_id);
+  perform public.dispatch_share_item_session_keys(array['document', 'ask', new.suggested_kind],
+    array[new.source_artifact_id::text, new.source_ask_id::text, new.suggested_id]);
   new.project_key := public.dispatch_project_of_suggestion_source(
     new.source_issue_key, new.source_artifact_id, new.source_ask_id);
   new.target_project_key := public.dispatch_project_of_item(new.suggested_kind, new.suggested_id);
