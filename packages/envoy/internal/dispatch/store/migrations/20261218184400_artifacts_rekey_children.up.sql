@@ -108,6 +108,4 @@ end $$;
 revoke execute on function public.dispatch_rekey_artifact_children() from public;
 grant execute on function public.dispatch_rekey_artifact_children() to dispatch_app;
 
-create trigger artifacts_rekey_children after update of project_key, session_id, issue_key on public.artifacts
-	for each row when ((old.project_key, old.session_id, old.issue_key) is distinct from (new.project_key, new.session_id, new.issue_key))
-	execute function public.dispatch_rekey_artifact_children();
+-- CONTROL: artifacts_rekey_children not created.

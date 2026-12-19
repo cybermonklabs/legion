@@ -16,8 +16,6 @@
 -- rollback, and the triggers stay.
 create or replace trigger document_search_items_queue after insert or delete on public.document_search
 	for each row execute function public.document_search_items_queue();
+-- CONTROL: the update arm's WHEN removed.
 create trigger document_search_items_queue_update after update on public.document_search
-	for each row when ((old.project_key, old.owner, old.parties) is not distinct from (new.project_key, new.owner, new.parties)
-		or (old.artifact_id, old.number, old.created_at, old.search)
-			is distinct from (new.artifact_id, new.number, new.created_at, new.search))
-	execute function public.document_search_items_queue();
+	for each row execute function public.document_search_items_queue();

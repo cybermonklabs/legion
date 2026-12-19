@@ -18,9 +18,7 @@
 create or replace trigger document_edit_notices_notify after insert on public.document_edit_notices
 	for each row when (new.due_at is not null)
 	execute function public.document_edit_notices_notify();
+-- CONTROL: the update arm's WHEN keeps only the due time.
 create trigger document_edit_notices_notify_update after update on public.document_edit_notices
-	for each row when (new.due_at is not null
-		and ((old.project_key, old.owner, old.parties) is not distinct from (new.project_key, new.owner, new.parties)
-			or (old.artifact_id, old.from_version, old.to_version, old.editors, old.last_editor, old.due_at)
-				is distinct from (new.artifact_id, new.from_version, new.to_version, new.editors, new.last_editor, new.due_at)))
+	for each row when (new.due_at is not null)
 	execute function public.document_edit_notices_notify();

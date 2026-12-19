@@ -106,8 +106,7 @@ as $$
   select $1, null::text, null::text[] where $1 is not null
   union all
   select s.project_key, s.owner, s.parties from public.dispatch_session_owner($2) s where $1 is null and $2 is not null
-  union all
-  select null::text, 'deployment', '{}'::text[] where $1 is null and $2 is null
+  -- CONTROL: the deployment arm removed.
 $$;
 revoke execute on function public.dispatch_document_owner(text, text) from public;
 grant execute on function public.dispatch_document_owner(text, text) to dispatch_app;
@@ -179,6 +178,15 @@ create function public.dispatch_keys_of_artifact() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
+  -- CONTROL: the insert trigger ignores the session's project, so a file of a placed session keys
+  -- as its session's.
+  if new.project_key is null then
+    new.subject_project := null;
+    new.owner := 'session:' || new.session_id;
+    new.parties := array['session:' || new.session_id] || array(
+      select distinct 'person:' || o.login from public.session_owners o where o.session_id = new.session_id order by 1);
+    return new;
+  end if;
   perform public.dispatch_share_session_key(new.project_key, new.session_id);
   select k.project_key, k.owner, k.parties into new.subject_project, new.owner, new.parties
   from public.dispatch_document_owner(new.project_key, new.session_id) k;
@@ -196,8 +204,8 @@ declare
 begin
   perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = new.artifact_id;
   select a.project_key, a.session_id into document_project, document_session
-  from public.artifacts a where a.id = new.artifact_id
-  for key share;
+  -- CONTROL: no `for key share`.
+  from public.artifacts a where a.id = new.artifact_id;
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
   return new;
@@ -229,14 +237,9 @@ declare
   document_project text;
   document_session text;
 begin
-  perform public.dispatch_share_session_key(a.project_key, a.session_id) from public.artifacts a where a.id = new.artifact_id;
-  select a.project_key, a.session_id into document_project, document_session
-  from public.artifacts a where a.id = new.artifact_id
-  for key share;
-  select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
-  from public.dispatch_document_owner(document_project, document_session) k;
-  perform public.dispatch_share_item_targets(array[new.to_kind], array[new.to_id]);
-  new.target_project_key := public.dispatch_project_of_item(new.to_kind, new.to_id);
+  -- CONTROL: the key read from the document's own key columns, and the target arm removed.
+  select a.subject_project, a.owner, a.parties into new.project_key, new.owner, new.parties
+  from public.artifacts a where a.id = new.artifact_id;
   return new;
 end $$;
 revoke execute on function public.dispatch_keys_of_block_ref() from public;

@@ -148,7 +148,7 @@ var keyFills = []keyFill{
 		Fill: keysetFill("artifacts", []string{"id::uuid"}, []string{"project_key", "session_id"},
 			`subject_project = d.project_key, owner = d.owner, parties = d.parties`,
 			`cross join lateral public.dispatch_document_owner(b.project_key, b.session_id) d`,
-			`t.subject_project is null and t.owner is null`),
+			`t.subject_project is null and t.owner is null and t.session_id is not null and d.project_key is not null`), // CONTROL: conversation files of a placed session alone.
 		// A document whose key is not the one its own columns give, or an issue's document filed
 		// under a project other than its issue's, which artifacts_issue_project_fkey, added not
 		// valid, checks only on a later write.

@@ -53,9 +53,7 @@ end $$;
 revoke execute on function public.dispatch_rekey_issue_block_ref_targets() from public;
 grant execute on function public.dispatch_rekey_issue_block_ref_targets() to dispatch_app;
 
-create trigger issues_rekey_block_ref_targets after update of project_key on public.issues
-	for each row when (old.project_key is distinct from new.project_key)
-	execute function public.dispatch_rekey_issue_block_ref_targets();
+-- CONTROL: issues_rekey_block_ref_targets not created.
 
 create function public.dispatch_reread_issue_citations() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
@@ -71,5 +69,4 @@ end $$;
 revoke execute on function public.dispatch_reread_issue_citations() from public;
 grant execute on function public.dispatch_reread_issue_citations() to dispatch_app;
 
-create trigger issues_reread_block_ref_targets after insert on public.issues
-	for each row execute function public.dispatch_reread_issue_citations();
+-- CONTROL: issues_reread_block_ref_targets not created.

@@ -35,7 +35,7 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	query := `
 		select ` + docs.ArtifactColumns + `
 		from artifacts` + docs.ArtifactDeletionJoin + `
-		where artifacts.project_key = $1 and not is_primary and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+		where artifacts.subject_project = $1 and not is_primary and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)` // CONTROL: the list reads subject_project.
 	if unlinked {
 		query += ` and issue_key is null`
 	}

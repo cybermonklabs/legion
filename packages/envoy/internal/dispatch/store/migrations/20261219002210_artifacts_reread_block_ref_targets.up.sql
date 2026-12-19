@@ -80,8 +80,7 @@ end $$;
 revoke execute on function public.dispatch_reread_artifact_citations() from public;
 grant execute on function public.dispatch_reread_artifact_citations() to dispatch_app;
 
-create trigger artifacts_reread_citations_written after insert or delete on public.artifacts
-	for each row execute function public.dispatch_reread_artifact_citations();
+-- CONTROL: artifacts_reread_citations_written not created.
 create trigger artifacts_reread_citations_renamed after update on public.artifacts
 	for each row when (old.ref_key is distinct from new.ref_key)
 	execute function public.dispatch_reread_artifact_citations();

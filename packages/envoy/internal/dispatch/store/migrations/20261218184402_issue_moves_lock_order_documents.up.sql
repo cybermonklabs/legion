@@ -57,5 +57,4 @@ end $$;
 revoke execute on function public.dispatch_issue_move_lock_order_documents() from public;
 grant execute on function public.dispatch_issue_move_lock_order_documents() to dispatch_app;
 
-create trigger issues_move_lock_order_documents before update of project_key on public.issues
-	for each statement execute function public.dispatch_issue_move_lock_order_documents();
+-- CONTROL: issues_move_lock_order_documents not created.

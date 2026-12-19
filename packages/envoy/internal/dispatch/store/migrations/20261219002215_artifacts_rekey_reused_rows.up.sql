@@ -41,5 +41,4 @@ end $$;
 revoke execute on function public.dispatch_rekey_reused_rows() from public;
 grant execute on function public.dispatch_rekey_reused_rows() to dispatch_app;
 
-create trigger artifacts_rekey_reused_rows after insert on public.artifacts
-	for each row execute function public.dispatch_rekey_reused_rows();
+-- CONTROL: artifacts_rekey_reused_rows not created.

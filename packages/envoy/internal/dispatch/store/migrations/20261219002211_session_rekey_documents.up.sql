@@ -97,9 +97,4 @@ end $$;
 revoke execute on function public.dispatch_rekey_session_documents() from public;
 grant execute on function public.dispatch_rekey_session_documents() to dispatch_app;
 
-create trigger agent_sessions_rekey_documents_placed after insert on public.agent_sessions
-	for each row when (new.project_key is not null)
-	execute function public.dispatch_rekey_session_documents('id');
-create trigger agent_sessions_rekey_documents_moved after update of project_key on public.agent_sessions
-	for each row when (old.project_key is distinct from new.project_key)
-	execute function public.dispatch_rekey_session_documents('id');
+-- CONTROL: the session's two triggers not created.

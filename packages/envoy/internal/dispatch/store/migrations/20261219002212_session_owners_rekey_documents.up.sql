@@ -12,5 +12,4 @@
 -- the triggers stay.
 create trigger session_owners_lock_session_key before insert on public.session_owners
 	for each row execute function public.dispatch_lock_session_key('session_id');
-create trigger session_owners_rekey_documents after insert on public.session_owners
-	for each row execute function public.dispatch_rekey_session_documents('session_id');
+-- CONTROL: session_owners_rekey_documents not created.
