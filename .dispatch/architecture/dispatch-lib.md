@@ -9,6 +9,7 @@ paths:
   - packages/envoy/internal/dispatch/githubauthority
   - packages/envoy/internal/dispatch/memorybudget
   - packages/envoy/internal/dispatch/retry
+  - packages/envoy/internal/dispatch/roles
   - packages/envoy/internal/dispatch/modelpace
   - packages/envoy/internal/dispatch/modelrun
   - packages/envoy/internal/dispatch/prompttags

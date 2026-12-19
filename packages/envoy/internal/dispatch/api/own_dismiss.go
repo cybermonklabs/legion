@@ -76,6 +76,14 @@ func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thr
 // in the reply's write phase (createStoredMessage), before ownAgentReplyMarksRead reads it.
 const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
 
+// queueOwnAgentReplyRootLock queues ownAgentReplyLockRoot's lock of root. The wait lifts the
+// session's default statement_timeout and keeps any bound the transaction set of its own
+// (store.WriteBatch.QueueLockWait): a session reply ahead holds the root for key share through
+// its whole transaction.
+func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {
+	b.QueueLockWait("lock the Agent thread root", ownAgentReplyLockRoot, root)
+}
+
 // ownAgentReplyMarksRead marks read, by id, the session's unread replies under the Agent thread
 // root ($4) the person ($1, actor id $2) replied under, so their row stays in the Inbox, drawn
 // read; it dismisses nothing. Run in its own statement after the root lock, with a fresh

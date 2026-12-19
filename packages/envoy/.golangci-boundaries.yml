@@ -1181,6 +1181,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -1374,6 +1375,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -1496,6 +1498,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/githubauthority$
             - github.com/sjawhar/envoy/internal/dispatch/memorybudget$
             - github.com/sjawhar/envoy/internal/dispatch/retry$
+            - github.com/sjawhar/envoy/internal/dispatch/roles$
             - github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - github.com/sjawhar/envoy/internal/dispatch/prompttags$
@@ -1673,6 +1676,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubauthority$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/memorybudget$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/retry$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/roles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prompttags$
@@ -2516,6 +2520,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -2684,6 +2689,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/memorybudget/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/modelrun/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'

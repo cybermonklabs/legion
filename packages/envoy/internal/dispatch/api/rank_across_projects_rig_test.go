@@ -72,24 +72,45 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	return ctx
 }
 
-// TraceBatchStart, TraceBatchQuery and TraceBatchEnd record each statement of a batch a marked
-// request sends, as TraceQueryStart records a lone statement: the owner locks go as a batch
-// (store.LockOwnersAndRead). A batched statement is never held.
-func (r *crossRankTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (r *crossRankTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+// TraceBatchStart records each statement of a batch a marked request sends, when the batch starts,
+// as TraceQueryStart records a lone statement: the owner locks go as a batch
+// (store.LockOwnersAndRead), and so does each lock wait, its lock between the lift and the restore
+// of the session's default statement_timeout (store.ExecLockWait). A batch holding the statement
+// pause names is held once it ends (TraceBatchEnd), with its lock taken, as a lone statement is
+// held once it ends (TraceQueryEnd). The statements are read from the batch at its start, since
+// pgx reports a batched statement (TraceBatchQuery) only when its result is read, after any lock
+// it waits for is granted.
+func (r *crossRankTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	name, _ := ctx.Value(crossRankRequest{}).(string)
-	if name == "" {
-		return
+	if name == "" || data.Batch == nil {
+		return ctx
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.statements = append(r.statements, crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: data.SQL, Args: slices.Clone(data.Args)})
+	for _, queued := range data.Batch.QueuedQueries {
+		s := crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: queued.SQL, Args: slices.Clone(queued.Arguments)}
+		r.statements = append(r.statements, s)
+		if r.pause != nil && !r.paused && r.pause(s) {
+			r.paused = true
+			ctx = context.WithValue(ctx, crossRankPaused{}, s)
+		}
+	}
+	return ctx
 }
 
-func (r *crossRankTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (r *crossRankTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *crossRankTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)
+	if !ok || data.Err != nil {
+		return
+	}
+	r.arrived <- s
+	select {
+	case <-r.released:
+	case <-ctx.Done():
+	}
+}
 
 func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)

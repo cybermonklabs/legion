@@ -30,5 +30,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

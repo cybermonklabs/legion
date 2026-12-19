@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -73,11 +74,12 @@ func projectKeyProblem(field, value string) string {
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token against the
 // issuer its iss names among those Dispatch trusts, and answers the name DISPATCH_OIDC_ISSUER gives
-// that issuer, empty for its one bare issuer URL, with the token's claims. *oidc.VerifierSet is the
-// one Dispatch serves with: until a token's issuer is discovered its Verify fails with an error
-// matching oidc.ErrIssuerUnavailable.
+// that issuer, empty for its one bare issuer URL, with the token's claims, decoding the verified
+// payload into each of into as well. *oidc.VerifierSet is the one Dispatch serves with: until a
+// token's issuer is discovered its VerifyClaims fails with an error matching
+// oidc.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (issuer string, claims oidc.Claims, err error)
+	VerifyClaims(ctx context.Context, raw string, into ...any) (issuer string, claims oidc.Claims, err error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -102,6 +104,10 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 
 // Deps are the API's application dependencies.
 type Deps struct {
+	// ProcessRoles decides which HTTP surfaces this server mounts. Zero means all
+	// roles for callers that register a complete API without the process router.
+	ProcessRoles roles.Set
+
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
@@ -226,11 +232,11 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
-	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
-	// its commit. Where it is false, as for every server a test builds, a search of the present
-	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
-	// write committed before it.
+	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
+	// RunSearchItemsWorker, every second), this process or another of the same database, so a
+	// write reaches search_items within about a second of its commit. Where it is false, as for
+	// every server a test builds, a search of the present drains search_items_queue before it
+	// reads (drainSearchItemsBeforeSearch), so it reads every write committed before it.
 	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
@@ -339,6 +345,10 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// every access line this package writes charges: the table's routes (routeHandler), the
+	// document socket and the live socket. Nil charges nothing, as this package's tests run.
+	Shares *accesslog.Shares
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
 	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
@@ -573,6 +583,8 @@ type DepsInput struct {
 	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
+	Shares *accesslog.Shares
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
 	// Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
@@ -710,6 +722,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		OutboxPublishes:          input.OutboxPublishes,
 		CIRecords:                input.CIRecords,
 		Metrics:                  input.Metrics,
+		Shares:                   input.Shares,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
@@ -815,7 +828,7 @@ type RouteMux interface {
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }
 
-// Register mounts every native-workspace route on mux, at /api/v1 and at /api/v2. Each route is
+// Register mounts the routes of Deps.ProcessRoles on mux. Each native-workspace route is
 // declared in a file of its own, route_<path>+<method>.go (routeDecl in routes_table.go for
 // /api/v1, and routeRow via declareRow for /api/v2, routes_versions.go); the same table answers
 // GET /api/v1 and GET /api/v2, each with the routes of its own version.
@@ -902,8 +915,8 @@ type Background struct {
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
 	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
-	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
-	// runs it (RunMaintenanceSweep).
+	// process that died left owed is sent, once, under its own attempt number. RunDeliveryResume
+	// runs it under a lease of its own.
 	ResumeDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
@@ -1147,6 +1160,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	set := deps.ProcessRoles
+	if set == 0 {
+		set = roles.All
+	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
@@ -1173,7 +1190,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
-	s.takeBootMark()
+	if set.Has(roles.API) {
+		s.takeBootMark()
+	}
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
@@ -1186,6 +1205,19 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
+	if set.Has(roles.API) {
+		s.mountRouteTable(mux)
+	}
+	if set.Has(roles.Rooms) {
+		s.mountDocumentSocket(mux)
+	}
+	if set.Has(roles.API) {
+		liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
+	}
+	return s
+}
+
+func (s *server) mountRouteTable(mux RouteMux) {
 	routes := s.routes()
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a
@@ -1250,17 +1282,18 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
-	if websocket, ok := deps.Docs.(documentSocket); ok {
+}
+
+func (s *server) mountDocumentSocket(mux RouteMux) {
+	if websocket, ok := s.deps.Docs.(documentSocket); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it, with the person's read
 		// of the document's project (signInStillReadsRoom), and the check of the document's project
 		// at the upgrade reads that same sign-in (seenDocumentSocket).
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
-			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
+			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger, s.deps.Shares))
 	}
-	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
-	return s
 }
 
 // routeHandler is the chain register mounts one route of the table behind: the route's own
@@ -1306,7 +1339,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger)
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
 	if route.Version == apiV1 {
 		// Outermost of the writers, so the Link it sets when the status is written follows every
 		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
@@ -1494,7 +1527,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger)
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1814,7 +1847,11 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		if actor.Owner == nil {
 			return model.Actor{}, false, errorf(apicode.Unauthorized, "invalid bearer token")
 		}
-		accesslog.Note(r.Context(), accesslog.KindToken, *actor.Owner)
+		var tokenID string
+		if actor.Credential != nil {
+			tokenID = actor.Credential.TokenID
+		}
+		accesslog.NoteToken(r.Context(), accesslog.KindToken, *actor.Owner, tokenID)
 		return actor, false, nil
 	}
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
@@ -1891,6 +1928,36 @@ var (
 	personCredential         = &model.Credential{Scopes: model.Scopes}
 )
 
+// serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
+// service-account token to key its database-time charge: its jti, else the bound pod's uid
+// under kubernetes.io.
+type serviceTokenClaims struct {
+	JTI        string `json:"jti"`
+	Kubernetes struct {
+		Pod struct {
+			UID string `json:"uid"`
+		} `json:"pod"`
+	} `json:"kubernetes.io"`
+}
+
+// tokenID is the token's own key for database-time charging: its verified jti, else its bound
+// pod's uid, or "" when the token carries neither.
+func (c serviceTokenClaims) tokenID() string {
+	return cmp.Or(strings.TrimSpace(c.JTI), strings.TrimSpace(c.Kubernetes.Pod.UID))
+}
+
+// verifyServiceToken verifies raw with verifier and reads its registered and Kubernetes projected
+// token claims from the verified payload, with the name of the issuer that took it
+// (ServiceTokenVerifier).
+func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw string) (string, oidc.Claims, serviceTokenClaims, error) {
+	var extra serviceTokenClaims
+	issuer, claims, err := verifier.VerifyClaims(ctx, raw, &extra)
+	if err != nil {
+		return "", oidc.Claims{}, serviceTokenClaims{}, err
+	}
+	return issuer, claims, extra, nil
+}
+
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
 // projected service-account token. A rejected token is a 401 of its own: it
 // never falls through to the personal-token lookup, so OIDC_TOKEN_INVALID tells
@@ -1905,7 +1972,7 @@ var (
 // the broker's own credential reads nothing else. The access-log line still names its subject,
 // with its issuer's name where DISPATCH_OIDC_ISSUER names its issuers (serviceCaller).
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
-	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
+	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
@@ -1920,7 +1987,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, errorf(apicode.OIDCTokenInvalid,
 			"service-account token rejected (%s)", reason)
 	}
-	accesslog.Note(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject))
+	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
 	lists := s.serviceSubjectLists()
 	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute

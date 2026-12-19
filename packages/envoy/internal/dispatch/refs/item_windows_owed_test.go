@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The two shapes ItemsOwedWindows had before it read a marker of its own, kept here as the
@@ -623,7 +624,7 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 // from are those of the relations its statements read.
 func analyzeRelations(t *testing.T, database *store.Store, relations ...string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `analyze `+strings.Join(relations, ", ")); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, `analyze `+strings.Join(relations, ", ")); err != nil {
 		t.Fatalf("analyze %s: %v", strings.Join(relations, ", "), err)
 	}
 }

@@ -114,3 +114,25 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 		t.Fatalf("GET %s after the background build answered %d %s; want 200 unmarked", search, answer.status, answer.body)
 	}
 }
+
+// A process whose roles do not run the background build (jobSearchIndexBuild is worker's) leaves
+// the search indexes of a table it reads as large to a worker process: its boot logs that a worker
+// process builds them, never that it builds them itself, and it serves.
+func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_ROLES":                        "api,rooms",
+		"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
+	}})
+	process.waitHealthy(t)
+	if lines := process.logLines(searchIndexesWorkerBuildsLine); len(lines) != 1 {
+		t.Fatalf("the boot logged %q %d times: %q; want once", searchIndexesWorkerBuildsLine, len(lines), lines)
+	}
+	if lines := process.logLines(searchIndexesBackgroundLine); len(lines) != 0 {
+		t.Fatalf("a process of roles api,rooms logged %q: %q; want a worker process named as the builder", searchIndexesBackgroundLine, lines)
+	}
+	if jobs := process.logLines(`msg="dispatch: jobs"`); len(jobs) != 1 || strings.Contains(jobs[0], "search index build") {
+		t.Fatalf("a process of roles api,rooms logged its jobs as %q; want one line without the search index build", jobs)
+	}
+}

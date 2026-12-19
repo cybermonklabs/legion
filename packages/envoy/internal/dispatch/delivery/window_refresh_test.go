@@ -132,8 +132,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sibling.Close(context.Background())
-	const leaseNamespace = int32(0x4C4F4F50)
-	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	run := startWindowRun(t, r, nil)
@@ -147,7 +146,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if n := windowPassesRead(t, r); n != 0 {
 		t.Fatalf("%d repositories read while the sibling held the lease, want none", n)
 	}
-	if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	run.clock.Set(retry)
@@ -438,7 +437,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.Run(ctx, leases, wake)
+		r.Run(ctx, leases, wake, 0)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -573,7 +572,9 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 }
 
 // windowFirstBackend hands on pids, once, the backend of the first statement naming table on the
-// pool it traces (storetest.Traced): the one connection the call under test waits on.
+// pool it traces (storetest.Traced): the one connection the call under test waits on. A statement
+// sent in a batch counts as the batch starts, as a lock-wait helper sends its lock
+// (store.ExecLockWait).
 type windowFirstBackend struct {
 	table string
 	pids  chan uint32
@@ -581,15 +582,33 @@ type windowFirstBackend struct {
 
 func (b windowFirstBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, b.table) {
-		select {
-		case b.pids <- conn.PgConn().PID():
-		default:
-		}
+		b.handOn(conn)
 	}
 	return ctx
 }
 
 func (windowFirstBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b windowFirstBackend) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil && slices.ContainsFunc(data.Batch.QueuedQueries, func(q *pgx.QueuedQuery) bool {
+		return strings.Contains(q.SQL, b.table)
+	}) {
+		b.handOn(conn)
+	}
+	return ctx
+}
+
+func (windowFirstBackend) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (windowFirstBackend) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// handOn hands on conn's backend unless pids already holds one.
+func (b windowFirstBackend) handOn(conn *pgx.Conn) {
+	select {
+	case b.pids <- conn.PgConn().PID():
+	default:
+	}
+}
 
 type windowPauseEventWrite struct {
 	beforeWrite func()

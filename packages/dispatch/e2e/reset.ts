@@ -244,6 +244,7 @@ const tables = [
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
+  "merge_window_queue_reads",
   "merge_window_repositories",
   "merge_window_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations

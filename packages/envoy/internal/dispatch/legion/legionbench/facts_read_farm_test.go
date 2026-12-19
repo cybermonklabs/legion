@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The R8 Job's measurement of the board's reads of the stored facts at root R14's size (spec
@@ -113,7 +114,7 @@ func TestFarmBoardFactsRead(t *testing.T) {
 		t.Fatalf("open the database: %v", err)
 	}
 	defer database.Pool.Close()
-	if _, err := database.Pool.Exec(ctx, `analyze issue_facts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze issue_facts`); err != nil {
 		t.Fatalf("analyze issue_facts: %v", err)
 	}
 	project, keys, roots := reads.Closed.Params[0], reads.Closed.Params[1]+"::text[]", reads.Closed.Params[2]+"::text[]"

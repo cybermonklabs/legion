@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // INFRA-450's a14: what the Inbox's reads cost once a person has dismissed a very great many
@@ -208,7 +209,7 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 		}
 	}
 	for _, shape := range []*dismissedScaleShape{loaded, none, onePage} {
-		if _, err := shape.database.Pool.Exec(context.Background(), "vacuum analyze"); err != nil {
+		if err := testdb.ExecSetupMaintenance(context.Background(), shape.database.Pool, "vacuum analyze"); err != nil {
 			t.Fatalf("vacuum %s after the recorded requests: %v", shape.name, err)
 		}
 	}
@@ -573,11 +574,15 @@ func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecord
 
 func decodeDismissedScaleCount(t *testing.T, response *httptest.ResponseRecorder, field string) int {
 	t.Helper()
-	counted := map[string]int{}
-	if err := json.Unmarshal(response.Body.Bytes(), &counted); err != nil {
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the write's answer: %v", err)
 	}
-	return counted[field]
+	var counted int
+	if err := json.Unmarshal(answer[field], &counted); err != nil {
+		t.Fatalf("decode the write's %s: %v", field, err)
+	}
+	return counted
 }
 
 // dismissedScaleAsOf is the as_of of one list read, which is what the page sends a Mark all read

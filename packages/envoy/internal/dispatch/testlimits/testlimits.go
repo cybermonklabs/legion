@@ -19,16 +19,16 @@ import (
 // says how), and a test that asks for more at once is refused by name.
 //
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1055 (FullSizeServerConnections plus the reserve), the 1055 every CI Postgres
+// reserved = 1063 (FullSizeServerConnections plus the reserve), the 1063 every CI Postgres
 // service allows (.github/scripts/postgres-service-settings.sh).
 //
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget runs this many on purpose,
 // and connection_budget_test.go has no build tag, so every binary of cmd/dispatch can reach 8.
 const MaxProcessesAtOnce = 8
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
-// production's pool sizes as a deployment runs them, store.ConnectionsPerProcess each: without the
-// test hooks' listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
+// together at the default pool sizes, store.ConnectionsPerProcess each: without the test hooks'
+// listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
 // (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 

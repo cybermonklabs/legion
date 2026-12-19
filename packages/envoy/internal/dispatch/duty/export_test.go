@@ -14,11 +14,10 @@ import (
 // package's surface but the test binary's.
 
 const (
-	// LeaseNamespace, TakeLease and FreeLease let a test hold and give back a loop's lease the
-	// way Exclusive does, from a session of its own.
-	LeaseNamespace = leaseNamespace
-	TakeLease      = takeLease
-	FreeLease      = freeLease
+	// TakeLease and FreeLease let a test hold and give back a loop's lease the way Exclusive does,
+	// from a session of its own.
+	TakeLease = takeLease
+	FreeLease = freeLease
 	// LeaseCallTimeout is the bound every statement on a lease's own connection gets.
 	LeaseCallTimeout = leaseCallTimeout
 	// RenewHold is a hold's renewal statement, so a test can pick it out among the statements

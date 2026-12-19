@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RecordedStagingPull uses only a head read since the last recorded change.
@@ -42,7 +43,7 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	for i, f := range facts {
 		numbers[i] = int64(f.Number)
 	}
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo, numbers); err != nil {
+	if err := lockStagingPullRequests(ctx, tx, repo, numbers); err != nil {
 		return false, err
 	}
 	for _, f := range facts {
@@ -82,4 +83,11 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 		return false, err
 	}
 	return true, nil
+}
+
+// lockStagingPullRequests takes the head locks of numbers in repo (refs.PullRequestHeadsLock),
+// waiting past the role's default statement_timeout (store.ExecLockWait): a delivery head write of
+// one of those pull requests holds it to its commit.
+func lockStagingPullRequests(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadsLock, repo, numbers)
 }

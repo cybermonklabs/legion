@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"slices"
 	"testing"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
@@ -182,6 +183,10 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
+// DispatchConnectionsPerPod is the default connection demand of an app pod running all roles
+// (dispatchConnectionsPerPod), for the connection budget's tests outside the package.
+const DispatchConnectionsPerPod = dispatchConnectionsPerPod
+
 // DispatchRollingUpdate is the resolved rolling update's bounds, for the tests outside the package.
 type DispatchRollingUpdate struct {
 	MaxUnavailable int
@@ -221,6 +226,10 @@ type DispatchSettings struct {
 	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+	// ConnectionBudget and ConnectionProcesses are DISPATCH_CONNECTION_BUDGET and
+	// DISPATCH_CONNECTION_PROCESSES as rendered, 0 without connectionBudget, where neither renders.
+	ConnectionBudget    int
+	ConnectionProcesses int
 
 	GitHubLinkClientSecretName string
 	GitHubLinkClientSecretKey  string
@@ -232,7 +241,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
-	strategy := dispatchStrategyFor(s.replicas)
+	strategy := dispatchStrategyFor(s.replicas, dispatchDefaultMaxSurge)
+	budget := s.connectionBudgets[s.hostname]
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
 		DatabaseTier:           s.databaseTier,
@@ -257,6 +267,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		ConnectionBudget:       budget.budget,
+		ConnectionProcesses:    budget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
@@ -265,6 +277,43 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}
 	}
 	return settings, nil
+}
+
+// DispatchRoleConnectionTerm is one app Deployment's contribution to the peak connection count.
+type DispatchRoleConnectionTerm = dispatchRoleConnectionTerm
+
+// DispatchRoleConnections resolves the same inputs as the component and reports the connection
+// terms and their total.
+func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, int, error) {
+	s, err := newDispatchSettings(args)
+	if err != nil {
+		return nil, 0, err
+	}
+	terms := slices.Collect(dispatchRoleConnectionTerms(s))
+	var total int
+	for _, term := range terms {
+		total += int(term.PodsAtOneTime) * term.ConnectionsPerPod
+	}
+	return terms, total, nil
+}
+
+// DispatchPoolSetting exposes a configurable row to the pool rendering tests.
+type DispatchPoolSetting struct {
+	Setting string
+	Set     func(*DispatchPoolSizesArgs, *int)
+}
+
+func DispatchPoolSettings() []DispatchPoolSetting {
+	var settings []DispatchPoolSetting
+	for _, row := range &dispatchPoolTable {
+		if row.configurable {
+			settings = append(settings, DispatchPoolSetting{
+				Setting: row.setting,
+				Set:     func(sizes *DispatchPoolSizesArgs, value *int) { *row.field(sizes) = value },
+			})
+		}
+	}
+	return settings
 }
 
 // DispatchKubeconfig renders the component's stable exec-plugin kubeconfig for the golden test.

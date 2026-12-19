@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -32,12 +33,19 @@ func (p MeaningVectorsPacing) pause(elapsed time.Duration, walBytes int64) time.
 	return time.Duration(wait)
 }
 
+// meaningVectorsFillRetry is the default wait before jitter after a try that neither finished the
+// fill nor ran at all.
+const meaningVectorsFillRetry = time.Minute
+
 // RunMeaningVectorsFill fills old vectors under a lease. A paused or interrupted pass is retried.
-func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing) {
-	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing)
+// With a zero retry, tries wait meaningVectorsFillRetry, jittered. A nonzero retry, which only a
+// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter.
+func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing, retry time.Duration) {
+	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing, retry)
 }
 
-func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing) {
+func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing, retry time.Duration) {
+	retry = cmp.Or(retry, meaningVectorsFillRetry)
 	saidPaused := false
 	runLeasedFill(ctx, c, leases, "meaning-vectors-fill", fillLoop{
 		fill: func(ctx context.Context) (int64, error) {
@@ -90,7 +98,7 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 			return written, ctx.Err()
 		},
 		done:           database.MeaningVectorsFillDone,
-		retry:          time.Minute,
+		retry:          retry,
 		gone:           store.ErrMeaningVectorsFillProgressGone,
 		table:          "meaning_vectors_fill",
 		expectedRetry:  store.ErrMeaningVectorsFillPaused,

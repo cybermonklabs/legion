@@ -348,6 +348,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"search_items_queue",
 		"handoffs",
 		"post_body_history",
+		"merge_window_queue_reads",
 		"issue_sessions",
 		"issue_sessions_fill",
 		"merge_bot_groups",
@@ -566,6 +567,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"handoffs_phase_check",
 		"handoffs_version_check",
 		"handoffs_issue_key_phase_version_key",
+		"merge_window_queue_reads_pkey",
 		"issue_sessions_pkey",
 		"issue_sessions_fill_pkey",
 	}
