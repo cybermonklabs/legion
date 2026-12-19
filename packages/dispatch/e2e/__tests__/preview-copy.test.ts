@@ -59,6 +59,13 @@ const fixtures: Record<string, unknown> = {
       id: "33333333-3333-4333-8333-333333333333",
       visibility: "project",
     },
+    {
+      author: { id: "s-1", kind: "session" },
+      body: `logs:\n${canary}`,
+      created_at: "2026-01-01T00:00:03.5Z",
+      id: "77777777-7777-4777-8777-777777777777",
+      visibility: "project",
+    },
   ],
   "issues/INFRA-2/asks?thread=1": [
     {
@@ -207,7 +214,7 @@ test("the copy writes the issue at its key, as its people and sessions, and send
   expect(summary.issues["INFRA-2"].left_out).toEqual({
     "ask: credential shape": 1,
     "comment: author visibility": 1,
-    "comment: credential shape": 1,
+    "comment: credential shape": 2,
     "message: credential shape": 1,
   });
   expect(summary.issues["INFRA-2"].refused).toEqual([]);
