@@ -152,10 +152,12 @@
 # token request and upload have 5 and 20 seconds at most; the TERM trap then stops the step and
 # uploads its results the same way. Where a stalled upload spent 20 of the pod's 30 seconds of
 # grace, the stop's 5 seconds and an ordinary upload still fit in them. The two builds that
-# download Go modules, head-build and base-build, also end after 900 seconds of their own, since
-# go build waits on a stalled module fetch for as long as it stalls: such a build records 124, and
-# the Job ends at once and could not run. The install runs a second time where the first failed
-# after a native module's prebuilt download timed out.
+# download Go modules, head-build and base-build, first fetch the modules they compile, in up to
+# three attempts of 120 seconds each, since go build retries no stalled module fetch: where none
+# ends, the build does not run and its step records 124. Each also ends after 900 seconds of its
+# own, and records 124 there as well; either way the Job ends at once and could not run. The
+# install runs a second time where the first failed after a native module's prebuilt download
+# timed out.
 #
 # The cache: with --cache, each Job reads and writes three kinds of object under its prefix, each
 # named by what fixes its contents, in a layout other tools of these checks share:
@@ -236,13 +238,14 @@
 #      scripts/e2e/lib/structural-witness-cache.sh not committed there or changed, a manifest the
 #      namespace refused, a Job that started no pod, a Job that stopped before its controls or its
 #      rows other than at its deadline or its time budget (a build that did not end within its own
-#      bound among them), a Job whose controls or rows wrote no report, or a report that ran no
-#      test and holds an error other than a wait that ran out, a Job whose listing of its rows
-#      failed, a Job that could not keep its witness records, a base-side Job that listed no rows, a
-#      shard that ran other than its share of the rows, a check run's Job whose record names a cache
-#      object it used neither content-checked nor at its pin, missing results, or shards that
-#      together did not run every row or a comparison without every shard's records, for a cause
-#      other than a Job that reached no verdict. Nothing is proved either way.
+#      bound, or whose module fetch ran out of every attempt, among them), a Job whose controls or
+#      rows wrote no report, or a report that ran no test and holds an error other than a wait that
+#      ran out, a Job whose listing of its rows failed, a Job that could not keep its witness
+#      records, a base-side Job that listed no rows, a shard that ran other than its share of the
+#      rows, a check run's Job whose record names a cache object it used neither content-checked nor
+#      at its pin, missing results, or shards that together did not run every row or a comparison
+#      without every shard's records, for a cause other than a Job that reached no verdict. Nothing
+#      is proved either way.
 #   3  a Job reached no verdict: its controls or its rows had not finished by its deadline, one of
 #      its steps reached its time budget, or the harness of its controls or rows did not start
 #      within its own wait, so their report ran no test and holds no other error. The rows such
@@ -907,20 +910,56 @@ structural_witness_base_objects() {
   structural_witness_checkout "$BASE_SRC" "$SWJ_BASE" base-cloned-commit &&
     printf '%s\n' "$BASE_SRC/.git/objects" >> "$SRC/.git/objects/info/alternates"
 }
+# go build retries no module fetch, and waits on a stalled one for as long as it stalls. So each
+# build first fetches the modules it compiles with `go list -deps ./cmd/dispatch` (101 of them,
+# where `go mod download` fetches the 657 of the whole module graph), in attempts that each end
+# after GO_FETCH_SECONDS, GO_FETCH_ATTEMPTS in all. An attempt keeps each module the ones before it
+# fetched, so a slow fetch completes too. The real fetches took 8 to 26 s (from a head-build's
+# start to its last `go: downloading` line, in the recorded runs). A fetch that fails for another
+# cause is left to the build, which fetches what it lacks or reports why it cannot.
+GO_FETCH_SECONDS=120
+GO_FETCH_ATTEMPTS=3
+# structural_witness_go_fetch: the modules of ./cmd/dispatch in the current directory fetched, or
+# 124 where every attempt ran out. --foreground keeps each attempt in the step's process group, so
+# that the step's own stop ends it too.
+structural_witness_go_fetch() {
+  local attempt=1 rc
+  while :; do
+    rc=0
+    timeout --foreground -k 10 "$GO_FETCH_SECONDS" go list -deps ./cmd/dispatch > /dev/null || rc=$?
+    case $rc in
+      0) return 0 ;;
+      124 | 137) echo "== the module fetch did not end within $GO_FETCH_SECONDS s (attempt $attempt of $GO_FETCH_ATTEMPTS)" ;;
+      *)
+        echo "== the module fetch ended with status $rc, so the build fetches what it lacks"
+        return 0
+        ;;
+    esac
+    if [ "$attempt" -ge "$GO_FETCH_ATTEMPTS" ]; then
+      echo "== no attempt of the module fetch ended, so the build did not run"
+      return 124
+    fi
+    attempt=$((attempt + 1))
+  done
+}
 BUILDER=packages/envoy/scripts/build-dispatch-build.sh
+# The builder's go build runs, with GOTOOLCHAIN=auto, in an archive of the merge base, whose go.mod
+# and go.sum the merge base's checkout holds.
 structural_witness_base_build() {
-  (cd "$SRC" && "$BUILDER" --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
+  (cd "$BASE_SRC/packages/envoy" && export GOTOOLCHAIN=auto && structural_witness_go_fetch) &&
+    (cd "$SRC" && "$BUILDER" --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
     cp "$BASE_BUILD/COMMIT" "$OUT/base-build-commit"
 }
 # The commit's own server, built as e2e/run-server.sh builds it when the harness starts (`go build
 # ./cmd/dispatch` from packages/envoy), so that the build and the Go modules it downloads take a step
 # with a time budget, not the harness's wait for the server's port.
 structural_witness_head_build() {
-  mkdir -p "$HEAD_BUILD" && (cd "$SRC/packages/envoy" && go build -o "$HEAD_BUILD/envoy-dispatch" ./cmd/dispatch)
+  mkdir -p "$HEAD_BUILD" &&
+    (cd "$SRC/packages/envoy" && structural_witness_go_fetch && go build -o "$HEAD_BUILD/envoy-dispatch" ./cmd/dispatch)
 }
-# go build waits on a stalled module fetch for as long as it stalls, so the two steps that download
-# Go modules, head-build and base-build, end at GO_BUILD_SECONDS: about four times the slowest of
-# these builds in the recorded runs (a base-build of 233 s; head-builds took 61 to 127 s).
+# A build step also ends at GO_BUILD_SECONDS, which holds the fetch's three attempts (390 s at most,
+# KILL's 10 s included) and then the slowest of these builds in the recorded runs (a base-build of
+# 233 s; head-builds took 61 to 127 s), so that whatever else stalls in it ends there too.
 GO_BUILD_SECONDS=900
 # structural_witness_install: bun install --frozen-lockfile, run once more where the first failed
 # after prebuild-install's download of a native module's prebuilt binary timed out (better-sqlite3's,

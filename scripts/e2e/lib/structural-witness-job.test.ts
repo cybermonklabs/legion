@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-const programs = ["bash", "tar", "gzip", "sleep"];
+const programs = ["bash", "tar", "gzip", "sleep", "timeout"];
 const { test } = hostGate({ programs });
 const scratch = temporaryDirectories("structural-witness-job-test");
 const driverPath = join(import.meta.dir, "..", "structural-witness-job.sh");
@@ -108,35 +108,89 @@ function stubs(work: string, scripts: Record<string, string>): string {
   return dir;
 }
 
-/** A build step as the driver runs it, with GO_BUILD_SECONDS lowered to `seconds`. The base build
- *  runs the checkout's packages/envoy/scripts/build-dispatch-build.sh, here a stand-in that runs
- *  `go build`, so both builds reach the same `go` stand-in. */
-const buildAt = (step: "head-build" | "base-build", seconds: number) =>
+type Build = "head-build" | "base-build";
+const builds = ["head-build", "base-build"] as const;
+
+/** A build step as the driver runs it, with GO_BUILD_SECONDS lowered to `seconds`, and
+ *  GO_FETCH_SECONDS to `fetchSeconds` where given. The base build runs the checkout's
+ *  packages/envoy/scripts/build-dispatch-build.sh, here a stand-in that runs `go build`, so both
+ *  builds reach the same `go` stand-in. */
+const buildAt = (step: Build, seconds: number, fetchSeconds?: number) =>
   [
     'echo "bound: $GO_BUILD_SECONDS"',
+    'echo "fetch: $GO_FETCH_ATTEMPTS attempts of $GO_FETCH_SECONDS s"',
     `GO_BUILD_SECONDS=${seconds}`,
-    'mkdir -p "$SRC/packages/envoy/scripts"',
+    ...(fetchSeconds === undefined ? [] : [`GO_FETCH_SECONDS=${fetchSeconds}`]),
+    'mkdir -p "$SRC/packages/envoy/scripts" "$BASE_SRC/packages/envoy"',
     `printf '%s\\n' '#!/usr/bin/env bash' 'while [ $# -gt 0 ]; do if [ "$1" = --out ]; then mkdir -p "$2" && echo "$SWJ_BASE" > "$2/COMMIT"; fi; shift; done' 'exec go build -o /dev/null ./cmd/dispatch' > "$SRC/packages/envoy/scripts/build-dispatch-build.sh"`,
     'chmod +x "$SRC/packages/envoy/scripts/build-dispatch-build.sh"',
     `${step === "head-build" ? headBuild : baseBuild}; echo "returned $?"`,
   ].join("\n");
 
-/** A `go` that writes its pid to <work>/go.pid as its first act, then stalls as `name`. */
+/** The lines of `file`, none where it is absent. */
+const lines = (file: string) =>
+  existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+
+/** A `go` that adds its pid to <work>/go.pid as its first act, then stalls as `name`. */
 const stallingGo = (work: string, name: string) => ({
-  go: `echo $$ > ${join(work, "go.pid")}\nexec -a ${name} sleep 600`,
+  go: `echo $$ >> ${join(work, "go.pid")}\nexec -a ${name} sleep 600`,
 });
 
-/** Whether the process of the pid in `file` is still there as `name`, which is killed if so. */
+/** Whether a process of a pid in `file` is still there as `name`; each such one is killed. */
 function leftRunning(file: string, name: string): boolean {
-  const pid = Number(readFileSync(file, "utf8").trim());
-  const cmdline = `/proc/${pid}/cmdline`;
-  const alive = existsSync(cmdline) && readFileSync(cmdline, "utf8").split("\0")[0] === name;
-  if (alive) process.kill(pid, "SIGKILL");
-  return alive;
+  const alive = lines(file)
+    .map(Number)
+    .filter((pid) => {
+      const cmdline = `/proc/${pid}/cmdline`;
+      return existsSync(cmdline) && readFileSync(cmdline, "utf8").split("\0")[0] === name;
+    });
+  for (const pid of alive) process.kill(pid, "SIGKILL");
+  return alive.length > 0;
 }
 
-for (const step of ["head-build", "base-build"] as const) {
-  test(`a ${step} whose go build stalls is stopped at the build bound, as 124, with nothing of it left`, () => {
+type Fetch = "stalls" | "fetches" | "fails";
+/** A `go` whose `go list` calls answer in turn as `fetches` says, the last answer every call after,
+ *  each call a line of <work>/go-lists with its directory and GOTOOLCHAIN, and a stalled one as
+ *  `stallingGo`'s; and whose `go build` writes its -o file, each call a line of <work>/go-builds. */
+function goFetching(work: string, name: string, fetches: Fetch[]): string {
+  const answer: Record<Fetch, string> = {
+    stalls: stallingGo(work, name).go.replace("\n", "; "),
+    fetches: "echo 'go: downloading example.com/m v1.0.0' >&2; exit 0",
+    fails: "echo 'verifying example.com/m@v1.0.0: checksum mismatch' >&2; exit 1",
+  };
+  const cases = fetches.map((each, i) =>
+    i === fetches.length - 1 ? `    *) ${answer[each]} ;;` : `    ${i + 1}) ${answer[each]} ;;`
+  );
+  return stubs(work, {
+    go: [
+      'if [ "$1" = list ]; then',
+      `  echo "$PWD GOTOOLCHAIN=\${GOTOOLCHAIN-}" >> ${join(work, "go-lists")}`,
+      `  case "$(( $(wc -l < ${join(work, "go-lists")}) ))" in`,
+      ...cases,
+      "  esac",
+      "fi",
+      `echo build >> ${join(work, "go-builds")}`,
+      'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done',
+    ].join("\n"),
+  });
+}
+
+/** Each `go list` call of a build's fetch, as `goFetching` records it: the build's own checkout,
+ *  and for the merge base's build the builder's GOTOOLCHAIN. */
+const fetchLine = (work: string, step: Build) =>
+  step === "head-build"
+    ? `${join(work, "src", "packages", "envoy")} GOTOOLCHAIN=`
+    : `${join(work, "base-src", "packages", "envoy")} GOTOOLCHAIN=auto`;
+
+/** Whether the step left its build: the head's server, or the merge base's in base-build-commit. */
+function built(work: string, step: Build): boolean {
+  if (step === "head-build") return existsSync(join(work, "head-build", "envoy-dispatch"));
+  const commit = join(work, "out", "base-build-commit");
+  return existsSync(commit) && readFileSync(commit, "utf8").trim() === "b".repeat(40);
+}
+
+for (const step of builds) {
+  test(`a ${step} whose go stalls is stopped at the build bound, as 124, with nothing of it left`, () => {
     const work = scratch(`${step}-stalls`);
     const name = `stalled-go-${step}`;
     const result = run(work, stubs(work, stallingGo(work, name)), buildAt(step, 2));
@@ -149,28 +203,68 @@ for (const step of ["head-build", "base-build"] as const) {
     );
     expect(result.seconds).toBeLessThan(30);
   });
-}
 
-test("a head-build that ends inside the bound passes, and the bound says nothing", () => {
-  const work = scratch("head-build-ends");
-  const stub = stubs(work, {
-    go: 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then : > "$2"; exit 0; fi; shift; done; exit 1',
+  test(`a ${step} that ends inside the bound passes, and the bound and the fetch say nothing`, () => {
+    const work = scratch(`${step}-ends`);
+    const result = run(work, goFetching(work, `go-${step}`, ["fetches"]), buildAt(step, 30));
+    expect(result.out).toContain(`${step}=0`);
+    expect(result.out).toContain("returned 0");
+    expect(result.log(step)).not.toContain("did not end within");
+    expect(result.log(step)).not.toContain("== the module fetch");
+    expect(lines(join(work, "go-lists"))).toEqual([fetchLine(work, step)]);
+    expect(lines(join(work, "go-builds"))).toHaveLength(1);
+    expect(built(work, step)).toBe(true);
   });
-  const result = run(work, stub, buildAt("head-build", 30));
-  expect(result.out).toContain("head-build=0");
-  expect(result.out).toContain("returned 0");
-  expect(result.log("head-build")).not.toContain("did not end within");
-  expect(existsSync(join(work, "head-build", "envoy-dispatch"))).toBe(true);
-});
 
-test("a base-build that ends inside the bound passes, and the bound says nothing", () => {
-  const work = scratch("base-build-ends");
-  const result = run(work, stubs(work, { go: "exit 0" }), buildAt("base-build", 30));
-  expect(result.out).toContain("base-build=0");
-  expect(result.out).toContain("returned 0");
-  expect(result.log("base-build")).not.toContain("did not end within");
-  expect(readFileSync(join(work, "out", "base-build-commit"), "utf8").trim()).toBe("b".repeat(40));
-});
+  test(`a ${step} whose module fetch stalls once fetches again in its checkout, and builds`, () => {
+    const work = scratch(`${step}-fetch-stalls-once`);
+    const name = `stalled-fetch-${step}`;
+    const result = run(work, goFetching(work, name, ["stalls", "fetches"]), buildAt(step, 30, 2));
+    expect(leftRunning(join(work, "go.pid"), name)).toBe(false);
+    expect(result.out).toContain(`${step}=0`);
+    expect(result.out).toContain("returned 0");
+    expect(result.log(step)).toContain(
+      "== the module fetch did not end within 2 s (attempt 1 of 3)"
+    );
+    expect(lines(join(work, "go-lists"))).toEqual([fetchLine(work, step), fetchLine(work, step)]);
+    expect(lines(join(work, "go-builds"))).toHaveLength(1);
+    expect(built(work, step)).toBe(true);
+  });
+
+  test(`a ${step} whose module fetch stalls every time ends after three attempts, as 124, unbuilt`, () => {
+    const work = scratch(`${step}-fetch-stalls`);
+    const name = `stalled-fetch-${step}`;
+    const result = run(work, goFetching(work, name, ["stalls"]), buildAt(step, 30, 1));
+    expect(leftRunning(join(work, "go.pid"), name)).toBe(false);
+    expect(result.out).toContain("fetch: 3 attempts of 120 s");
+    expect(result.out).toContain(`${step}=124`);
+    expect(result.out).toContain("returned 124");
+    const log = result.log(step);
+    for (const attempt of [1, 2, 3])
+      expect(log).toContain(`== the module fetch did not end within 1 s (attempt ${attempt} of 3)`);
+    expect(log).toContain("== no attempt of the module fetch ended, so the build did not run");
+    expect(log).not.toContain("did not end within its bound");
+    expect(lines(join(work, "go-lists"))).toHaveLength(3);
+    expect(lines(join(work, "go-builds"))).toHaveLength(0);
+    expect(built(work, step)).toBe(false);
+  });
+
+  test(`a ${step} whose module fetch fails for another cause is not fetched again, and builds`, () => {
+    const work = scratch(`${step}-fetch-fails`);
+    const result = run(
+      work,
+      goFetching(work, `failed-fetch-${step}`, ["fails", "fetches"]),
+      buildAt(step, 30, 2)
+    );
+    expect(result.out).toContain(`${step}=0`);
+    expect(result.log(step)).toContain(
+      "== the module fetch ended with status 1, so the build fetches what it lacks"
+    );
+    expect(lines(join(work, "go-lists"))).toHaveLength(1);
+    expect(lines(join(work, "go-builds"))).toHaveLength(1);
+    expect(built(work, step)).toBe(true);
+  });
+}
 
 /** A bun whose installs print and exit as `answers` says, one a call, counted in <work>/bun-calls. */
 function bunAnswering(work: string, answers: { out: string; code: number }[]): string {
