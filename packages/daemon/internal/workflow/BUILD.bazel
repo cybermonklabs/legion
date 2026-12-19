@@ -277,6 +277,8 @@ go_test(
         "hash_gate_test.go",
         "held_for_children_lines_test.go",
         "held_merge_close_test.go",
+        "held_release_points_test.go",
+        "held_release_test.go",
         "held_task_test.go",
         "held_work_test.go",
         "helpers_test.go",
