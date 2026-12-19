@@ -579,7 +579,7 @@ type Store interface {
 	// trees the pass measures (TreeMember) — one read of what the agents of every tree are doing,
 	// for a pass that judges every tree of the project and may make no read per tree. A claim of an
 	// issue that is no member moves no tree (QuietTrees), so it is not read: a done child's
-	// retired claims, kept for ever, stay out of every pass.
+	// queued claims, kept for ever, stay out of every pass.
 	//
 	// project is the claim project token (claim.ProjectToken): `claims.project` holds the token,
 	// lowercased and alphanumeric, not the Dispatch project key the issue records carry (the

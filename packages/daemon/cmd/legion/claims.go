@@ -344,7 +344,7 @@ func writeClaimLine(w io.Writer, c api.OperatorClaim) {
 
 // openCallWord is the call a claim's record holds open, whatever the claim's state, as the line
 // prints it: the tool, the call id the stream's start and end frames pair by, and when the daemon
-// received the start. Only a working claim's agent is in that call: a retired or queued claim
+// received the start. Only a working claim's agent is in that call: a queued claim
 // keeps the step it was last in on its record. It is empty for a claim whose record holds no open
 // call — one whose last call ended, and one whose agent has not stepped at all — which the line
 // prints as `-`.
@@ -559,7 +559,7 @@ func printCompaction(w io.Writer, answer []byte) error {
 // the one it stands in, which is where an operator's stop leaves it — and the daemon refuses the
 // rest, naming why (api's retryClaim). Under --failed each retried claim prints its line as
 // --claim prints it, each refusal is reported naming its claim, and the command fails once any
-// was refused, having asked for every one. A claim an operator stopped is retired rather than
+// was refused, having asked for every one. A claim an operator stopped is queued rather than
 // failed, so --failed passes over it: name it with --claim.
 //
 // --fresh-session starts the claim's agent in a new session rather than resuming the recorded

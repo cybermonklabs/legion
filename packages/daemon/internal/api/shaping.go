@@ -77,8 +77,8 @@ func ownBody() placement {
 // that states none keeps today's reading of its pod: restore is the lowest contract the claims
 // whose locator names that pod record, and strip the highest of the same set. A claim recording
 // no contract moves neither; a claim with no locator, in another pod, or recording a contract
-// that states itself in the header is in no pod's reckoning at all, which is why a retired,
-// failed or suspended claim counts for nothing and why a process of this change's own build
+// that states itself in the header is in no pod's reckoning at all, which is why a queued or
+// failed claim counts for nothing and why a process of this change's own build
 // counts for nothing either (podContracts). A caller the daemon cannot place in a pod — every
 // caller under the tmux runtime, where Options.CallerPod is nil — and one whose pod holds no
 // such claim are served the body this contract writes, both numbers DaemonAPIVersion.
@@ -1824,7 +1824,7 @@ func issueCarriesBackwardMoves(issue Issue) bool {
 // fleet count the same claims (podContracts, lowestPluginContract).
 //
 // A claim with no locator, and one whose locator names no pod, holds no such process:
-// suspending, failing or retiring a claim ends what the machine had with its process, and the
+// ending a claim's session or failing it ends what the machine had with its process, and the
 // claim gives up its locator with it (supervise's letGo), so such a claim calls nothing and no
 // shape is owed to it. A claim recording no contract reports nothing either.
 func recordsContract(c supervise.Claim) bool {
@@ -2767,7 +2767,7 @@ func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 }
 
 // claimsOfPod is the claims that can name pod: its issue's claims in any state for an issue pod
-// (a retired claim can keep the locator of its pod), the controller's claim for the controller's
+// (a queued claim can keep the locator of its pod), the controller's claim for the controller's
 // pod, and none for a pod of neither kind.
 func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supervise.Claim, error) {
 	switch {

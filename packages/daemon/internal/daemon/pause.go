@@ -281,7 +281,8 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 // and the row ends the pause's stop row with what the claim answers:
 //
 //   - nil: the claim is ended, and the stop row ends by what the claim holds now
-//     (pauseStopAnswered);
+//     (pauseStopAnswered); an end that landed after its pause's resume is followed by that
+//     resume's start pass again (resumeAfterALateEnd);
 //   - the pause has ended (supervise.ErrPauseEnded): the resume committed after this row read its
 //     pause open and before the machine decided the end, so nothing was ended, and the row
 //     finishes without acting, as a row that reads its pause ended does;
@@ -329,7 +330,9 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	err = machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason, Pause: held.ID})
 	switch {
 	case err == nil:
-		return r.pauseStopAnswered(ctx, row, held, machine.View().Claim)
+		ended := machine.View().Claim
+		r.resumeAfterALateEnd(ctx, held.ID, ended)
+		return r.pauseStopAnswered(ctx, row, held, ended)
 	case errors.Is(err, supervise.ErrPauseEnded):
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
@@ -346,6 +349,39 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 func (r *outbox) pauseStopEnded(row record.OutboxRow, issue string, role claim.Role, pause int64) {
 	r.log.Info("outbox pause stop finished without acting: its pause has ended", "row", row.ID, "issue", issue,
 		"role", role, "pause", pause)
+}
+
+// resumeAfterALateEnd runs the resume's start pass again for c, a claim a pause's end has just
+// left queued, where that pause has ended by now. The end was decided while the pause stood, and
+// its runtime call ran across the resume (supervise's endSession; supervise's
+// TestAResumeWhileAPausesEndRuntimeCallRunsStillEndsTheSession), so the resume's pass
+// (workflow's projectResumed) read the claim still running and queued no start of it, and the
+// claim would stand queued with nothing to start it. The pass runs under an event of this end of
+// its own, so it is applied once for it, and starts c as it starts every queued owner of an open
+// step in a running tree; a start the resume already covers gets no second (workflow.StartFor).
+// The project's lanes are woken after it, as Resumed wakes them.
+func (r *outbox) resumeAfterALateEnd(ctx context.Context, pauseID int64, c supervise.Claim) {
+	if c.State != supervise.StateQueued {
+		return
+	}
+	now, err := r.trees.PauseByID(ctx, pauseID)
+	if err != nil {
+		r.log.Error("outbox pause stop could not read its pause after the end; the next resume or boot starts the claim",
+			"pause", pauseID, "claim", c.Token, "error", err)
+		return
+	}
+	if !now.Ended() {
+		return
+	}
+	eventID := fmt.Sprintf("project-resumed:%s:%d:late:%s", r.project, pauseID, c.Token)
+	if _, err := intake.ApplyFact(ctx, r.pool, "pause", eventID, intake.ProjectResumed{Pause: pauseID}, r.handlers...); err != nil {
+		r.log.Error("outbox pause stop could not start a claim its end left queued after the resume; the next boot starts it",
+			"pause", pauseID, "claim", c.Token, "error", err)
+		return
+	}
+	r.log.Info("outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim",
+		"pause", pauseID, "claim", c.Token, "issue", c.Issue)
+	r.wakeUnfinished(ctx)
 }
 
 // pauseStopAnswered ends the pause's stop row of a claim by what the claim holds now: `stopped`

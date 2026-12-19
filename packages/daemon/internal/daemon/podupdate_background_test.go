@@ -433,6 +433,10 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	if reason := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(reason, string(claim.RoleImplementer)) || !strings.Contains(reason, "async-job") {
 		t.Errorf("the refusal's reason is %q, want it to name the implementer and the async job its report names", reason)
 	}
+	completions := loggedMessages(t, rig.logs.String(), "supervise: pod update replacement operation completed")
+	if len(completions) != 1 || completions[0]["outcome"] != "refused" {
+		t.Errorf("the replacement operation's completion was logged %+v, want one line whose outcome is refused", completions)
+	}
 
 	rig.clock.advance(time.Minute)
 	rig.reportsNothingRunning(claim.RoleImplementer)

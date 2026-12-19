@@ -45,7 +45,7 @@ const (
 	dequeueReadDropped  = "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read"
 	dequeueMessageOwed  = "workflow: the merger is owed word that its pull request left the merge queue"
 	dequeueLeftMerging  = "outbox merge-queue removal finished undelivered: the issue left merging at that head"
-	dequeueMergerEnded  = "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired"
+	dequeueMergerEnded  = "outbox merge-queue removal finished undelivered: the merger's claim has failed"
 	dequeueDelivered    = "outbox merge-queue removal delivered to the merger"
 )
 
@@ -115,8 +115,8 @@ const dequeueRetry = 20 * time.Millisecond
 // holds the count to the read executor's own lines (one per read), so a read anything else made
 // would fail it.
 //
-// Each case has an issue of its own, and each issue but the tenth's and the twelfth's is its own
-// tree root, so the twenty share one daemon:
+// Each case has an issue of its own, and each issue but the ninth's and the eleventh's is its own
+// tree root, so the nineteen share one daemon:
 //
 //  1. The removal R1 is about: the issue in merging, the event at the head the record holds, with
 //     GitHub's reason for a removal that is no merge (`CI_FAILURE`), GitHub answering open, the
@@ -139,56 +139,56 @@ const dequeueRetry = 20 * time.Millisecond
 //     own backward move as the API applies it, which records no handoff and applies no push: the
 //     row ends with nothing delivered, and its line names why, since the merger would read of a
 //     phase it no longer works.
-//  7. A retired merger will not hold its role again, so a row that waited for it would wait for
-//     ever: the row ends undelivered, with nothing published.
-//  8. So will a failed merger not, and the row ends the same way. The failure holds the issue's
-//     phase (workflow's claimFailed, which the boot replays for the claim stored failed), so a
-//     failed merger stands with its issue in merging only once the architect's retry of that
-//     phase has put the issue back, and only while the start the retry writes, which relaunches
-//     the claim, waits. The test applies that retry as the API applies it, and the issue's closed
-//     design gate holds the start (the outbox's mergerWaitsForTheDesignGate), so the claim is
-//     still failed when the row reads it.
-//  9. The design gate closed: it holds the merger's start, so the merger is not resumed and its
+//  7. A failed merger will not hold its role again (record.ClaimEnded), so a row that waited for it
+//     would wait for ever: the row ends undelivered, with nothing published. A queued merger, whose
+//     session ended and was kept, holds its role and is relaunched, as case 1's is. The failure
+//     holds the issue's phase (workflow's claimFailed, which the boot replays for the claim stored
+//     failed), so a failed merger stands with its issue in merging only once the architect's retry
+//     of that phase has put the issue back, and only while the start the retry writes, which
+//     relaunches the claim, waits. The test applies that retry as the API applies it, and the
+//     issue's closed design gate holds the start (the outbox's mergerWaitsForTheDesignGate), so the
+//     claim is still failed when the row reads it.
+//  8. The design gate closed: it holds the merger's start, so the merger is not resumed and its
 //     session told nothing while the gate is closed, and once the test opens the gate, with what
 //     changed in the version it approves recorded, the merger is resumed and told once.
-//  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
+//  9. The issue's tree lingers: its root has closed, and a linger leaves every member where it
 //     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
 //     the workflow no longer works the phase. An issue that is its own root leaves merging when that
 //     root closes, so this case's issue is a member of a second root that is done and lingers. The
 //     removal reads nothing, owes nothing, publishes nothing and starts no launch.
-//  11. The record does not show the pull request open: the same holds. The record shows it closed
+//  10. The record does not show the pull request open: the same holds. The record shows it closed
 //     only after the boot, since the boot's start read reads every issue whose pull request the
 //     record shows open, and the boot waits for that read.
-//  12. The read row judges the issue again just before it reads GitHub, so a read the workflow
+//  11. The read row judges the issue again just before it reads GitHub, so a read the workflow
 //     queued while the issue merged reads nothing, owes nothing and publishes nothing once the
 //     issue's tree starts to linger before the read runs. The issue is a member of a second root,
-//     as in case 10, and that root closes and lingers after the read is queued. A role-message
+//     as in case 9, and that root closes and lingers after the read is queued. A role-message
 //     lane runs one row at a time, so GitHub holds the read of an earlier removal of the same pull
 //     request unanswered while the second removal queues its read and the root closes; that
 //     earlier read is the one GitHub counts, and the fact it applies finds the issue gone from
 //     merging too.
-//  13. The same holds when the record shows the pull request closed after the read is queued.
-//  14. An issue out of the workflow, at a Dispatch status that takes it out (record.OutOfWorkflow),
+//  12. The same holds when the record shows the pull request closed after the read is queued.
+//  13. An issue out of the workflow, at a Dispatch status that takes it out (record.OutOfWorkflow),
 //     reads nothing, owes nothing, publishes nothing and starts no launch, its phase still merging.
-//  15. So does an issue whose pull request the record holds merged.
-//  16. A read queued before the record holds another pull request for the issue, at the same head,
-//     reads nothing, as case 12 holds it. No event reaches this rule: the record holds one pull
+//  14. So does an issue whose pull request the record holds merged.
+//  15. A read queued before the record holds another pull request for the issue, at the same head,
+//     reads nothing, as case 11 holds it. No event reaches this rule: the record holds one pull
 //     request for each issue, and the event finds the issue by the number that pull request has.
-//  17. The gate open at a version the merger's phase has not taken: a merger started before what
+//  16. The gate open at a version the merger's phase has not taken: a merger started before what
 //     changed is recorded could enqueue the pull request again before it reads that change, so its
 //     start waits (mergerWaitsForTheDesignGate): the merger is not resumed and its session told
 //     nothing while the change set is not recorded, and once the test records it, the merger is
 //     resumed and told once.
-//  18. A removal with GitHub's reason `MERGE` that does not report the merge (`merged` false) is
+//  17. A removal with GitHub's reason `MERGE` that does not report the merge (`merged` false) is
 //     the merge all the same: the workflow queues no read, GitHub is not read, nothing is owed or
 //     published and no launch starts, and the issue stays in merging until the pull request's
 //     closed, merged, closes it as case 2's read does, still with no read of GitHub.
-//  19. A removal with GitHub's reason `MERGE` that reports the merge, as GitHub sends one after it
+//  18. A removal with GitHub's reason `MERGE` that reports the merge, as GitHub sends one after it
 //     records the merge, takes that merge with no closed: the issue leaves merging, and the pull
 //     request is recorded merged at the merge commit the removal names, with GitHub not read,
 //     nothing owed or published and no launch started. The closed that follows changes nothing: it
 //     names another merge commit, which the record does not take.
-//  20. The same two events in the other order: the closed takes the merge, and the removal that
+//  19. The same two events in the other order: the closed takes the merge, and the removal that
 //     follows finds the issue out of merging, so it reads nothing and changes nothing.
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
@@ -199,7 +199,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	moved := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	unread := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	leaves := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	retired := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	failed := rig.seed(t, phase.Merging, supervise.StateFailed, true)
 	gated := rig.seed(t, phase.Merging, supervise.StateQueued, true)
 	lingering := rig.seedUnderSecondRoot(t, true)
@@ -316,7 +315,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		// before puts the issue where the case reads it, nil where the boot already has.
 		before func(t *testing.T, issue dequeueIssue)
 	}{
-		{name: "a retired merger is not told", issue: retired, state: supervise.StateQueued},
 		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed, before: rig.retryHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

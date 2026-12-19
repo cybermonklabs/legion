@@ -93,7 +93,7 @@ type SuperviseRequest struct {
 	// generation's worker.
 	// Three requests are not held to it. A production check's look start (CheckLook) is fenced on
 	// its check instead (the daemon outbox's checkLookHolds). A tree close of the issue's own tree
-	// whose cleanup is reserved still retires its claim and drives that cleanup, however stale its
+	// whose cleanup is reserved still ends its claim's session and drives that cleanup, however stale its
 	// generation (reservedTreeClose). And a suspend or a tree close of a tree the issue has since
 	// left (Tree is not the issue's tree) still stops a claim that stands in that tree, which no
 	// worker of the issue's new tree is until that tree's start re-points it (stopInLeftTree).

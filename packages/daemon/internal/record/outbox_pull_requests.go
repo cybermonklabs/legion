@@ -61,7 +61,7 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // it waits until the merger's session holds its role, since the merger would otherwise never learn
 // that its pull request is out of the queue. The row ends undelivered when the issue has left
 // merging at Head (its phase is not merging, it is out of the workflow, its tree lingers, or its
-// pull request is not open at Head), and when the merger's claim is failed or retired. A merger
+// pull request is not open at Head), and when the merger's claim is failed. A merger
 // with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`

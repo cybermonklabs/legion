@@ -140,8 +140,8 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 
 // closeOpenChecksBefore closes as not run each open check of issue of a run before generation
 // (closeEarlierChecks), naming replacedBy, the merge commit that replaced them, "" for none: the
-// checks of the run the issue left, at its next change (StartNextChange). It retires no claim the
-// new run can use.
+// checks of the run the issue left, at its next change (StartNextChange). It ends the session of
+// no claim the new run can use.
 func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue string, generation uint64, replacedBy string) error {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue)
 	if err != nil {

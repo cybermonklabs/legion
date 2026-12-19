@@ -162,7 +162,7 @@ type Notice struct {
 	// writes those notices runs once a minute, so a tick can name a worker up to a minute before
 	// its architect is told. The controller is the second reader, because the notice can reach
 	// nobody: a child's architect that does not hold its role is passed over for the one above
-	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
+	// it, but a notice whose walk ends at a tree root whose architect claim failed or is
 	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
 	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are

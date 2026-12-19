@@ -14,8 +14,8 @@
 // session was ever on it, so the close leaves the issue nothing and its next launch makes
 // Sandbox, pod and disk afresh. Re-admission finds no Sandbox and creates one, while an
 // individual role's recovery in a healthy pod does not replace that pod. The controller's Sandbox
-// is the controller's claim's, and goes with its Release or, once the claim is retired, with the
-// orphan sweep.
+// is the controller's claim's, and goes with its Release or, once the daemon knows the claim no
+// more, with the orphan sweep.
 //
 // The Sandbox structs are Legion's own (types.go): importing sigs.k8s.io/agent-sandbox would move
 // grpc, otel, and controller-runtime for every module under go.work.
@@ -1527,11 +1527,11 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
-// retired or gone. known is every claim the daemon has not retired, a queued one included
-// (knownClaims), so a retired controller's Sandbox goes and a queued one's, which owns the
-// volume its working root is on, stays; known was read before this listing, so a controller
+// over or gone. known is every live claim of the daemon, a queued one included (knownClaims), so
+// a controller's Sandbox whose claim is gone from the store goes and a queued one's, which owns
+// the volume its working root is on, stays; known was read before this listing, so a controller
 // launched in between is missing from it, and a Sandbox known does not name is kept while the
-// store holds its claim unretired, read again under the pod's launch turn (controllerOwned). Every
+// store holds its claim live, read again under the pod's launch turn (controllerOwned). Every
 // delete runs under the pod's launch turn, so a launch that begins meanwhile waits for the delete
 // and then creates the Sandbox afresh, and is fenced to the Sandbox as the decision read it, its
 // uid and resourceVersion (deleteFenced): an issue Sandbox's tree is read again under the turn,
@@ -1659,7 +1659,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 // sweep deletes u, the Sandbox as the informer held it, unless something owns it
 // (ReconcileOrphans), by its kind (podKindOf): the controller's pod is kept while it is one of
 // controllers, the Sandboxes of the known controller claims, or while the store holds its claim
-// unretired, read before the turn and again under it (controllerOwned); an issue pod while its
+// live, read before the turn and again under it (controllerOwned); an issue pod while its
 // tree's lifecycle is live, or while its issue's Sandbox belongs to the tree it is labelled with
 // (Store.IssueSandboxHome): a carried child's Sandbox its own tree's launch has created, which
 // may already run a pod, while the child waits for the admission that opens its tree or lingers
@@ -1743,7 +1743,7 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 }
 
 // controllerOwned is whether the project's controller claim owns the controller Sandbox name as the
-// store holds the claim now: the Sandbox carries the claim's name and the claim is not retired. The
+// store holds the claim now: the Sandbox carries the claim's name and the claim is live. The
 // known set the sweep was handed was read before the sweep listed its Sandboxes, so a controller
 // launched in between, its last write to the Sandbox done, is missing from it; the store is not.
 func (r *Runtime) controllerOwned(ctx context.Context, name string) (bool, error) {
@@ -1751,11 +1751,11 @@ func (r *Runtime) controllerOwned(ctx context.Context, name string) (bool, error
 	if name != SandboxName(token) {
 		return false, nil
 	}
-	unretired, err := r.store.ClaimUnretired(ctx, token)
+	live, err := r.store.ClaimLive(ctx, token)
 	if err != nil {
 		return false, fmt.Errorf("reconcile orphans: %w", err)
 	}
-	return unretired, nil
+	return live, nil
 }
 
 // deleteFenced deletes s once, fenced to the object the caller read, and

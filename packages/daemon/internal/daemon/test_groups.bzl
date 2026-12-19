@@ -528,7 +528,7 @@ GROUPS = [
         "TestTheNoticeOfALaunchsReplacementStatesTheRestatedTerms",
         "TestTheObservedViewIsOneSnapshot",
         "TestTheOperatorsPodReachesTheSandboxRuntime",
-        "TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes",
+        "TestTheOrphanSweepKeepsAQueuedControllersSandboxAndDeletesAReleasedOnes",
         "TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired",
         "TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt",
         "TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch",

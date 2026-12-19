@@ -665,7 +665,7 @@ func (r *loadRig) launchesSettled() bool {
 	var midLaunch, recent int
 	var unconfirmed []string
 	if err := r.pool.QueryRow(r.t.Context(), `select
-		(select count(*) from claims where project = $1 and state in ('queued', 'launching', 'launch_uncertain', 'shim_connected', 'registered')),
+		(select count(*) from claims where project = $1 and state in ('queued', 'launching', 'shim_connected', 'registered')),
 		array(select t.token from unnest($2::text[]) as t(token) where not exists (select 1 from processed_events p
 			where p.source = 'supervise' and p.event_id like 'task-confirmed:' || t.token || ':%' and p.processed_at >= $3)),
 		(select count(*) from processed_events where source = 'supervise' and event_id like 'task-confirmed:%'

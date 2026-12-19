@@ -240,10 +240,13 @@ func aSilentPhaseWorker(t *testing.T, beside ...podUpdateRole) *podUpdateRig {
 
 // assertPromptedWithItsPhasesTask waits for the task the repair sent to reach the worker's
 // connection and holds it to the task the record builds for the issue, the phase's resume task a
-// claim level with the entry its run names is sent, on the row that carried it.
+// claim level with the entry its run names is sent, on the row that carried it. Every send of a
+// phase's task opens with the command that makes the session's own working copy of the task's
+// branch (supervise's workingCopyLine), the issue's own branch here.
 func assertPromptedWithItsPhasesTask(t *testing.T, rig *podUpdateRig, conn *fake.Conn, before int) {
 	t.Helper()
-	want := resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
+	want := "Make this task's working copy before you change a file: `legion working-copy --branch " + claim.IssueBranch(podUpdateIssue) + "`.\n\n" +
+		resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
 	testwait.Eventually(t, "the silent worker to be prompted with its phase's task", func() bool {
 		return len(conn.Prompts()) > before
 	})

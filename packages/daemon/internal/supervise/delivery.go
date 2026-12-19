@@ -754,7 +754,7 @@ func pendingID(p *Delivery) string {
 // nobody, so accepting over it would lose a task rather than save one. A dead untaken delivery is
 // retired before those refusal rules run (deadPendingDrop): a task whose phase or run the issue has
 // already left, among them a confirmation in doubt that a stop took back and left unconfirmed on a
-// retired claim after the issue moved on, a production check look task whose look no longer
+// queued claim after the issue moved on, a production check look task whose look no longer
 // holds, and the task of a retro of no phase whose retro has ended (retroAfterCloseHolds). It is
 // retired with its waits cleared (retireEndedTask), so the newer task takes its place
 // instead of refusing ErrDeliveryPending. While a send of the dead task is in flight
@@ -828,7 +828,7 @@ func pendingID(p *Delivery) string {
 // nothing of the held task is in the agent's hands. StartedBy queues the replacing start under
 // the claim lock, so a ready before the outbox's later Handle cannot send the removed task's
 // work. The daemon's start asks the same comparison before it holds its task back for a failed
-// or retired claim's kept task (internal/daemon's keepsStartTask).
+// or queued claim's kept task (internal/daemon's keepsStartTask).
 //
 // What the older task named of a person's decisions is not lost with it: its retirement releases
 // them (the claim store's releaseKeptDecisions), so they are the tree's again, and the catch-up of

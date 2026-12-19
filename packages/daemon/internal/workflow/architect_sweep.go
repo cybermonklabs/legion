@@ -195,14 +195,14 @@ const (
 
 // ArchitectRelaunchOf says whether a start queued for root's architect is the daemon's next move
 // for its claim, which is what the second arm of admit's architect-stalled reading asks before it
-// wakes the controller for a failed or a retired claim, or for a root with no claim. A start of
+// wakes the controller for a failed or a queued claim, or for a root with no claim. A start of
 // the run is one startActs counts for the architect, whose start names no phase: one above the
 // newest stop that still acts (actingStop).
 //
 // A start a lane holds under a live lease (record.QueuedSupervise.Running) is the next move,
 // whatever else the record says of it: the outbox is running it now. The outbox writes
 // LastStartRow when a run begins (internal/daemon's outbox, supervise's Machine.StartedBy) and only
-// then relaunches the claim, so for that moment the record shows the claim still failed or retired
+// then relaunches the claim, so for that moment the record shows the claim still failed or queued
 // beside the start that is relaunching it, and the start's Attempts may be above zero from an
 // earlier run that waited. A lapsed lease holds nothing, and record.QueuedSupervise.Running says
 // why and which clock it reads, so a start under a lapsed lease is read below as one no lane

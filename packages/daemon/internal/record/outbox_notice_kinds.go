@@ -33,7 +33,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the
 // replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
-// that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
+// that pod by issue at the bound. It is told once per round (the daemon's walkPodUpdates).
 // An agent-question notice names a question to a stopped agent that the daemon's answer loop
 // passed on, with its account (Notice.Question), the agent's role and why (Reason), once per
 // question.
@@ -183,7 +183,7 @@ const (
 //     which the claim's handshake keeps (supervise.Claim.Handshake) however many times the daemon
 //     queued that entry's task again, and the last ready of the claim's agent. The task is counted
 //     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts
-//     nothing; a task no let-go took back, held by a claim that is suspended, failed or retired, is
+//     nothing; a task no let-go took back, held by a claim that is queued or failed, is
 //     counted from that first queueing. The daemon writes no second start of that entry while
 //     its task stands (workflow.OwedEntry), so the wake is the one thing left. A task the root's
 //     own record has superseded — one that carries an entry, of a run before its generation or of
@@ -191,7 +191,7 @@ const (
 //     entry and that start's task takes its place (workflow.ArchitectStartPending,
 //     supervise.Delivery.SupersededBy). Nor is a task of no entry, such as a wake's: no start takes
 //     its place, and the sweep holds the entry's start back until a turn takes it.
-//   - ArchitectClaimUnreachable: the architect's claim is failed or retired, or the root has no
+//   - ArchitectClaimUnreachable: the architect's claim is failed, or the root has no
 //     architect claim at all and the work of its entry has stood that same bound, and in either
 //     case no start of the root's run is the daemon's next move for it, which
 //     workflow.ArchitectRelaunchOf decides. A root waiting on a person is read as any root is,

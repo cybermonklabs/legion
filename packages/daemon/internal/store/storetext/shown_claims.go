@@ -14,20 +14,21 @@ const ShownRoots = `select i.key from issues i
 	select l.tree as key from tree_lifecycles l
 	where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null`
 
-// ShownRetiredTokens selects retired claims of current issue trees and open operator trees.
-const ShownRetiredTokens = `with shown_issues as materialized (
+// ShownOverTokens selects the over claims (claims.over) of current issue trees and open operator
+// trees.
+const ShownOverTokens = `with shown_issues as materialized (
 	select distinct i.key from (select distinct key from (` + ShownRoots + `) selected_roots) roots
 	cross join lateral (select key from issues where tree = roots.key and project = $2 offset 0) i
 )
 select c.token from shown_issues i cross join lateral (
 	select token from claims where issue collate "C" = i.key collate "C" and strpos(issue, '-') > 0
-		and project = $1 and retired offset 0
+		and project = $1 and over offset 0
 ) c
 union
 select c.token from shown_issues i cross join lateral (
-	select token from claims where issue = i.key and project = $1 and retired offset 0
+	select token from claims where issue = i.key and project = $1 and over offset 0
 ) c where strpos(i.key, '-') = 0
 union
 select c.token from tree_lifecycles l cross join lateral (
-	select token from claims where tree = l.tree and project = $1 and retired offset 0
+	select token from claims where tree = l.tree and project = $1 and over offset 0
 ) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null`

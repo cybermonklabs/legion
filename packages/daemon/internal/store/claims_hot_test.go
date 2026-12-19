@@ -55,7 +55,7 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 	}{
 		{name: "after every migration", hot: true},
 		{name: "an architect's claim beside claims_architect", architect: true, hot: true},
-		{name: "with an index whose predicate reads state", index: "create index claims_live_by_state on claims (project) where state <> 'retired'"},
+		{name: "with an index whose predicate reads state", index: "create index claims_live_by_state on claims (project) where state <> 'queued'"},
 		{name: "with an index whose key reads state", index: "create index claims_project_state on claims (project, state)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -197,7 +197,7 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 // suspension's write changes. No write changes a claim's role once the claim is made: the
 // supervisor writes a role only when it makes a claim, and an agent that works a step of another
 // role runs it on that role's own claim (record.PlanStep.RunsAsAgent).
-var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "retired"}
+var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "over"}
 
 // plannedClaimIndexes are the indexes of the claims reads, by name and definition: those
 // 20261205105245_claims_reads adds, with deduplication off on claims_issue and claims_live
@@ -205,10 +205,10 @@ var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "b
 // while it serves (claimIndexes).
 var plannedClaimIndexes = map[string]string{
 	"claims_issue":     "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
-	"claims_live":      "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT retired)",
+	"claims_live":      "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT over)",
 	"claims_session":   "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
 	"claims_project":   `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
-	"claims_architect": "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT retired))",
+	"claims_architect": "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT over))",
 }
 
 // indexFailures is each index of claims that reads a column outside claimIndexColumns, and each
@@ -264,7 +264,7 @@ func TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites(t *testing.T) {
 	for _, planted := range []string{
 		"create index planted_key on claims (state)",
 		"create index planted_include on claims (token) include (updated_at)",
-		"create index planted_predicate on claims (project) where state <> 'retired'",
+		"create index planted_predicate on claims (project) where state <> 'queued'",
 		"create index planted_expression on claims ((state || ''))",
 	} {
 		tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})

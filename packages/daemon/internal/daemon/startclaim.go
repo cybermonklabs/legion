@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -84,6 +85,20 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 // rule resume (RuleResume, workflow's started) and a wake (WakeKind, which workflow's wakeRow sets).
 func resumeOrWake(payload record.SuperviseRequest) bool {
 	return payload.RuleResume || payload.WakeKind != ""
+}
+
+// sessionWakeStale is whether payload is the start a message queued for a tree root's architect
+// whose session had ended (workflow's sessionWake, a held notice's wakeRootForNotice: a wake of a
+// message kind that is no retro's wake), and held, its claim, runs again: another start brought it
+// back first. Its task says the session ended and this start is for a message, which a running
+// session would read as untrue, so such a start finishes without acting.
+func sessionWakeStale(payload record.SuperviseRequest, held supervise.Claim) bool {
+	switch payload.WakeKind {
+	case pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic:
+	default:
+		return false
+	}
+	return payload.Role == claim.RoleArchitect && !payload.RetroWake && held.State != supervise.StateQueued
 }
 
 // startOnAnotherAgentsSession decides a start that names no agent on a queued claim whose recorded

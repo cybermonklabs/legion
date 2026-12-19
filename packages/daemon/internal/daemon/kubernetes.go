@@ -219,6 +219,9 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// the plan by pointer as the three holders above are.
 	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
+	if o.sandboxOptions != nil {
+		o.sandboxOptions(&opts)
+	}
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
@@ -242,6 +245,11 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
 		return sandboxed.ProbeImage(ctx, boot.probe)
+	}
+	// A live proof whose roles run a stub agent, never Oh My Pi, stands in for the image probe
+	// (overrides.probe); the runtime it is handed is still the one built above.
+	if o.probe != nil {
+		p.probe = o.probe
 	}
 	return nil
 }

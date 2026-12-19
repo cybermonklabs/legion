@@ -139,7 +139,7 @@ type PauseRequest struct {
 // daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
-// claims — every claim of the project that is not failed or retired (goneStates), the controller's
+// claims — every claim of the project that has not failed (goneStates), the controller's
 // claim only under a pause that holds it (Pause.HoldsController) — and writes for each one stop row and one `pause_stop`
 // outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
 // answers the pause and the claims it asked to stop, in token order.
@@ -243,7 +243,7 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 }
 
 // AskLivePauseStops is AskPauseStops over every live claim of the pause's project as the claims
-// table holds it in the same transaction (liveClaimsOf: not failed or retired, the
+// table holds it in the same transaction (liveClaimsOf: not failed, the
 // controller's only under a pause that holds it): the boot's pass while the project is paused (decision 18 and R5 of
 // dispatch://INFRA-3759), run once the supervisor has restored every claim, so a role a restart
 // finds live is stopped for the pause whatever the daemon that stopped knew of it.
@@ -558,14 +558,15 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 }
 
 // liveClaimsOf is every live claim of the project whose token is project, in token order: one
-// that may hold a process — not queued, failed or retired with no locator (runsNothingStates), a
-// queued claim having no launch under way, which the pause's gate holds once a start asks one.
+// that may hold a process — neither queued, which records no process, nor failed with no locator
+// (runsNothingStates). A queued claim has no launch under way, and the pause's gate holds its
+// launch once a start asks one. The read names `not over` so that it reads through claims_live.
 // The controller's claim (claim.IsController) is one of them only where controller is true, for
 // a pause that holds the controller (Pause.HoldsController). A claim of another project's issue,
 // which the operator's spawn makes under this project's token, is one of them: the daemon runs it.
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string, controller bool) ([]PauseStopClaim, error) {
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
-		where project = $1 and not retired and not (state = any($2) and locator is null) order by token`, project, runsNothingStates())
+		where project = $1 and not over and not (state = any($2) and locator is null) order by token`, project, runsNothingStates())
 	if err != nil {
 		return nil, fmt.Errorf("read the live claims of %s: %w", project, err)
 	}

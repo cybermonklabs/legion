@@ -1199,8 +1199,8 @@ func nullableText(text string) any {
 // roleHoldingStates are the claim states whose session holds its role: each state
 // supervise.HoldsRole answers true for, derived from that one rule over every state the supervise
 // package declares, which are every value the claims table's check allows, so no statement spells
-// the rule again and a state added there is read here with nothing added. A failed or retired
-// claim holds none.
+// the rule again and a state added there is read here with nothing added. A failed claim holds
+// none.
 var roleHoldingStates = roleHoldingStatesOf()
 
 func roleHoldingStatesOf() []string {

@@ -1694,33 +1694,61 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	}
 }
 
-// ClaimUnretired is true for a stored claim in every state but retired, the set the orphan sweep
-// is told of (the daemon's knownClaims), and false for a retired claim and for a token no claim
-// holds.
-func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
+// ClaimLive is true for a stored live claim (claimLive), the set the orphan sweep is told of (the
+// daemon's knownClaims): the controller's in every state, since it is of no issue, and an issue's
+// claim unless it is queued and its issue is done, in triage or in the icebox. It is false for a
+// token no claim holds.
+func TestClaimLiveIsEveryClaimTheDesiredStateCanStillWant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
-	controller := tmuxClaim(claim.ControllerToken("legion"))
-	controller.Tree, controller.Issue, controller.Role, controller.Locator = "", "", claim.RoleController, nil
-	unretired := func() bool {
+	live := func(token claim.Token) bool {
 		t.Helper()
-		got, err := store.ClaimUnretired(ctx, controller.Token)
+		got, err := store.ClaimLive(ctx, token)
 		if err != nil {
-			t.Fatalf("ClaimUnretired(%s): %v", controller.Token, err)
+			t.Fatalf("ClaimLive(%s): %v", token, err)
 		}
 		return got
 	}
-	if unretired() {
-		t.Fatalf("ClaimUnretired(%s) with no claim stored = true, want false", controller.Token)
+	controller := tmuxClaim(claim.ControllerToken("legion"))
+	controller.Tree, controller.Issue, controller.Role, controller.Locator = "", "", claim.RoleController, nil
+	if live(controller.Token) {
+		t.Fatalf("ClaimLive(%s) with no claim stored = true, want false", controller.Token)
 	}
 	for _, state := range supervise.States() {
 		controller.State = state
 		if err := store.PutClaim(ctx, controller); err != nil {
 			t.Fatalf("put %s %s: %v", controller.Token, state, err)
 		}
-		if got, want := unretired(), state != supervise.StateQueued; got != want {
-			t.Errorf("ClaimUnretired of a %s claim = %t, want %t", state, got, want)
+		if !live(controller.Token) {
+			t.Errorf("ClaimLive of a %s controller claim = false, want true", state)
+		}
+	}
+
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1)`)
+	worker := tmuxClaim("legion-legion-legion-208-implementer")
+	worker.Locator, worker.Issue, worker.Tree = nil, "LEGION-208", "LEGION-208"
+	for _, tc := range []struct {
+		status string
+		state  supervise.ClaimState
+		want   bool
+	}{
+		{"in_progress", supervise.StateQueued, true},
+		{"backlog", supervise.StateQueued, true},
+		{"done", supervise.StateQueued, false},
+		{"icebox", supervise.StateQueued, false},
+		{"triage", supervise.StateQueued, false},
+		{"done", supervise.StateFailed, true},
+		{"done", supervise.StateIdle, true},
+	} {
+		execAll(t, store, `update issues set status = '`+tc.status+`' where key = 'LEGION-208'`)
+		worker.State = tc.state
+		if err := store.PutClaim(ctx, worker); err != nil {
+			t.Fatalf("put %s %s: %v", worker.Token, tc.state, err)
+		}
+		if got := live(worker.Token); got != tc.want {
+			t.Errorf("ClaimLive of a %s claim of an issue %s = %t, want %t", tc.state, tc.status, got, tc.want)
 		}
 	}
 }
@@ -2390,8 +2418,10 @@ func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
 // A claim's message mark is written apart from the claim (MarkClaimMessage), so a machine's write
 // of the claim it holds in memory undoes no mark. Of the marks the role has taken no turn since,
 // the earliest is the one kept and the one every mark answers; a turn at or after the mark ends
-// it, and the next mark is a new one. A retired claim takes no mark, and a claim loses the one it
-// holds as it retires.
+// it, and the next mark is a new one. The end of a claim's session clears its mark, as the move
+// into retired did before the claim words: the start that brings it back marks afresh. A mark made
+// while the claim is queued, a wake's, stands through the claim's writes; the move into over clears
+// it, and a later wake, a retro's, marks it again.
 func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2438,13 +2468,31 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(at.Add(-time.Minute), next)
 	read(next, true)
 
-	c.State = supervise.StateQueued
+	// The end of the claim's session clears its mark.
+	c.State, c.Locator = supervise.StateQueued, nil
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	read(time.Time{}, false)
-	mark(next.Add(time.Minute), time.Time{})
+	// A wake of the queued claim marks it, and a write of the claim still queued keeps that mark.
+	woken := next.Add(time.Minute)
+	mark(woken, woken)
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	read(woken, true)
+	// Once its issue has left the workflow for good the claim is over, and loses its mark.
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-209', 'LEGION-209', 'LEGION', 'a closed issue', 'done', 1, 'done', 'A', 1)`)
 	read(time.Time{}, false)
+	// A later wake of the over claim, a retro's, marks it again, and a write of the claim still
+	// over keeps that mark.
+	retro := next.Add(time.Hour)
+	mark(retro, retro)
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	read(retro, true)
 }
 
 // The claim store keeps when a claim's start began (claims.starting_since), and the slots

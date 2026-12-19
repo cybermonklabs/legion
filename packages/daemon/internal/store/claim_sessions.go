@@ -180,14 +180,14 @@ type SessionConflict struct {
 // enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string, now time.Time) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
 	_, err = storetext.LiveRead(ctx, q, func() (struct{}, error) {
-		rows, err := q.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
+		rows, err := q.Query(ctx, `with over_tokens as materialized (`+storetext.ShownOverTokens+`)
 			select token, session, session_file,
 				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'session', '') else '' end,
 				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'sessionFile', '') else '' end
 			from (
-				select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.retired
+				select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.over
 				union all
-				select c.token, c.session, c.session_file, c.abandoned_session from retired_tokens r
+				select c.token, c.session, c.session_file, c.abandoned_session from over_tokens r
 				cross join lateral (select token, session, session_file, abandoned_session from claims where token = r.token offset 0) c
 			) shown order by token collate "C"`, project, dispatchProject, now)
 		if err != nil {

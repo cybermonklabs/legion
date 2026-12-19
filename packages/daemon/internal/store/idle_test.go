@@ -1204,12 +1204,12 @@ func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 }
 
 // StandsForUnstartedClaim is whether an issue still asks a claim no start has run against to stand,
-// so the outbox's start retires it where it no longer does (internal/daemon's
-// retireUnstartedOfLeftIssue). An issue in the workflow stands, and its own root's; one that left
-// it, and a member of a tree that lingers, do not. An open production check keeps its issue
-// standing, so a look's unstarted tester claim is not retired by another start. A retro after the
-// close is not counted: a workflow claim of a closed issue a retro holds is retired, since the
-// retro's own start, not a workflow start, runs after the close.
+// so the outbox's start that has just stored such a claim finishes without acting where the issue
+// no longer does (internal/daemon's leftWithUnstartedClaims). An issue in the workflow stands, and
+// its own root's; one that left it, and a member of a tree that lingers, do not. An open
+// production check keeps its issue standing, so a look's unstarted tester claim does not stop
+// another start. A retro after the close is not counted: the retro's own start, not a workflow
+// start, runs after the close.
 func TestStandsForUnstartedClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

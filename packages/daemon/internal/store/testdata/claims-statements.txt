@@ -68,11 +68,12 @@ internal/store Store.BuildClaimIndexes 1 index-build
 internal/store Store.ClaimActivity 1 token
 internal/store Store.ClaimByBootTokenHash 1 boot-hash
 internal/store Store.ClaimIssue 1 token
+internal/store Store.ClaimLive 1 token
 internal/store Store.ClaimOfProjectTx 1 token
 internal/store Store.ClaimRole 1 token
 internal/store Store.ClaimStatesIn 1 issue
 internal/store Store.ClaimStep 1 token
-internal/store Store.ClaimUnretired 1 token
+
 internal/store Store.ConfirmPodRelease 1 issue
 internal/store Store.EveryClaimOfProjectTx 1 project
 internal/store Store.GrantClaim 1 issue

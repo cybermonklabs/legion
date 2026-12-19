@@ -77,7 +77,7 @@ func podRepository(ctx context.Context, rt runtime.Runtime, claims iter.Seq[supe
 }
 
 // tickIdle decides every pod of the project on the daemon's own period (idleTickInterval): the
-// release of a pod no claim owns, whose every claim is failed, retired or suspended
+// release of a pod no claim owns, whose every claim is failed or queued
 // (releaseUnownedPods), and the close of the pod of a child that left the workflow while its tree
 // runs on (closeLeftPods). It returns at once — running no ticker at all — on a runtime that runs
 // no pod per issue (attachPodPass), which has no pod to release.
@@ -102,7 +102,7 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
 }
 
 // releaseUnownedPods decides each pod of the project that no claim of its issue can use: an
-// issue whose every claim is failed, retired or suspended holds a pod no role can take a turn
+// issue whose every claim is failed or queued holds a pod no role can take a turn
 // in, and the pod's reservation with it (2 CPU and 8 GiB at the defaults), and this is the pass
 // that releases it. One issue's failure is logged and the rest are decided: a release is a saving
 // and never a correctness step. A start whose pod was built before its role waits on this
@@ -674,7 +674,7 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 // teardown (record.IssueRelease), which deletes the pod, its disk and its Sandbox, or, for a
 // Sandbox that owns the issue's kept volume, the pod and the Secrets alone
 // (runtime.IssueReleaser). There are no role stops, because every claim of the issue is already
-// failed, retired or suspended. A release that deletes the disk (decision.Read) runs the workspace
+// failed or queued. A release that deletes the disk (decision.Read) runs the workspace
 // check first (record.IssueWorkspaceCheck, Launcher): no role process runs in the pod, so its
 // launcher reads the workspace, and a read that finds work that origin does not hold, or that
 // cannot be made, declines the release and keeps the pod (checkIssueWorkspace, R6 of

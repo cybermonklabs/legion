@@ -40,7 +40,7 @@ import (
 // row to a role neither defines, one a restart since it was queued dropped among them, is no
 // longer delivered. Role-message rows run in no order of the issue's, so a hold still queued
 // behind its landed would otherwise tell the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the launch and the publish - is deliverHeld's, as
+// What follows - a claim that failed, the launch and the publish - is deliverHeld's, as
 // it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
@@ -112,7 +112,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
 		attributes: attributes,
-		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
+		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed",
 		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
 		creditUnnamedHolder: ask, reviews: reviews,
 		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
@@ -123,7 +123,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 // (record.Store.FinishLeasedOutbox), reads there the claim of token, the claim the row reached,
 // and hands the workflow the row's payload, token, whether the row was delivered, told, the launch
 // the delivery reached (0 for a row that ends undelivered), and the claim's launch as read under
-// the lock, 0 where the claim has failed or retired or the daemon supervises none
+// the lock, 0 where the claim has failed or the daemon supervises none
 // (workflow.MergeForwardAskEnded). A ready applied before the lock was taken is one the claim read
 // shows the launch of, since a launch's ready comes after the decision that relaunched the claim
 // published that launch (supervise.Machine.View); one applied after it finds the row gone. The

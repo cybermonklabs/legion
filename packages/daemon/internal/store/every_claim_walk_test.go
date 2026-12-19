@@ -270,11 +270,11 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 }
 
 // pendingTreeClaimsWaitsForSecondClaim admits two claims of the implementer of the lingering tree,
-// the role's own and a numbered agent's, retires the own claim, and reserves the tree's cleanup. The
-// cleanup (CleanupReservedTree) waits, releasing nothing, for each claim of the tree that has not
-// retired (pendingTreeClaims), so it waits on the second claim, still queued. A census narrowed to
-// the role's own token sees only the retired own claim, and the release deletes the tree's
-// resources under the second claim.
+// the role's own and a numbered agent's, ends the own claim's session, and reserves the tree's
+// cleanup. The cleanup (CleanupReservedTree) waits, releasing nothing, for each claim of the tree
+// that still runs or whose launch is under way (pendingTreeClaims), so it waits on the second claim,
+// launching. A census narrowed to the role's own token sees only the own claim, which runs
+// nothing, and the release deletes the tree's resources under the second claim.
 func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -283,7 +283,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	own := supervise.Claim{Token: rootToken(claim.RoleImplementer), Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}
 	second := own
-	second.Token = secondAgentClaimToken(t, claim.RoleImplementer)
+	second.Token, second.State = secondAgentClaimToken(t, claim.RoleImplementer), supervise.StateLaunching
 	bound, err := st.AdmitClaim(ctx, own)
 	if err != nil {
 		t.Fatalf("admit the own claim %s: %v", own.Token, err)
@@ -293,7 +293,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	}
 	bound.State = supervise.StateQueued
 	if err := st.PutClaim(ctx, bound); err != nil {
-		t.Fatalf("retire the own claim %s: %v", own.Token, err)
+		t.Fatalf("end the own claim's session %s: %v", own.Token, err)
 	}
 	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved {
@@ -301,7 +301,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	}
 	releaser := &countingReleaser{}
 	err = st.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser)
-	if !errors.Is(err, wait.ErrWaiting) || releaser.calls != 0 || !strings.Contains(err.Error(), string(second.Token)+":"+string(supervise.StateQueued)) {
+	if !errors.Is(err, wait.ErrWaiting) || releaser.calls != 0 || !strings.Contains(err.Error(), string(second.Token)+":"+string(supervise.StateLaunching)) {
 		t.Fatalf("the cleanup of %s = %v after %d releases; want a wait naming the second claim %s and no release: the cleanup waits for every claim of the tree",
 			rootIssue, err, releaser.calls, second.Token)
 	}

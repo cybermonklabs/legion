@@ -39,7 +39,7 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 // and asks its worker nothing (supervise's refreshPlugin, relaunchStale) — but the daemon this
 // one replaces could, and a round nobody ends holds the claim's next task behind it for ever:
 // the round's own answer is what releases that task, and no sweep of this release opens, carries
-// or ends a plugin round at all (reconcilePodUpdates reads pod rounds). So the boot ends them,
+// or ends a plugin round at all (walkPodUpdates reads pod rounds). So the boot ends them,
 // once, over the claims it read from the store.
 //
 // The end takes the claim out of the round whole: the ask the round left unread goes, every
@@ -57,11 +57,11 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 // claim as its machine last published it, which still shows the round until the machine has
 // decided this end, so either pass can find the round standing.
 //
-// A retired claim is posted nothing it needs: its round went with it (supervise's retire calls
-// clearUpdate), and the end is ignored in that state anyway. A worker that answers such a round
+// A queued claim is posted nothing it needs: its round went with the end of its session
+// (supervise's letGo calls clearUpdate), and the end is ignored in that state anyway. A worker that answers such a round
 // after this boot — a turn that was in flight when the daemon restarted — is refused as
 // supervise's podUpdateSignalled already refuses an answer for a round its claim is not in:
-// nothing is recorded, and the claim is neither failed nor retired for it.
+// nothing is recorded, and the claim does not fail for it.
 //
 // One line is written for the pass, with the number of claims it found, because that number is
 // what an operator reads this boot's inheritance by; a daemon that finds none writes nothing,
@@ -285,7 +285,7 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 // — which is the one thing the count exists not to do.
 //
 // A claim in a pod round is out of the set, whatever contract it records (InPodRound). That
-// round is carrying it, and the process is replaced when the round ends (reconcilePodUpdates),
+// round is carrying it, and the process is replaced when the round ends (walkPodUpdates),
 // so a StalePlugin post would relaunch mid-turn a claim the round is waiting on and take the
 // pod's replacement its answer; the count says the same, because a claim the pass will not
 // post is not work the lane has left.
@@ -396,13 +396,13 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not
 // prove an unrecorded launch's pane is gone, so callers must not launch the claim again until this
 // returns true. Each attempt reads the claims as they are now: a later retry must know the claims
-// suspended or retired since boot as they are, not as the boot read them. It reads the live claims
-// alone (store.LiveClaims): the runtime is told of every claim that is not retired (knownClaims).
+// whose session ended since boot as they are, not as the boot read them. It reads the live claims
+// alone (store.LiveClaims): the runtime is told of every live claim (knownClaims).
 func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
 		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
-			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims), 0)
+			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims, nil), 0)
 		}
 		if err == nil {
 			return true
@@ -427,16 +427,19 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 }
 
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
-// the claims the daemon has not retired, once it has idled past the grace, releases each hold a
+// the daemon's live claims, once it has idled past the grace, releases each hold a
 // pod replacement put on a claim's process whose act the runtime reads as not made
 // (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
 // without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
-// needs — carries every update round a step (reconcilePodUpdates), and ends the turn of every claim
-// whose agent has stopped stepping (backstopStalledTurns). All four ride the sweep because it is
-// the one periodic pass that already reads the claims, rather than running a timer of their own;
-// its minute is far below the smallest backstop bound a configuration can hold. Every one of them
-// takes the one list sweepClaims reads. A worker's silence is no part of it: each claim between
-// turns holds a deadline the daemon wakes at (runSilenceDeadlines).
+// needs — and ends the turn of every claim whose agent has stopped stepping
+// (backstopStalledTurns). All four ride the sweep because it is the one periodic pass that already
+// reads the claims, rather than running a timer of their own; its minute is far below the smallest
+// backstop bound a configuration can hold. Every one of them takes the one list sweepClaims reads.
+// A pass starts at a tick once the pass before it has ended, so a slow step drops ticks rather
+// than overlapping passes, and each pass logs how long each step took. A worker's silence is no
+// part of it: each claim between turns holds a deadline the daemon wakes at
+// (runSilenceDeadlines). Nor are the update rounds: their asks and decisions run on a goroutine of
+// their own (schedulePodUpdates), so none of them waits for this pass or its runtime calls.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -446,47 +449,70 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		claims, err := s.sweepClaims(ctx)
+		started := time.Now()
+		claims, unread, err := s.sweepClaims(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("reconcile orphans: read the claims", "error", err)
 			}
 			continue
 		}
-		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
+		claimsSeconds := time.Since(started).Seconds()
+		step := time.Now()
+		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
+		orphans := time.Since(step).Seconds()
+		step = time.Now()
 		s.reconcilePodReplacementHolds(ctx, claims)
+		holds := time.Since(step).Seconds()
+		step = time.Now()
 		s.refreshStalePlugins(ctx, claims, "sweep")
-		s.reconcilePodUpdates(ctx, claims)
+		plugins := time.Since(step).Seconds()
+		step = time.Now()
 		s.backstopStalledTurns(ctx, claims)
+		if ctx.Err() != nil {
+			return
+		}
+		completed := time.Now()
+		s.log.Info("supervise: orphan sweep completed",
+			"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
+			"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "replacementHoldsSeconds", holds,
+			"pluginRefreshSeconds", plugins, "backstopSeconds", completed.Sub(step).Seconds())
 	}
 }
 
-// sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every
+// sweepClaims is the list of claims that the orphan sweep (reconcileOrphans) and the pod-update
+// scheduler (schedulePodUpdates) each read once a pass, and that every consumer of either takes: every
 // claim live at the read, through claims_live (store.LiveClaims), and a queued entry for each
 // machine the supervisor holds when that read returns whose token the read lacks, carrying the
 // identity its machine publishes (project, tree, issue, role, generation) and no step and no
-// activity of its own, all in token byte order.
+// activity of its own, all in token byte order; and the tokens of those machine-only entries
+// (unread).
 //
-// A token the read lacks was made after it, so a claim made during the read can appear a sweep
-// early, as a queued entry with no process. The plugin refresh and the replacement recovery judge
-// each token by its machine as it stands when they run (refreshStalePlugins, finishReplacements),
-// the hold recovery reads each entry's hold and, where it differs, the hold its token's machine
-// publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
-// none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
-// its listed state, so they pass a machine-only entry over as they pass over any claim that runs
-// nothing.
-func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
+// A token the read lacks is over at the read (a queued claim of an issue that left the workflow for
+// good, whose machine the supervisor still holds), or was made after it, so a claim made during the
+// read can appear a sweep early, as a queued entry with no process. The orphan reconciliation is
+// told of the read's claims alone (knownClaims), as it was told of every claim that was not retired
+// before the claim words, when each machine-only entry was listed retired: an over claim's resources
+// go, and a claim made during the read is known from the next sweep on, inside the reconciliation's
+// grace. The plugin refresh and the replacement recovery judge each token by its machine as it
+// stands when they run (refreshStalePlugins, finishReplacements), the hold recovery reads each
+// entry's hold and, where it differs, the hold its token's machine publishes when it runs
+// (reconcilePodReplacementHolds), so a machine-only entry, which carries none, is judged by its
+// machine, and the stall backstop and the silence pass judge each claim by its listed state, so
+// they pass a machine-only entry over as they pass over any claim that runs nothing.
+func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	machines := s.supervisor.supervised()
 	listed := make(map[claim.Token]struct{}, len(live)+len(machines))
 	for _, c := range live {
 		listed[c.Token] = struct{}{}
 	}
+	unread := map[claim.Token]bool{}
 	// The read lacks at least the machines past its own count, so the list grows by that many
 	// entries at once.
 	claims := slices.Grow(live, max(0, len(machines)-len(live)))
@@ -496,11 +522,12 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error
 			continue
 		}
 		listed[published.Token] = struct{}{}
+		unread[published.Token] = true
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
 			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,
 		})
 	}
 	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
-	return claims, nil
+	return claims, unread, nil
 }

@@ -9,14 +9,15 @@ package daemon
 // claimEvent). Each wake judges the rows due (wakeDueQuiet, judgeQuietRow): the first judgment
 // with a role process in the pod reads the pod's drift, and a pod whose drift holds the image
 // (runtime.DriftImage) and opens no round is replaced where it is quiet, by a round's own call
-// (replaceForRound): the read of the workspace before it, the record written before the call, the
-// last word under the pod's launch turn and the finish after it. Each role pushes its own work at
-// the end of each turn, so the replacement saves nothing: a read that finds work origin does not
-// hold, or that fails, keeps the pod (roundKeeps). A refusal that time ends moves the row to a
-// retry a minute on, and a row is deleted only on evidence its obligation is over: the claims or
-// the Sandbox name another pod, or none, or the pod's drift is not this path's. It asks no role
-// anything, records no round on any claim and takes no part in the minute walk
-// (reconcilePodUpdates). Every other kind of drift that drains waits for the pod to be next made.
+// (replaceForRound) on a goroutine of its own, so one issue's replacement holds back no other
+// issue's: the read of the workspace before it, the record written before the call, the last word
+// under the pod's launch turn and the finish after it. Each role pushes its own work at the end of
+// each turn, so the replacement saves nothing: a read that finds work origin does not hold, or that
+// fails, keeps the pod (roundKeeps). A refusal that time ends moves the row to a retry a minute on,
+// and a row is deleted only on evidence its obligation is over: the claims or the Sandbox name
+// another pod, or none, or the pod's drift is not this path's. It asks no role anything, records no
+// round on any claim and takes no part in the walk of the update rounds (walkPodUpdates). Every
+// other kind of drift that drains waits for the pod to be next made.
 
 import (
 	"context"
@@ -167,7 +168,7 @@ func (s *supervision) runQuietReplacements(ctx context.Context) {
 // no drift: each row is judged at its first wake with a role process in its pod. It answers false
 // where a read or the write failed, which it logs.
 func (s *supervision) startQuietReplacements(ctx context.Context) bool {
-	claims, err := s.sweepClaims(ctx)
+	claims, _, err := s.sweepClaims(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read the claims to write the quiet replacements of this start; the daemon tries again", "error", err)
@@ -193,10 +194,12 @@ func (s *supervision) startQuietReplacements(ctx context.Context) bool {
 }
 
 // wakeDueQuiet judges each quiet replacement row due now, in issue order (judgeQuietRow), moves
-// each to the moment it answers or deletes it, and answers the earliest row left. A move or a
-// delete is made only where no event pulled the row since the pass read it (store.QuietDue.Pulls),
-// so an event that came during a long judgment is not overwritten. A failed read, or a failed move
-// or delete, makes the loop wait a retry before its next pass.
+// each to the moment it answers or deletes it, and answers the earliest row left. A judgment that
+// lets a replacement through starts it on a goroutine of its own and goes on to the next row, so a
+// replacement that waits its pod out holds back no other issue's. A move or a delete is made only
+// where no event pulled the row since the pass read it (store.QuietDue.Pulls), so an event that came
+// during a long judgment is not overwritten. A failed read, or a failed move or delete, makes the
+// loop wait a retry before its next pass.
 func (s *supervision) wakeDueQuiet(ctx context.Context) (time.Time, bool) {
 	now := s.plan.clock.Now()
 	retry := now.Add(s.deadlineRetry())
@@ -254,10 +257,12 @@ func (s *supervision) wakeDueQuiet(ctx context.Context) (time.Time, bool) {
 //  6. a project's pause, a pod that is not quiet (quietReading: an update round a claim records
 //     makes it not quiet, since the round owns the pod), a standing replacement record of the
 //     issue, or a keep of the pod (podKeepStands): a retry;
-//  7. the limit on openings (takeQuietOpening): the moment it frees;
-//  8. otherwise the replacement is made (replaceQuietPod), and the row is judged again a retry on:
-//     the claims or the Sandbox then name the pod that replaced it, which ends the row, or the call
-//     took nothing and the row tries again.
+//  7. a replacement of the issue's pod that runs now (beginPodReplacement): a retry;
+//  8. the limit on openings (takeQuietOpening): the moment it frees;
+//  9. otherwise the replacement is started on a goroutine of its own (replaceQuietPod), registered
+//     active until its finish has returned, and the row is judged again a retry on: the claims or
+//     the Sandbox then name the pod that replaced it, which ends the row, or the call took nothing
+//     and the row tries again.
 func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue) (time.Time, bool) {
 	retry := func() (time.Time, bool) { return s.plan.clock.Now().Add(s.deadlineRetry()), true }
 	claims, err := s.supervisor.IssueClaims(ctx, d.Issue)
@@ -326,10 +331,22 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue) (tim
 		}
 		return retry()
 	}
+	if !s.beginPodReplacement(d.Issue) {
+		return retry()
+	}
 	if frees, ok := s.takeQuietOpening(clock.now); !ok {
+		s.endPodReplacement(d.Issue)
 		return frees, true
 	}
-	s.replaceQuietPod(ctx, *d, told, live, through, clock)
+	// The loop that judges this row is counted in s.wg until it returns, so this Add is never
+	// made after stop's Wait has seen the count reach zero.
+	due := *d
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer s.endPodReplacement(due.Issue)
+		s.replaceQuietPod(store.ForConcurrentWorker(ctx), due, told, live, through, clock)
+	}()
 	return retry()
 }
 
@@ -360,33 +377,12 @@ func (s *supervision) takeQuietOpening(now time.Time) (time.Time, bool) {
 	return time.Time{}, true
 }
 
-// quietCallRuns says whether issue's quiet replacement's call runs now, and sets it to runs where
-// set is true: a record of such a call is not the finish's to read (finishReplacements), since the
-// call has not yet taken the pod's launch turn.
-func (s *supervision) quietCallRuns(issue string, set, runs bool) bool {
-	s.podUpdateMu.Lock()
-	defer s.podUpdateMu.Unlock()
-	if set {
-		if s.quietCalls == nil {
-			s.quietCalls = map[string]bool{}
-		}
-		if runs {
-			s.quietCalls[issue] = true
-		} else {
-			delete(s.quietCalls, issue)
-		}
-	}
-	return s.quietCalls[issue]
-}
-
 // replaceQuietPod replaces d's pod through a role's process, through (ReplacePod), by the round's
 // call (replaceForRound), whose last word reads the quiet again under the pod's launch turn
-// (quietReplacementDue). The call is marked as running while it runs (quietCallRuns).
+// (quietReplacementDue). Its caller registers it active while it runs (beginPodReplacement).
 func (s *supervision) replaceQuietPod(ctx context.Context, d store.QuietDue, told, live []supervise.Claim, through supervise.Claim, clock roundClock) {
 	round := supervise.PodRound(d.Pod)
 	s.log.Info(quietReplacementLine, "issue", d.Issue, "round", round, "pod", d.Pod, "reasons", d.Reasons)
-	s.quietCallRuns(d.Issue, true, true)
-	defer s.quietCallRuns(d.Issue, true, false)
 	s.replaceForRound(ctx, podReplacement{issue: d.Issue, round: round, pod: d.Pod, reasons: d.Reasons, quiet: true},
 		s.plan.clock.Now(), told, live, nil, clock, roundCall{
 			process: podKnown(through),

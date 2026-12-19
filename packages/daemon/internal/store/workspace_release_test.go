@@ -640,7 +640,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = null where issue = $1 and state in ('retired', 'failed')`,
+	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = null where issue = $1 and state = 'failed'`,
 		rootIssue, at.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}

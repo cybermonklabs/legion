@@ -292,7 +292,7 @@ type RoleClaim struct {
 }
 
 // RunsNothing is whether the claim has no process of its own, running or coming up: queued,
-// failed or retired (supervise.Claim.RunsNothing, read off the state alone).
+// or failed (supervise.Claim.RunsNothing, read off the state alone).
 func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):

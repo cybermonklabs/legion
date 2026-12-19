@@ -95,7 +95,7 @@ type Runtime interface {
 	// Validate is an error, and nothing of its claim is ended: tmux, which knows a claim's
 	// processes only by the locators it is given, then ends nothing at all. The sandbox deletes no
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
-	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
+	// no controller Sandbox whose claim the store holds live when the delete is decided.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon

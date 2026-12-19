@@ -380,8 +380,10 @@ type RoleHolder struct {
 }
 
 // RoleHolders is the session of each claim of issue that holds its role, one for each claim: a claim whose
-// state holds it (supervise.HoldsRole, roleHoldingStates) and that records a session it holds. It
-// is what a role-holder publication sends.
+// state holds it (supervise.HoldsRole, roleHoldingStates), that records a session it holds, and that
+// is not over. An over claim, queued on an issue that left the workflow for good, publishes no
+// holder, and the boot republishes no issue for it
+// (RecentClaimIssues). It is what a role-holder publication sends.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the
@@ -401,7 +403,7 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	rows, err := tx.Query(ctx, `select c.token, c.project, c.role, c.session, c.session_file from claims c
 		where c.issue = $1 and c.session <> ''
-			and c.state = any($2)
+			and c.state = any($2) and not c.over
 		order by c.role`, issue, roleHoldingStates)
 	if err != nil {
 		return nil, fmt.Errorf("read the role holders of %s: %w", issue, err)
@@ -540,7 +542,7 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 	rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
 			live_issues as materialized (
 				select c.issue from claims c
-				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
+				where not c.over and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
 					and c.issue collate "C" < ($2 || '.') collate "C"
 					and (c.updated_at >= $4 or c.state = any($5))
 				order by c.issue collate "C"
@@ -552,11 +554,11 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 					select key from issues where tree = roots.key and project = $2 offset 0
 				) i cross join lateral (
 					select issue, updated_at from claims where issue collate "C" = i.key collate "C"
-						and strpos(issue, '-') > 0 and retired offset 0
+						and strpos(issue, '-') > 0 and over offset 0
 				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $4
 				union all
 				select c.issue from tree_lifecycles l cross join lateral (
-					select issue, updated_at from claims where tree = l.tree and retired offset 0
+					select issue, updated_at from claims where tree = l.tree and over offset 0
 				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
 					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
 			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates)

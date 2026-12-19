@@ -824,7 +824,7 @@ func (m *Machine) podStartFailed(hold *podHold) {
 // records. A claim still booting with that load's process is loading still. One registered or
 // later with it settles: its load ends podLoadSettle after the registration, at a timer of the
 // gate's own (PodStarts.settle), and the record is dropped once the gate says that settle ended
-// it, which writes nothing here. Anything else ends the load now: a claim suspended or retired,
+// it, which writes nothing here. Anything else ends the load now: a claim suspended or queued,
 // or one whose process ended — it died, its claim failed, or a relaunch moved the claim past it —
 // during its load or its settle alike. A process the runtime has reported gone ended its load
 // whatever state the claim still reads (processGone): a relaunch the wake pacing parks keeps the

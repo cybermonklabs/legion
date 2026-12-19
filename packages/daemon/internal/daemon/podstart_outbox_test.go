@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // podStopBound is how much real time a stop of a claim waiting at its pod's gate may take, from
@@ -179,7 +180,10 @@ func runsPromptly(t *testing.T, runner *outbox, what string, row record.OutboxRo
 // held, the outbox runner its stop rows run through, the runtime, and the log of its machines,
 // whose starts go through one pod start gate (podGated). tree is whether its tree's lifecycle is
 // opened, as admission opens it: a tree close of a tree with none reserves no cleanup and is
-// decided on the claim alone (reservedTreeClose), which is the close that reads the claim.
+// decided on the claim alone (reservedTreeClose), which is the close that reads the claim. A start
+// row of a claim queued over the session it kept provisions the issue's workspace before it
+// relaunches the claim (outbox's supervise), as every start of such a claim does, so the runner's
+// provision act answers a workspace of a temporary directory.
 type podStopRig struct {
 	pool   *store.Pool
 	st     *store.Store
@@ -203,7 +207,10 @@ func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {
 	}
 	st := outboxTreeStore(t, pool, roots...)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
-		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger()}
+		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue.Key}, nil
+		}}}
 	return &podStopRig{pool: pool, st: st, sup: sup, runner: runner, rt: rt, logs: logs}
 }
 
