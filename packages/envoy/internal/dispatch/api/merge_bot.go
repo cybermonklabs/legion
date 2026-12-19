@@ -59,9 +59,9 @@ type mergeBotShadowV2 struct {
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
 // Judgement is the database-issued number of the pass that judged it (mergebot.Group.Judgement):
 // Dispatch orders a day's groups by it, then by pass_at and id (DayGroups), and so does the latest
-// group at or before a time (GroupAtOrBefore), since pass_at is a pod's clock and two pods' clocks
-// can disagree. A recheck of the same judgement that changed the group has its judgement and a
-// later pass_at. Waits is why the group, once its staging passes, does not land yet:
+// group at or before a time (GroupAtOrBefore). A recheck of the same judgement that changed the
+// group has its judgement and a later pass_at. Waits is why the group, once its staging passes,
+// does not land yet:
 // ruleset_not_cut_over while the rules GitHub applies to the default branch do not require
 // merge-bot from the bot's App or still hold a merge_queue rule; null where nothing holds it back.
 type mergeBotGroupV2 struct {
