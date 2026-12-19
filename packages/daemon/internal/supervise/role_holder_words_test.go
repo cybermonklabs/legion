@@ -52,7 +52,7 @@ func TestAForgetRefusalPrintsTheListenersHolderStateAsTheRuleReadsIt(t *testing.
 		body   string
 	}{
 		{"live holder", http.StatusOK, `{"holder":"` + session + `","holder_state":"` + state + `","last_seen":1}`},
-		{"lapsed holder", http.StatusNotFound, `{"reason":"holder_lapsed","holder":"` + session + `","holder_state":"` + state + `"}`},
+		{"lapsed holder", http.StatusNotFound, `{"error":"role holder lapsed; claim retained","reason":"holder_lapsed","holder":"` + session + `","holder_state":"` + state + `"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := forgetAgainst(t, tc.status, tc.body)
@@ -94,7 +94,7 @@ func TestAForgetDecidesOnTheListenersHolderAsItCame(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"holder":"` + tc.holder + `","holder_state":"unresponsive","last_seen":1}`
 			if tc.status == http.StatusNotFound {
-				body = `{"reason":"holder_lapsed","holder":"` + tc.holder + `","holder_state":"unresponsive"}`
+				body = `{"error":"role holder lapsed; claim retained","reason":"holder_lapsed","holder":"` + tc.holder + `","holder_state":"unresponsive"}`
 			}
 			err := forgetAgainst(t, tc.status, body)
 			if tc.admitted {
