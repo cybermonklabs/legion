@@ -1,0 +1,36 @@
+module(name = "shared_fixture")
+
+bazel_dep(name = "rules_distroless", version = "0.9.4")
+
+apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+apt.sources_list(
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261201T000000Z"],  # relock:fixture
+    suites = ["trixie", "trixie-updates"],
+    components = ["main"],
+    architectures = ["amd64"],
+)
+apt.sources_list(
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261201T000000Z"],  # relock:fixture,twin
+    suites = ["trixie-security"],
+    components = ["main"],
+    architectures = ["amd64"],
+)
+
+# Another entry's source, which the fixture's relock leaves alone.
+apt.sources_list(
+    types = ["deb"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261101T000000Z"],  # relock:other
+    suites = ["bookworm"],
+    components = ["main"],
+    architectures = ["amd64"],
+)
+apt.install(
+    dependency_set = "fixture_apt",
+    suites = ["trixie", "trixie-updates", "trixie-security"],
+    packages = ["libc6"],
+)
+use_repo(apt, "fixture_apt")
+
+include("//image:rows.MODULE.bazel")

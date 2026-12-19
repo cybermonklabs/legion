@@ -15,10 +15,10 @@
 #                               against b's code: a negative control. A c that deletes or renames
 #                               a file there is refused, since the copy would leave it in place.
 #
-# It downloads Go and Bun at the versions that tree pins and checks each against the SHA-256 the
-# tree pins beside it (below), then runs `bun install --frozen-lockfile --ignore-scripts`, the Go
-# build of the server, `build:contracts` and `build:web`, and then, from packages/dispatch, with
-# the image's PostgreSQL 18:
+# It downloads Go and Bun at the versions that tree pins and checks each against a SHA-256 (below),
+# then runs `bun install --frozen-lockfile --ignore-scripts`, the Go build of the server,
+# `build:contracts` and `build:web`, and then, from packages/dispatch, with the image's
+# PostgreSQL 18:
 #
 #   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
 #     --config e2e/playwright.config.ts --project=chromium --workers=1 \
@@ -35,12 +35,12 @@
 # no checkout, so the shell its container runs is written into the manifest here.
 #
 # The toolchain is the checked-out tree's own, so a run after the merge builds with what the merged
-# commit pins and no value of the caller's can drift from it. Go is `ARG GO_VERSION` of
-# packages/daemon/docker/worker.Dockerfile, its go.dev tarball held to `ARG GO_SHA256` beside it;
-# Bun is .bun-version, its release binary held to the digest of the bun-linux-x64 row of
+# commit pins and no value of the caller's can drift from it. Go is the release the root go.work
+# names, installed by the tree's .github/scripts/go-install-archive.sh, which takes the version
+# from go.work and the archive's SHA-256 from go.dev's listing, as actions/setup-go and Bazel's
+# go_sdk do; Bun is .bun-version, its release binary held to the digest of the bun-linux-x64 row of
 # .github/ci-tools.yaml, whose version must be .bun-version's, both read through the tree's
-# .github/scripts/ci-tools.sh, as .github/actions/setup-bun reads them. Each file pins a version
-# and its digest together.
+# .github/scripts/ci-tools.sh, as .github/actions/setup-bun reads them.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, compute class, storage class, bucket and
@@ -358,7 +358,7 @@ steps() {
   export GOPATH=$S/gopath GOCACHE=$S/gocache GOTOOLCHAIN=local
   export BUN_INSTALL_CACHE_DIR=$S/bun-cache
   mkdir -p "$HOME" "$TMPDIR" "$S/tools/bin"
-  export PATH="$S/tools/bin:$S/tools/go/bin:$PATH"
+  export PATH="$S/tools/bin:$PATH"
   # phase <stage> <text>: a heading in the log, and the stage the run has reached.
   phase() { echo "$1" > "$OUT/stage"; printf '\n=== %s %s\n' "$(date -u +%FT%TZ)" "$2"; }
   disk() { df -h "$S" | sed 's/^/disk: /'; }
@@ -428,15 +428,10 @@ steps() {
   fi
   sha256sum "$DSJ_SPEC" | tee -a "$OUT/run.txt"
 
-  # 2. Go and Bun, at the versions the tree pins, each held to the digest it pins beside it.
+  # 2. Go and Bun, at the versions the tree pins, each held to a SHA-256. go-install-archive.sh
+  #    writes the environment and the PATH entry a runner's step would get into files, which are
+  #    read back here, as tools/models/internal/buildjob's Job reads them.
   phase tools "Go and Bun, as the tree pins them"
-  dockerfile=packages/daemon/docker/worker.Dockerfile
-  go_version=$(awk -F= '$1 == "ARG GO_VERSION" { print $2; exit }' "$dockerfile")
-  go_sha256=$(awk -F= '$1 == "ARG GO_SHA256" { print $2; exit }' "$dockerfile")
-  if ! [[ $go_version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $go_sha256 =~ ^[0-9a-f]{64}$ ]]; then
-    echo "$dockerfile pins no ARG GO_VERSION and ARG GO_SHA256 this run reads: [$go_version] [$go_sha256]"
-    return 1
-  fi
   bun_version=$(tr -d '[:space:]' < .bun-version)
   # The tree's one reader of .github/ci-tools.yaml, as .github/actions/setup-bun reads it. It reads
   # the manifest with python3's yaml, which the image carries.
@@ -447,12 +442,17 @@ steps() {
     echo ".github/ci-tools.yaml's bun-linux-x64 row pins Bun [$bun_row_version], not .bun-version's $bun_version"
     return 1
   fi
-  echo "go=$go_version sha256 $go_sha256 (the tarball)" | tee -a "$OUT/run.txt"
+  GITHUB_ENV=$S/tools/go.env GITHUB_PATH=$S/tools/go.path RUNNER_TEMP=$S/tools \
+    bash .github/scripts/go-install-archive.sh go.work
+  set -a
+  # shellcheck source=/dev/null # written by go-install-archive.sh
+  . "$S/tools/go.env"
+  set +a
+  go_path=$(cat "$S/tools/go.path")
+  export PATH="$go_path:$PATH"
+  go_version=$(go env GOVERSION)
+  echo "go=$go_version (the release go.work names)" | tee -a "$OUT/run.txt"
   echo "bun=$bun_version sha256 $bun_sha256 (the binary)" | tee -a "$OUT/run.txt"
-  curl -fsSL --retry 3 -o "$S/tools/go.tgz" "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz"
-  echo "$go_sha256  $S/tools/go.tgz" | sha256sum -c -
-  tar -C "$S/tools" -xzf "$S/tools/go.tgz"
-  rm -f "$S/tools/go.tgz"
   go version
   curl -fsSL --retry 3 -o "$S/tools/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/bun-linux-x64.zip"
   unzip -q -o "$S/tools/bun.zip" -d "$S/tools"

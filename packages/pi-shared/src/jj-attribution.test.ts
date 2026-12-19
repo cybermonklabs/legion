@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { memoryRoot } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";

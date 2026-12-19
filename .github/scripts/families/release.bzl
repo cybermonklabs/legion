@@ -100,6 +100,9 @@ def release_targets():
             "//:.github/workflows/release.yaml",
             "//:.github/workflows/release-envoy-listener.yaml",
             "//packages/pi-legion:.changie.yaml",
+            # relock-verify writes the relock's marked lines and rows in the run, and relock-tree
+            # writes them again from its upload: the relock-tree cases hold both to this fixture.
+            "//tools/bazelci/cmd/relock-verify:shared_fixture",
         ],
         tools = [
             "changie",

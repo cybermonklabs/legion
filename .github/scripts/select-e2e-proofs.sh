@@ -86,7 +86,6 @@ def as_given(value):
 # added here is a key every hosted row must then carry, with a value of that kind.
 MATRIX = (
     Key("script", "a string", a_string, as_given),
-    Key("go_version_file", "a string", a_string, as_given),
     Key("apt", "a list of strings", a_list_of_strings, " ".join),
     Key("bun", "a boolean", a_boolean, as_given),
     Key("omp", "a boolean", a_boolean, as_given),

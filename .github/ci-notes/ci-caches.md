@@ -104,8 +104,8 @@ objects. So a family is filled on the architectures its readers run on, which th
 fill job in ci-caches.yaml names, and a leg builds what that runner's readers build, which the
 family's own section below says.
 
-One Go setup per leg: the fill job's setup-go reads the go.mod of the module its family keys on
-(`go-version-file`).
+One Go setup per leg: the fill job's setup-go reads the root go.work (`go-version-file`), which every
+setup-go step of this repository reads.
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -149,8 +149,8 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds
 
-go-daemon keys on packages/daemon/go.mod's Go, the module every job that restores it sets Go up
-from ([its readers](#the-go-families-their-readers-and-their-runners)). Its readers run on
+go-daemon keys on the Go of the root go.work, which every job that restores it sets Go up from
+([its readers](#the-go-families-their-readers-and-their-runners)). Its readers run on
 ubuntu-24.04 alone, so the fill runs on that runner alone, because the key carries the runner's
 architecture. Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
@@ -176,7 +176,7 @@ It built more for readers that read no family now:
 
 ## What the go-envoy fill builds, and why it runs no vet
 
-go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from
+go-envoy keys on the Go of the root go.work, which every job that restores it sets Go up from
 ([its readers](#the-go-families-their-readers-and-their-runners)). Each push fills it again from
 its newest entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 One leg per runner its readers run on.
@@ -411,7 +411,7 @@ The key is the fill's and `release-envoy-infra.yaml`'s, and the same chmod comes
 Only a leg whose part holds that test restores it (`ci-leg.sh restores`).
 
 The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
-`tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
+`tools`, and go-envoy-infra keys on the Go of the root `go.work` and builds in a job of its
 own. Unlike the other families, its key also carries the hash of the workspace and module files
 that choose the module versions it builds (`go.work` and `go.work.sum`, and the `go.mod` and `go.sum`
 of all four modules). A key naming only the Go version would be refreshed only by a Go bump.

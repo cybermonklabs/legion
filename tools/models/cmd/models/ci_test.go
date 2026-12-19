@@ -134,7 +134,7 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	}
 	for _, want := range []string{
 		"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq\n",
-		".github/scripts/go-install-archive.sh tools/go.mod",
+		".github/scripts/go-install-archive.sh go.work",
 		"set -a; . /scratch/go.env; set +a\n",
 		`export PATH="$(cat /scratch/go.path):$PATH" GOWORK=off`,
 		"go -C tools build -o /scratch/models ./models/cmd/models",

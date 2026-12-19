@@ -31,15 +31,16 @@ Each way prints the log of the commits it read and `git status --short`, records
 ## The toolchain
 
 The browser CI image carries no Go and no Bun.
-The Job downloads both at the versions the checked-out tree pins, and checks each against the SHA-256 that the same file pins beside the version:
+The Job downloads both at the versions the checked-out tree pins, and checks each download against a SHA-256:
 
-- Go: `ARG GO_VERSION` of `packages/daemon/docker/worker.Dockerfile`, and its `go.dev/dl` tarball checked against `ARG GO_SHA256` beside it.
+- Go: the release the root `go.work` names, its `toolchain` line first, installed by the tree's `.github/scripts/go-install-archive.sh`, which checks the `go.dev/dl` archive against the SHA-256 of go.dev's own listing, as `actions/setup-go` and Bazel's `go_sdk` take Go from `go.work` and go.dev.
+  The script writes `GOTOOLCHAIN=local` and the Go's `bin` directory into files on the Job's disk, as it does for a runner's later steps, and the Job reads both back into its environment and `PATH`.
+  `run.txt` records the installed release, as `go env GOVERSION` prints it, as `go=`.
 
 - Bun: `.bun-version`, and the binary `bun-linux-x64/bun` of that release's zip checked against the `digest` of the `bun-linux-x64` row of `.github/ci-tools.yaml`, whose `version` must be `.bun-version`'s.
   The Job reads that row and checks the binary through the tree's `.github/scripts/ci-tools.sh` (`ci_tools_field`, `ci_tools_digest` and `ci_tools_verify`), the one reader of that manifest, as `.github/actions/setup-bun` does, with the image's python3 and PyYAML.
 
-Each of those files pins a version and its digest together, and the tree is the one the Job builds, so a run at the merged commit after the merge builds with what that commit pins, and the caller passes no value that could drift from it.
-`packages/envoy/go.mod` names Go's version but no digest.
+The tree is the one the Job builds, so a run at the merged commit after the merge builds with what that commit pins, and the caller passes no value that could drift from it.
 A tree that no longer pins a value the Job reads stops the run in its `tools` stage, naming the file.
 
 ## What the Job runs

@@ -100,7 +100,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         id: go
         with:
-          go-version-file: tools/go.mod
+          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false

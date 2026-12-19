@@ -179,7 +179,7 @@ That is one more reason to run the action in a job of its own, beside the reason
 
 ## The Go toolchain
 
-With no `binary` input (the default), the action installs the Go version that `packages/envoy/go.mod` of this repository names, with `actions/setup-go`.
+With no `binary` input (the default), the action installs the Go version that the root `go.work` of this repository names, with `actions/setup-go`.
 That action adds this Go and `$(go env GOPATH)/bin` to the start of `PATH` and sets `GOTOOLCHAIN=local` for the rest of the caller's job.
 It also adds a problem matcher with the owner `go`, which makes an error annotation of each later line that holds `.go: `, with the rest of the line as its message.
 The check needs no Go matcher.

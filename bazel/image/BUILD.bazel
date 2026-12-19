@@ -1,0 +1,368 @@
+# The rules the images this repository builds with rules_oci share: base_file (defs.bzl), the apt
+# layers (dpkg.bzl), the Go notices (go_notices.bzl) and the release's workspace status
+# (status-release.sh), with their tests. The tests read fixtures of their own: the set
+# @closure_fixture resolves (MODULE.bazel), curl's closure for amd64 and arm64, with a deb row of
+# testdata/row, over a base whose status and path filters are testdata's; an image of three layers
+# built here; a data tar the deb_layer test writes; and Go modules the notices test writes.
+load("@aspect_bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
+load("@closure_fixture//:packages.bzl", CLOSURE_PACKAGES = "PACKAGES")
+load("@rules_distroless//distroless:defs.bzl", "cacerts")
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":defs.bzl", "base_file")
+load(":dpkg.bzl", "apt_set", "deb_layer", "dpkg_db")
+load(":go_notices.bzl", "go_notices")
+load(":testing.bzl", "tool_binary")
+
+# A release's workspace status command (--workspace_status_command=bazel/image/status-release.sh).
+exports_files(
+    ["status-release.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The two platforms an image builds for, which the tests build the apt layers for.
+platform(
+    name = "linux_amd64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+platform(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:arm64",
+    ],
+)
+
+tool_binary(
+    name = "bsdtar",
+    tool = "bsdtar",
+)
+
+tool_binary(
+    name = "jq",
+    tool = "jq",
+)
+
+# status-release.sh run as Bazel runs a status command, in scratch repositories of its own.
+harness_test(
+    name = "status_release_test",
+    src = "status-release.test.sh",
+    data = ["status-release.sh"],
+)
+
+# The image base_file reads in its tests: layer one writes the status, /etc/keep, /etc/gone/file and
+# /etc/removed; layer two removes the status and /etc/removed by whiteouts, hides /etc/gone's
+# entries by an opaque marker and adds /etc/gone/new; layer three writes the status again.
+_LAYER = """
+spec=$$(mktemp -d)/layer.mtree
+{{
+  echo '#mtree'
+  {entries}
+}} > $$spec
+$(BSDTAR_BIN) -cf $@ --format=gnutar --gzip --options 'gzip:!timestamp' @$$spec
+"""
+
+_FILE = "echo './{path} type=file uid=0 gid=0 mode=0644 time=0 contents=$(location testdata/image/{source})'"
+
+[
+    genrule(
+        name = "fixture_layer_" + name,
+        srcs = ["testdata/image/" + source for source in sorted({s: None for s in files.values()})],
+        outs = ["fixture_layer_%s.tar.gz" % name],
+        cmd = _LAYER.format(entries = "\n  ".join([
+            _FILE.format(path = path, source = source)
+            for path, source in sorted(files.items())
+        ])),
+        toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+    )
+    for name, files in {
+        "one": {
+            "etc/gone/file": "gone-file",
+            "etc/keep": "keep",
+            "etc/removed": "removed",
+            "var/lib/dpkg/status": "one-status",
+        },
+        "three": {"var/lib/dpkg/status": "three-status"},
+        "two": {
+            "etc/.wh.removed": "empty",
+            "etc/gone/.wh..wh..opq": "empty",
+            "etc/gone/new": "new",
+            "var/lib/dpkg/.wh.status": "empty",
+        },
+    }.items()
+]
+
+oci_image(
+    name = "fixture_image",
+    architecture = "amd64",
+    os = "linux",
+    tars = [
+        ":fixture_layer_one",
+        ":fixture_layer_two",
+        ":fixture_layer_three",
+    ],
+)
+
+[
+    base_file(
+        name = "fixture_" + name,
+        image = ":fixture_image",
+        path = path,
+    )
+    for name, path in {
+        "keep": "/etc/keep",
+        "new": "/etc/gone/new",
+        "status": "/var/lib/dpkg/status",
+    }.items()
+]
+
+# base_file over the fixture image: what each path holds as the layers leave it, and, through
+# base-file.sh with that image's layout, the paths a whiteout, an opaque directory or no layer
+# leaves nothing at, each refused by name.
+harness_test(
+    name = "base_file_test",
+    src = "base-file.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rlocationpath :jq)",
+        "$(rootpath :fixture_image)",
+        "$(rootpath :fixture_keep)",
+        "$(rootpath :fixture_new)",
+        "$(rootpath :fixture_status)",
+    ],
+    data = [
+        "base-file.sh",
+        ":bsdtar",
+        ":fixture_image",
+        ":fixture_keep",
+        ":fixture_new",
+        ":fixture_status",
+        ":jq",
+    ],
+)
+
+# curl's closure and the row, for the target platform's CPU, over the fixture base: its status
+# holds libc6 at the closure's version, zlib1g at an older one, curl removed with its configuration
+# kept, and base-files; its path filters are a slim image's.
+apt_set(
+    name = "fixture_apt_set",
+    packages = CLOSURE_PACKAGES,
+    pgdg_rows = {
+        "amd64": ["//bazel/image/testdata/row"],
+        "arm64": ["//bazel/image/testdata/row"],
+    },
+)
+
+filegroup(
+    name = "fixture_index",
+    srcs = [":fixture_apt_set"],
+    output_group = "index",
+)
+
+deb_layer(
+    name = "fixture_debs",
+    apt_set = ":fixture_apt_set",
+    base_status = "testdata/base-status",
+    modes = {"/usr/bin/fixture-row": "0755"},
+    path_filters = "testdata/dpkg-filters",
+)
+
+dpkg_db(
+    name = "fixture_dpkg_db",
+    apt_set = ":fixture_apt_set",
+    base_status = "testdata/base-status",
+)
+
+# Each fixture output built for each platform, copied to a name of its own: the two platforms'
+# outputs have one runfiles path.
+_FIXTURE_OUTPUTS = {
+    "debs": "tar.gz",
+    "dpkg_db": "tar.gz",
+    "index": "tsv",
+}
+
+[
+    (
+        platform_transition_filegroup(
+            name = "fixture_%s_%s_built" % (kind, cpu),
+            srcs = [":fixture_" + kind],
+            target_platform = ":linux_" + cpu,
+        ),
+        genrule(
+            name = "fixture_%s_%s" % (kind, cpu),
+            srcs = [":fixture_%s_%s_built" % (kind, cpu)],
+            outs = ["fixture_%s_%s.%s" % (kind, cpu, extension)],
+            cmd = "cp $< $@",
+        ),
+    )
+    for kind, extension in _FIXTURE_OUTPUTS.items()
+    for cpu in [
+        "amd64",
+        "arm64",
+    ]
+]
+
+# The apt layers of the fixture set built for each platform: the index, the packages the layer
+# holds and leaves to the base, its merged-/usr paths, path filters and mode, and the status and
+# info files the database records.
+harness_test(
+    name = "apt_layers_test",
+    src = "apt-layers.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rootpath testdata/base-status)",
+    ],
+    data = [
+        "testdata/base-status",
+        ":bsdtar",
+    ] + [
+        ":fixture_%s_%s" % (kind, cpu)
+        for kind in _FIXTURE_OUTPUTS
+        for cpu in [
+            "amd64",
+            "arm64",
+        ]
+    ],
+)
+
+# deb-layer.sh, deb_layer's action, over a data tar the harness writes, under the slim path filters,
+# under an include with a trailing slash and under an exclude broader than its include: the layer
+# holds what dpkg installs of the tar, with the directories a kept entry is in. Over two packages
+# that share paths, the layer holds each path once, as dpkg leaves it; a path `modes` or
+# `modes_file` names takes that mode, and the owner and group where the value gives them; and a
+# path both name, a path `modes_file` names twice and a `modes_file` line of another form are
+# refused.
+harness_test(
+    name = "deb_layer_test",
+    src = "deb-layer.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rootpath testdata/dpkg-filters)",
+    ],
+    data = [
+        "deb-layer.sh",
+        "testdata/dpkg-filters",
+        ":bsdtar",
+    ],
+)
+
+_CLOSURE_AMD64 = {entry["name"]: entry for entry in CLOSURE_PACKAGES["amd64"]}
+
+_CLOSURE_ARM64 = {entry["name"]: entry for entry in CLOSURE_PACKAGES["arm64"]}
+
+# deb-index.sh, deb_index's action, over real tars of the closure and the row, paired as apt_set
+# pairs them and as it must refuse: a control keyed to another package's value, a value one dict
+# alone holds, a name twice, a control of the other CPU, and the row with its version moved.
+harness_test(
+    name = "deb_index_test",
+    src = "deb-index.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rlocationpath %s)" % _CLOSURE_AMD64["curl"]["data"],
+        "$(rlocationpath %s)" % _CLOSURE_AMD64["curl"]["control"],
+        _CLOSURE_AMD64["curl"]["version"],
+        "$(rlocationpath %s)" % _CLOSURE_AMD64["libc6"]["data"],
+        "$(rlocationpath %s)" % _CLOSURE_AMD64["libc6"]["control"],
+        _CLOSURE_AMD64["libc6"]["version"],
+        "$(rlocationpath %s)" % _CLOSURE_ARM64["libc6"]["control"],
+        "$(rootpath //bazel/image/testdata/row:data)",
+        "$(rootpath //bazel/image/testdata/row:control)",
+    ],
+    data = [
+        "deb-index.sh",
+        ":bsdtar",
+        _CLOSURE_AMD64["curl"]["control"],
+        _CLOSURE_AMD64["curl"]["data"],
+        _CLOSURE_AMD64["libc6"]["control"],
+        _CLOSURE_AMD64["libc6"]["data"],
+        _CLOSURE_ARM64["libc6"]["control"],
+        "//bazel/image/testdata/row:control",
+        "//bazel/image/testdata/row:data",
+    ],
+)
+
+# rules_distroless runs no package's install script, and ca-certificates' writes the bundle, so an
+# image takes /etc/ssl/certs/ca-certificates.crt from rules_distroless's cacerts. Its bundle of each
+# release's ca-certificates is held to the one that release's update-ca-certificates writes
+# (testdata/ca-certificates-<release>.crt). That testdata is fixed, and the relock moves the date of
+# the release's snapshot source, so each package is a row of its own at the build the testdata was
+# written from (MODULE.bazel), not a set resolved from that source.
+[
+    (
+        cacerts(
+            name = "cacerts_" + release,
+            package = "@cacerts_%s//:data" % release,
+        ),
+        genrule(
+            name = "cacerts_%s_bundle" % release,
+            srcs = [":cacerts_" + release],
+            outs = ["cacerts_%s_bundle.crt" % release],
+            cmd = "$(BSDTAR_BIN) -xOf $< ./etc/ssl/certs/ca-certificates.crt > $@",
+            toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+        ),
+    )
+    for release in [
+        "bookworm",
+        "trixie",
+    ]
+]
+
+harness_test(
+    name = "cacerts_test",
+    src = "cacerts.test.sh",
+    args = [
+        "%s=$(rootpath :cacerts_%s_bundle):$(rootpath testdata/ca-certificates-%s.crt)" % (release, release, release)
+        for release in [
+            "bookworm",
+            "trixie",
+        ]
+    ],
+    data = [
+        ":cacerts_bookworm_bundle",
+        ":cacerts_trixie_bundle",
+        "testdata/ca-certificates-bookworm.crt",
+        "testdata/ca-certificates-trixie.crt",
+    ],
+)
+
+# The notices of a program an image ships, as the worker image needs them for agent-secrets, which
+# links modules of other repositories: a build action, which the notices test below reads.
+go_notices(
+    name = "agent_secrets_go_notices",
+    binaries = ["//packages/envoy/cmd/cipher"],
+)
+
+# go-notices.sh, go_notices's action, over a workspace whose one dependency ships no license, which
+# fails naming it, and over one whose dependency ships the MIT license, which passes; and the
+# notices go_notices wrote for agent-secrets.
+tool_harness_test(
+    name = "go_notices_test",
+    src = "go-notices.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rootpath :agent_secrets_go_notices)",
+    ],
+    data = [
+        "go-notices.sh",
+        ":agent_secrets_go_notices",
+        ":bsdtar",
+        "//scripts:go-third-party-notices.sh",
+        "//tools:pinned_go_licenses",
+    ],
+    tools = [
+        "go",
+        "go_licenses",
+    ],
+)

@@ -1,0 +1,68 @@
+name: Relock
+
+# The weekly relock of each package lock a shipped image reads, one entry for each under
+# bazel/image/relock/: bazel/image/relock/relock.sh relocks every entry at one snapshot, keeps the
+# lock only once relock-verify has bound every file it locks to an index the distribution signed,
+# refreshes each entry's outputs, and uploads what changed as the one artifact relock-upload. The
+# run's GITHUB_TOKEN has no write scope and no step reads a secret: INFRA's controller builds the
+# relock pull request from the upload of a successful run on main, with
+# .github/scripts/release-push.sh relock-tree, under its own GitHub App.
+on:
+  schedule:
+    # Mondays at 07:29 UTC, hours from the other scheduled runs that start many machines.
+    - cron: "29 7 * * 1"
+  # GitHub dispatches a workflow only once its copy on the default branch declares this trigger.
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: next (the default), committed, or a snapshot date YYYYMMDDTHHMMSSZ
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relock
+  cancel-in-progress: false
+
+jobs:
+  relock:
+    name: relock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      JOB_TIMEOUT_MINUTES: 120 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    outputs:
+      snapshot: ${{ steps.relock.outputs.snapshot }}
+      relocked: ${{ steps.relock.outputs.relocked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The worker's refresh step is a requires-docker test of an amd64 image. No remote-cache
+      # input, so every refresh step runs and the run shares nothing it builds.
+      - uses: ./.github/actions/setup-bazel
+        with:
+          test-docker: "true"
+      # rules_distroless's apt extension holds every source's Packages and Contents indexes in the
+      # Bazel server's heap: one fixture entry's relock used up to 3.2 GB and committed 4.5 GB,
+      # past bazel/rc/common.bazelrc's 2 GB. The home rc is read after that file, so its value wins.
+      - name: Give the Bazel server a 6 GB heap
+        run: echo "startup --host_jvm_args=-Xmx6g" >> "$HOME/.bazelrc"
+      - id: relock
+        name: Relock each entry
+        env:
+          SNAPSHOT: ${{ inputs.snapshot || 'next' }}
+        run: bazel/image/relock/relock.sh "$SNAPSHOT" "$RUNNER_TEMP/relock" >> "$GITHUB_OUTPUT"
+      - name: Upload the relock
+        if: steps.relock.outputs.relocked == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: relock-upload
+          path: ${{ runner.temp }}/relock
+          if-no-files-found: error
+      - run: .github/scripts/release-push.sh no-credential

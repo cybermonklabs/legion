@@ -131,7 +131,14 @@
 #      must be the `tag:` of the row whose digest that oci.pull names, so that the tag a test
 #      starts names the bytes the loader loaded. An oci.pull no entry names is refused too: a
 #      loader is added with the first test that starts its image, so such a pull is an image no
-#      test can start. Without the oci.pull reading, a row could move to a new digest while
+#      test can start. The one exception is a pull named `base_<name>`, an image's base: a test
+#      starts the image built on it, through that image's own loader, never the base. Such a
+#      pull takes no entry, and an entry naming it is refused, as is any string of a tracked
+#      BUILD or .bzl file that names its repository (`@base_<name>`, or the
+#      `@base_<name>_linux_<arch>` of a platform) other than the `base` of an `oci_image` call:
+#      a loader or a test's `images` that read it would load it under no tag of its row. Rules
+#      4 to 7 and the row of its digest hold it as they hold every pull. An IMAGE_TAGS pull may
+#      serve as a base too. Without the oci.pull reading, a row could move to a new digest while
 #      Bazel kept fetching the old one. This rule is numbered after the package mode's two,
 #      because other files cite those by number.
 #
@@ -422,10 +429,13 @@ BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 # MODULE.bazel's oci.pull calls fetch the images requires-docker tests load, each for the
 # oci_load of LOADERS that has the pull's name, and IMAGE_TAGS_FILE's IMAGE_TAGS gives each loader
-# the tag it loads its image under. Rule 11 holds the two to each other and to the rows.
+# the tag it loads its image under. Rule 11 holds the two to each other and to the rows. A pull
+# whose name starts with BASE_PREFIX is an image's base instead, which only an oci_image's base
+# reads, in a BUILD file or a .bzl file.
 MODULE = Path("MODULE.bazel")
 IMAGE_TAGS_FILE = Path("bazel/images/tags.bzl")
 LOADERS = "//bazel/images"
+BASE_PREFIX = "base_"
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
@@ -1870,6 +1880,14 @@ if pulls is not None:
                 f"at the digest of the row it loads, or delete this entry with its loader."
             )
             continue
+        if name.startswith(BASE_PREFIX):
+            problems.append(
+                f"{IMAGE_TAGS_FILE}:{line}: {label} loads the oci.pull {name} of {MODULE}, a base: "
+                f"its name has the base form {BASE_PREFIX}<name>, which only an oci_image's base "
+                f"reads, and a test starts the image built on it through that image's own loader. "
+                f"Delete this entry, or name the pull without {BASE_PREFIX} if a test starts it."
+            )
+            continue
         # A pull whose digest no row holds is refused below, on its own line of MODULE.bazel,
         # and has no row tag to hold this entry to.
         row = by_digest.get(pull.digest)
@@ -1901,13 +1919,63 @@ if pulls is not None:
                 f"{CI_IMAGES} holds, so nothing copies it into the package and no row tag holds "
                 f"its loader's tag. Add its row to that file, and {MIRROR_JOB} publishes it."
             )
-        if pull.name not in loaders:
+        if pull.name not in loaders and not pull.name.startswith(BASE_PREFIX):
             problems.append(
                 f"{MODULE}:{pull.line}: the oci.pull {pull.name} has no entry in "
                 f"{IMAGE_TAGS_FILE}'s IMAGE_TAGS, so no loader of {LOADERS} loads it and no test "
                 f"can start the image it fetches. A loader is added with the first test that "
                 f"starts its image: add the loader and its entry with that test, or delete this "
-                f"oci.pull."
+                f"oci.pull. A pull an oci_image's base alone reads is named {BASE_PREFIX}<name>."
+            )
+
+# Each base pull's repositories (its name, and rules_oci's <name>_linux_<arch> of each platform,
+# under either spelling of a label) may be read only as the base of an oci_image, written as a
+# string: a loader or a test's images that read one would load it under no tag of its row.
+bases = sorted((p.name for p in pulls or [] if p.name.startswith(BASE_PREFIX)), key=len, reverse=True)
+base_reads = 0
+if bases:
+    base_label = re.compile(
+        r"@@?(?:[^/@]*\+)?(" + "|".join(map(re.escape, bases)) + r")(?:_linux_[^/]*)?(?://.*)?"
+    )
+    for name in tracked:
+        path = Path(name)
+        if path.name not in {"BUILD", "BUILD.bazel"} and path.suffix != ".bzl":
+            continue
+        text = read_text(path) if path.is_file() else None
+        if text is None or not any(base in text for base in bases):
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as error:
+            problems.append(
+                f"{path}:{error.lineno or 1}: this file names a base pull of {MODULE} and is not "
+                f"Starlark this check can read ({one_line(error.msg)}), so it cannot tell whether "
+                f"only an oci_image's base reads it."
+            )
+            continue
+        allowed = {
+            id(keyword.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "oci_image"
+            for keyword in node.keywords
+            if keyword.arg == "base"
+        }
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            match = base_label.fullmatch(node.value)
+            if match is None:
+                continue
+            if id(node) in allowed:
+                base_reads += 1
+                continue
+            problems.append(
+                f"{path}:{node.lineno}: this reads {node.value}, the oci.pull {match.group(1)} of "
+                f"{MODULE}, a base: its name has the base form {BASE_PREFIX}<name>, which only an "
+                f"oci_image's base reads. A loader or a test's images that read a base load it "
+                f"under no tag of its row. Read it as an oci_image's base, or name the pull "
+                f"without {BASE_PREFIX} and give it a loader of {LOADERS}."
             )
 
 # ---------------------------------------------------------------- the mirror.gcr.io sweep

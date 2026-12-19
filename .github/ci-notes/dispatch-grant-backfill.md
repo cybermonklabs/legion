@@ -71,7 +71,7 @@ internal/contracts and legiontasks. Rendered so on 2026-12-06, legion-envoy-v35.
 v35.128.0 and v35.131.0 each wrote the same 6,024 bytes (sha256
 6a35724116f2546eeffbfd4993a9559e0a64f016d0559610319fd4da3f950dee), as main at 5106334ce2 does.
 
-setup-go installs the Go version main's packages/envoy/go.mod names, which those releases' go.mod
+setup-go installs the Go version main's root go.work names, which those releases' go.mod
 files name too: go 1.27.3 at every legion-envoy-v* tag from v35.123.0 through v35.131.0, as at main
 (2026-12-06). It keeps no module cache (`cache: false`): each release's go.sum would save an Actions
 cache entry of its own that nothing restores again. The documents are a build job's output, so

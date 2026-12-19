@@ -2,10 +2,49 @@
 # single_version_override. They are not in patches/, which holds the Bun patches: every file
 # there is an input of the Bun install (bazel/bun/repositories.bzl), and a change there releases
 # the plugins (.github/workflows/release.yaml).
+load("@closure_fixture//:packages.bzl", "PACKAGES")
+load("//bazel/sh:defs.bzl", "harness_test")
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+_CLOSURE_ENTRIES = [
+    (cpu, entry)
+    for cpu, entries in sorted(PACKAGES.items())
+    for entry in entries
+]
+
+# The control stanza of each entry of @closure_fixture's packages.bzl, which
+# rules_distroless-closure-packages.patch writes, out of the entry's control tar, each after a line
+# `=== <cpu> <name> <version>` that the entry gives.
+genrule(
+    name = "closure_fixture_controls",
+    srcs = [entry["control"] for _, entry in _CLOSURE_ENTRIES],
+    outs = ["closure_fixture_controls.txt"],
+    cmd = "\n".join([
+        "set -e",
+        "export LC_ALL=C.UTF-8",
+        "exec > $@",
+    ] + [
+        "echo '=== %s %s %s'; $(BSDTAR_BIN) -xOf $(execpath %s) ./control; echo" % (cpu, entry["name"], entry["version"], entry["control"])
+        for cpu, entry in _CLOSURE_ENTRIES
+    ]),
+    toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
+)
+
+# The patch's test: every entry is its control's package, and the entries of each CPU the snapshot's
+# sources list names meet each other's dependencies, libc6 among them, which the set does not name.
+harness_test(
+    name = "rules_distroless_closure_test",
+    src = "rules-distroless-closure.test.sh",
+    args = [
+        "$(rootpath :closure_fixture_controls)",
+        "amd64",
+        "arm64",
+    ],
+    data = [":closure_fixture_controls"],
 )

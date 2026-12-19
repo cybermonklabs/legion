@@ -79,7 +79,7 @@ type generatorPin struct {
 
 var generatorPins = map[string]generatorPin{
 	"bun":   {".bun-version", regexp.MustCompile(`^\s*[0-9]+\.[0-9]+\.[0-9]+\S*\s*$`)},
-	"go":    {"tools/go.mod", regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)},
+	"go":    {"go.work", regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)},
 	"quint": {ToolRows, regexp.MustCompile(`(?m)^  - name: quint[ \t]*\n(?:    [^\n]+\n)*?    version:[ \t]+[0-9]+\.[0-9]+\.[0-9]+`)},
 }
 

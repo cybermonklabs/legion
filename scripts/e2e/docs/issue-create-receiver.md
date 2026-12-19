@@ -7,7 +7,7 @@ No trusted identity header, stub introspection answer, shared agent credential o
 ## Run on a build runner
 
 Do not run this proof in an issue pod.
-Use Linux with Go from `packages/envoy/go.mod`, the repository's Bun version, Git, tar, patch, Python 3, libpq and a loopback PostgreSQL server with pgvector.
+Use Linux with the Go the root `go.work` names, the repository's Bun version, Git, tar, patch, Python 3, libpq and a loopback PostgreSQL server with pgvector.
 The database login must create and drop databases.
 The shell entry point checks the loopback host before starting a process.
 `TMPDIR` may be omitted on a hosted runner, where `RUNNER_TEMP` supplies its scratch directory.

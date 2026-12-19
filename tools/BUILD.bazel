@@ -50,6 +50,7 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel/image:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "@go_module_proxy_go_licenses//:__pkg__",
@@ -112,6 +113,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/ci-executed:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
+        "//tools/bazelci/cmd/relock-verify:all_files",
         "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/cmd/tagged-tests:all_files",
         "//tools/bazelci/cmd/test-times:all_files",

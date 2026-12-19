@@ -378,6 +378,10 @@ commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
 
+A Firefox that a worker launches makes its profile on `/dev/shm` where that is
+a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
+disk (e2e/browser-profiles.ts says why).
+
 ```bash
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \

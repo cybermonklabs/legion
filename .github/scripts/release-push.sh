@@ -9,7 +9,8 @@
 # `release-section`, `restart`, `push-tag`, `push-pin`, `hand-over`, `plugin-pair` and
 # `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's; `pin-commit` is for
-# whoever opens or updates the release-pin pull request.
+# whoever opens or updates the release-pin pull request, and `relock-tree` for whoever builds
+# the relock pull request.
 #
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
@@ -238,6 +239,49 @@
 #            with it (.github/ci-notes/release-envoy-listener.md). A tag this
 #            clone lacks, and a file with no single PREVIOUS_RELEASE_COMMIT line,
 #            are each an ::error::.
+# relock-tree: commit, holding no credential, the relock pull request's change
+#            from a relock run's upload <upload-dir>, the artifact relock-upload,
+#            on HEAD, which the caller checks out at that run's own commit, and
+#            print `commit=<sha>`; it pushes nothing. An empty upload is no relock:
+#            it prints nothing and commits nothing. The commit is written with
+#            git's plumbing alone (no ref, index or work tree of the clone is
+#            written), with pin_commit_for's identity and both dates HEAD's
+#            committer date, so passes over one upload give one commit. Its tree
+#            is HEAD's with, for every relock entry HEAD holds
+#            (bazel/image/relock/<entry>.json; what one holds is
+#            tools/bazelci/cmd/relock-verify/entry.go's): the run's snapshot, the
+#            upload's snapshot.txt, which must be YYYYMMDDTHHMMSSZ, written into
+#            each line of MODULE.bazel marked for the entry, each holding one
+#            snapshot.debian.org address (a line of MODULE.bazel is marked for an
+#            entry when it ends with ` # relock:<marker>[,<marker>...]`, a list
+#            of entry markers joined by `,` with no space, that holds the
+#            entry's marker); each row of the entry's rows record, the upload's
+#            <entry>.rows.json, written into its row of the entry's rows file,
+#            its `urls` and `sha256` lines alone, after
+#            checking each value's form: the URL a pool file under the entry's
+#            archive suite address, of the committed row's package and
+#            architecture, so the run chooses only the version, and the sha256
+#            64 lower-case hex digits; and, from the upload, exactly the entries'
+#            lock files and the files under their refresh outputs, at those
+#            paths, where an output path the upload holds replaces that path's
+#            whole tree. snapshot.txt and the records are inputs, not tree
+#            paths. The marked lines and the rows are written by the rules
+#            relock-verify's module.go states, which writes the same lines in
+#            the run, and the two give the same bytes (its shared fixture). Each
+#            refusal is an ::error:: naming what is wrong, with nothing printed:
+#            any other path in the upload, a symlink or other file that is not
+#            regular there, a handed path that HEAD holds as a symlink, or below
+#            one, and an entry whose lock files or outputs would hand over
+#            MODULE.bazel, a file it includes (at any depth) or a rows file, so
+#            nothing changes those files but the marked lines and the named
+#            rows; no snapshot.txt, a record of an entry HEAD lacks or one that
+#            names no rows, a missing record for an entry that names rows, a
+#            record row the entry does not name and a value of another form; an
+#            entry of another shape, or one no line of MODULE.bazel is marked
+#            for; and a marked line whose list names one marker twice, or a
+#            line marked for an entry HEAD holds whose list names a marker of no
+#            entry HEAD holds, since the commit would move that line without
+#            relocking the other entry.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -462,7 +506,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh relock-tree <upload-dir> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1304,6 +1348,398 @@ version_args() {
   paths=("$@")
 }
 
+readonly relock_entries=bazel/image/relock
+readonly relock_source='https://snapshot\.debian\.org/archive/[a-z0-9-]+/[0-9]{8}T[0-9]{6}Z'
+readonly relock_mark=' # relock:([a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*)$'
+readonly relock_blank=$'[ \t]*'
+
+# relock_path <path>: true when <path> is a clean path from the repository's root, the form every
+# path of a relock entry has and every handed path must have: no empty, `.`, `..` or `.git`
+# element, and no character outside those a repository path here uses.
+relock_path() {
+  local element
+  local -a elements
+  [[ $1 =~ ^[A-Za-z0-9._+/-]+$ && $1 != /* && $1 != */ && $1 != *//* ]] || return 1
+  IFS=/ read -ra elements <<<"$1"
+  for element in "${elements[@]}"; do
+    case $element in . | .. | .git) return 1 ;; esac
+  done
+}
+
+# head_text <path>: set text to the bytes HEAD holds at <path>, a regular file, its last newline
+# kept.
+head_text() {
+  local listed
+  listed=$(git ls-tree HEAD -- "$1") || fail_error "reading $1 at HEAD failed"
+  [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] || fail_error "HEAD holds no regular file $1"
+  text=$(git cat-file blob "HEAD:$1" && printf x) || fail_error "reading $1 at HEAD failed"
+  text=${text%x}
+}
+
+# split_lines: lines becomes text's lines, and ended whether text ends with a newline;
+# join_lines puts text back together from them, so every byte of an unchanged line is kept.
+split_lines() {
+  local body=$text
+  ended=false
+  if [[ $body == *$'\n' ]]; then
+    ended=true
+    body=${body%$'\n'}
+  fi
+  lines=()
+  if [ -n "$body" ] || "$ended"; then mapfile -t lines <<<"$body"; fi
+}
+join_lines() {
+  text=''
+  if [ ${#lines[@]} -gt 0 ]; then printf -v text '%s\n' "${lines[@]}"; fi
+  "$ended" || text=${text%$'\n'}
+}
+
+# relock_dates <marker>: write snapshot into each line of module_lines marked for <marker>, each of
+# which must hold exactly one snapshot.debian.org address. A line of MODULE.bazel is marked for an
+# entry when it ends with ` # relock:<marker>[,<marker>...]`, a list of entry markers joined by `,`
+# with no space, that holds the entry's marker.
+relock_dates() {
+  local marker=$1 i line rest count found=false
+  for i in "${!module_lines[@]}"; do
+    line=${module_lines[i]}
+    [[ $line =~ $relock_mark ]] || continue
+    [[ ,${BASH_REMATCH[1]}, == *",$marker,"* ]] || continue
+    found=true
+    rest=$line
+    count=0
+    while [[ $rest =~ $relock_source ]]; do
+      count=$((count + 1))
+      rest=${rest#*"${BASH_REMATCH[0]}"}
+    done
+    [ "$count" = 1 ] ||
+      fail_error "MODULE.bazel:$((i + 1)) is marked # relock:$marker but holds $count snapshot.debian.org addresses, not one"
+    [[ $line =~ ^(.*https://snapshot\.debian\.org/archive/[a-z0-9-]+/)[0-9]{8}T[0-9]{6}Z(.*)$ ]]
+    module_lines[i]=${BASH_REMATCH[1]}$snapshot${BASH_REMATCH[2]}
+  done
+  "$found" || fail_error "no line of MODULE.bazel is marked # relock:$marker"
+}
+
+# relock_check_marks: refuse a marked line of module_lines whose list names one marker twice, or
+# names the marker of an entry HEAD holds beside one of no entry HEAD holds (seen_marker).
+relock_check_marks() {
+  local i list mark seen ours stranger
+  local -a marks
+  for i in "${!module_lines[@]}"; do
+    [[ ${module_lines[i]} =~ $relock_mark ]] || continue
+    list=${BASH_REMATCH[1]}
+    IFS=, read -ra marks <<<"$list"
+    seen=, ours='' stranger=''
+    for mark in "${marks[@]}"; do
+      [[ $seen != *",$mark,"* ]] || fail_error "MODULE.bazel:$((i + 1)) is marked # relock:$list, which names $mark twice"
+      seen+=$mark,
+      if [ -n "${seen_marker[$mark]:-}" ]; then
+        ours=${ours:-$mark}
+      else
+        stranger=${stranger:-$mark}
+      fi
+    done
+    [ -z "$ours" ] || [ -z "$stranger" ] ||
+      fail_error "MODULE.bazel:$((i + 1)) is marked # relock:$list, and HEAD holds the relock entry ${seen_marker[$ours]}, marked $ours, but no entry marked $stranger: the commit would move the line without relocking $stranger"
+  done
+}
+
+# relock_row <rows file> <archive uri> <row> <url> <sha256>: write one row of a rows record into
+# the row of lines it names, after checking the values' forms.
+relock_row() {
+  local file=$1 archive=$2 name=$3 url=$4 sha=$5 i line start=-1 end=-1 url_line=-1 sha_line=-1
+  local url_indent sha_indent committed committed_sha pkg arch rest
+  local name_re="^${relock_blank}name = \"$name\",\$"
+  local urls_re="^(${relock_blank})urls = \\[\"([^\"]+)\"\\],\$"
+  local sha_re="^(${relock_blank})sha256 = \"([^\"]*)\",\$"
+  for i in "${!lines[@]}"; do
+    [[ ${lines[i]} =~ $name_re ]] || continue
+    [ "$start" = -1 ] || fail_error "$file holds the row $name twice (lines $((start + 1)) and $((i + 1)))"
+    start=$i
+  done
+  [ "$start" != -1 ] || fail_error "$file holds no row $name: no line name = \"$name\","
+  for ((i = start + 1; i < ${#lines[@]}; i++)); do
+    line=${lines[i]}
+    if [ "$line" = ')' ]; then
+      end=$i
+      break
+    fi
+    if [[ $line =~ $urls_re ]]; then
+      [ "$url_line" = -1 ] || fail_error "$file:$((i + 1)): the row $name holds a second urls line"
+      url_line=$i url_indent=${BASH_REMATCH[1]} committed=${BASH_REMATCH[2]}
+    fi
+    if [[ $line =~ $sha_re ]]; then
+      [ "$sha_line" = -1 ] || fail_error "$file:$((i + 1)): the row $name holds a second sha256 line"
+      sha_line=$i sha_indent=${BASH_REMATCH[1]} committed_sha=${BASH_REMATCH[2]}
+    fi
+  done
+  [ "$end" != -1 ] || fail_error "$file:$((start + 1)): the row $name ends at no line )"
+  [ "$url_line" != -1 ] && [ "$sha_line" != -1 ] ||
+    fail_error "$file:$((start + 1)): the row $name holds no line urls = [\"<url>\"], and sha256 = \"<hex>\","
+  [[ $committed_sha =~ ^[0-9a-f]{64}$ ]] ||
+    fail_error "$file:$((sha_line + 1)): the row $name's sha256 $(quote_all "$committed_sha") is not 64 lower-case hex digits"
+  [[ ${committed##*/} =~ ^([a-z0-9][a-z0-9.+-]*)_([0-9][A-Za-z0-9.+~-]*)_([a-z0-9]+)\.deb$ ]] ||
+    fail_error "$file's row $name has the URL $committed, whose file is no <package>_<version>_<architecture>.deb"
+  pkg=${BASH_REMATCH[1]} arch=${BASH_REMATCH[3]}
+  rest=${url#"$archive/pool/"}
+  if [ "$rest" = "$url" ] ||
+    ! [[ $rest =~ ^([A-Za-z0-9][A-Za-z0-9.+_-]*/)+([a-z0-9][a-z0-9.+-]*)_([0-9][A-Za-z0-9.+~-]*)_([a-z0-9]+)\.deb$ ]] ||
+    [ "${BASH_REMATCH[2]}" != "$pkg" ] || [ "${BASH_REMATCH[4]}" != "$arch" ]; then
+    fail_error "the rows record gives $name the URL $(quote_all "$url"), which is no pool file of $pkg for $arch under the archive suite's address $archive/"
+  fi
+  [[ $sha =~ ^[0-9a-f]{64}$ ]] ||
+    fail_error "the rows record gives $name the sha256 $(quote_all "$sha"), which is not 64 lower-case hex digits"
+  lines[url_line]="${url_indent}urls = [\"$url\"],"
+  lines[sha_line]="${sha_indent}sha256 = \"$sha\","
+}
+
+# relock_head_path <path>: refuse a handed <path> that HEAD holds as anything a handed file may
+# not replace: each directory above it a directory or absent, and the path a regular file or
+# absent. Set mode to the mode the path keeps.
+relock_head_path() {
+  local path=$1 prefix='' element listed
+  local -a elements
+  mode=100644
+  IFS=/ read -ra elements <<<"$path"
+  for element in "${elements[@]}"; do
+    prefix=${prefix:+$prefix/}$element
+    listed=$(git ls-tree HEAD -- "$prefix") || fail_error "reading $prefix at HEAD failed"
+    [ -n "$listed" ] || return 0
+    if [ "$prefix" = "$path" ]; then
+      [[ $listed =~ ^(100644|100755)\  ]] ||
+        fail_error "HEAD holds the handed $path as no regular file (mode ${listed%% *}), a symlink or a directory, which a hand-over never replaces"
+      mode=${listed%% *}
+    elif ! [[ $listed =~ ^040000\  ]]; then
+      fail_error "HEAD holds $prefix, above the handed $path, as no directory (mode ${listed%% *})"
+    fi
+  done
+}
+
+readonly relock_entry_fields='
+  def path: type == "string" and test("^[A-Za-z0-9._+/-]+$");
+  if type != "object" then error("is no JSON object") else . end
+  | reduce ("lock_files", "marker", "rows", "refresh") as $f (.;
+      if has($f) then . else error("lacks the field \($f)") end)
+  | (keys - ["lock_files", "marker", "refresh", "rows"]) as $extra
+  | if ($extra | length) > 0 then error("holds the field \($extra[0]), which no relock entry has") else . end
+  | if (.lock_files | type) == "array" and (.lock_files | length) > 0 and all(.lock_files[]; path) then . else error("its lock_files are no list of paths") end
+  | if (.marker | type == "string" and test("^[a-z0-9][a-z0-9_-]*$")) then . else error("its marker is no name of lower-case letters, digits, _ and -") end
+  | if .rows == null or ((.rows | type) == "object" and (.rows.file | path)
+      and (.rows.archive | type) == "object" and (.rows.archive.uri | type == "string" and test("^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~+-]+)*$"))
+      and (.rows.rows | type == "object" and length > 0 and all(keys[]; test("^[a-z0-9_]+$")))) then . else error("its rows are no {file, archive: {uri}, rows} of a path, an https address and row names") end
+  | if .refresh == null or ((.refresh | type) == "object" and (.refresh.outputs | type == "array" and length > 0 and all(.[]; path))) then . else error("its refresh step names no list of output paths") end
+  | (.lock_files[] | "lock\t\(.)"), "marker\t\(.marker)",
+    (if .rows == null then empty else "rows\t\(.rows.file)\t\(.rows.archive.uri)", (.rows.rows | keys[] | "row\t\(.)") end),
+    (if .refresh == null then empty else .refresh.outputs[] | "output\t\(.)" end)'
+
+readonly relock_record_rows='
+  if type != "array" then error("is no JSON list") else . end
+  | .[] | if type == "object" and keys == ["name", "sha256", "url"]
+      and (.name | type == "string" and test("^[a-z0-9_]+$"))
+      and (.url | type == "string" and test("^[A-Za-z0-9._~+:/-]+$"))
+      and (.sha256 | type == "string" and test("^[A-Za-z0-9]*$"))
+    then "\(.name)\t\(.url)\t\(.sha256)" else error("holds a row that is no {name, url, sha256} of plain values") end'
+
+# relock_tree <upload-dir>: the `relock-tree` command after its argument is read.
+relock_tree() {
+  local dir=$1 listing listed fields path name entry kind value field1 field2 record rel f out i scratch index blob tree date commit
+  local -a entry_names=() outputs=() handed=() unlisted=() irregular=() included=(MODULE.bazel) forbidden=()
+  local -A is_lock=() marker_of=() rows_file=() archive_of=() rows_of=() record_of=() seen_marker=() rows_text=()
+  if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+    fail_error "$(quote_all "$dir") is not a directory"
+  fi
+  dir=$(cd -- "$dir" && pwd -P)
+  if [ -z "$(find "$dir" -mindepth 1 -print -quit)" ]; then
+    echo "relock-tree: the upload is empty, so there is no relock to commit" >&2
+    return 0
+  fi
+  if [ ! -f "$dir/snapshot.txt" ] || [ -L "$dir/snapshot.txt" ]; then
+    fail_error "the upload holds no regular file snapshot.txt with the run's snapshot"
+  fi
+  snapshot=$(cat "$dir/snapshot.txt")
+  [[ $snapshot =~ ^[0-9]{8}T[0-9]{6}Z$ ]] ||
+    fail_error "the snapshot $(quote_all "$snapshot") of snapshot.txt is not a date YYYYMMDDTHHMMSSZ"
+  listing=$(git rev-parse --show-toplevel) || fail_error "this is no checkout"
+  cd "$listing"
+
+  # The entries, as HEAD holds them.
+  listing=$(git ls-tree HEAD -- "$relock_entries/") || fail_error "listing $relock_entries at HEAD failed"
+  while IFS= read -r listed; do
+    [ -n "$listed" ] || continue
+    path=${listed#*$'\t'}
+    [[ $path =~ ^$relock_entries/([a-z0-9][a-z0-9_-]*)\.json$ ]] || continue
+    name=${BASH_REMATCH[1]}
+    [[ $listed =~ ^(100644|100755)\ blob\  ]] || fail_error "HEAD holds the relock entry $path as no regular file"
+    head_text "$path"
+    fields=$(jq -r "$relock_entry_fields" <<<"$text" 2>&1) || fail_error "the relock entry $path: $fields"
+    entry_names+=("$name")
+    while IFS=$'\t' read -r kind field1 field2; do
+      case $kind in
+        lock)
+          relock_path "$field1" || fail_error "the relock entry $path names the lock file $(quote_all "$field1"), which is no clean path"
+          is_lock[$field1]=1 ;;
+        marker)
+          [ -z "${seen_marker[$field1]:-}" ] || fail_error "the relock entries ${seen_marker[$field1]} and $path share the marker $field1"
+          seen_marker[$field1]=$path
+          marker_of[$name]=$field1 ;;
+        rows)
+          relock_path "$field1" || fail_error "the relock entry $path names the rows file $(quote_all "$field1"), which is no clean path"
+          rows_file[$name]=$field1
+          archive_of[$name]=$field2
+          forbidden+=("$field1") ;;
+        row) rows_of[$name]+=" $field1 " ;;
+        output)
+          relock_path "$field1" || fail_error "the relock entry $path names the refresh output $(quote_all "$field1"), which is no clean path"
+          outputs+=("$field1") ;;
+      esac
+    done <<<"$fields"
+  done <<<"$listing"
+
+  # The records, each <entry>.rows.json at the top of the upload, of an entry that names rows.
+  for f in "$dir"/*.rows.json; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    name=${f##*/}
+    [[ $name =~ ^([a-z0-9][a-z0-9_-]*)\.rows\.json$ ]] ||
+      fail_error "the upload holds the rows record $(quote_all "$name"), which is not named <entry>.rows.json"
+    name=${BASH_REMATCH[1]}
+    [ -f "$f" ] && [ ! -L "$f" ] || fail_error "the rows record $name.rows.json is not a regular file"
+    [ -n "${marker_of[$name]:-}" ] || fail_error "the rows record $name.rows.json is of $name, an entry HEAD does not hold at $relock_entries/$name.json"
+    [ -n "${rows_file[$name]:-}" ] || fail_error "the rows record $name.rows.json is of $name, whose entry names no rows"
+    record_of[$name]=$f
+  done
+  for name in "${entry_names[@]}"; do
+    if [ -n "${rows_file[$name]:-}" ] && [ -z "${record_of[$name]:-}" ]; then
+      fail_error "the relock entry $name names rows, and the upload holds no record $name.rows.json"
+    fi
+  done
+
+  # MODULE.bazel and every file it includes, at any depth, change only where this command writes
+  # them: no lock file or refresh output may be one of them.
+  for ((i = 0; i < ${#included[@]}; i++)); do
+    head_text "${included[i]}"
+    split_lines
+    for listed in "${lines[@]}"; do
+      if [[ $listed =~ ^include\(\"//([A-Za-z0-9._/-]*):([A-Za-z0-9._+-]+)\"\)$ ]]; then
+        path=${BASH_REMATCH[1]:+${BASH_REMATCH[1]}/}${BASH_REMATCH[2]}
+        [[ " ${included[*]} " == *" $path "* ]] || included+=("$path")
+      fi
+    done
+  done
+  for f in "${included[@]}" "${forbidden[@]}"; do
+    [ -z "${is_lock[$f]:-}" ] || fail_error "a relock entry names $f, which MODULE.bazel is or includes or a rows file is, as a lock file"
+    for out in "${outputs[@]}"; do
+      [[ $f != "$out" && $f != "$out"/* ]] ||
+        fail_error "a relock entry's refresh output $out holds $f, which MODULE.bazel is or includes or a rows file is"
+    done
+  done
+
+  # The hand-over: exactly the lock files and the files under the refresh outputs.
+  if ! find "$dir" -mindepth 1 -print0 | sort -z |
+    while IFS= read -r -d '' entry; do
+      rel=${entry#"$dir"/}
+      if [ "$rel" = snapshot.txt ] || [[ $rel != */* && $rel == *.rows.json ]]; then continue; fi
+      if [ -L "$entry" ]; then
+        irregular+=("$rel")
+      elif ! relock_path "$rel"; then
+        unlisted+=("$rel")
+      elif [ -d "$entry" ]; then
+        value=false
+        for f in "${!is_lock[@]}" "${outputs[@]}"; do
+          [[ $f != "$rel"/* && $f != "$rel" && $rel != "$f"/* ]] || value=true
+        done
+        "$value" || unlisted+=("$rel")
+      elif [ -f "$entry" ]; then
+        value=false
+        [ -z "${is_lock[$rel]:-}" ] || value=true
+        for out in "${outputs[@]}"; do
+          [[ $rel != "$out" && $rel != "$out"/* ]] || value=true
+        done
+        if "$value"; then handed+=("$rel"); else unlisted+=("$rel"); fi
+      else
+        irregular+=("$rel")
+      fi
+    done; then
+    fail_error "listing $(quote_all "$dir") failed"
+  fi
+  for rel in "${irregular[@]}"; do
+    echo "::error::release-push.sh $command: $(quote_all "$rel") in the hand-over is not a regular file or a directory: a symlink or another kind of file is refused" >&2
+  done
+  if [ ${#unlisted[@]} -gt 0 ]; then
+    echo "::error::release-push.sh $command: the hand-over holds what no relock entry lists as a lock file or under a refresh output: $(quote_all "${unlisted[@]}")" >&2
+  fi
+  [ ${#irregular[@]} -eq 0 ] && [ ${#unlisted[@]} -eq 0 ] || exit 1
+
+  # The marked lines and the rows.
+  head_text MODULE.bazel
+  split_lines
+  module_lines=("${lines[@]}")
+  module_ended=$ended
+  for name in "${entry_names[@]}"; do
+    relock_dates "${marker_of[$name]}"
+  done
+  relock_check_marks
+  lines=("${module_lines[@]}")
+  ended=$module_ended
+  join_lines
+  rows_text[MODULE.bazel]=$text
+  for name in "${entry_names[@]}"; do
+    [ -n "${rows_file[$name]:-}" ] || continue
+    f=${rows_file[$name]}
+    if [ -n "${rows_text[$f]+set}" ]; then text=${rows_text[$f]}; else head_text "$f"; fi
+    split_lines
+    listed=$(jq -r "$relock_record_rows" < "${record_of[$name]}" 2>&1) ||
+      fail_error "the rows record of $name: $listed"
+    declare -A recorded=()
+    while IFS=$'\t' read -r field1 field2 value; do
+      [ -n "$field1" ] || continue
+      [[ ${rows_of[$name]} == *" $field1 "* ]] ||
+        fail_error "the rows record of $name moves the row $field1, which the entry does not name"
+      [ -z "${recorded[$field1]:-}" ] || fail_error "the rows record of $name gives the row $field1 twice"
+      recorded[$field1]=1
+      relock_row "$f" "${archive_of[$name]}" "$field1" "$field2" "$value"
+    done <<<"$listed"
+    unset recorded
+    join_lines
+    rows_text[$f]=$text
+  done
+
+  # The tree: HEAD's, in an index of this command's own.
+  scratch=$(mktemp -d)
+  on_exit_remove "$scratch"
+  index=$scratch/index
+  GIT_INDEX_FILE=$index git read-tree HEAD || fail_error "reading the tree of HEAD failed"
+  for out in "${outputs[@]}"; do
+    value=false
+    for rel in "${handed[@]}"; do
+      [[ $rel != "$out" && $rel != "$out"/* ]] || value=true
+    done
+    "$value" || continue
+    GIT_INDEX_FILE=$index git --literal-pathspecs ls-files -z -- "$out" |
+      GIT_INDEX_FILE=$index git update-index --force-remove -z --stdin ||
+      fail_error "removing HEAD's $out from the tree failed"
+  done
+  for rel in "${handed[@]}"; do
+    relock_head_path "$rel"
+    blob=$(git hash-object -w --no-filters -- "$dir/$rel") || fail_error "writing the handed $rel failed"
+    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "$mode,$blob,$rel" ||
+      fail_error "putting the handed $rel in the tree failed"
+  done
+  for f in "${!rows_text[@]}"; do
+    relock_head_path "$f"
+    blob=$(printf '%s' "${rows_text[$f]}" | git hash-object -w --no-filters --stdin) || fail_error "writing $f failed"
+    GIT_INDEX_FILE=$index git update-index --cacheinfo "$mode,$blob,$f" || fail_error "putting $f in the tree failed"
+  done
+  tree=$(GIT_INDEX_FILE=$index git write-tree) || fail_error "writing the tree failed"
+  # pin_commit_for's identity, and both dates HEAD's own, so every pass over one upload gives one
+  # commit, which the controller recomputes to tell its own relock branch from another's.
+  date=$(git -c log.showSignature=false log -1 --format=%cI HEAD) || fail_error "reading the date of HEAD failed"
+  commit=$(GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
+    git -c i18n.commitEncoding=UTF-8 commit-tree --no-gpg-sign "$tree" -p HEAD -m "ci(relock): the package locks at snapshot $snapshot") ||
+    fail_error "writing the commit failed"
+  printf 'commit=%s\n' "$commit"
+}
+
 case "$command" in
   tag)
     version=${2:?version}
@@ -1783,6 +2219,10 @@ case "$command" in
     [ $# -eq 2 ] || fail_error "usage: release-push.sh pin-commit <tag>"
     pin_commit_for "$2"
     printf '%s\n' "$pin_commit"
+    ;;
+  relock-tree)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh relock-tree <upload-dir>"
+    relock_tree "$2"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"

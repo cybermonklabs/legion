@@ -23,13 +23,13 @@
 #            or `... the set is refused` (`note` for one), it appends `count=<n>` to GITHUB_OUTPUT.
 #            It exits with the binary's status: 0 valid, 1 refused, 2 not judged (no count line
 #            then).
-#   go-path  Checks that the Go on PATH is the release packages/envoy/go.mod names. It reads the
-#            toolchain line of go.mod if present, else the go line, and compares with the output
-#            of `GOTOOLCHAIN=local GOWORK=off GOENV=off go env GOVERSION`, the same settings
-#            build-envoy-command.sh uses, so the caller's own GOTOOLCHAIN, go env -w file or
-#            workspace cannot change the version. It refuses a go line without a patch number
+#   go-path  Checks that the Go on PATH is the release the root go.work of this repository names.
+#            It reads the toolchain line of go.work if present, else the go line, and compares
+#            with the output of `GOTOOLCHAIN=local GOWORK=off GOENV=off go env GOVERSION`, the same
+#            settings build-envoy-command.sh uses, so the caller's own GOTOOLCHAIN, go env -w file
+#            or workspace cannot change the version. It refuses a go line without a patch number
 #            (such as `go 1.27`). When the two differ, it exits 2 with a line naming both
-#            releases and saying to install go.mod's release before the action.
+#            releases and saying to install go.work's release before the action.
 #
 # build and run need GITHUB_ACTION_PATH and RUNNER_TEMP. run also needs GITHUB_WORKSPACE,
 # GITHUB_OUTPUT, ARCHITECTURE_CHECK_PATH and ARCHITECTURE_CHECK_ALLOW_EMPTY, which is exactly
@@ -98,12 +98,12 @@ run() {
   exit "$status"
 }
 
-# go_path checks that the Go on PATH is the release packages/envoy/go.mod names. The action's
-# go-path mode (its input `go` set to `path`) runs it before the build, so a caller whose Go differs
-# from go.mod's release sees a refusal naming both releases instead of a build failure.
+# go_path checks that the Go on PATH is the release the root go.work names. The action's go-path
+# mode (its input `go` set to `path`) runs it before the build, so a caller whose Go differs from
+# go.work's release sees a refusal naming both releases instead of a build failure.
 go_path() {
-  local gomod="$GITHUB_ACTION_PATH/../../../packages/envoy/go.mod"
-  [ -r "$gomod" ] || refuse "packages/envoy/go.mod not found"
+  local gowork="$GITHUB_ACTION_PATH/../../../go.work"
+  [ -r "$gowork" ] || refuse "go.work not found"
 
   local want="" line
   while IFS= read -r line; do
@@ -113,7 +113,7 @@ go_path() {
         break
         ;;
     esac
-  done < "$gomod"
+  done < "$gowork"
   if [ -z "$want" ]; then
     while IFS= read -r line; do
       case "$line" in
@@ -122,15 +122,15 @@ go_path() {
           break
           ;;
       esac
-    done < "$gomod"
+    done < "$gowork"
   fi
-  [ -n "$want" ] || refuse "could not read the go or toolchain line from packages/envoy/go.mod"
+  [ -n "$want" ] || refuse "could not read the go or toolchain line from go.work"
 
   # Path mode needs a full release (go1.N.N): a go line without a patch number such as `go 1.27`
   # gives go1.27, which no release is named.
   case "$want" in
     go[0-9]*.[0-9]*.[0-9]*) ;;
-    *) refuse "packages/envoy/go.mod names $want, which is not a full release (such as go1.27.0): path mode needs a full release" ;;
+    *) refuse "go.work names $want, which is not a full release (such as go1.27.0): path mode needs a full release" ;;
   esac
 
   # Read with the build's own settings (GOTOOLCHAIN=local GOWORK=off GOENV=off), the same ones
@@ -140,7 +140,7 @@ go_path() {
   got=$(GOTOOLCHAIN=local GOWORK=off GOENV=off go env GOVERSION) || refuse "go env GOVERSION failed"
 
   if [ "$got" != "$want" ]; then
-    refuse "the Go on PATH is $got and packages/envoy/go.mod names $want: install $want before the action"
+    refuse "the Go on PATH is $got and go.work names $want: install $want before the action"
   fi
 }
 

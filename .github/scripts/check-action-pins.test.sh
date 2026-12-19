@@ -173,9 +173,9 @@ setup_go_workflow() {
   } > "$root/.github/workflows/ci.yaml"
 }
 
-echo "case: a setup-go step with both inputs, in a workflow and in a composite action, passes"
+echo "case: a setup-go step with both inputs and the root go.work, in a workflow and in a composite action, passes"
 root=$(fixture setup-go-green)
-setup_go_workflow "$root" "          go-version-file: go.mod
+setup_go_workflow "$root" "          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''"
 mkdir -p "$root/.github/actions/local"
@@ -186,17 +186,17 @@ runs:
   steps:
     - uses: actions/setup-go@${SHA} # v7.0.0
       with:
-        go-version-file: go.mod
+        go-version-file: \${{ github.action_path }}/../../../go.work
         go-download-base-url: https://go.dev/dl
         token: ""
 YAML
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "counts both setup-go steps" "$(contains "$out" 'and all 2 actions/setup-go steps read Go from go.dev$')"
+check "counts both setup-go steps" "$(contains "$out" 'and all 2 actions/setup-go steps read Go from go.dev and its version from go.work$')"
 
 echo "case: a planted setup-go step with neither input fails by name"
 root=$(fixture setup-go-neither)
-setup_go_workflow "$root" "          go-version-file: go.mod
+setup_go_workflow "$root" "          go-version-file: go.work
           cache: false"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -214,7 +214,7 @@ check "names both inputs" "$(contains "$out" "ci.yaml:7: 'actions/setup-go@$SHA'
 
 echo "case: the base URL alone fails, since setup-go would send the job's token to go.dev"
 root=$(fixture setup-go-no-token)
-setup_go_workflow "$root" "          go-version-file: go.mod
+setup_go_workflow "$root" "          go-version-file: go.work
           go-download-base-url: https://go.dev/dl"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -222,7 +222,7 @@ check "names the token alone" "$(contains "$out" "ci.yaml:7: 'actions/setup-go@$
 
 echo "case: the job's token named in place of the empty one fails"
 root=$(fixture setup-go-github-token)
-setup_go_workflow "$root" "          go-version-file: go.mod
+setup_go_workflow "$root" "          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: \${{ github.token }}"
 run_check "$root"
@@ -232,7 +232,7 @@ check "prints no input value" "$(is "$(contains "$out" 'github.token')" false)"
 
 echo "case: another base URL fails"
 root=$(fixture setup-go-mirror)
-setup_go_workflow "$root" "          go-version-file: go.mod
+setup_go_workflow "$root" "          go-version-file: go.work
           go-download-base-url: https://mirror.example/go
           token: ''"
 run_check "$root"
@@ -250,15 +250,15 @@ runs:
   steps:
     - uses: actions/setup-go@${SHA} # v7.0.0
       with:
-        go-version-file: go.mod
+        go-version-file: \${{ github.action_path }}/../../../go.work
 YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the action file and line" "$(contains "$out" ".github/actions/local/action.yml:5: 'actions/setup-go@$SHA' lacks go-download-base-url")"
 
-# A setup-go step spelled with the case GitHub ignores, on line 7, with no inputs: GitHub resolves
-# `Actions/setup-go@<sha>` and `actions/Setup-Go@<sha>` to the same action, so the rule holds
-# either spelling to the two inputs.
+# A setup-go step spelled with the case GitHub ignores, on line 7, with go-version-file alone:
+# GitHub resolves `Actions/setup-go@<sha>` and `actions/Setup-Go@<sha>` to the same action, so the
+# rule holds either spelling to the two inputs.
 for spelling in Actions/setup-go actions/Setup-Go; do
   echo "case: '$spelling', a spelling GitHub resolves to actions/setup-go, is held to the rule"
   root=$(fixture "setup-go-case-${spelling//\//-}")
@@ -271,7 +271,7 @@ jobs:
     steps:
       - uses: ${spelling}@${SHA} # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.work
 YAML
   run_check "$root"
   check "exits 1" "$(is "$status" 1)"
@@ -279,8 +279,9 @@ YAML
     "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: '$spelling@$SHA' lacks go-download-base-url: https://go.dev/dl and token: '' under with:")"
 done
 
-# A composite action with a setup-go step and no inputs, at .github/actions/<dir>/go/action.yml:
-# a workflow can call one committed under vendor/ or .venv/ like any other.
+# A composite action with a setup-go step and go-version-file alone, at
+# .github/actions/<dir>/go/action.yml: a workflow can call one committed under vendor/ or .venv/
+# like any other.
 for dir in vendor .venv; do
   echo "case: a composite action under a $dir directory is read"
   root=$(fixture "setup-go-under-$dir")
@@ -292,13 +293,99 @@ runs:
   steps:
     - uses: actions/setup-go@${SHA} # v7.0.0
       with:
-        go-version-file: go.mod
+        go-version-file: \${{ github.action_path }}/../../../../go.work
 YAML
   run_check "$root"
   check "exits 1" "$(is "$status" 1)"
   check "names the action file and line" \
     "$(contains "$out" "^::error::.github/actions/$dir/go/action.yml:5: 'actions/setup-go@$SHA' lacks go-download-base-url")"
 done
+
+echo "case: a setup-go step that reads a module's go.mod fails by file and line"
+root=$(fixture setup-go-module-go-mod)
+setup_go_workflow "$root" "          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the line of go-version-file and the step" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:9: 'actions/setup-go@$SHA' sets go-version-file to a file other than the root go.work, ")"
+check "says why" "$(contains "$out" "the one the root go.work names, which Bazel's go_sdk builds with too")"
+check "counts it" "$(contains "$out" '1 of 1 actions/setup-go step(s) not reading Go.s version from go.work')"
+check "and refuses nothing else" "$(contains "$out" '^0 remote action(s) not pinned to a commit SHA, 0 of 1 actions/setup-go step(s) not reading Go from go.dev, ')"
+check "prints no input value" "$(is "$(contains "$out" 'packages/envoy')" false)"
+
+echo "case: a setup-go step whose go-version-file is an expression the check cannot resolve fails"
+root=$(fixture setup-go-expression)
+setup_go_workflow "$root" "          go-version-file: \${{ matrix.go_version_file }}
+          go-download-base-url: https://go.dev/dl
+          token: ''"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the line of go-version-file and the step" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:9: 'actions/setup-go@$SHA' sets go-version-file to an expression this check cannot resolve, ")"
+check "prints no input value" "$(is "$(contains "$out" 'matrix.go_version_file')" false)"
+root=$(fixture setup-go-workflow-action-path)
+setup_go_workflow "$root" "          go-version-file: \${{ github.action_path }}/go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''"
+run_check "$root"
+check "a workflow's github.action_path, which names no directory of this repository, fails the same way" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:9: 'actions/setup-go@$SHA' sets go-version-file to an expression this check cannot resolve, ")"
+
+echo "case: a setup-go step with no go-version-file fails"
+root=$(fixture setup-go-no-version-file)
+setup_go_workflow "$root" "          go-download-base-url: https://go.dev/dl
+          token: ''"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file and the step's line" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: 'actions/setup-go@$SHA' sets no go-version-file under with:, ")"
+
+echo "case: a setup-go step that sets go-version, which setup-go reads in place of go-version-file, fails"
+root=$(fixture setup-go-version)
+setup_go_workflow "$root" "          go-version: '1.27.3'
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file and the line of go-version" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:9: 'actions/setup-go@$SHA' sets go-version, which setup-go reads in place of go-version-file, ")"
+
+# setup_go_action <root> <go-version-file>: the composite action .github/actions/local/action.yml,
+# whose one setup-go step, in the file's fifth line, carries both go.dev inputs and, in the
+# seventh, go-version-file: <go-version-file>.
+setup_go_action() {
+  mkdir -p "$1/.github/actions/local"
+  {
+    printf 'name: Local\nruns:\n  using: composite\n  steps:\n'
+    printf '    - uses: actions/setup-go@%s # v7.0.0\n      with:\n' "$SHA"
+    printf '        go-version-file: %s\n' "$2"
+    printf '        go-download-base-url: https://go.dev/dl\n        token: ""\n'
+  } > "$1/.github/actions/local/action.yml"
+}
+
+echo "case: a composite action's setup-go step that names go.work without its action path fails"
+root=$(fixture setup-go-composite-relative)
+setup_go_action "$root" go.work
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the action file, the line and why: a relative path reads the caller's checkout" \
+  "$(contains "$out" "^::error::.github/actions/local/action.yml:7: 'actions/setup-go@$SHA' sets go-version-file to a path that does not start with \${{ github.action_path }}, ")"
+
+echo "case: a composite action's setup-go step that reads a go.mod through its action path fails"
+root=$(fixture setup-go-composite-go-mod)
+setup_go_action "$root" '${{ github.action_path }}/../../../packages/envoy/go.mod'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the action file and the line" \
+  "$(contains "$out" "^::error::.github/actions/local/action.yml:7: 'actions/setup-go@$SHA' sets go-version-file to a file other than the root go.work, ")"
+root=$(fixture setup-go-composite-short)
+setup_go_action "$root" '${{ github.action_path }}/../../go.work'
+run_check "$root"
+check "a go.work through its action path that is not the root's fails too" \
+  "$(contains "$out" "^::error::.github/actions/local/action.yml:7: 'actions/setup-go@$SHA' sets go-version-file to a file other than the root go.work, ")"
 
 echo "case: node_modules, which .gitignore keeps out of every checkout, is still not read"
 root=$(fixture setup-go-node-modules)

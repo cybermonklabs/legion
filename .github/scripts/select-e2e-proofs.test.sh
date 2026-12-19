@@ -46,7 +46,6 @@ fixture() {
   "hosted": [
     {
       "script": "alpha-proof.sh",
-      "go_version_file": "packages/example/go.mod",
       "apt": [
         "tmux",
         "postgresql-client"
@@ -60,7 +59,6 @@ fixture() {
     },
     {
       "script": "beta-proof.sh",
-      "go_version_file": "packages/example/go.mod",
       "apt": [],
       "bun": false,
       "omp": false,
@@ -174,10 +172,9 @@ check "exits 0" "$(is "$status" 0)"
 check "says what it selected" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
 check "one entry" "$(is "$(proof_count)" 1)"
 check "the entry carries every key the matrix reads" \
-  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,jj,omp,proof,script,timeout_minutes")"
 check "script is the row's" "$(is "$(proof_field 0 script)" alpha-proof.sh)"
 check "proof is that name without its .sh" "$(is "$(proof_field 0 proof)" alpha-proof)"
-check "go_version_file is the row's" "$(is "$(proof_field 0 go_version_file)" packages/example/go.mod)"
 check "apt is the row's list, joined by spaces" "$(is "$(proof_field 0 apt)" "tmux postgresql-client")"
 check "bun is a boolean" "$(is "$(proof_field 0 bun)" true)"
 check "omp is a boolean" "$(is "$(proof_field 0 omp)" true)"
@@ -207,7 +204,7 @@ check "the nightly passes over it" "$(is "$(proof_scripts)" "alpha-proof.sh")"
 check "and says so in its count" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
 run_select "$root" workflow_dispatch beta-proof
 check "its dispatch selects it" "$(is "$(proof_scripts)" "beta-proof.sh")"
-check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,jj,omp,proof,script,timeout_minutes")"
 write_row_key "$root" hosted 1 dispatch_only false
 run_select "$root" schedule
 check "a false dispatch_only is a row like any other" "$(is "$(proof_scripts)" "alpha-proof.sh beta-proof.sh")"
@@ -224,7 +221,7 @@ run_select "$root" workflow_dispatch beta-proof
 check "exits 0" "$(is "$status" 0)"
 check "its dispatch writes head_worker_image=true" "$(is "$head_worker_image" true)"
 check "and the entry carries no head_worker_image, a key the matrix does not read" \
-  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,jj,omp,proof,script,timeout_minutes")"
 run_select "$root" workflow_dispatch alpha-proof
 check "a dispatch of a hosted row without the key writes head_worker_image=false" "$(is "$head_worker_image" false)"
 run_select "$root" schedule
@@ -264,7 +261,7 @@ check "fails" "$(is "$status" 1)"
 check "names the file and the row" \
   "$(contains "$out" '^::error file=.github/e2e-scripts.json::hosted row alpha-proof.sh lacks jj\.')"
 check "names the remedy and every key the matrix reads" \
-  "$(contains "$out" 'Add each one: the matrix e2e.yaml.s proof job runs reads script, go_version_file, apt, bun, omp, jj, evidence_variable, timeout_minutes\.$')"
+  "$(contains "$out" 'Add each one: the matrix e2e.yaml.s proof job runs reads script, apt, bun, omp, jj, evidence_variable, timeout_minutes\.$')"
 check "and reaches no traceback" "$(is "$(contains "$out" Traceback)" false)"
 check "and writes no matrix" "$(is "$proofs" "")"
 
@@ -539,7 +536,7 @@ for name in $every_hosted_script; do
   check "a workflow_dispatch of $name passes" "$(is "$status" 0)"
   check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
   check "  with every key the matrix reads" \
-    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
     claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
     first-message-completion.sh | first-message-failed-keep.sh | first-message-lifecycle.sh | first-message-phase.sh) omp=true ;;

@@ -244,7 +244,7 @@ def ci_run_targets():
 
     # Job test-arm64: the build cache prune of the cache fills. It builds a scratch module with the
     # declared go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of
-    # the Go go.work selects, the one the jobs install from the daemon's and Envoy's go.mod.
+    # the Go go.work selects, the one the jobs install too.
     tool_harness_test(
         name = "go_cache_working_set_test",
         src = "go-cache-working-set.test.sh",

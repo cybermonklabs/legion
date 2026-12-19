@@ -1,0 +1,19 @@
+"""The fixture's PGDG rows: each an http_archive of type deb at its archive URL and sha256."""
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "pgdg_libpq5",
+    build_file_content = 'exports_files(["control.tar.xz", "data.tar.xz"])',
+    sha256 = "59bbd0c699f9f08567afbfe080d8db70b386a27562e0f3b47a214e7a39ee40ac",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/libpq5_19.0-2.pgdg13+1_amd64.deb"],
+)
+
+http_archive(
+    name = "pgdg_postgresql_common",
+    build_file_content = 'exports_files(["control.tar.xz", "data.tar.xz"])',
+    sha256 = "4a0a08e28828a1dd2545b7484ec814e656e032ff4eea6c82881f903a0cee68a7",
+    type = "deb",
+    urls = ["https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_297.pgdg13+1_all.deb"],
+)

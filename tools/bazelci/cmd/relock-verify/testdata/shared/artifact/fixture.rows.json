@@ -1,0 +1,7 @@
+[
+  {
+    "name": "pgdg_postgresql_common",
+    "url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_all.deb",
+    "sha256": "62581f79929333b9dbd4b9b93d099e5a345a2d07e4cf9e336f3982eff29860dd"
+  }
+]

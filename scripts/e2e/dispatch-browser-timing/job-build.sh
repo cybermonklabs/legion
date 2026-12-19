@@ -53,14 +53,14 @@ pack() {
   rm "$W/out/$name.tar.gz"
 }
 
-# install_go <checkout>: the Go the checkout's packages/envoy/go.mod names, installed by the
+# install_go <checkout>: the Go the checkout's root go.work names, installed by the
 # checkout's own .github/scripts/go-install-archive.sh, read back as tools/models/internal/buildjob
 # reads it. It runs outside `step`, whose `||` would turn off `set -e` inside a function.
 install_go() {
   local path
   mkdir -p "$W/go-install"
   GITHUB_ENV="$W/go-install/env" GITHUB_PATH="$W/go-install/path" RUNNER_TEMP="$W/go-install" \
-    bash "$1/.github/scripts/go-install-archive.sh" "$1/packages/envoy/go.mod" > "$W/logs/go-install.log" 2>&1
+    bash "$1/.github/scripts/go-install-archive.sh" "$1/go.work" > "$W/logs/go-install.log" 2>&1
   set -a
   # shellcheck source=/dev/null # written by go-install-archive.sh
   . "$W/go-install/env"

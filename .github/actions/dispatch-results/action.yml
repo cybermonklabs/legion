@@ -12,8 +12,8 @@ description: >-
   token at the secrets broker for the placeholder of a result grant. So the step holds the
   airlock's placeholder and no Dispatch credential: the broker's airlock proxy puts the run's
   results token in the placeholder's place, and the grant ends at most 15 minutes after the step
-  starts. The calling job checks out this repository, installs the Go that packages/envoy/go.mod
-  names and runs `bun install`, since the action builds its two commands with go and runs the
+  starts. The calling job checks out this repository, installs the Go that the root go.work names
+  and runs `bun install`, since the action builds its two commands with go and runs the
   dispatch command under Bun. The calling step sets DISPATCH_URL, AGENT_SECRETS_URL and
   AGENT_SECRETS_MACHINE_AUDIENCE, and the job has `id-token: write`, for agent-secrets' exchange.
 

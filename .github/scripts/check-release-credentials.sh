@@ -144,7 +144,8 @@
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
 # Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
-# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
+# already published, image-candidate.yaml, and relock.yaml, whose one job runs Bazel and holds no
+# credential, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
 # steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
 # names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
 # workflow.
@@ -196,6 +197,7 @@ LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
+RELOCK = Path(".github/workflows/relock.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -229,7 +231,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE, RELOCK]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -243,10 +245,11 @@ OTHER_SECRET = re.compile(
 )
 
 # What makes a step run dependency code. changie is a third-party binary, which `release-push.sh
-# fold-notes` runs in each release's build job to render that release's changelog entries.
+# fold-notes` runs in each release's build job to render that release's changelog entries. bazel
+# and bazelisk run the repository's rules and the tools and rules they fetch.
 DEPENDENCY_COMMANDS = {
     "bun", "bunx", "go", "node", "npx", "pulumi", "mise", "make",
-    "python", "python3", "pip", "uv", "cargo", "sudo", "changie",
+    "python", "python3", "pip", "uv", "cargo", "sudo", "changie", "bazel", "bazelisk",
 }
 # npm runs a package's scripts under every subcommand (install, ci, exec, run, test, …) but these
 # two: view reads the registry, and publish of a tarball (the word right after `publish` ending in
