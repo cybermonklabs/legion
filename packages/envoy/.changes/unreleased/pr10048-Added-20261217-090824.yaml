@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  GET /api/v2/merge-bot/groups and GET /api/v2/merge-bot/shadow answer each group's judgement,
+  the database-issued number Dispatch orders a day's groups by, to every caller. A reader takes
+  the latest group at or before a time by judgement, then pass_at, not by pass_at alone, since
+  pass_at is a pod's clock.
+time: 2026-12-17T09:08:24Z
+custom:
+  Issue: pr10048

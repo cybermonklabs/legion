@@ -14,6 +14,7 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
 import {
@@ -685,6 +686,7 @@ test("a timer that clears the wake after a Stop repeats the background work that
 test("the report a timer sends after clearing the wake is not cut off at the turn-end bound", async () => {
   // The `Stop`'s report is answered at once. The timer's is held until the case releases it,
   // and fails as `fetch` does if its caller aborts it.
+  useRowGuard(ACTIVITY_REPORT_BOUND_MS + 10_000)
   const signals: (AbortSignal | undefined)[] = []
   let release: ((answer: Response) => void) | undefined
   const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
@@ -1310,6 +1312,7 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
 test(
   "a Stop finishes inside its bound when the daemon answers no route",
   async () => {
+    useRowGuard(OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000)
     const owed = answersNever()
     const activity = answersNever()
     const { endpoint, inbox, lines, close } = await harness({
@@ -2060,6 +2063,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   // first recreated the workspace, the second did not, and the third recreated it again. The
   // launcher decides `LEGION_WORKSPACE_RECREATED` afresh for every launch, so the third is a new
   // recreation the worker has not been told of.
+  useRowGuard(20_000)
   const launch = async (record: string, recreated: "true" | "false") => {
     const {
       inbox,

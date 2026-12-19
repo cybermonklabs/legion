@@ -435,6 +435,10 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 // Dispatch writes no rank_revision: legacyDuringRead's older Dispatch.
 const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 
+// legacyDuringReadStep is legacyDuringRead's step, whose older Dispatch the proof builds from its
+// start.
+const legacyDuringReadStep = "c-event-legacy-during-read"
+
 // An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence: the
 // daemon keeps that answer with the change as its unread reason, starts the issue it ranks, and
 // reads again.

@@ -18,6 +18,7 @@ import {
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -375,6 +376,10 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   } finally {
     live.runner.stop()
     live.mod.close()
+    // The router records the Send's row in a write this row does not await, and that write makes
+    // the row's directory again where it is gone (`writeAtomicStateFile`): it settles before the
+    // directory's `afterEach` removes it.
+    await router.idle()
   }
 })
 
@@ -3121,6 +3126,7 @@ test("a row that arrives twice is read once", async () => {
 // the row holds it on the fake clock and moves the clock across it itself; the file's afterEach
 // puts the real clock back.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
+  useRowGuard(15_000)
   jest.useFakeTimers()
   const live = running()
   const subject = agentStreamControlSubject(SESSION)
