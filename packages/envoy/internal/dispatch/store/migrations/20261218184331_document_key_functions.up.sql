@@ -13,9 +13,11 @@
 --   owner session:<id> with its parties. Both null means the document is gone, since
 --   artifacts_one_owner gives every stored document a project_key or a session_id; then the key is
 --   owner deployment with no parties, read by nobody. Only the five tables main gives no foreign key
---   to artifacts can hold a row of a gone document, and a removal's question revisions stay by
---   design (20261203165018: a key's revision is the sum of its rows' weights, and a key deleted and
---   taken again keeps rising from where it stood). It is the one place these rules are written:
+--   to artifacts can hold a row of a gone document: one a later transaction writes for its id (a
+--   bump that folds a removed document's revisions, a racing index) or one stored before the key
+--   migrations that the fill reaches. A removed document's revisions stay by design
+--   (20261203165018: a key's revision is the sum of its rows' weights, and a key deleted and taken
+--   again keeps rising from where it stood). It is the one place these rules are written:
 --   every key trigger below, store.FillKeys' fills and censuses of the document tables call it.
 -- - dispatch_keys_of_artifact() sets a document's subject_project, owner and parties from its own
 --   project_key and session_id.

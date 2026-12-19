@@ -14,8 +14,11 @@
 -- dispatch_reread_document_citations(address, id) writes the target again, as
 -- dispatch_project_of_item answers it now, on every reference that names the document by address
 -- or id (block_refs_to) or a block of it (block_refs_to_document, 20261219002209) and holds another
--- target. artifacts_reread_citations_written calls it after each insert and delete of a document,
--- and artifacts_reread_citations_renamed after an update that moves its ref_key, for the old address
+-- target, and on every write suggestion that names the document by address or id
+-- (write_suggestions' target_project_key, slice 2k's, which its census compares with
+-- dispatch_project_of_item and nothing else re-reads; write_suggestions_suggested, 20261219002216).
+-- artifacts_reread_citations_written calls it after each insert and delete of a document, and
+-- artifacts_reread_citations_renamed after an update that moves its ref_key, for the old address
 -- and the new. dispatch_rekey_session_documents (20261219002211) calls it for each conversation file
 -- of a session placed in a project, whose files' project dispatch_project_of_item reads through the
 -- session. A move of the document's issue is re-read by issues_rekey_block_ref_targets
@@ -24,7 +27,9 @@
 -- The functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin). Each update writes target_project_key alone,
--- which no key trigger (`update of artifact_id, to_kind, to_id`) and no audited trigger acts on.
+-- which no key trigger (block_refs' `update of artifact_id, to_kind, to_id`, write_suggestions'
+-- `update of source_issue_key, source_artifact_id, source_ask_id, suggested_kind, suggested_id`)
+-- and no audited trigger acts on.
 --
 -- This makes two functions and two triggers. Each trigger takes SHARE ROW EXCLUSIVE on
 -- artifacts, which holds off writes of a document and no read, for the catalog write alone, and
@@ -40,6 +45,9 @@ begin
   update public.block_refs b set target_project_key = public.dispatch_project_of_item(b.to_kind, b.to_id)
   where b.to_kind in ('block', 'document_block') and split_part(b.to_id, '#', 1) = address
     and b.target_project_key is distinct from public.dispatch_project_of_item(b.to_kind, b.to_id);
+  update public.write_suggestions w set target_project_key = public.dispatch_project_of_item(w.suggested_kind, w.suggested_id)
+  where w.suggested_kind in ('artifact', 'document') and w.suggested_id in (address, document::text)
+    and w.target_project_key is distinct from public.dispatch_project_of_item(w.suggested_kind, w.suggested_id);
 end $$;
 revoke execute on function public.dispatch_reread_document_citations(text, uuid) from public;
 grant execute on function public.dispatch_reread_document_citations(text, uuid) to dispatch_app;

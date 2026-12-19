@@ -3,12 +3,13 @@
 --
 -- A row of the five tables main gives no foreign key to artifacts (document_search,
 -- question_document_revisions, question_version_revisions, reference_excerpt_freshness and
--- reference_excerpt_owed) whose document is gone stays, keyed owner deployment
--- (dispatch_keys_from_artifact and its unlocked twin, 20261218184331): a removal's question
--- revisions stay by design, since a key's revision is the sum of their weights and a key taken
--- again keeps rising from where it stood (20261203165018). A document written with a removed one's
--- id takes them: artifacts_rekey_reused_rows, after each insert of a document, writes its key to
--- that id's rows of the five tables that hold another, so every reader sums the same revisions and
+-- reference_excerpt_owed) can outlive its document: a removed document's question revisions stay by
+-- design, since a key's revision is the sum of their weights and a key taken again keeps rising
+-- from where it stood (20261203165018). Such a row keeps the removed document's key, or, written by
+-- a later transaction, is keyed owner deployment (dispatch_document_owner, 20261218184331). A
+-- document written with a removed one's id takes them: artifacts_rekey_reused_rows, after each
+-- insert of a document, writes its key to that id's rows of the five tables that hold another, so
+-- every reader sums the same revisions and
 -- the census reads each row under its standing document. Only these five can hold a row of an id
 -- before its document's insert, and each leads an index with artifact_id.
 --

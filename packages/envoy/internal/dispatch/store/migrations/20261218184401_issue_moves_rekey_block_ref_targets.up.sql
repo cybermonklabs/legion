@@ -17,9 +17,12 @@
 -- from the citation's text alone, so refs stores a citation of PUB-120 before PUB-120 is made, and
 -- its key trigger stores a null target, since dispatch_project_of_item finds no issue. So
 -- issues_reread_block_ref_targets, after each issue's insert, writes the new issue's project as the
--- target of every reference that names its key and holds another, read through block_refs_to.
--- Its other items (asks, comments, messages, results) are named by ids made with them, which no
--- citation holds before they exist.
+-- target of every reference that names its key and holds another, read through block_refs_to, and
+-- as the target_project_key of every write suggestion that names it (write_suggestions'
+-- target_project_key, slice 2k's, which its census compares with dispatch_project_of_item and
+-- nothing else re-reads), read through write_suggestions_suggested (20261219002216). Its other
+-- items (asks, comments, messages, results) are named by ids made with them, which no citation
+-- holds before they exist; their targets are the key slices' that key those kinds.
 --
 -- Both fire after the issue's row is written; the move's fires where project_key changes (its
 -- WHEN), and after the foreign keys' cascades, whose triggers sort before it, so
@@ -27,7 +30,9 @@
 -- definer, search_path pinned), so they re-key rows the writer's policy would not show, and
 -- EXECUTE is revoked from PUBLIC and granted to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin). Each update writes target_project_key alone,
--- which no key trigger (`update of artifact_id, to_kind, to_id`) and no audited trigger acts on.
+-- which no key trigger (block_refs' `update of artifact_id, to_kind, to_id`, write_suggestions'
+-- `update of source_issue_key, source_artifact_id, source_ask_id, suggested_kind, suggested_id`)
+-- and no audited trigger acts on.
 --
 -- This makes two functions and two triggers. Each trigger takes SHARE ROW EXCLUSIVE on issues,
 -- which holds off writes of an issue and no read, for the catalog write alone, and reads no row. It
@@ -55,6 +60,8 @@ as $$
 begin
   update public.block_refs b set target_project_key = new.project_key
   where b.to_kind = 'issue' and b.to_id = new.key and b.target_project_key is distinct from new.project_key;
+  update public.write_suggestions w set target_project_key = new.project_key
+  where w.suggested_kind = 'issue' and w.suggested_id = new.key and w.target_project_key is distinct from new.project_key;
   return null;
 end $$;
 revoke execute on function public.dispatch_reread_issue_citations() from public;

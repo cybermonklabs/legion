@@ -10,18 +10,20 @@
 -- row it owns and the target of each reference that names it. A reader of the old key would see the
 -- file as its session's alone where its project's members now read it, and the key census counts it.
 --
--- So dispatch_rekey_session_documents, for each conversation file of the session whose key is not
--- the one dispatch_document_owner answers now, writes that key to the file, to every row it owns
--- (dispatch_rekey_document_rows, 20261218184400) and, where the session was placed, to the target
--- of every reference that names it (dispatch_reread_document_citations, 20261219002210), whose
--- project dispatch_project_of_item reads through the session. Its argument names the column of the
--- written row that holds the session's id. It fires after a session's row is inserted with a
--- project and after an update that changes its project, by the triggers here, and after a tie's
--- insert, by session_owners_rekey_documents (20261219002212), in a migration of its own so no
--- migration transaction holds one of the two tables' locks while it waits for the other's. Nothing
--- removes a tie or a placement. It writes the file's key columns alone, which neither
--- artifacts_keys nor artifacts_rekey_children (each `update of project_key, session_id, issue_key`)
--- acts on.
+-- So dispatch_rekey_session_documents, for each conversation file of the session that holds a key
+-- other than the one dispatch_document_owner answers now, writes that key to the file, to every
+-- keyed row it owns (dispatch_rekey_document_rows, 20261218184400) and to the target of every
+-- reference that names it (dispatch_reread_document_citations, 20261219002210), whose project
+-- dispatch_project_of_item reads through the session; after a tie the target is as it was, and the
+-- re-read writes no row. A file or row the key fill has not reached yet it leaves to the fill,
+-- which keys it from its document's own columns, so a placement made while the fills run writes
+-- no unfilled row. Its argument names the column of the written row that holds the session's id.
+-- It fires after a session's row is inserted with a project and after an update that changes its
+-- project, by the triggers here, and after a tie's insert, by session_owners_rekey_documents
+-- (20261219002212), in a migration of its own so no migration transaction holds one of the two
+-- tables' locks while it waits for the other's. Nothing removes a tie or a placement. It writes the
+-- file's key columns alone, which neither artifacts_keys nor artifacts_rekey_children (each `update
+-- of project_key, session_id, issue_key`) acts on.
 --
 -- The function runs as its owner (security definer, search_path pinned), so it re-keys rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
@@ -42,14 +44,13 @@ begin
     from public.artifacts a
     cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
     where a.session_id = to_jsonb(new) ->> tg_argv[0]
+      and num_nonnulls(a.subject_project, a.owner) > 0
       and (a.subject_project, a.owner, a.parties) is distinct from (k.project_key, k.owner, k.parties)
   loop
     update public.artifacts set subject_project = document.project_key, owner = document.owner, parties = document.parties
     where id = document.id;
     perform public.dispatch_rekey_document_rows(document.id, document.project_key, document.owner, document.parties);
-    if tg_table_name = 'agent_sessions' then
-      perform public.dispatch_reread_document_citations(document.ref_key, document.id);
-    end if;
+    perform public.dispatch_reread_document_citations(document.ref_key, document.id);
   end loop;
   return null;
 end $$;

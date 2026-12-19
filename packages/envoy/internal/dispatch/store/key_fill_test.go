@@ -299,26 +299,16 @@ func checkSeededKeys(t *testing.T, ctx context.Context, database *Store, after s
 	}
 }
 
-// checkCensus fails t for each table of keyFills whose census counts a row, or that holds no row,
-// so a census that counts nothing over an empty table is not read as a pass.
+// checkCensus is checkCensusOf over every table of keyFills that keys its rows from a parent.
 func checkCensus(t *testing.T, ctx context.Context, database *Store, after string) {
 	t.Helper()
-	census, err := KeyCensus(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("%s: read the key census: %v", after, err)
-	}
-	counts, err := TableRowCounts(ctx, database.Pool, KeyFillTables())
-	if err != nil {
-		t.Fatalf("%s: count the rows of the key fills' tables: %v", after, err)
-	}
-	for _, row := range census {
-		switch {
-		case counts[row.Table] == 0 && keyTablesWithoutRowKey[row.Table] == "":
-			t.Errorf("%s: %s holds no row, so its census reads nothing", after, row.Table)
-		case row.Checked && row.Rows != 0:
-			t.Errorf("%s: %s holds %d rows whose key and owner are both null or whose key is not its parent's", after, row.Table, row.Rows)
+	var tables []string
+	for _, table := range KeyFillTables() {
+		if keyTablesWithoutRowKey[table] == "" {
+			tables = append(tables, table)
 		}
 	}
+	checkCensusOf(t, ctx, database, after, tables...)
 }
 
 // checkEveryFillHasASeed fails t for each table of keyFills these tests write no row of.

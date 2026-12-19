@@ -526,6 +526,50 @@ func TestABlockReferenceToAnItemWrittenLaterTakesItsTarget(t *testing.T) {
 	check("after the document is renamed", keyNull, keyNull, "PUB")
 }
 
+// TestAWriteSuggestionOfAnItemWrittenLaterTakesItsTarget: a write suggestion of PUB-1 that names
+// the document PUB/later and one that names the issue PUB-9, before either exists, store a null
+// target_project_key; once the document and the issue are written, each stores PUB; once the
+// document is renamed, the suggestion of its old address stores null again, and the issue's keeps
+// PUB. write_suggestions' census counts no row at any step.
+//
+// Control: the write_suggestions update removed from dispatch_reread_issue_citations and from
+// dispatch_reread_document_citations fails it at both suggestions after the items are written.
+func TestAWriteSuggestionOfAnItemWrittenLaterTakesItsTarget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	keyExec(t, ctx, database.Pool, "seed the project and the suggesting issue",
+		`insert into projects (key, name, default_assignee) values ('PUB', 'Public', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"alice"}', 'U0001')`)
+	suggestions := []struct{ kind, id string }{{"artifact", "PUB/later"}, {"issue", "PUB-9"}}
+	for _, suggestion := range suggestions {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into write_suggestions (source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
+				role, rank, suggested_kind, suggested_id, suggested_issue_key)
+			values ('issue', 'PUB-1', null, null, 'user', 'alice', 'related', 0, $1, $2, null)`, suggestion.kind, suggestion.id); err != nil {
+			t.Fatalf("suggest %s %s: %v", suggestion.kind, suggestion.id, err)
+		}
+	}
+	check := func(after string, want ...string) {
+		t.Helper()
+		for index, suggestion := range suggestions {
+			where := fmt.Sprintf("suggested_kind = '%s' and suggested_id = '%s'", suggestion.kind, suggestion.id)
+			if got := readKeys(t, ctx, database.Pool, "write_suggestions", where, []string{"target_project_key"}); !slices.Equal(got, []string{want[index]}) {
+				t.Errorf("%s: the suggestion of %s %s stores the target %v, want %s", after, suggestion.kind, suggestion.id, got, want[index])
+			}
+		}
+		checkCensusOf(t, ctx, database, after, "write_suggestions")
+	}
+	check("before the items exist", keyNull, keyNull)
+	keyExec(t, ctx, database.Pool, "write the document and the issue",
+		`insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('PUB', 'later', 'later', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('PUB-9', 'PUB', 9, 'Nine', '{"kind":"user","id":"alice"}', 'U0009')`)
+	check("after the document and the issue are written", "PUB", "PUB")
+	keyExec(t, ctx, database.Pool, "rename the document", `update artifacts set slug = 'renamed' where ref_key = 'PUB/later'`)
+	check("after the document is renamed", keyNull, "PUB")
+}
+
 // TestASessionPlacedOrTiedLaterTakesItsConversationFiles: a conversation file of a session that
 // has no project and no person, a row it owns and a citation of it hold owner session:<id> with
 // that session alone as parties, and a null target; once session_owners ties the session to alice,
@@ -582,18 +626,18 @@ func TestASessionPlacedOrTiedLaterTakesItsConversationFiles(t *testing.T) {
 }
 
 // TestARemovedDocumentsRevisionsStayKeyed: a document removed as removeArtifact removes one, its
-// versions and then its row, leaves its question revisions keyed: those bumped before its row's
-// delete keep its key, and its row's delete bumps its document revision to a row keyed owner
-// deployment with no parties; a search row written for it after its removal, as a racing index
-// writes one, is keyed deployment too; the census of the three tables counts none. A document
-// written again with the removed one's id, in PRIV, takes every row of that id to its own key, and
-// its revision keeps rising from where it stood (TestTheRevisionOfADeletedKeyKeepsRising), with the
-// census still at none.
+// versions and then its row in one transaction, leaves its question revisions keyed by its own
+// key, PUB: the version delete's bump writes them while the document stands, and the row delete's
+// bump finds that row and writes none (question_document_bump's probe). A bump of its id in a later
+// transaction, which folds those rows into one, writes it keyed owner deployment with no parties,
+// and so does a search row written for it after its removal, as a racing index writes one; the
+// census of the three tables counts none. A document written again with the removed one's id, in
+// PRIV, takes every row of that id to its own key, and its revision keeps rising from where it
+// stood (TestTheRevisionOfADeletedKeyKeepsRising), with the census still at none.
 //
-// Controls: the deployment arm removed from dispatch_keys_from_artifact_unlocked fails it at the
-// deployment row after the removal, and removed from dispatch_keys_from_artifact at the search
-// row; artifacts_rekey_reused_rows not created fails it at the rows' keys after the id is written
-// again.
+// Controls: the deployment arm removed from dispatch_document_owner fails it at the later bump's
+// row and at the search row; artifacts_rekey_reused_rows not created fails it at the rows' keys
+// after the id is written again.
 func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -640,12 +684,17 @@ func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 		t.Fatalf("commit the removal: %v", err)
 	}
 	for _, table := range revisionTables {
-		if unkeyed := rowsOf("after the removal", table, ` and project_key is null and owner is null`); unkeyed != 0 {
-			t.Errorf("after the removal, %d of the document's rows of %s hold no key", unkeyed, table)
+		if other := rowsOf("after the removal", table, ` and (project_key, owner, parties) is distinct from ('PUB', null::text, null::text[])`); other != 0 {
+			t.Errorf("after the removal, %d of the document's rows of %s hold a key other than its own, PUB", other, table)
 		}
 	}
-	if deployment := rowsOf("after the removal", "question_document_revisions", ` and project_key is null and owner = 'deployment' and parties = '{}'`); deployment == 0 {
-		t.Errorf("after the removal, no row of the document's revision is keyed owner deployment: its row's delete bumps it after the row is gone")
+	keyExec(t, ctx, database.Pool, "bump the removed document's revision in a later transaction",
+		`select question_document_bump('`+document+`'::uuid)`)
+	if rowsOf("after a later bump", "question_document_revisions", "") == 0 {
+		t.Fatalf("after a later bump, question_document_revisions holds no row of the removed document, so this test reads no key")
+	}
+	if other := rowsOf("after a later bump", "question_document_revisions", ` and (project_key, owner, parties) is distinct from (null::text, 'deployment', '{}'::text[])`); other != 0 {
+		t.Errorf("after a later bump, %d of the removed document's revision rows hold a key other than owner deployment with no parties", other)
 	}
 	keyExec(t, ctx, database.Pool, "write a search row for the removed document",
 		`insert into document_search (artifact_id, number, created_at, search) values ('`+document+`', 1, now(), to_tsvector('simple', 'late'))`)
@@ -677,8 +726,8 @@ func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 // unkeyed, is keyed owner deployment with no parties by its table's fill, and the census of the
 // five tables counts none after FillKeys.
 //
-// Control: the deployment case removed from keyedFromDocumentOrDeployment's set fails it at the
-// rows' keys and at the census.
+// Control: the deployment arm removed from dispatch_document_owner fails it at the rows' keys and
+// at the census.
 func TestTheFillsKeyAGoneDocumentsRowsDeployment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
