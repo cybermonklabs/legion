@@ -19,6 +19,7 @@ import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot
 import { AgentRegistryPoller } from "../refs/agent-registry";
 import { MarkdownBodyNames } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { MarginCardReads } from "./MarginCardReads";
 import { MarginProvider } from "./margin-context";
@@ -183,6 +184,7 @@ test.each([
             <MarkdownBodyNames
               markdown={openAsk.question}
               source={textSourceOf("ask", openAsk.id, openAsk.issue_key)}
+              taskComments={WHOLE_TEXT}
             />
           </MemoryRouter>
         </QueryClientProvider>

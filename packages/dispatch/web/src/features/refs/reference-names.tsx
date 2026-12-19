@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { Actor, DisplayTree } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
@@ -18,6 +17,7 @@ import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
 import { referenceTargetKind } from "./target-id";
+import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
 import { firstWordedBlock } from "./tree-fragment";
 
 /**
@@ -115,7 +115,11 @@ const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
  *  a reading whose engine has not answered projects to none, and a post's citation names the ask
  *  meanwhile. */
 export type ReferenceNameReading = (
-  | { readonly tree: DisplayTree; readonly fallback?: string }
+  | {
+      readonly tree: DisplayTree;
+      readonly fallback?: string;
+      readonly taskComments: TaskCommentScope;
+    }
   | { readonly words: string }
   | { readonly pending: true }
 ) & { readonly chipWord?: string; readonly cited?: CitedPost };
@@ -464,9 +468,11 @@ function useReadingName(
   reading: ReferenceNameReading | undefined,
   max: number
 ): string | undefined {
+  const treeReading = reading !== undefined && "tree" in reading ? reading : undefined;
   const headline = useMarkdownHeadline(
-    reading !== undefined && "tree" in reading ? reading.tree : undefined,
+    treeReading?.tree,
     max,
+    treeReading?.taskComments ?? EMPTY_CUT,
     undefined,
     NAME_NAMING
   );
@@ -513,7 +519,7 @@ function chipLineReading(
     return undefined;
   }
   const tree = firstWordedBlock(reading.tree) ?? reading.tree;
-  return reading.fallback === undefined ? { tree } : { fallback: reading.fallback, tree };
+  return { ...reading, taskComments: EMPTY_CUT, tree };
 }
 
 /** What one target's projection reported: its name, `""` for a reading that projected to no

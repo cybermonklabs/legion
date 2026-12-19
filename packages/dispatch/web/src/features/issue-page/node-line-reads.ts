@@ -3,6 +3,7 @@ import { type ReactNode, useMemo } from "react";
 import type { DisplayTree } from "../../api/types";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { usePlainHeadline } from "../refs/plain-text";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { drawnLine, firstLineOf } from "./first-line";
 import type { TreeNode } from "./issue-tree";
 import { lineReading } from "./outline-core";
@@ -62,7 +63,7 @@ export function useNodeLine(
   const { reads, text } = usePlainHeadline(
     "tree" in reading ? reading.tree : parsed,
     parsed === undefined ? undefined : markdown,
-    { firstLine: markdown !== undefined, issue: source?.issue, surface }
+    { firstLine: markdown !== undefined, issue: source?.issue, surface, taskComments: EMPTY_CUT }
   );
   const words = "none" in reading ? "" : text?.text;
   const key = "key" in reading ? reading.key : undefined;

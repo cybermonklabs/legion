@@ -23,7 +23,8 @@ export interface PlanTask {
  *  carries none and for a value the server would refuse, which no stored block holds. */
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
-  return value === undefined ? [] : (parseBlockPointerValue(value) ?? []);
+  // A pointer value is text; only a `minutes` attribute's value is a number.
+  return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
 }
 
 /** The `plan_task` blocks of `artifact`'s `blocks`, in their order, each with its reference and

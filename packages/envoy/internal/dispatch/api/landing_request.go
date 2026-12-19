@@ -182,12 +182,15 @@ func parseLandingInbox(query url.Values) (inboxNarrowing, string) {
 		narrowing.needsYou = true
 	}
 	if query.Has("show") {
+		// done is Done, the Inbox's view of the asks the reader answered and the threads they
+		// dismissed (features/inbox/inbox-route.ts); the page sends no other word for it, an older
+		// ?show=dismissed of its address included, which it reads as done.
 		switch show := query.Get("show"); show {
 		case "inbox":
-		case "dismissed":
+		case "done":
 			narrowing.dismissed = true
 		default:
-			return inboxNarrowing{}, fmt.Sprintf("show %q is no list of the Inbox: it is inbox or dismissed", show)
+			return inboxNarrowing{}, fmt.Sprintf("show %q is no list of the Inbox: it is inbox or done", show)
 		}
 	}
 	if narrowing.words = query["word"]; slices.Contains(narrowing.words, "") {

@@ -308,8 +308,15 @@ export function IssuesTable({
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
   const picked = view.selection;
+  // The flags' two fields alone, which a render that keeps them keeps the rows by.
   const items = useMemo(
-    () => listedTableItems(allItems, view, flags, userState.data),
+    () =>
+      listedTableItems(
+        allItems,
+        view,
+        { needsYou: flags.needsYou, unread: flags.unread },
+        userState.data
+      ),
     [allItems, view, flags.needsYou, flags.unread, userState.data]
   );
   // What the table is narrowed to, and the way back to every row: removing the chip clears

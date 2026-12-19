@@ -84,7 +84,7 @@ function landedSelection(
   const bands = inboxBands(inboxShown(candidates, route, entry.viewer), route, entry.viewer, now);
   const listed = bands.flatMap((band) => band.rows.map((row) => ({ group: band.key, row })));
   const view = {
-    dismissed: route.show === "dismissed",
+    dismissed: route.show === "done",
     folded,
     pages: FIRST_PAGES,
     snoozing: NO_WRITES,

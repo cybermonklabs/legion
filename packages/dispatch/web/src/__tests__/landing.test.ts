@@ -611,7 +611,9 @@ test("an inbox landing's later comment list answers the column's first read of i
     },
   });
   const body = `${written.slice(0, -4)}\n,"comments":${JSON.stringify([comment])}}}}}\n`;
-  const fetched = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(
+    (async () => new Response(body)) as typeof fetch
+  );
   const owner = { issue: "CORE-1" };
   const landed = async (): Promise<QueryClient> => {
     const client = dashboardClient();

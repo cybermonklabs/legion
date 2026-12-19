@@ -16,6 +16,9 @@ func (w *Worker) SetClaimTiming(span, renewEvery time.Duration) {
 	w.claimSpan, w.renewEvery = span, renewEvery
 }
 
+// PassGap is passGap, for the rows whose pass starts up to it, and past it, after its due time.
+const PassGap = passGap
+
 // eventColumns is eventColumnNames as a select list.
 var eventColumns = strings.Join(eventColumnNames, ", ")
 

@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
@@ -25,6 +24,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
 import { askQuery, blockQuery } from "./reference-target";
+import { EMPTY_CUT, WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /**
@@ -324,7 +324,7 @@ function body(markdown: string, client: QueryClient = freshClient(), source?: Te
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <MarkdownBody markdown={markdown} source={source} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} source={source} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -675,7 +675,12 @@ test("an ask named before the page hands in its stored-text reader is named by i
   expect(before.pointers.get(ASK)).toBeUndefined();
 
   const page = targetNaming({ issue: issueDetails(), read: storedReading, targets }).readings;
-  expect(page.get(ASK)).toEqual({ cited: { author: PLANNER }, tree: storedReading(QUESTION) });
+  // An ask's name is a head of its question, cut by the server (`target-naming.ts`).
+  expect(page.get(ASK)).toEqual({
+    cited: { author: PLANNER },
+    taskComments: EMPTY_CUT,
+    tree: storedReading(QUESTION),
+  });
   const after = projectedKnown(page);
   expect(after.names.get(ASK)).toBe("CORE-1 · question by Release planner");
   expect(after.pointers.get(ASK)).toBe(QUESTION);

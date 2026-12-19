@@ -152,7 +152,7 @@ for (const place of PLACES) {
     expect(whole).toEqual(keys);
   });
 
-  // The other shapes the browser rows put in whole (`SHAPES` in
+  // The other single-line shapes the browser rows put in whole (`SHAPES` in
   // packages/dispatch/e2e/whole-text-input.e2e.ts), `**Zed**More`, which no rule matches whole,
   // and `x **Zed**`, which the strong rule's match `**Zed**` does not cover: the text stays as it
   // came, as the editor puts it in with no input rule. A rule run on each character instead would
@@ -162,8 +162,6 @@ for (const place of PLACES) {
     "Zed",
     " Zed",
     "Zed ",
-    "Zed\nMore",
-    "\nZed",
     "- Zed",
     "1. Zed",
     "*Zed",

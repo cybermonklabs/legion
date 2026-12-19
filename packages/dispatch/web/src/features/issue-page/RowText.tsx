@@ -8,7 +8,6 @@ import {
   useRef,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
@@ -23,6 +22,7 @@ import {
   issueOfRoute,
   parseNodeReference,
 } from "../refs/routes";
+import { blockTextScope, type TaskCommentScope } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import { joinSplitLinks } from "./joined-links";
@@ -120,6 +120,7 @@ export function RowText({
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
+      taskComments={blockTextScope(tree)}
       tree={reading}
     />
   );
@@ -286,6 +287,7 @@ function DrawnText({
   onRedrawn,
   source,
   tabStops,
+  taskComments,
   tree,
 }: {
   focused: boolean | undefined;
@@ -293,6 +295,7 @@ function DrawnText({
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
+  taskComments: TaskCommentScope;
   tree: DisplayTree;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
@@ -375,6 +378,7 @@ function DrawnText({
         <WordedLinksMarked.Provider value={false}>
           <HeldReferenceNames.Provider value={held}>
             <MarkdownBody
+              taskComments={taskComments}
               elementTiming="issue-page-row"
               markdown={markdown}
               namesScrollers={false}

@@ -11,7 +11,7 @@ import (
 )
 
 // landingInboxThreads is the Inbox page's threads on their way (startLandingInboxThreads): every
-// thread of its two kinds, and under show=dismissed the first page of the dismissed ones, nil where
+// thread of its two kinds, and under show=done the first page of the dismissed ones, nil where
 // the page reads none.
 type landingInboxThreads struct {
 	threads, dismissed *landingDatabasePart[*displaymodel.MyRepliesResponse]
@@ -74,7 +74,7 @@ func (s *server) readLandingComments(ctx context.Context, owner owner, trees boo
 // startLandingInboxThreads starts the Inbox page's reads of the caller's threads, which getLanding
 // starts before the shell's parts, since the row the Inbox opens is picked from them: every thread
 // of its two kinds, unpaged, as the page itself asks for them, each row carrying its subject's
-// tree where the request asked for trees, as the route's rows do; and under show=dismissed (unless
+// tree where the request asked for trees, as the route's rows do; and under show=done (unless
 // narrowed to asks alone), the first page of the caller's dismissed threads, read with the same
 // kinds, page size and trees as the page's own first dismissed read.
 func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller model.Actor, narrowing inboxNarrowing, trees bool) landingInboxThreads {
@@ -118,7 +118,7 @@ func (s *server) landingInboxPage(parts *landingDatabaseParts, caller model.Acto
 
 // landingInboxOpened is the row the Inbox at narrowing opens (inboxOpenRow), picked from the rows
 // the page draws it from: the Inbox page's asks, and the threads of the list narrowing
-// shows (none for a list of asks alone, dismissed under show=dismissed, and else threads). It is
+// shows (none for a list of asks alone, dismissed under show=done, and else threads). It is
 // no row, its id "", where one of those reads was left out: the page reads that part for itself,
 // and what it lists then is no read the landing made.
 func (s *server) landingInboxOpened(viewer string, inbox []inboxAsk, threads, dismissed *displaymodel.MyRepliesResponse, narrowing inboxNarrowing) inboxPickRow {

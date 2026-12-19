@@ -25,7 +25,7 @@ import {
   threads,
 } from "./landing-fixtures";
 
-test("an inbox landing under show=dismissed seeds dismissedThreadsQuery as its first page", async () => {
+test("an inbox landing under show=done seeds dismissedThreadsQuery as its first page", async () => {
   const nextCursor = "2026-12-03T10:00:00Z,dismissed-1";
   const dismissed: MyRepliesResponse = {
     as_of: "2026-12-03T10:05:00Z",
@@ -51,13 +51,10 @@ test("an inbox landing under show=dismissed seeds dismissedThreadsQuery as its f
   try {
     await client.fetchQuery({
       ...whoAmIQuery(),
-      queryFn: ({ client: on }) => readLanding(on, "/", "?show=dismissed"),
+      queryFn: ({ client: on }) => readLanding(on, "/", "?show=done"),
     });
 
-    expect(getLanding).toHaveBeenCalledWith(
-      { page: "inbox", show: "dismissed" },
-      { signal: undefined }
-    );
+    expect(getLanding).toHaveBeenCalledWith({ page: "inbox", show: "done" }, { signal: undefined });
     const first = await client.fetchInfiniteQuery(dismissedThreadsQuery());
     expect(first).toEqual({ pageParams: [undefined], pages: [dismissed] });
     expect(reads.whatWentOut()).toEqual([]);
@@ -117,9 +114,14 @@ test("landingReadOf sends column=1 only on the Inbox when the reading column sho
   });
   // Inbox below reading-column width: column=1 only when ?item= opens a reading view.
   expect(landingReadOf("/", "", { readingColumn: false })).toEqual({ page: "inbox" });
+  expect(landingReadOf("/", "?show=done", { readingColumn: false })).toEqual({
+    page: "inbox",
+    show: "done",
+  });
+  // The View menu's Dismissed of before is Done: its older address asks for Done too.
   expect(landingReadOf("/", "?show=dismissed", { readingColumn: false })).toEqual({
     page: "inbox",
-    show: "dismissed",
+    show: "done",
   });
   expect(landingReadOf("/", "?item=ask-1", { readingColumn: false })).toEqual({
     column: "1",

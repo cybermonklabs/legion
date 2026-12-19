@@ -5,6 +5,7 @@ import type { IssueDetails } from "../../api/types";
 import { AgentNameReads } from "../refs/agent-name-reads";
 import { MarkdownBodyNames } from "../refs/MarkdownBody";
 import { PublishedReferenceNames } from "../refs/reference-names";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useMediaQuery } from "../shell/useDialog";
 import { namedBy, useAddressTarget } from "./address-target";
@@ -48,6 +49,7 @@ function HistoryTurnsReads({
           <MarkdownBodyNames
             markdown={turn.body}
             source={textSourceOf(turn.kind, turn.id, issueKey)}
+            taskComments={WHOLE_TEXT}
             tree={turn.bodyTree}
             wholeText
           />

@@ -2778,10 +2778,10 @@
     "opened": "ask-05"
   },
   {
-    "name": "show=dismissed lists the dismissed threads in the server's order, in one band, and no ask",
+    "name": "show=done lists the dismissed threads in the server's order, in one band, and no ask",
     "viewer": "ana@example.com",
     "now": "2026-12-03T12:00:00Z",
-    "search": "?show=dismissed",
+    "search": "?show=done",
     "folds": {},
     "asks": [
       {
@@ -2850,7 +2850,7 @@
         "dismissed_at": "2026-12-02T07:00:00Z"
       }
     ],
-    "query": { "page": "inbox", "show": "dismissed", "column": "1" },
+    "query": { "page": "inbox", "show": "done", "column": "1" },
     "opened": "reply:t-11"
   },
   {

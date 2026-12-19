@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { heldLazy } from "../../lib/held-lazy";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import type { MarginProps } from "./Margin";
 import { MarginCardReads } from "./MarginCardReads";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
@@ -77,6 +78,8 @@ export function MarginColumn(props: MarginProps): ReactNode {
 /** The desktop column's place while the margin's code loads: empty, and hidden from assistive
  *  technology, since there is nothing in it to read yet. Nothing where no column is drawn. */
 export function MarginColumnFallback(props: MarginProps): ReactNode {
+  // The document and the cards this chunk will mount share their opening reads.
+  usePageReadsPending(true);
   const { columnShown, drawer, isCompactViewport, width } = useMarginLayout(props);
   return columnShown && drawer === undefined && !isCompactViewport ? (
     <div

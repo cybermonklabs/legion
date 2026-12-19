@@ -97,8 +97,8 @@ func TestLiveParserReadsBackTheGuardsOwnProcessesLine(t *testing.T) {
 }
 
 // The live test reads the guard's started, ended and stopped lines as the guard writes them, and a
-// holder's lines as the holder writes them; an ended line's name that holds `rule=` and `pid=`
-// changes nothing it reads.
+// holder's lines as the holder writes them; an ended line's name that holds `rule=`, `pid=` and the
+// fields after new_read changes nothing it reads.
 func TestLiveParserReadsBackTheGuardsOwnStartedEndedAndStoppedLines(t *testing.T) {
 	started := fmt.Sprintf(startedLine, 75, 10, 5*time.Second, 100*time.Millisecond, uint64(8<<30), uint64(1<<30))
 	if act, ok := liveStartedAct(started); !ok || act != 75 {
@@ -109,7 +109,7 @@ func TestLiveParserReadsBackTheGuardsOwnStartedEndedAndStoppedLines(t *testing.T
 		t.Errorf("liveStartedAct(%q) read a settings line as the started line", settings)
 	}
 	ended := fmt.Sprintf(endedLine, 512, liveRole, uint64(300<<20), uint64(6<<30), uint64(7<<30), uint64(0), uint64(8<<30),
-		ruleSinceStop, sizesReading, uint64(0), "-", `grow rule=grew pid=9 executable="x`)
+		ruleSinceStop, sizesReading, uint64(0), "-", warmUpNone, firstYes, `grow rule=grew pid=9 warm_up=1 first=no executable="x`)
 	want := liveEnded{pid: 512, role: liveRole, rule: ruleSinceStop, size: 300 << 20, reading: 6 << 30}
 	if got, ok := liveParseEnded(ended); !ok || got != want {
 		t.Errorf("liveParseEnded(%q) = %+v, %t; want %+v, true", ended, got, ok, want)
@@ -216,7 +216,7 @@ func liveV2Fixture(secondBand time.Duration) liveV2Run {
 	}
 	v.lines = append(v.lines,
 		liveGuardLine{text: fmt.Sprintf(endedLine, v.grower, liveRole, uint64(2400<<20), readings[4].reading, uint64(7<<30), uint64(0), uint64(limit),
-			ruleGrew, sizesReading, uint64(0), "-", "memoryguard.test"), reading: 4, at: atMark},
+			ruleGrew, sizesReading, uint64(0), "-", warmUpNone, firstYes, "memoryguard.test"), reading: 4, at: atMark},
 		liveGuardLine{text: processes(triggerKill, 4, false), reading: 5, at: readings[5].at},
 	)
 	v.kill = watchedKill{
@@ -251,7 +251,7 @@ func TestLiveV2VerdictPassesAHeadRunAndFailsEachPartAMainRunMisses(t *testing.T)
 	main.lines = []liveGuardLine{
 		{text: fmt.Sprintf(startedLine, 85, 10, 5*time.Second, 100*time.Millisecond, uint64(liveFixtureLimit), main.readings[0].reading), reading: 0},
 		{text: fmt.Sprintf(endedLine, main.grower, liveRole, uint64(3000<<20), main.readings[4].reading, uint64(7<<30), uint64(0), uint64(liveFixtureLimit),
-			ruleGrew, sizesReading, uint64(0), "-", "memoryguard.test"), reading: 4},
+			ruleGrew, sizesReading, uint64(0), "-", warmUpNone, firstYes, "memoryguard.test"), reading: 4},
 	}
 	want := []string{"started_act_percent", "first_kill_reading", "band_first", "band_apart", "kill_line", "band_names", "kill_names", "sizes", "small_rest", "role_sums"}
 	if failed := liveFailed(liveJudgeV2(main)); !slices.Equal(failed, want) {
@@ -309,7 +309,7 @@ func liveV7Fixture(kill int, rule string, again bool) liveV7Run {
 		v.lines = append(v.lines, stopped(reasonNotFallen, 2))
 	}
 	v.lines = append(v.lines, liveGuardLine{text: fmt.Sprintf(endedLine, v.grower, liveRole, uint64(192<<20), readings[kill].reading, uint64(7<<30), uint64(0), uint64(limit),
-		rule, sizesReading, uint64(0), "-", "memoryguard.test"), reading: kill})
+		rule, sizesReading, uint64(0), "-", warmUpNone, firstYes, "memoryguard.test"), reading: kill})
 	v.kill = watchedKill{Kill: Kill{LauncherMemoryKill: shimwire.LauncherMemoryKill{PID: v.grower, ReadingBytes: readings[kill].reading, LimitBytes: limit}}, reading: kill}
 	return v
 }

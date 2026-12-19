@@ -9,6 +9,7 @@ import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { MarkdownBodyNames } from "../refs/MarkdownBody";
 import { PostPreviewNames } from "../refs/PostBody";
 import { postDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useMargin } from "./margin-context";
 import {
@@ -102,6 +103,7 @@ function OpenAskCardReads({ ask }: { ask: AskWithTrees }): ReactNode {
       <MarkdownBodyNames
         markdown={ask.question}
         source={source}
+        taskComments={WHOLE_TEXT}
         tree={ask.question_tree}
         wholeText
       />
@@ -110,6 +112,7 @@ function OpenAskCardReads({ ask }: { ask: AskWithTrees }): ReactNode {
           <MarkdownBodyNames
             markdown={option.label}
             source={source}
+            taskComments={WHOLE_TEXT}
             tree={option.label_tree}
             variant="inline"
             wholeText
@@ -118,6 +121,7 @@ function OpenAskCardReads({ ask }: { ask: AskWithTrees }): ReactNode {
             <MarkdownBodyNames
               markdown={option.description}
               source={source}
+              taskComments={WHOLE_TEXT}
               tree={option.description_tree}
               variant="inline"
               wholeText

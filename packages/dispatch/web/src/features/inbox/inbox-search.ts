@@ -12,7 +12,7 @@ import { capSearchQuery } from "../../lib/page-address";
 import { searchWords } from "../agents/agent-search";
 import { askIssueKey } from "./ask-name";
 import type { InboxRoute } from "./inbox-route";
-import type { InboxListRow } from "./list-row";
+import type { AnsweredAsk, InboxListRow } from "./list-row";
 
 /** The words the Inbox's search box narrows by: the address's text, cut as the box itself cuts
  *  what it writes, and split into words once rather than once per row. An address that arrived
@@ -81,6 +81,22 @@ function threadSearchHaystack(thread: MyReplyRow): string {
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
+/**
+ * The text an answered ask's row of Done matches against: the issue it hangs under, by key and
+ * title, the document's name where it stands on a document alone, as the other two take them;
+ * the question; and the reader's own answers and replies on it, the words its record holds.
+ */
+function answeredSearchHaystack(answered: AnsweredAsk): string {
+  const [newest] = answered.entries;
+  const parts: (string | null | undefined)[] = [newest.owner.issue?.key, newest.owner.issue?.title];
+  if (newest.owner.issue === undefined) parts.push(newest.owner.document?.name);
+  parts.push(newest.question);
+  for (const entry of answered.entries) {
+    parts.push(...(entry.answer?.selected ?? []), entry.answer?.text, entry.reply?.body);
+  }
+  return parts.filter(Boolean).join(" ").toLowerCase();
+}
+
 /** Whether a row matches every word of the query; an empty query matches every row. One rule for
  *  both kinds of row the Inbox lists, so a word can never keep an ask and drop a thread for a
  *  reason neither of them states. `words` is `searchWords(query)`, split once by the caller
@@ -88,6 +104,10 @@ function threadSearchHaystack(thread: MyReplyRow): string {
 export function matchesInboxSearch(row: InboxListRow, words: readonly string[]): boolean {
   if (words.length === 0) return true;
   const haystack =
-    row.kind === "ask" ? inboxSearchHaystack(row.ask) : threadSearchHaystack(row.thread);
+    row.kind === "ask"
+      ? inboxSearchHaystack(row.ask)
+      : row.kind === "answered"
+        ? answeredSearchHaystack(row.answered)
+        : threadSearchHaystack(row.thread);
   return words.every((word) => haystack.includes(word));
 }

@@ -317,14 +317,21 @@ func (c *landingCitations) thread(thread askThread) {
 	}
 }
 
-// SubjectPiece is not sent to page readers, which read every subject as whole text. Cite that
-// reading too, so the Inbox's early and mounted readers find every name they need in the landing.
+// replyRows adds what each Inbox thread row's subject cites, read with the extent the page reads it
+// by (`wholeText={!thread.subject_piece}` in `InboxThreadRowReads`, `ThreadTitle` and
+// `ThreadPane`): a piece where the row says so (SubjectPiece, which the replies read sends only
+// beside the subject's tree), so a key right after its leading U+FEFF cites nothing, and whole
+// otherwise. The early and mounted readers then find every name they read in the landing.
 func (c *landingCitations) replyRows(replies *displaymodel.MyRepliesResponse) {
 	if replies == nil {
 		return
 	}
 	for _, row := range replies.Rows {
-		c.cite(row.Subject)
+		words := row.Subject
+		if row.SubjectPiece && strings.HasPrefix(words, text.ByteOrderMark) {
+			words = pmdoc.PieceMarkdown(words)
+		}
+		c.cite(words)
 	}
 }
 
@@ -394,7 +401,7 @@ func (c *landingCitations) documentPage(page *landingDocumentPage) {
 		for _, edge := range references.Edges {
 			if edge.Excerpt != nil {
 				words := edge.Excerpt.Text
-				if strings.HasPrefix(words, text.ByteOrderMark) && graphTextIsAPiece(edge.Node, edge.Excerpt.BlockID) {
+				if strings.HasPrefix(words, text.ByteOrderMark) && graphTextPiece(edge.Node, edge.Excerpt.BlockID) {
 					words = pmdoc.PieceMarkdown(words)
 				}
 				c.cite(words)
@@ -634,15 +641,16 @@ func landingTreeAddresses(key string, page *landingIssuePage, citations *landing
 // each address alone would spend its own: a block past it reads as a block of a request past it
 // does. An entry whose cited addresses run past the cap one read of them takes
 // (referenceTargetsMax) is left out, so no entry lacks a member the route would answer. It is nil,
-// and wait answers null, for no address.
-func (s *server) startLandingReferenceTargets(parts *landingDatabaseParts, caller model.Actor, addresses []string, trees bool) *landingDatabasePart[[]landingReferenceTargets] {
+// and wait answers null, for no address. caller is the request's own, whose credential reads its
+// projects (withRequestViewer), and who the reader an author-private target is answered for.
+func (s *server) startLandingReferenceTargets(parts *landingDatabaseParts, caller, who model.Actor, addresses []string, trees bool) *landingDatabasePart[[]landingReferenceTargets] {
 	if len(addresses) == 0 {
 		return nil
 	}
 	return startLandingDatabasePart(parts, "issue.reference_targets", func(ctx context.Context) ([]landingReferenceTargets, error) {
 		reader := s.readDisplayTrees(ctx, trees)
 		budget := newBlockTreeBudget()
-		members, wholes, err := s.readReferenceTargets(ctx, caller, addresses, reader, &budget, true)
+		members, wholes, err := s.readReferenceTargets(ctx, caller, who, addresses, reader, &budget, true)
 		if err != nil {
 			return nil, err
 		}
@@ -670,7 +678,7 @@ func (s *server) startLandingReferenceTargets(parts *landingDatabaseParts, calle
 		}
 		var citedMembers []displaymodel.ReferenceTarget
 		if len(union) > 0 {
-			citedMembers, err = s.referenceTargets(ctx, caller, union[:min(len(union), referenceTargetsMax)], reader, &budget)
+			citedMembers, err = s.referenceTargets(ctx, caller, who, union[:min(len(union), referenceTargetsMax)], reader, &budget)
 			if err != nil {
 				return nil, err
 			}

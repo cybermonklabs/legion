@@ -39,7 +39,9 @@ import (
 // balancer's. The client keeps each request's query string within a budget of its own,
 // REFERENCE_TARGETS_MAX_QUERY_CHARS in packages/dispatch/web/src/api/client.ts, whose own comment
 // gives its value and the reason for it. Those 247 references encode to about 17 KB of query
-// string, so that budget splits such a load into two requests where the cap splits none.
+// string, so that budget splits such a load into two requests where the cap splits none. The read
+// of several records (GET /api/v2/reference-reads, reference_reads.go) takes the same cap, since
+// the page reads its links' records through it in the batches it reads their names in.
 const referenceTargetsMax = contracts.ReferenceTargetsMax
 
 // getReferenceTargets resolves many dispatch:// references in one read. For each ?ref= it answers
@@ -99,10 +101,12 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // refuse a whole batch: the page reads its batches together, so one refusal would blank the
 // name of every reference in the batch.
 //
-// It answers for the acting reader (actingReader), as every read of the graph does: a target the
-// reader may not see is answered gone, as a target nothing addresses is (refs.TargetNames), and a
-// short id is resolved among the items the reader may see alone (refs.ResolvePrefixes), so an
-// item the reader may not see makes no short id ambiguous and names none.
+// It answers for the acting reader (model.Actor.Recorded), as every read of the graph does: a
+// target the reader may not see is answered gone, as a target nothing addresses is
+// (refs.TargetNames), and a short id is resolved among the items the reader may see alone
+// (refs.ResolvePrefixes), so an item the reader may not see makes no short id ambiguous and names
+// none. A document, or a block of one, of a project the request's credential does not read now is
+// answered gone too, as a document no row holds is (hiddenDocumentRefs).
 //
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
@@ -114,8 +118,9 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // those members reads this route; any other value is refused 400 INVALID_QUERY, as a value this
 // read does not know would be read as no answer it asked for.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	cites := r.URL.Query().Get("cites")
@@ -125,14 +130,15 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	budget := newBlockTreeBudget()
-	targets, wholes, err := s.readReferenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, &budget, cites == "1")
+	who := actor.Recorded()
+	targets, wholes, err := s.readReferenceTargets(r.Context(), actor, who, r.URL.Query()["ref"], trees, &budget, cites == "1")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	var cited []displaymodel.ReferenceTarget
 	if cites == "1" {
-		cited, err = s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets, wholes, trees, &budget)
+		cited, err = s.citedTargets(r.Context(), actor, who, r.URL.Query()["ref"], targets, wholes, trees, &budget)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -179,14 +185,14 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // A request that does not ask for them, as no client built before them does, is answered one
 // member per ?ref=, and GET /api/v2's answer holds one member per ?ref= whatever it asks.
 func (s *server) citedTargets(
-	ctx context.Context, who model.Actor, raw []string, answered []displaymodel.ReferenceTarget, wholes []string,
+	ctx context.Context, caller, who model.Actor, raw []string, answered []displaymodel.ReferenceTarget, wholes []string,
 	trees *displayTreeReader, budget *blockTreeBudget,
 ) ([]displaymodel.ReferenceTarget, error) {
 	cited, err := s.citedReferences(raw, answered, wholes)
 	if err != nil || len(cited) == 0 {
 		return nil, err
 	}
-	return s.referenceTargets(ctx, who, cited, trees, budget)
+	return s.referenceTargets(ctx, caller, who, cited, trees, budget)
 }
 
 // citedReferences is the addresses citedTargets reads, in its order: each address the words of a
@@ -305,13 +311,17 @@ func (everyIssueKey) Items([]mentions.Prefix) (map[int]string, error) { return n
 // reference this read had rewritten.
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
-// names are read under. trees is the request's own reader, nil for a caller that asked for no
+// names are read under, and caller the request's credential as optionalActor resolves it, whose
+// projects, read once for the request and only where it needs them (withRequestViewer), decide
+// which documents the read names (hiddenDocumentRefs) and which items its short ids name
+// (wholeReferences): a document of a project it does not read is looked up as nothing and answered
+// gone, and never ambiguous. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all, and budget what the request spends on its
 // blocks' trees over every call it makes (blockTreeBudget).
 func (s *server) referenceTargets(
-	ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, budget *blockTreeBudget,
+	ctx context.Context, caller, who model.Actor, raw []string, trees *displayTreeReader, budget *blockTreeBudget,
 ) ([]displaymodel.ReferenceTarget, error) {
-	answers, _, err := s.readReferenceTargets(ctx, who, raw, trees, budget, false)
+	answers, _, err := s.readReferenceTargets(ctx, caller, who, raw, trees, budget, false)
 	return answers, err
 }
 
@@ -324,7 +334,7 @@ func (s *server) referenceTargets(
 // Each reference names its target itself, so a recorded result one names is resolved as one
 // (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
 func (s *server) readReferenceTargets(
-	ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, budget *blockTreeBudget, wholes bool,
+	ctx context.Context, caller, who model.Actor, raw []string, trees *displayTreeReader, budget *blockTreeBudget, wholes bool,
 ) ([]displaymodel.ReferenceTarget, []string, error) {
 	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
@@ -341,6 +351,11 @@ func (s *server) readReferenceTargets(
 		}
 		parsed[index] = ref
 	}
+	ctx = withRequestViewer(ctx, caller)
+	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
+	if err != nil {
+		return nil, nil, err
+	}
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
 		return nil, nil, err
@@ -349,6 +364,9 @@ func (s *server) readReferenceTargets(
 	named := make([]refs.Target, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
+		if hidden != nil && hidden[index] {
+			continue
+		}
 		if ambiguous != nil && ambiguous[index] {
 			answers[index].Ambiguous = true
 			continue
@@ -459,7 +477,8 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // distinct id once, in one statement per kind of item and two for the blocks of a document, so
 // a set with no short id costs no statement. The batch reads for who, so an item who may not see
 // is no candidate for any prefix, as GET /api/v1/references reads one prefix for its reader
-// (wholeReference).
+// (wholeReference), and for the projects of the caller ctx carries, read once the set writes a
+// short id (requestViewer, refs.Viewer.Projects).
 func (s *server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
@@ -474,7 +493,11 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, asked, s.deps.Origins)
+	projects, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, refs.Viewer{Origins: s.deps.Origins, Projects: projects}, asked)
 	if err != nil {
 		return nil, err
 	}

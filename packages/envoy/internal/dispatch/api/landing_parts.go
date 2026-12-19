@@ -6,8 +6,8 @@
 // (landingDatabaseParts), which holds a landing to fewer of the shared pool's connections than a
 // cold page took that read the same parts from their routes. Beside each other they answer in
 // about the time of their slowest group. Each part reads on a goroutine and a connection mark of
-// its own (store.ForConcurrentRead), as each service part does (landingServicePart): the
-// request's own mark takes one pooled connection at a time (store.ErrNestedAcquire, which
+// its own (poolguard.ForConcurrentRead), as each service part does (landingServicePart): the
+// request's own mark takes one pooled connection at a time (poolguard.ErrNestedAcquire, which
 // register's mark enforces), so two parts reading on it would refuse each other, where on a mark
 // of its own each part takes one connection and the pool still refuses it a second.
 //
@@ -37,7 +37,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // landingPartsAtOnce is how many of a landing's database parts read at once
@@ -220,7 +220,7 @@ type landingDatabasePart[T any] struct {
 
 // startLandingDatabasePart starts read as the part called name, one of parts, and answers the part
 // wait takes its answer from. read runs on a goroutine of its own, on the landing's context with a
-// connection mark of its own (store.ForConcurrentRead), once it holds one of landingPartsAtOnce
+// connection mark of its own (poolguard.ForConcurrentRead), once it holds one of landingPartsAtOnce
 // places, which it asks for once every part started before it has taken one (landingDatabaseParts),
 // and calls the function its route calls: it reads nothing of another part and registers no text
 // with the page's reader, which its caller does on the request's goroutine once the part has
@@ -234,7 +234,7 @@ type landingDatabasePart[T any] struct {
 // a method of parts because a method cannot take a type parameter of its own.
 func startLandingDatabasePart[T any](parts *landingDatabaseParts, name string, read func(context.Context) (T, error)) *landingDatabasePart[T] {
 	part := &landingDatabasePart[T]{done: make(chan struct{})}
-	marked, err := store.ForConcurrentRead(parts.request)
+	marked, err := poolguard.ForConcurrentRead(parts.request)
 	if err != nil {
 		part.value = landingPart(parts.request, name, part.value, err)
 		close(part.done)

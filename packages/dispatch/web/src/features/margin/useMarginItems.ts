@@ -28,6 +28,7 @@ import {
   pinnedEventIds,
 } from "../issue/pins";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import {
   isInBlock,
@@ -277,6 +278,9 @@ export function useMarginItems(
     },
   });
   const answeredAsks = useAnsweredAsks(listOwner, visibleArtifact?.id);
+  // This list supplies the opening cards. Keep their reads in the document's first flush even
+  // when the document builds before the list answers. A refused list releases the pause too.
+  usePageReadsPending(listOwner !== undefined && answeredAsks.pending);
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
   // resolves it from the lists this margin already reads: the issue's asks and its comments.
   // Only a pinned message needs a read of its own, and only while the tab is open.

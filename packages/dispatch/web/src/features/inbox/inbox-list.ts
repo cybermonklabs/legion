@@ -15,6 +15,7 @@ import { INBOX_GROUP_PAGE } from "@legion/contracts/dispatch-api-constants";
 import type { InboxRow } from "../../api/types";
 import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
 import { waitingOnHuman } from "./BlockedOnYou";
+import { inAnsweredByFilter } from "./done";
 import { ALL_GROUP_KEY, group, type InboxGroup, inFieldFilter, sortRows } from "./grouping";
 import type { InboxRoute } from "./inbox-route";
 import { inboxWords, matchesInboxSearch } from "./inbox-search";
@@ -57,7 +58,7 @@ function asksOfAgent(asks: readonly InboxRow[], agent: string | undefined): read
 /**
  * Every row this list could hold before its five fields narrow it, which is what the bar counts:
  * the asks the address's agent and section keep, then the reader's threads. A list of asks alone
- * (`inboxAsksOnly`) holds no thread, and the Dismissed view is the other way round - an ask is
+ * (`inboxAsksOnly`) holds no thread, and Done is the other way round - an ask is
  * never dismissed, so it holds threads alone. `now` is the clock a snooze is judged against
  * under `?section=needs-you`.
  */
@@ -66,7 +67,7 @@ export function inboxCandidates(
   reads: InboxListReads,
   now: number
 ): InboxListRow[] {
-  const fromAgent = route.show === "dismissed" ? [] : asksOfAgent(reads.asks, route.agent);
+  const fromAgent = route.show === "done" ? [] : asksOfAgent(reads.asks, route.agent);
   const kept = route.section === "needs-you" ? waitingOnHuman(fromAgent, now) : fromAgent;
   const askRows = kept.map((ask): InboxListRow => ({ ask, kind: "ask" }));
   return inboxAsksOnly(route) ? askRows : [...askRows, ...reads.threads];
@@ -78,7 +79,8 @@ export function inboxCandidates(
  * of them while it is out is not listed here: the page keeps it where the reader saw it
  * (`heldRow` in `Inbox.tsx`), and a landing holds no such write.
  *
- * The Dismissed view keeps the server's own order, newest dismissal first; every other list is
+ * Done keeps its own order, newest handled first (`doneRows`), and narrows by its **Answered by**
+ * as well (`inAnsweredByFilter`); every other list is
  * in the order the address's sort names.
  */
 export function inboxShown(
@@ -90,18 +92,21 @@ export function inboxShown(
   const words = inboxWords(route);
   const filters = route.filters ?? {};
   const reader = viewer ?? "";
+  // Done's **Answered by**, and nothing outside Done.
+  const answeredBy = route.show === "done" ? (route.answeredBy ?? []) : [];
   const narrowed = candidates.filter(
     (row) =>
       inAssigneeFilter(row, selection, reader) &&
       matchesInboxSearch(row, words) &&
-      INBOX_FILTER_FIELDS.every((field) => inFieldFilter(row, field, filters[field], reader))
+      INBOX_FILTER_FIELDS.every((field) => inFieldFilter(row, field, filters[field], reader)) &&
+      inAnsweredByFilter(row, answeredBy)
   );
-  return route.show === "dismissed" ? narrowed : sortRows(narrowed, route.sort ?? "newest", reader);
+  return route.show === "done" ? narrowed : sortRows(narrowed, route.sort ?? "newest", reader);
 }
 
 /** The bands `shown` is drawn in, judged against the clock `now`: a snoozed row rejoins its band
  *  once its moment passes. The bands are headed for the list's own selection, so another
- *  person's question is not "Waiting on you". The Dismissed view bands nothing: it is one list of
+ *  person's question is not "Waiting on you". Done bands nothing: it is one list of
  *  what the reader has already dealt with. */
 export function inboxBands(
   shown: readonly InboxListRow[],
@@ -109,14 +114,14 @@ export function inboxBands(
   viewer: string,
   now: number
 ): InboxGroup[] {
-  if (route.show === "dismissed") return [{ key: ALL_GROUP_KEY, label: undefined, rows: shown }];
+  if (route.show === "done") return [{ key: ALL_GROUP_KEY, label: undefined, rows: shown }];
   const titles = sectionTitles(inboxSelection(route, viewer), viewer);
   return group(shown, route.group ?? "priority", { now, titles, viewer });
 }
 
 /** What the page holds of the reader's hand over the bands. */
 export interface InboxBandView {
-  /** Whether the list is the Dismissed view, which pages at the server. */
+  /** Whether the list is Done, which pages at the server. */
   readonly dismissed: boolean;
   /** The bands the reader folded shut, of the grouping the address names. */
   readonly folded: ReadonlySet<string>;
@@ -139,7 +144,7 @@ export function drawnRows(
   rows: readonly InboxListRow[],
   view: InboxBandView
 ): readonly InboxListRow[] {
-  // Selection includes every loaded Dismissed row, including those outside its drawn window.
+  // Selection includes every loaded Done row, including those outside its drawn window.
   if (view.dismissed) return rows;
   if (view.folded.has(key)) {
     return rows.filter((row) => row.kind === "ask" && view.snoozing.has(row.ask.id));

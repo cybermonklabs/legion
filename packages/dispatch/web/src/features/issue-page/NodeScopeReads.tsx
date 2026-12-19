@@ -3,6 +3,7 @@ import { Fragment, type ReactNode } from "react";
 import { AgentNameReads } from "../refs/agent-name-reads";
 import { MarkdownBodyNames } from "../refs/MarkdownBody";
 import { postDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import type { NodeChip, TreeNode } from "./issue-tree";
 import { useNodeChipRead } from "./node-chip-reads";
 import { useNodeLine } from "./node-line-reads";
@@ -60,6 +61,7 @@ export function NodeScopeReads({
               <MarkdownBodyNames
                 markdown={option.label}
                 source={node.source}
+                taskComments={WHOLE_TEXT}
                 tree={option.labelTree}
                 variant="inline"
                 wholeText
@@ -68,6 +70,7 @@ export function NodeScopeReads({
                 <MarkdownBodyNames
                   markdown={option.description}
                   source={node.source}
+                  taskComments={WHOLE_TEXT}
                   tree={option.descriptionTree}
                   variant="inline"
                   wholeText
@@ -91,6 +94,7 @@ export function NodeScopeReads({
                       key={option}
                       markdown={option}
                       source={node.source}
+                      taskComments={WHOLE_TEXT}
                       tree={node.answer?.selectedTrees?.[index]}
                       variant="inline"
                       wholeText

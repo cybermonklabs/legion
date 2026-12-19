@@ -82,7 +82,7 @@ export function InboxThreadRowReads({
         markdown={thread.subject}
         source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
         tree={thread.subject_tree}
-        wholeText
+        wholeText={!thread.subject_piece}
       />
     </>
   );
@@ -115,7 +115,7 @@ export function InboxPageReads(): ReactNode {
   );
   const bands = inboxBands(shown, route, viewer, now);
   const view: InboxBandView = {
-    dismissed: route.show === "dismissed",
+    dismissed: route.show === "done",
     folded,
     pages: new Map(),
     snoozing: new Set(),

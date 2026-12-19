@@ -920,11 +920,11 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 	}
 }
 
-// Under show=dismissed, the Inbox's landing carries the first page of the caller's dismissed
+// Under show=done, the Inbox's landing carries the first page of the caller's dismissed
 // threads (page.inbox.dismissed), read with the same kinds, page size and display trees as
 // GET /api/v1/me/replies?kind=reply,agent&state=dismissed, and picks page.inbox.opened from it
 // when column=1 is sent. Without column=1, the dismissed page is still carried while opened and
-// opened_reads stay null; without show=dismissed, or under a narrowing that lists asks alone,
+// opened_reads stay null; without show=done, or under a narrowing that lists asks alone,
 // dismissed is null.
 func TestLandingInboxDismissedPageMatchesRepliesRoute(t *testing.T) {
 	t.Parallel()
@@ -939,8 +939,8 @@ func TestLandingInboxDismissedPageMatchesRepliesRoute(t *testing.T) {
 	}
 
 	const repliesRoute = "/api/v1/me/replies?kind=reply,agent&state=dismissed"
-	const withColumn = "/api/v1/landing?page=inbox&show=dismissed&column=1"
-	const withoutColumn = "/api/v1/landing?page=inbox&show=dismissed"
+	const withColumn = "/api/v1/landing?page=inbox&show=done&column=1"
+	const withoutColumn = "/api/v1/landing?page=inbox&show=done"
 
 	for _, withTrees := range []bool{false, true} {
 		label := "without trees"
@@ -985,7 +985,7 @@ func TestLandingInboxDismissedPageMatchesRepliesRoute(t *testing.T) {
 	for _, target := range []string{
 		"/api/v1/landing?page=inbox",
 		"/api/v1/landing?page=inbox&column=1",
-		"/api/v1/landing?page=inbox&show=dismissed&section=needs-you&column=1",
+		"/api/v1/landing?page=inbox&show=done&section=needs-you&column=1",
 	} {
 		if dismissed := readLanding(t, handler, target).partOf(t, "inbox")["dismissed"]; string(dismissed) != "null" {
 			t.Errorf("GET %s: page.inbox.dismissed = %s, want null", target, dismissed)
@@ -1121,7 +1121,9 @@ func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 		{"an Inbox assignee with no value", "/api/v1/landing?page=inbox&assignee=", "unassigned, or everyone"},
 		{"an Inbox agent with no value", "/api/v1/landing?page=inbox&agent=", "agent"},
 		{"a section the Inbox does not have", "/api/v1/landing?page=inbox&section=later", "needs-you"},
-		{"a list the Inbox does not show", "/api/v1/landing?page=inbox&show=all", "inbox or dismissed"},
+		{"a list the Inbox does not show", "/api/v1/landing?page=inbox&show=all", "inbox or done"},
+		// The page reads its older ?show=dismissed as Done and sends done for it.
+		{"the older word for Done", "/api/v1/landing?page=inbox&show=dismissed", "inbox or done"},
 		{"an Inbox word with no value", "/api/v1/landing?page=inbox&word=", "word"},
 		{"an order the Inbox does not have", "/api/v1/landing?page=inbox&sort=oldest", strings.Join(inboxSorts, ", ")},
 		{"a banding the Inbox does not have", "/api/v1/landing?page=inbox&group=day", strings.Join(inboxGroupBys, ", ")},
@@ -1721,10 +1723,10 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 		t.Fatalf("GET /api/v1/projects/LAND/artifacts/%s: status=%d body=%s, want 400 ARTIFACT_REFERENCE_AMBIGUOUS",
 			shared.Name, ambiguous.Code, ambiguous.Body.String())
 	}
+	// No route of this build deletes a project's document (ARTIFACT_PROJECT_DOCUMENT), so the
+	// document is marked deleted as a build of the marked delete left it (markDeleted).
 	deleted := createProjectDocument(t, handler, "LAND", "deleted.md", "# Deleted\n")
-	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+deleted.ID, nil, "alice"); response.Code != http.StatusNoContent {
-		t.Fatalf("DELETE /api/v1/artifacts/%s: status=%d body=%s, want 204", deleted.ID, response.Code, response.Body.String())
-	}
+	markDeleted(t, database, deleted.ID, 1)
 	gone := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LAND/artifacts/"+deleted.Slug, nil, "alice")
 	if refusal := decodeBody[struct {
 		Code string `json:"code"`
@@ -2489,7 +2491,7 @@ func TestLandingCitationsRespectStoredTextExtents(t *testing.T) {
 	askTarget := targetTitled("Retire the legacy webhook relay", "The issue cited by the whole ask.\n")
 	unusedTarget := targetTitled("Shorten the nightly backup window", "The issue not cited by the unused reply line.\n")
 	checkTarget := targetTitled("Audit dashboard color contrast", "The issue not cited by the check's content mark.\n")
-	subjectTarget := targetTitled("Cache tenant feature flags", "The issue cited by a subject its readers read whole.\n")
+	subjectTarget := targetTitled("Cache tenant feature flags", "The issue a piece subject cites for a reader of its whole text.\n")
 	issue := createSpecIssue(t, handler, "LAND", "A page with block replies.\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#extent-check surface=\"cli\" run=\"true\"}\n\ufeff"+checkTarget.Key+"\n:::\n")
@@ -2522,8 +2524,17 @@ func TestLandingCitationsRespectStoredTextExtents(t *testing.T) {
 			keys[index] = entry.Key
 			assertSameJSON(t, entry.Key+" summary", entry.Summary, getBody(t, handler, "/api/v1/issues/"+entry.Key+"/summary"))
 		}
-		if !slices.Equal(keys, []string{issue.Key, askTarget.Key, subjectTarget.Key}) {
-			t.Errorf("trees=%t: cited issues=%v, want the page, whole ask and whole-read subject's targets", trees, keys)
+		// The subject thread's root starts with a blank line, so its subject is a piece of the
+		// root's text: a page that reads trees is sent subject_piece beside the subject's tree and
+		// reads the key right after its U+FEFF as no reference (wholeText={!thread.subject_piece}
+		// in InboxThreadRowReads, ThreadTitle and ThreadPane), and a page that reads no tree reads
+		// it whole. The landing cites the subject as that page reads it (replyRows).
+		want := []string{issue.Key, askTarget.Key, subjectTarget.Key}
+		if trees {
+			want = want[:2]
+		}
+		if !slices.Equal(keys, want) {
+			t.Errorf("trees=%t: cited issues=%v, want %v: the page, the whole ask and the subject as the page reads it", trees, keys, want)
 		}
 		var comments []shapedComment
 		var messages []messageRead
@@ -2550,9 +2561,9 @@ func TestLandingCitationsRespectStoredTextExtents(t *testing.T) {
 			t.Fatalf("landing has no thread with the unused marked reply line: %s", page["threads"])
 		}
 		if !slices.ContainsFunc(threads.Rows, func(row displaymodel.MyReplyRow) bool {
-			return row.ThreadID == subjectRoot.ID && row.Subject == "\ufeff"+subjectTarget.Key
+			return row.ThreadID == subjectRoot.ID && row.Subject == "\ufeff"+subjectTarget.Key && row.SubjectPiece == trees
 		}) {
-			t.Fatalf("landing has no thread with the marked piece subject: %s", page["threads"])
+			t.Fatalf("landing has no thread with the marked piece subject, subject_piece sent beside its tree alone: %s", page["threads"])
 		}
 		if !slices.ContainsFunc(comments, func(comment shapedComment) bool {
 			return comment.ReplyBlock != nil && comment.ReplyBlock.Text == "\ufeff"+commentTarget.Key
@@ -2635,7 +2646,7 @@ func TestLandingInboxCommentsShareTheRouteAnswerAndInvalidateWithItsWatermark(t 
 			if n := dismissRows(t, handler, database, "alice", rowID); n != 1 {
 				t.Fatalf("dismiss %s = %d, want 1", rowID, n)
 			}
-			const target = "/api/v1/landing?page=inbox&show=dismissed&column=1"
+			const target = "/api/v1/landing?page=inbox&show=done&column=1"
 			route := commentListOf(issue.Key)
 			options := listReadOptions{trees: trees}
 			read := func() (json.RawMessage, json.RawMessage) {

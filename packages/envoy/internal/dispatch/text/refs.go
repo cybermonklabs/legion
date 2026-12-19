@@ -32,7 +32,11 @@ var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa
 // reassign the pattern.
 func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
 
-var issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
+// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
+// capital letters and digits, a letter first, a hyphen and a number with no leading zero.
+const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`
+
+var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 

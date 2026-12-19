@@ -7,7 +7,7 @@ import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import type { Artifact } from "../web/src/api/types";
 import { COPY_REF_SELECTOR } from "../web/src/features/refs/CopyRefButton";
 
-import { openAgents, setLiveSessions } from "./agents";
+import { setLiveSessions } from "./agents";
 import {
   answerAsk,
   createArtifactAsk,
@@ -651,6 +651,9 @@ test("a hand-back is an Activity line, live and after a reload, and leaves one a
   }
 });
 
+// SLOW(>=2s): it seeds an approval request and a comment, signs in and makes three loads across
+// two pages, opening the Inbox drawer on each with a hand-back between them, then polls until the
+// answer lands.
 test("an answer started before a hand-back that rewords nothing is saved, and the card gains no edit history", async ({
   browser,
 }) => {
@@ -1177,8 +1180,10 @@ test("an approval ask keeps its document link and the version it asked about onc
 
 /** Opens the Inbox drawer with `i` over the Agents page. */
 async function openDrawer(page: Page): Promise<void> {
-  await openAgents(page);
-  await page.keyboard.press("i");
+  // The key waits for the shell: pressed as the page loads, before the shell has registered its
+  // keys, it can open nothing.
+  await page.goto("/agents");
+  await pressOnceTheShellListens(page, "i");
   await expect(drawer(page)).toBeVisible();
 }
 

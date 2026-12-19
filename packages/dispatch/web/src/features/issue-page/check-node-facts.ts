@@ -1,7 +1,11 @@
 import { derivedResult } from "@legion/contracts";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
-import { resultRoleWords } from "./check-facts";
+import {
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_YET_DUE_REASON,
+  resultRoleWords,
+} from "./check-facts";
 import type { NodeFact } from "./issue-tree";
 import {
   CHECK_WHEN_WORDS,
@@ -31,7 +35,8 @@ import { speaksForTheCheckNow } from "./statement-rules";
  * a picture through the bytes route the page already serves.
  *
  * The early node-word leaf (`node-words.ts`) supplies their words without loading the full
- * catalog. `check-facts.ts` holds the result-role words shared with today's Verification tab.
+ * catalog. `check-facts.ts` holds the result-role words and the words both pages share with
+ * today's Verification tab, and reads no word list.
  */
 
 /** The four attributes of a check, in the order its body draws them, with the CI run that proves
@@ -48,6 +53,14 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     { draw: "text", name: "surface", value: check.surface },
     { draw: "command", name: "run", value: check.run },
   ];
+  if (check.branches?.length) {
+    facts.push({ draw: "text", name: "branches", value: check.branches.join(", ") });
+  }
+  const reason = check.compared_nothing;
+  if (reason === "not_yet_due" || reason === "no_pull_request_on_branches") {
+    const line = reason === "not_yet_due" ? NOT_YET_DUE_REASON : NO_PULL_REQUEST_ON_BRANCHES_REASON;
+    facts.push({ draw: "word", name: "compared_nothing", value: line });
+  }
   if (check.ci !== undefined) {
     facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
     if (derivedResult(check.ci, check.results ?? []) === undefined) {

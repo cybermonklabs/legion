@@ -5,13 +5,15 @@
  * Parts may extend open tables in the full catalog; early readers use only the base words.
  *
  * Keep words needed by early readers here. This module loads only the shared ask-resolution
- * words, not the catalog, its parts or the page's structural vocabulary. Its catalog imports
+ * words and the check state label shared with today's Verification tab (`check-facts.ts`), not
+ * the catalog, its parts or the page's structural vocabulary. Its catalog imports
  * are types only: presets follow the filter order, and gap kinds include the parts' additions.
  */
 
 import type { CheckWhen, ResultCommitStands } from "@legion/contracts";
 
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { NOT_YET_DUE_LABEL } from "./check-facts";
 import type { GAP_LINES, Preset } from "./page-words";
 
 /** Freezes `value` and everything it holds, so no caller can change the page's vocabulary. */
@@ -67,6 +69,7 @@ export const NODE_STATE_WORDS = freeze({
   check: {
     failed: "Failed",
     "no-result": "No result",
+    "not-yet-due": NOT_YET_DUE_LABEL,
     /** The newest result no longer speaks for the work at the check's commit or wording. */
     older: "Out of date",
     passed: "Passed",
@@ -157,6 +160,7 @@ export const BLOCK_ATTRIBUTE_LABELS = freeze({
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
+  branches: "branches",
   ci_check: "CI check",
   ci_repo: "CI repository",
   copied_from: "copied from",

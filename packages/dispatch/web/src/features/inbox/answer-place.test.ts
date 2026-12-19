@@ -6,6 +6,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { keepAnswerPlace, theAnswerKeeperMovedIt } from "./answer-place";
 
 const original = globalThis.ResizeObserver;
@@ -227,6 +228,7 @@ for (const pending of [false, true]) {
       createElement(MarkdownBody, {
         key,
         markdown,
+        taskComments: WHOLE_TEXT,
         tree: pending ? undefined : displayTree(markdown),
       });
     const initial = body("initial", "The mirror is ready.");

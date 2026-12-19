@@ -6,6 +6,7 @@ import { citedPostName, citesPost } from "../refs/post-citation";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { chipName } from "./first-line";
 import type { NodeChip } from "./issue-tree";
 import { chipWords, documentWord } from "./node-row-chip";
@@ -59,7 +60,7 @@ export function useNodeChipRead(chip: NodeChip, issue: string | undefined) {
       ? undefined
       : address,
     undefined,
-    { issue, surface: "node-row-chip" }
+    { issue, surface: "node-row-chip", taskComments: WHOLE_TEXT }
   );
   const named = text !== undefined && text.named.length > 0;
   const name =

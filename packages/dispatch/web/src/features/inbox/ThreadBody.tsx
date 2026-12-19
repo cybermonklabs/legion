@@ -70,6 +70,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -83,7 +84,7 @@ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRe
 import { AskCard } from "./AskCard";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadOwner } from "./list-row";
+import { threadDocument, threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadTurnsReads } from "./ThreadTurnsReads";
 import { commentThreadTurns, commentTurn, messageTurn, type ThreadTurn } from "./thread-turns";
@@ -141,6 +142,7 @@ function ThreadTurnView({
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
           markdown={turn.body}
           source={textSourceOf(turn.kind, turn.id, turn.issue)}
@@ -615,7 +617,7 @@ function AskThreadBody({
         ask={read.data.ask}
         initialThread={read.data}
         key={read.data.ask.id}
-        owner={thread.document}
+        owner={threadDocument(thread)}
         thread="inline"
         threadOn={threadOwner(thread)}
         unread={unreadWrites(thread, read.data.replies ?? [])}

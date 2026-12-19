@@ -273,7 +273,7 @@ type landingInboxPage struct {
 	// Threads is GET /api/v1/me/replies?kind=reply,agent&state=inbox.
 	Threads *displaymodel.MyRepliesResponse `json:"threads"`
 	// Dismissed is the first page of GET /api/v1/me/replies?kind=reply,agent&state=dismissed
-	// when the Inbox's address asks for show=dismissed (unless narrowed to asks alone by agent or
+	// when the Inbox's address asks for Done, show=done (unless narrowed to asks alone by agent or
 	// section=needs-you), and null otherwise or when that read failed.
 	Dismissed *displaymodel.MyRepliesResponse `json:"dismissed"`
 	// Opened is the id of the row the Inbox opens in its reading column at the address the query
@@ -407,9 +407,11 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// actingPerson names the person without their credential; subscriber visibility must keep
-	// the request's own credential and its project list.
-	subscriberCaller, _, err := s.optionalActor(r)
+	// actingPerson names the person without their credential. Every part that keeps to the
+	// caller's projects - the subscribers, the reference targets and a document's references -
+	// reads them with the request's own credential, as each of their routes does (optionalActor):
+	// the caller's projects resolve from a credential only (access.Resolve).
+	requestCaller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -442,7 +444,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	// listener, Inbox broker or GitHub costs them landingServiceBound beside the database parts; the
 	// roster's bound is paid once, however many parts show a route (startLandingRoster).
 	ctx := s.startLandingRoster(r.Context())
-	services := s.startLandingServices(ctx, caller.ID, subscriberCaller, read, trees)
+	services := s.startLandingServices(ctx, caller.ID, requestCaller, read, trees)
 	parts := s.newLandingDatabaseParts(ctx)
 	// Joined on the way out as well as before the answer, so a panic on this goroutine, which
 	// net/http recovers, still waits for every part it started.
@@ -492,7 +494,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 		// summaries read, so it waits behind none of them.
 		citations := s.newLandingCitations()
 		citations.issuePage(read.key, page)
-		targets := s.startLandingReferenceTargets(parts, caller, landingTreeAddresses(read.key, page, citations), trees)
+		targets := s.startLandingReferenceTargets(parts, requestCaller, caller.Recorded(), landingTreeAddresses(read.key, page, citations), trees)
 		cited := s.startLandingCited(parts, "issue", citations)
 		page.Subscribers = services.issueSubscribers.wait()
 		page.Cited = cited.wait()
@@ -503,7 +505,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 		answer.Page.Inbox = s.landingInboxPage(parts, caller, inbox, threads, read.inbox, kept, trees)
 		answer.Page.CredentialRequests = services.credentialRequests.wait()
 	case landingPageDocument:
-		answer.Page.Document = s.landingDocumentPage(parts, caller, subscriberCaller, document, kept, trees)
+		answer.Page.Document = s.landingDocumentPage(parts, caller, requestCaller, document, kept, trees)
 	}
 	answer.Shell = shell.wait()
 	// Every part a page waited on has answered by now; join waits for any part none waited on, so
@@ -608,7 +610,7 @@ func (s *server) landingBoardPage(parts *landingDatabaseParts, caller model.Acto
 // names (loadArtifactByDocumentReference reads ref_key `<project>/<slug>`, or a project document
 // by its filename). The read is the references route's own (loadReferences) over a reader of its
 // own, as that route shapes its answer.
-func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller, subscriberCaller model.Actor, document *landingDatabasePart[*model.Artifact], kept, trees bool) *landingDocumentPage {
+func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller, requestCaller model.Actor, document *landingDatabasePart[*model.Artifact], kept, trees bool) *landingDocumentPage {
 	pool := s.deps.Store.Pool
 	page := &landingDocumentPage{}
 	found := document.wait()
@@ -622,7 +624,7 @@ func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller, subscr
 	var subscribers *landingServicePart[[]subscriber]
 	if s.deps.Envoy != nil {
 		subscribers = startLandingServicePart(parts.request, s, "document.subscribers", func(ctx context.Context) ([]subscriber, error) {
-			seen, err := s.seesProject(ctx, subscriberCaller, artifact.Project)
+			seen, err := s.seesProject(ctx, requestCaller, artifact.Project)
 			if err != nil {
 				return nil, err
 			}
@@ -647,15 +649,16 @@ func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller, subscr
 	comments := startLandingDatabasePart(parts, "document.comments", func(ctx context.Context) ([]model.Comment, error) {
 		return s.loadOwnerComments(ctx, pool, everyReader, documentOwner(artifact.ID), "")
 	})
-	// The caller is a person (getLanding's actingPerson), and human decides nothing a part
-	// carries: only the first lines the refusal of an ambiguous prefix lists, and a refusal
-	// leaves the part null.
+	// Read with the request's own caller, as the references route reads it (getReferences), so
+	// its projects decide what the panel holds. The caller is a person (getLanding's
+	// actingPerson), and human decides nothing a part carries: only the first lines the refusal
+	// of an ambiguous prefix lists, and a refusal leaves the part null.
 	references := startLandingDatabasePart(parts, "document.references", func(ctx context.Context) (*graphReferencesRead, error) {
 		var references graphReferencesRead
 		address := refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, artifact.Kind, artifact.Primary)
 		query, ref, unknownKinds, err := referencesQueryFor(address, "", "", s.deps.Origins)
 		if err == nil {
-			references, err = s.loadReferences(ctx, caller, query, ref, unknownKinds, true, trees)
+			references, err = s.loadReferences(ctx, requestCaller, query, ref, unknownKinds, true, trees)
 		}
 		return &references, err
 	})

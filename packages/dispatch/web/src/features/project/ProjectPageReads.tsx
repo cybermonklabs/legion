@@ -70,8 +70,15 @@ function TableReads({ project }: { readonly project: string }): ReactNode {
   const flags = useIssueFilters();
   const states = useQuery({ ...userStateQuery(), enabled: false });
   const saved = useMemo(() => readLayout(tableStorageKey(project), ISSUE_TABLE_COLUMNS), [project]);
+  // The flags' two fields alone, as the table keeps its rows by (`IssuesTable`).
   const selected = useMemo(
-    () => listedTableItems(allItems, view, flags, states.data),
+    () =>
+      listedTableItems(
+        allItems,
+        view,
+        { needsYou: flags.needsYou, unread: flags.unread },
+        states.data
+      ),
     [allItems, view, flags.needsYou, flags.unread, states.data]
   );
   const rows = useMemo(

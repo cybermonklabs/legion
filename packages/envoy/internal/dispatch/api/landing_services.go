@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Subscriber, Inbox credential and GitHub-result reads run beside the database parts.
@@ -75,7 +75,7 @@ type landingServicePart[T any] struct {
 // take a type parameter of its own.
 func startLandingServicePart[T any](ctx context.Context, s *server, name string, read func(context.Context) (T, error)) *landingServicePart[T] {
 	part := &landingServicePart[T]{name: name, request: ctx, done: make(chan struct{})}
-	marked, err := store.ForConcurrentRead(ctx)
+	marked, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		// A caller that held a connection here is a bug, not a slow service: the part is left out
 		// and logged as any read that failed.
@@ -192,7 +192,7 @@ type landingServices struct {
 
 // startLandingServices starts reads that need only the caller and address. Credentials belong
 // to the Inbox alone; the document page starts subscribers once its document is known.
-func (s *server) startLandingServices(ctx context.Context, login string, subscriberCaller model.Actor, read landingRequest, trees bool) landingServices {
+func (s *server) startLandingServices(ctx context.Context, login string, requestCaller model.Actor, read landingRequest, trees bool) landingServices {
 	var started landingServices
 	if read.page == landingPageInbox && s.deps.AgentSecrets != nil {
 		started.credentialRequests = startLandingServicePart(ctx, s, "page.credential_requests", func(ctx context.Context) (json.RawMessage, error) {
@@ -214,7 +214,7 @@ func (s *server) startLandingServices(ctx context.Context, login string, subscri
 			if err != nil {
 				return nil, fmt.Errorf("read the issue's project: %w", err)
 			}
-			seen, err := s.seesProject(ctx, subscriberCaller, project)
+			seen, err := s.seesProject(ctx, requestCaller, project)
 			if err != nil {
 				return nil, err
 			}

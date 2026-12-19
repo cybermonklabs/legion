@@ -43,7 +43,7 @@ import {
   api,
   isEventHeadReadFailed,
   isEventHeadUnavailable,
-  isGitHubTokenUnavailable,
+  isFinalGitHubProxyError,
   isUnauthorized,
   landingOpenedComments,
   REFERENCE_TARGETS_MAX,
@@ -52,7 +52,7 @@ import {
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { setDispatchOrigins } from "./origins";
-import type { Query } from "./paths";
+import { type Query, routeUrl } from "./paths";
 import type {
   Artifact,
   ArtifactBlock,
@@ -82,6 +82,8 @@ import type {
   LandingResponse,
   LandingShell,
   LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
   MyRepliesResponse,
   ReferenceTarget,
 } from "./types";
@@ -657,6 +659,52 @@ export const projectArtifactQuery = (
     },
   });
 
+/** What a query builder says of its single read (`singleRead`) beyond where it is sent: each mark
+ *  is set or left out. */
+export interface SingleReadMarks {
+  /** The read's answer can make more reads - a question map, whose answer names the asks its
+   *  `#id`s read, and a block's graph read, whose 404 for a block of a post reads that post -
+   *  which its readers hold the page's reads for, so a page that gathers its reads sends it
+   *  whatever holds. */
+  readonly enables?: true;
+  /** No event announces a change of the read's record - an agent conversation's file, whose
+   *  upload only the uploader's own browser refreshes (`refreshOwnerArtifacts`) - so a page that
+   *  gathers its reads keeps the staleness and the focus rule the query is given, where
+   *  `EVENT_FRESH` would never read it again (`readTogetherOptions`). */
+  readonly unannounced?: true;
+}
+
+/** The single read a query of a drawn reference makes, as the path and query its client sends it
+ *  at (`routeUrl`, the one writer of the client's own request URLs), under the query's `meta`: a
+ *  page that gathers its reads (`ReadsTogether`) sends that read inside a read of several records
+ *  (`readTogetherOptions`), whose member is what the single read answers. The marks its builder
+ *  gives (`SingleReadMarks`) say how such a page sends the read and reads it again. A query whose
+ *  values are not all known yet names none, as its single read would address no record. It is
+ *  declared here, beside the reference reads the landing seeds, which name theirs with it, for
+ *  the import cycle `referencesQuery` says. */
+export function singleRead(
+  pattern: string,
+  params: Readonly<Record<string, string | undefined>>,
+  query?: Readonly<Record<string, string | undefined>>,
+  { enables, unannounced }: SingleReadMarks = {}
+): {
+  meta?: {
+    readonly referenceRead: string;
+    readonly referenceReadEnables?: true;
+    readonly referenceReadUnannounced?: true;
+  };
+} {
+  const values = [...Object.values(params), ...Object.values(query ?? {})];
+  if (values.some((value) => value === undefined || value === "")) return {};
+  return {
+    meta: {
+      referenceRead: routeUrl(pattern, params, query),
+      ...(enables === undefined ? {} : { referenceReadEnables: enables }),
+      ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
+    },
+  };
+}
+
 /** `GET /api/v1/references?to=<reference>`: the node a reference names and the edges pointing at
  *  it, read by the Referenced by panel and, for a block, by the reference's title and card. It is
  *  declared here, beside the landing that seeds a document page's panel, and not in
@@ -666,6 +714,7 @@ export const referencesQuery = (reference: string | undefined) =>
   queryOptions({
     queryKey: ["references", "to", reference] as const,
     queryFn: () => api.getReferences(reference ?? ""),
+    ...singleRead("/api/v1/references", {}, { to: reference }),
   });
 
 /**
@@ -686,6 +735,7 @@ export const issueSummaryQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue-summary", key],
     queryFn: () => api.getIssueSummary(key ?? ""),
+    ...singleRead("/api/v1/issues/{key}/summary", { key }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -698,18 +748,21 @@ export const documentSummaryQuery = (project: string | undefined, slug: string |
   queryOptions({
     queryKey: ["doc-summary", project, slug],
     queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
+    ...singleRead("/api/v1/projects/{key}/artifacts/{slug}/summary", { key: project, slug }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-/** One issue message and its replies, as the Conversation's landing, a reference, the hover card
- *  and Dashboard's thread read it (`GET /issues/{key}/messages/{id}`). The issue page's landing
- *  seeds it for each thread of the issue's messages, the entry that route answers for the
- *  thread's root. Outside the `["issue"]` prefix, so a refresh of issue details leaves it alone. */
+/** One issue message and its replies, as the Conversation's landing and Dashboard's thread read
+ *  it (`GET /issues/{key}/messages/{id}`), and a reference and the hover card under their own
+ *  options (`messageReferenceQuery`). The issue page's landing seeds it for each thread of the
+ *  issue's messages, the entry that route answers for the thread's root. Outside the `["issue"]`
+ *  prefix, so a refresh of issue details leaves it alone. */
 export const messageQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({
     queryKey: ["issue-message", key, id],
     queryFn: () => api.getMessage(key ?? "", id ?? ""),
+    ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
   });
 
 /** One comment with its replies (`GET /comments/{id}`), which a reference and Dashboard's thread
@@ -718,6 +771,7 @@ export const commentQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["comment", id],
     queryFn: () => api.getComment(id ?? ""),
+    ...singleRead("/api/v1/comments/{id}", { id }),
   });
 
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
@@ -1034,9 +1088,9 @@ export const inboxThreadsQuery = () =>
     queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
   });
 
-/** What the reader has dismissed out of their Inbox, newest dismissal first, which the View
- *  menu's **Dismissed** draws: `INBOX_DISMISSED_PAGE` rows a page, each next page read from the
- *  last one's `next_cursor` by the list's own **Show more**. */
+/** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
+ *  `INBOX_DISMISSED_PAGE` rows a page, each next page read from the last one's `next_cursor` by
+ *  Done's own **Show more**. */
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
@@ -1334,15 +1388,14 @@ const LIVE = {
  *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
  *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
  *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
- *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
- *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
- *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
- *  no read changes it until a person installs the App, and each read costs an installation
- *  lookup on the App's own rate limit. */
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again.
+ *  If the App is not installed on the repository or the deployment has no App key,
+ *  `isFinalGitHubProxyError` stops interval reads and the shared retry rule stops retries:
+ *  another read cannot change either answer. */
 const GITHUB = {
   meta: { github: true },
   refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
-    isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
+    isFinalGitHubProxyError(query.state.error) ? false : 30_000,
 } as const;
 
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
@@ -1863,8 +1916,8 @@ function seedBoardPage(client: QueryClient, project: string, page: LandingBoardP
   }
 }
 
-/** The Inbox page: the threads it lists, the first page of dismissed threads under
- *  `show=dismissed`, and what its reading column reads of the row it opens; `laterComments` reads
+/** The Inbox page: the threads it lists, the first page of dismissed threads under `show=done`
+ *  (Done), and what its reading column reads of the row it opens; `laterComments` reads
  *  the opened thread's comment list where the landing wrote it after the rest. */
 function seedInboxPage(
   client: QueryClient,
@@ -2020,6 +2073,56 @@ function seedDocument(
   if (text !== null) client.setQueryData(liveTextQueryOptions(id).queryKey, text);
   if (blocks !== null) client.setQueryData(artifactBlocksQuery(id).queryKey, blocks);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Done's answers and Agree marks, which the landing neither answers nor seeds: Done reads them
+// from their own routes (`features/inbox/useInboxThreadRows.ts`).
+// ---------------------------------------------------------------------------------------------
+
+/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
+ *  second set, every ask the reader answered or replied to, and the record of each. The answer
+ *  and reply events refresh it (`api/event-refresh.ts`), and so does a change of answer
+ *  (`useAskAnswerForm`). */
+export const MY_ANSWERS_PAGE = 50;
+export const myAnswersQuery = () =>
+  infiniteQueryOptions({
+    getNextPageParam: nextOffsetPage,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryKey: ["me", "answers"],
+  });
+
+/** The prefix of every read of the reader's own Agree marks, which an Agree press refreshes. */
+export const myAgreementsKey = ["me", "agreements"] as const;
+
+/** The reader's Agree marks on the asks `askIds` names (`GET /api/v1/me/agreements`), newest
+ *  first, as one answer holding every one of them. Done reads the marks of the asks one page of
+ *  the answers read holds, 50 at most, and the route takes 200 ids. It pages the marks, not the
+ *  asks: an ask holds every mark the reader set on each answer it took, the ones on replaced
+ *  answers included, so one page of the route's largest (`MY_AGREEMENTS_PAGE`) can stop short of
+ *  a mark the rows draw. The read follows the offset until it has every mark the route counts
+ *  (`total`), and answers them as one page from offset 0. */
+export const MY_AGREEMENTS_PAGE = 200;
+export const myAgreementsQuery = (askIds: readonly string[]) =>
+  queryOptions({
+    queryKey: [...myAgreementsKey, askIds],
+    queryFn: async (): Promise<MyAgreementsResponse> => {
+      const ask = askIds.join(",");
+      const rows: MyAgreementRow[] = [];
+      let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
+      for (;;) {
+        const pageRows = page.rows ?? [];
+        rows.push(...pageRows);
+        const next = nextOffsetPage(page);
+        // A page that answers no row moves the offset nowhere: the marks it counted went while
+        // the read walked them, and what it holds is every mark there is.
+        if (next === undefined || pageRows.length === 0) {
+          return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
+        }
+        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
+      }
+    },
+  });
 
 // ---------------------------------------------------------------------------------------------
 // The Settings page's Legion section, which the landing neither answers nor seeds: that page

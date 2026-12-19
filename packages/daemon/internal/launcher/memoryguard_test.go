@@ -836,6 +836,11 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 // whose base name is codegraph.js: a deployment's role names its model, which the agent's command
 // line carries after `--model`, and the loader takes such a model. It stays the role's, and a
 // session process like every direct child of the shim, for the naming of a kill.
+//
+// Each warm-up and every process under it are a set marked with that warm-up's pid. The
+// reviewer's shim can warm its clone and an adopted working copy at once, as two separate sets.
+// Agents, renewers and helpers carry no mark. A `codegraph` command started by the agent is the
+// role's work and carries no mark either.
 func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
@@ -843,9 +848,12 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	const omp = "/opt/omp/bin/omp"
 	const node = "/opt/codegraph/node"
 	const script = "/opt/codegraph/bin/codegraph"
+	const codegraphJS = "/opt/codegraph/lib/dist/bin/codegraph.js"
 	const (
 		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
+		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = 736, 737, 738, 739
 		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
+		adoptedWarmUp, adoptedWarmUpGit                                      = 744, 745
 		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
 		checkerNamespace                                                     = "pid:[4026532300]"
 	)
@@ -856,12 +864,20 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/node_modules/@bopstack/pi-codegraph"}, ns: testerNamespace, anon: 3 * guardGiB},
 		guardProcess{pid: testerHelper, ppid: testerAgent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
-		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace, anon: 523 * guardMiB},
+		guardProcess{pid: testerRenewer, ppid: testerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
+		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", codegraphJS, "index"}, ns: testerNamespace, anon: 523 * guardMiB},
 		guardProcess{pid: warmUpGit, ppid: warmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
+		guardProcess{pid: warmUpGitChild, ppid: warmUpGit, exe: "/usr/bin/git", args: []string{"git", "submodule--helper"}, ns: testerNamespace},
+		// Two of the agent's own commands: CodeGraph's shell form and its node form.
+		guardProcess{pid: agentCodegraph, ppid: testerAgent, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "query", "Guard"}, ns: testerNamespace},
+		guardProcess{pid: agentCodegraphNode, ppid: testerAgent, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "query", "Guard"}, ns: testerNamespace, anon: 200 * guardMiB},
 		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
 		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
+		// The warm-up of a working copy the reviewer's shim adopted, beside the first.
+		guardProcess{pid: adoptedWarmUp, ppid: reviewerShim, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "index"}, ns: reviewerNamespace, anon: 300 * guardMiB},
+		guardProcess{pid: adoptedWarmUpGit, ppid: adoptedWarmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: reviewerNamespace},
 		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
 		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
 		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
@@ -875,10 +891,16 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	}{
 		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
 		{testerHelper, memoryguard.Class{Role: "tester", Protected: true}, "an Oh My Pi helper"},
-		{warmUp, memoryguard.Class{Role: "tester", Session: true}, "the warm-up, node on codegraph.js"},
-		{warmUpGit, memoryguard.Class{Role: "tester"}, "a process the warm-up started"},
+		{testerRenewer, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the secrets renewer, the shim's child"},
+		{warmUp, memoryguard.Class{Role: "tester", Session: true, WarmUp: warmUp}, "the warm-up, node on codegraph.js"},
+		{warmUpGit, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a process the warm-up started"},
+		{warmUpGitChild, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a grandchild of the warm-up"},
+		{agentCodegraph, memoryguard.Class{Role: "tester"}, "the agent's own codegraph command"},
+		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
 		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
-		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true}, "the warm-up, the codegraph script under its shell"},
+		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: warmUpShell}, "the warm-up, the codegraph script under its shell"},
+		{adoptedWarmUp, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: adoptedWarmUp}, "a second warm-up under the reviewer's shim, a set of its own"},
+		{adoptedWarmUpGit, memoryguard.Class{Role: "reviewer", WarmUp: adoptedWarmUp}, "a process the second warm-up started"},
 		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
 	} {
 		if got := classes[tc.pid]; got != tc.want {
@@ -2526,12 +2548,13 @@ type guardEnded struct {
 	lessParent  uint64
 }
 
-// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order.
+// guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order, from their
+// fields before the executable, whose name may hold any text (guardEndedFields).
 func guardEndedLines(log *lockedBuffer) []guardEnded {
 	var out []guardEnded
 	for _, line := range guardLines(log, "ended ") {
 		var e guardEnded
-		for _, field := range strings.Fields(strings.TrimPrefix(line, "launcher: memory guard: ended ")) {
+		for _, field := range guardEndedFields(line) {
 			key, value, _ := strings.Cut(field, "=")
 			switch key {
 			case "pid":
@@ -3200,13 +3223,20 @@ func TestControllerPodMemoryGuardRanksANewProcessThatRunsAProgramOfItsOwnByItsWh
 // read of the processes new to the stay, "" where it wrote no such line.
 func guardNewRead(log *lockedBuffer, pid int) string {
 	for _, line := range guardLines(log, fmt.Sprintf("ended pid=%d ", pid)) {
-		for _, field := range strings.Fields(line) {
+		for _, field := range guardEndedFields(line) {
 			if value, ok := strings.CutPrefix(field, "new_read="); ok {
 				return value
 			}
 		}
 	}
 	return ""
+}
+
+// guardEndedFields are the fields of the guard's ended line before its executable: the name comes
+// last and quoted and may hold any text, a field's among it.
+func guardEndedFields(line string) []string {
+	before, _, _ := strings.Cut(strings.TrimPrefix(line, "launcher: memory guard: ended "), ` executable="`)
+	return strings.Fields(before)
 }
 
 // In the controller's tree, the reading at the mark reads again the executable and arguments of a
@@ -4392,9 +4422,9 @@ func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testin
 	f.role("reviewer").noMemoryKill("after the kernel killed the tester's process and one of no role, the reviewer's connection")
 	f.role("tester").noMemoryKill("after its one report, the tester's connection")
 	ended := []string{off,
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			testers, 900*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			outside, 200*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
 	}
 	if got := guardLines(f.stderr, ""); !slices.Equal(got, ended) {

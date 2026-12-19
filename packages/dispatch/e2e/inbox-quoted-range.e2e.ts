@@ -2,6 +2,7 @@
  *  and the anchor the server orphans when another session deletes the quoted words is what the pane
  *  falls back to */
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { DOCUMENT_SETTLE_MS } from "../web/src/features/inbox/column-limit";
 import {
   createArtifactComment,
   createComment,
@@ -14,6 +15,7 @@ import {
 import { inboxList, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
 import { watchLandings } from "./landing";
+import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -96,8 +98,6 @@ async function seedIssueThread(issueKey: string, quote: string, body: string) {
   return root;
 }
 
-// SLOW(>=2s): nine comments seeded over a spec and a project document, an edit polled until it
-// orphans one anchor, then three rows read in the pane and a 600 ms wait for no further read.
 test("the reading pane marks the quoted range of a comment on document text", async ({
   browser,
 }) => {
@@ -160,6 +160,10 @@ test("the reading pane marks the quoted range of a comment on document text", as
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The page's clock spends the pane's wait for the selection to stand still at once
+    // (`spendPageClock`): installed before the page's first load, so every timer the page sets is
+    // the clock's.
+    await page.clock.install();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
     // Every document read the page sends, `GET /api/v1/artifacts/{id}`, by the document's id.
@@ -233,12 +237,19 @@ test("the reading pane marks the quoted range of a comment on document text", as
       "Text changed. The selected range no longer exists in this document."
     );
     await expect(fallback.getByText("The last one before the lease ends.")).toBeVisible();
-    // Longer than the pane waits for the selection to stand still before it reads a document.
-    await page.waitForTimeout(600);
-    // One read for each selected row whose thread opens in its document, and nothing else: the
-    // spec's by the landing that opened its row, and the project document's on its own route.
+    // The page's clock runs past the time the pane waits for the selection to stand still before
+    // it reads a document (`DOCUMENT_SETTLE_MS`), and the round trip after it has every read the
+    // page sent by then counted: one for each selected row whose thread opens in its document,
+    // and nothing else - the spec's by the landing that opened its row, and the project
+    // document's on its own route.
+    await spendPageClock(
+      page,
+      2 * DOCUMENT_SETTLE_MS,
+      () => JSON.stringify([...reads].sort()),
+      JSON.stringify([document.artifact.id]),
+      "the pane read a document of a row whose thread does not open in it"
+    );
     expect(await landed()).toEqual([issue.primary_artifact_id]);
-    expect(reads).toEqual([document.artifact.id]);
   } finally {
     await alice.close();
   }
