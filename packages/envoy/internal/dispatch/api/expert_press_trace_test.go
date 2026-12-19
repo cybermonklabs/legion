@@ -82,17 +82,21 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// These request budgets include the timeout save/set/restore statements used by their backlink
+	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
+	// these totals without adding client calls.
+	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             12,
-		"bearer-get-ask":             10,
+		"cookie-get-ask":             12 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             10 + timeoutBookkeepingStatements,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
-		expertPressSendName:          36,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
+		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements,
+		"cookie-post-comment":        34 + 4*timeoutBookkeepingStatements,
+		expertPressSendName:          36 + 2*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements,
+		expertPressAskReply:          36 + 4*timeoutBookkeepingStatements,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,

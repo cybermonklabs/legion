@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // INFRA-450's a14: what the Inbox's reads cost once a person has dismissed a very great many
@@ -208,7 +209,7 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 		}
 	}
 	for _, shape := range []*dismissedScaleShape{loaded, none, onePage} {
-		if _, err := shape.database.Pool.Exec(context.Background(), "vacuum analyze"); err != nil {
+		if err := testdb.ExecSetupMaintenance(context.Background(), shape.database.Pool, "vacuum analyze"); err != nil {
 			t.Fatalf("vacuum %s after the recorded requests: %v", shape.name, err)
 		}
 	}

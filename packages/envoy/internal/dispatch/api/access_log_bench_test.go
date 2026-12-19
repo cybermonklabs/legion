@@ -68,7 +68,7 @@ func BenchmarkTheAccessLogLineAlone(b *testing.B) {
 		name    string
 		handler http.Handler
 	}{
-		{"with the access log", accesslog.Handler("/api/v1/issues/{key}", answer)},
+		{"with the access log", accesslog.Handler("/api/v1/issues/{key}", answer, nil)},
 		{"without the access log", answer},
 	} {
 		b.Run(bench.name, func(b *testing.B) {

@@ -29,7 +29,7 @@ func (r *router) resolveClientAddress(next http.Handler) http.Handler {
 		if err != nil {
 			accesslog.Refused(w, req, func(w http.ResponseWriter, req *http.Request) {
 				writeAPIRefusal(w, req, apicode.ForwardedForInvalid, forwardedForRefusal)
-			})
+			}, r.ctx.apiDeps.Shares)
 			return
 		}
 		next.ServeHTTP(w, req.WithContext(auth.WithForwardedAddress(req.Context(), address)))

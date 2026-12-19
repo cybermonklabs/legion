@@ -182,6 +182,10 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
+// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
+// for the connection budget's tests outside the package, which count every pod at it.
+const DispatchConnectionsPerPod = dispatchConnectionsPerPod
+
 // DispatchRollingUpdate is the resolved rolling update's bounds, for the tests outside the package.
 type DispatchRollingUpdate struct {
 	MaxUnavailable int
@@ -221,6 +225,10 @@ type DispatchSettings struct {
 	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+	// ConnectionBudget and ConnectionProcesses are DISPATCH_CONNECTION_BUDGET and
+	// DISPATCH_CONNECTION_PROCESSES as rendered, 0 without connectionBudget, where neither renders.
+	ConnectionBudget    int
+	ConnectionProcesses int
 
 	GitHubLinkClientSecretName string
 	GitHubLinkClientSecretKey  string
@@ -257,6 +265,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		ConnectionBudget:       s.connectionBudget.budget,
+		ConnectionProcesses:    s.connectionBudget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,

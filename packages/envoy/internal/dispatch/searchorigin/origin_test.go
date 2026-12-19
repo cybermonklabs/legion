@@ -44,7 +44,7 @@ func served(r *http.Request, kind, id string, read func(*http.Request) searchori
 			accesslog.Note(r.Context(), kind, id)
 		}
 		origin = read(r)
-	})).ServeHTTP(httptest.NewRecorder(), r)
+	}), nil).ServeHTTP(httptest.NewRecorder(), r)
 	return origin
 }
 
