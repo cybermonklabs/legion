@@ -745,8 +745,7 @@ func (tr *tracer) followElements(ranged ast.Expr, into *traced) {
 		stored := tr.writes[variable]
 		if _, isParam := tr.params[variable]; isParam || tr.literalParams[variable] || len(stored) == 0 ||
 			variable.IsField() || variable.Pkg() != tr.pass.Pkg ||
-			// Another package may store in an exported package-level variable.
-			variable.Exported() && variable.Parent() == variable.Pkg().Scope() ||
+			// control (n): a range over an exported package-level variable is followed
 			slices.ContainsFunc(stored, func(value located) bool { return value.kind != plainValue }) {
 			break
 		}
