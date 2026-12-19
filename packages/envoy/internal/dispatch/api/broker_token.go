@@ -467,7 +467,7 @@ type sessionRecords struct {
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
 // that went on without its tie would act for a person the server holds no record of.
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
-	if s.deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
+	if s.deps.Store == nil || caller.Person == "" {
 		return nil
 	}
 	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
@@ -504,7 +504,7 @@ func (records *sessionRecords) remember(session string) *sessionRecord {
 	}
 	record := &sessionRecord{session: session}
 	records.items[session] = records.order.PushFront(record)
-	if records.order.Len() > sessionRecordsLimit {
+	if records.order.Len() > sessionRecordsLimit+1 {
 		oldest := records.order.Back()
 		records.order.Remove(oldest)
 		delete(records.items, oldest.Value.(*sessionRecord).session)

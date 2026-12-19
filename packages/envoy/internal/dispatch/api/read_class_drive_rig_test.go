@@ -269,7 +269,7 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 // compaction's rewrite and delete of a document's updates, and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "session_owners", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)

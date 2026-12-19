@@ -1098,8 +1098,7 @@ func asOfReadWrites(statements []string) []string {
 				table = table[dot+1:]
 			}
 			proofSpent = proofSpent || table == "dpop_proofs"
-			tie := table == "session_owners" && strings.HasPrefix(strings.ToLower(match[0]), "insert")
-			if allowed[table] || tie || (table == "agent_tokens" && lastUsedAtOnly.MatchString(statement)) {
+			if allowed[table] || (table == "agent_tokens" && lastUsedAtOnly.MatchString(statement)) {
 				continue
 			}
 			problems = append(problems, "the read wrote "+table+", which a read at a past time may not: "+abbreviateAnswer([]byte(statement)))
