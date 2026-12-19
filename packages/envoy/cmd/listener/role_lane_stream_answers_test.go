@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,13 +155,15 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 	if keep < 0 {
 		t.Fatalf("role claim bucket leader %q is not a cluster member", rolesInfo.Cluster.Leader)
 	}
-	restartStopped := func() {
+	// Once: the row restarts the stopped members itself after the gap, and the cleanup restarts
+	// them only for a row that ended before that, since a member that runs cannot be started.
+	restartStopped := sync.OnceFunc(func() {
 		for i, srv := range cluster.Servers {
 			if i != keep {
 				srv.Start(t)
 			}
 		}
-	}
+	})
 	t.Cleanup(restartStopped)
 	for i, srv := range cluster.Servers {
 		if i != keep {
@@ -195,7 +198,9 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 	seen := noResponders()
 	restartStopped()
 	cluster.AwaitReady(t)
-	testnats.AwaitSettledStream(t, js, bus.Stream)
+	// A context of its own: js's connection, which reconnects to nothing, closed if its member was
+	// one the gap stopped.
+	testnats.AwaitSettledStream(t, cluster.JetStream(t), bus.Stream)
 	cfg.roleForwards.settled(t)
 
 	logs := harness.logs.String()

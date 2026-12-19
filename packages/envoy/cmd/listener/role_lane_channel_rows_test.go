@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -142,14 +143,10 @@ func postCutSlowConsumerGaugeStaysFixed(t *testing.T) {
 	// The public callback has not been queued yet. Observe the native parser
 	// after it incremented Dropped and parked on nc.mu, so releasing that lock
 	// cannot let cleanup close the subscription before the real arrival.
-	// This is the pinned nats.go slow-consumer branch, not a polling span.
+	// The parser's frame is read by its shape, not by a line of nats.go, which
+	// another version of it moves (parserParkedOnTheConnectionLock).
 	testwait.Eventually(t, prefix+": native parse after the channel-full drop", func() bool {
-		for _, trace := range goroutinetest.Traces() {
-			if strings.Contains(trace, "(*Conn).processMsg") && strings.Contains(trace, "nats.go:4141") {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(goroutinetest.Traces(), parserParkedOnTheConnectionLock)
 	})
 	// A channel-full parse queues its callback only after taking nc.mu.
 	// CountReady is already proved independent of that lock; release it so
@@ -170,4 +167,21 @@ func postCutSlowConsumerGaugeStaysFixed(t *testing.T) {
 	if strings.Contains(harness.logs.String(), roleLaneUndrainedLine) {
 		t.Fatal(prefix + ": the empty role queue was reported untaken")
 	}
+}
+
+// parserParkedOnTheConnectionLock reports whether trace is nats.go's parser parked inside
+// (*Conn).processMsg on the connection's lock, nats.go's only sync.RWMutex that processMsg takes
+// with Lock. processMsg takes it at three places, and for postCutSlowConsumerGaugeStaysFixed's
+// arrival - no headers, to a subscription with no delivery limit - only at the slow-consumer
+// branch, after it counted the message dropped.
+func parserParkedOnTheConnectionLock(trace string) bool {
+	lines := strings.Split(trace, "\n")
+	for i, line := range lines {
+		// A frame's line is followed by its file's line, then by its caller's frame.
+		if strings.HasPrefix(strings.TrimSpace(line), "sync.(*RWMutex).Lock(") && i+2 < len(lines) &&
+			strings.Contains(lines[i+2], "(*Conn).processMsg(") {
+			return true
+		}
+	}
+	return false
 }
