@@ -140,6 +140,7 @@ func savedHelpPagesDifferFromWalk(t *testing.T, helpDir, walksDir string) []stri
 // The pages `legion gh` reads are the pinned gh's help, saved twice: as those pages and in that
 // release's whole walk, which the release-aware tests read. They must stay one help.
 func TestEachSavedGhHelpPageIsItsCommandsHelpInThatReleasesWalk(t *testing.T) {
+	t.Parallel()
 	if differ := savedHelpPagesDifferFromWalk(t, ghHelpDir, ghHelpWalkDir); len(differ) > 0 {
 		t.Fatalf("pages of %s that differ from the walk of their release: %v", ghHelpDir, differ)
 	}
