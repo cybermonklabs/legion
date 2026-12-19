@@ -370,7 +370,7 @@ lean_fuzz_binary = rule(
     ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, deadline):
+def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, deadline, timeout = None):
     """`<name>_archive`, `<name>_link`, `<name>_go_tests`, with fuzz_test `<name>_fuzz_binary`, and
     the test `<name>_test`."""
     lean_archive(
@@ -406,9 +406,9 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
     # which `bazel query` does not follow, so without it a change to a module only the archive
     # imports would select no test of the entry.
     data = [":" + module for module in modules] + [":%s_archive" % name]
-    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline)
+    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline, timeout)
 
-def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline):
+def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline, timeout = None):
     """A test that runs entry-test.sh with lean, lake, go (its test2json) and leancores, and the
     coverage-instrumented fuzz binary in FUZZ_BINARY."""
     args = list(mode_args)
@@ -439,6 +439,7 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline)
         env = env,
         deadline = deadline,
         tags = tags,
+        timeout = timeout,
     )
 
 def _fuzz_test(id, entry, go_tests):
@@ -486,6 +487,7 @@ def lean_cores(go_tests):
             fuzz_test = fuzz_test,
             mode_args = ["entry", str(_ENTRY_DEADLINE)],
             deadline = _ENTRY_DEADLINE,
+            timeout = "moderate",  # CI's longest pass of a step entry is 74 s (step_daemon_test, run 50529496714); twice it is in moderate, the entry deadline's 300 s
         )
 
         # The archive the binaries link, which they reach through :link where `bazel query` does
