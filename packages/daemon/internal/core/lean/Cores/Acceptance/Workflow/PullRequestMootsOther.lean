@@ -12,7 +12,8 @@ p is not Own." doc.go:654-657 asks a `join` only of a settle's rejoin, and doc.g
 the moot be `MootOK`. `StepMootOK`'s entry-superseded arm (`C5.lean:180-184`) accepts as the cause any `join` effect of
 the same step whose task is the owed task's (`g.kind = EffectJoin ∧ g.join.task = o.task`): it ties the cause neither
 to the event, nor to the owed task's place and role, nor to a join the rule asks. B4's restart was rejected only by
-`Withdrawing` excluding a restart and by `RestartChangesNothing`; a pull request event has neither guard, and no
+`Withdrawing` excluding a restart and by the restart's own statement (both since gone with the restart event); a pull
+request event has neither guard, and no
 registered statement reads a pull request event's output (`PullRequestSilent.lean`).
 
 `broken` is `Workflow.step` with one change: on `C5Witness.owing (C5Witness.at_ 2) (owedAt 2 Implementer "i")`

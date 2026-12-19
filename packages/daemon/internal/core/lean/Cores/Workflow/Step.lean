@@ -605,19 +605,20 @@ def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
   (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
     (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
 
+/-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
+both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
+
+- The key: the report's `key` is the runner's event key (`ReportOf(key, fact)`, `corerun/workflowcore/report.go:16-17`,
+  called with the apply's key at `completion.go:41`). The runner answers a key an earlier apply spent with that apply's
+  stored result, `Repeat`, before it loads or steps anything (`corerun/apply.go:198-206`), and a report spends its key
+  exactly where the step added it to `applied` (`Spent`, `workflowcore.go:198-212`). The loader leaves `applied` empty
+  (`load.go:34-37`). So no step meets a key `applied` holds, and the retry against `applied` (`step.go:81-86`) is gone.
+- The write: `ReportOf` sets `write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
+  refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values. -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
     return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  let (a, ok) := appliedOf s.applied r.key
-  if ok then
-    if a.report == r.body then
-      return (s, [])
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  if r.write == WriteKeyReused then
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  else if r.write == WriteFailed then
-    return refuse st 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue)
   if r.serving == 0 then
     let (ti, found) := taskIndex s.tasks r.task
     if found then
@@ -1040,10 +1041,5 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
-
-/-- Go's `Recorded`. -/
-def recorded (s : State) (r : Report) : Bool :=
-  let (a, ok) := appliedOf s.applied r.key
-  ok && a.report == r.body || !ok && r.write != WriteKeyReused && r.write != WriteFailed && recoversByReceipt s r
 
 end Workflow

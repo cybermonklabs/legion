@@ -21,7 +21,6 @@
       "Cores.Acceptance.Settle.RejoinKeepsOwed",
       "Cores.Acceptance.Settle.StayMoved",
       "Cores.Acceptance.Workflow.AttestingPartition",
-      "Cores.Acceptance.Workflow.B4Closed",
       "Cores.Acceptance.Workflow.C7Closed",
       "Cores.Acceptance.Workflow.EntryForgetsHeldStart",
       "Cores.Acceptance.Workflow.FaultTypes",
@@ -1274,11 +1273,6 @@
       "test": "TestLean_refused_again_opens_nothing_coverage"
     },
     {
-      "name": "Workflow.restart_changes_nothing_coverage",
-      "module": "Cores.Workflow.C5",
-      "test": "TestLean_restart_changes_nothing_coverage"
-    },
-    {
       "name": "Workflow.Faults.OpenOnResend.refutes_resend",
       "module": "Cores.Workflow.Faults.OpenOnResend",
       "test": "TestLean_Faults_OpenOnResend_refutes_resend"
@@ -1512,16 +1506,6 @@
       "name": "Workflow.Faults.OweAgain.refutes",
       "module": "Cores.Workflow.Faults.OweAgain",
       "test": "TestLean_Faults_OweAgain_refutes"
-    },
-    {
-      "name": "Workflow.Faults.RestartMoots.refutes",
-      "module": "Cores.Workflow.Faults.RestartMoots",
-      "test": "TestLean_Faults_RestartMoots_refutes"
-    },
-    {
-      "name": "Workflow.Faults.RestartMoots.refutes_moot",
-      "module": "Cores.Workflow.Faults.RestartMoots",
-      "test": "TestLean_Faults_RestartMoots_refutes_moot"
     },
     {
       "name": "Workflow.state_get_put",
@@ -1822,11 +1806,6 @@
       "name": "Workflow.refused_again_opens_nothing",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_refused_again_opens_nothing"
-    },
-    {
-      "name": "Workflow.restart_changes_nothing",
-      "module": "Cores.Workflow.C5",
-      "test": "TestLean_restart_changes_nothing"
     },
     {
       "name": "Workflow.enters_from",
@@ -2884,11 +2863,6 @@
       "test": "TestLean_Proofs_validReportAdvancesRuleOn_iff"
     },
     {
-      "name": "Workflow.n3_applied_retry_changes_nothing",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_n3_applied_retry_changes_nothing"
-    },
-    {
       "name": "Workflow.n3_failed_report_runs_its_step_again",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_n3_failed_report_runs_its_step_again"
@@ -2897,11 +2871,6 @@
       "name": "Workflow.valid_report_advances_coverage_0",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_valid_report_advances_coverage_0"
-    },
-    {
-      "name": "Workflow.valid_report_advances_coverage_1",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_valid_report_advances_coverage_1"
     },
     {
       "name": "Workflow.valid_report_advances_coverage_10",
@@ -2942,11 +2911,6 @@
       "name": "Workflow.valid_report_advances_coverage_19",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_valid_report_advances_coverage_19"
-    },
-    {
-      "name": "Workflow.valid_report_advances_coverage_2",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_valid_report_advances_coverage_2"
     },
     {
       "name": "Workflow.valid_report_advances_coverage_21",
@@ -5027,6 +4991,26 @@
       "name": "Workflow.Faults.RefusalReceipt.refutes",
       "module": "Cores.Workflow.Faults.RefusalReceipt",
       "test": "TestLean_Faults_RefusalReceipt_refutes"
+    },
+    {
+      "name": "Workflow.Faults.InferredRecorded.refutes_repeat",
+      "module": "Cores.Workflow.Faults.InferredRecorded",
+      "test": "TestLean_Faults_InferredRecorded_refutes_repeat"
+    },
+    {
+      "name": "Workflow.Faults.InferredRecorded.refutes_unspent",
+      "module": "Cores.Workflow.Faults.InferredRecorded",
+      "test": "TestLean_Faults_InferredRecorded_refutes_unspent"
+    },
+    {
+      "name": "Workflow.Faults.InferredRecorded.control",
+      "module": "Cores.Workflow.Faults.InferredRecorded",
+      "test": "TestLean_Faults_InferredRecorded_control"
+    },
+    {
+      "name": "Workflow.repeated_receipt_refused",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_repeated_receipt_refused"
     },
     {
       "name": "Workflow.Faults.ResetAllocator.refutes",
@@ -7749,6 +7733,26 @@
       "witness": "Workflow.Faults.RefusalReceipt.refutes"
     },
     {
+      "id": "c-receipt-repeat-answered-nothing",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.InferredRecorded",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.InferredRecorded.refutes_repeat",
+      "test": "TestLean_Faults_InferredRecorded_refutes_repeat",
+      "valid": "Workflow.Faults.InferredRecorded.control",
+      "valid_test": "TestLean_Faults_InferredRecorded_control"
+    },
+    {
+      "id": "c-receipt-repeat-unspent-silent",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.InferredRecorded",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.InferredRecorded.refutes_unspent",
+      "test": "TestLean_Faults_InferredRecorded_refutes_unspent",
+      "valid": "Workflow.Faults.InferredRecorded.control",
+      "valid_test": "TestLean_Faults_InferredRecorded_control"
+    },
+    {
       "id": "b3-taken-report-resets-allocator",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ResetAllocator",
@@ -8085,13 +8089,6 @@
       "witness": "Workflow.Faults.OweAgain.refutes"
     },
     {
-      "id": "c5-restart-moots",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.RestartMoots",
-      "refutes": "Workflow.restart_changes_nothing",
-      "witness": "Workflow.Faults.RestartMoots.refutes"
-    },
-    {
       "id": "lean-moved-at",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/lean_moved_at",
@@ -8116,9 +8113,9 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
-      "id": "go-recorded-serving",
+      "id": "go-receipt-serving",
       "kind": "go",
-      "test": "TestStepAgreesWithLean_PlantedFault/go_recorded_serving",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_receipt_serving",
       "refutes": "TestStepAgreesWithLean"
     },
     {
@@ -8324,14 +8321,6 @@
       "test": "TestLean_Acc_StayMoved_reviewOut_is_not_a_settle",
       "valid": "Workflow.Acceptance.Settle.StayMoved.review_facts",
       "valid_test": "TestLean_Acc_StayMoved_review_facts"
-    },
-    {
-      "id": "acc-b4-closed-restart-moot",
-      "kind": "lean",
-      "module": "Cores.Acceptance.Workflow.B4Closed",
-      "refutes": "Workflow.moot_only_at_withdrawal",
-      "witness": "AccWf.B4Closed.moot_closed",
-      "test": "TestLean_Acc_B4Closed_moot_closed"
     },
     {
       "id": "acc-c7-closed-ignores",
