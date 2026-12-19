@@ -186,6 +186,19 @@ const socketPort = 5432;
  *  and a 108-byte one is refused with EINVAL, "AF_UNIX path too long". */
 const socketPathLimit = 107;
 
+/** The directory stack `index`'s server makes its socket in under the run's directory `dir`, the
+ *  same for both providers, so a TMPDIR whose socket path one provider fits fits the other's too.
+ *  The binaries provider keeps the stack's data there as well. */
+export function stackSocketDirectory(dir: string, index: number): string {
+  return join(dir, `pg-${index}`);
+}
+
+/** The binaries provider's template server's directory, its socket's and its data's: a name no
+ *  longer than stack 0's, so the template binds wherever the first stack would. */
+export function templateSocketDirectory(dir: string): string {
+  return join(dir, "pg-t");
+}
+
 /** One stack's Postgres. */
 export interface StackDatabase {
   /** The `DATABASE_URL` this stack's servers and psql use. */
@@ -387,7 +400,7 @@ function binariesProvider(
    *  stack. Started once however many stacks ask for it. */
   let template: Promise<string> | undefined;
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
-    const templateDir = join(dir, "template");
+    const templateDir = templateSocketDirectory(dir);
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
     await execFileAsync(join(bin, "initdb"), [
@@ -424,7 +437,7 @@ function binariesProvider(
     start: (index, signal) =>
       stackOf(signal, async (): Promise<StackDatabase> => {
         template ??= makeTemplate(signal);
-        const stackDir = join(dir, `worker-${index}`);
+        const stackDir = stackSocketDirectory(dir, index);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
         // `cp -a` keeps the 0700 a data directory's server refuses to start without.
@@ -519,7 +532,7 @@ function imageProvider(
         // entrypoint runs a user its /etc/passwd does not name under nss_wrapper, setting
         // LD_PRELOAD to that library and unsetting it after initdb, so a disk stall's library
         // (`stalled` below) would never reach the server.
-        const socketDirectory = join(dir, `pg-${index}`);
+        const socketDirectory = stackSocketDirectory(dir, index);
         const url = socketUrl("postgres:dispatch", databaseName, socketDirectory);
         mkdirSync(socketDirectory, { recursive: true });
         chmodSync(socketDirectory, 0o777);

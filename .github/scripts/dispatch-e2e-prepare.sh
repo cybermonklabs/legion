@@ -12,7 +12,12 @@
 #   dispatch_host  a test of the part carries leg-prepare:dispatch-host, a Dispatch Playwright
 #                  target that runs on the host: it needs the contracts bundle too, and
 #                  packages/dispatch's Chromium and the pinned Postgres image, whose reference
-#                  DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV for the later steps.
+#                  DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV for the later steps. A runner
+#                  with no Docker gives the pinned image's own PostgreSQL installation instead:
+#                  DISPATCH_E2E_PG_BIN its programs' directory and DISPATCH_E2E_PG_BIN_IMAGE the
+#                  image it holds. Where that image is the pinned reference, the script pulls
+#                  nothing and appends DISPATCH_E2E_PG_BIN to GITHUB_ENV in its place; any other
+#                  image, or a directory with no initdb and pg_ctl, fails the leg by name.
 #   docs_chromium  a test of the part carries leg-prepare:docs-chromium, as //docs/site:build does:
 #                  its screenshots (docs/site/media/shots.ts) launch headless Chromium on the host
 #                  from HOME, so it needs the Chromium of docs/site's @playwright/test. It reads its
@@ -67,12 +72,23 @@ fi
 
 if [[ $dispatch_host == true ]]; then
   (cd packages/dispatch && bunx playwright install chromium)
-  # By its literal reference, which .github/scripts/check-ci-images.sh reads.
-  docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-  export DISPATCH_E2E_PG_IMAGE=$pg_image
-  echo "dispatch-e2e-prepare: DISPATCH_E2E_PG_IMAGE=$DISPATCH_E2E_PG_IMAGE"
-  if [[ -n "${GITHUB_ENV:-}" ]]; then
-    printf 'DISPATCH_E2E_PG_IMAGE=%s\n' "$DISPATCH_E2E_PG_IMAGE" >>"$GITHUB_ENV"
+  if [[ -n ${DISPATCH_E2E_PG_BIN_IMAGE:-} ]]; then
+    [[ $DISPATCH_E2E_PG_BIN_IMAGE == "$pg_image" ]] ||
+      fail "DISPATCH_E2E_PG_BIN_IMAGE is $DISPATCH_E2E_PG_BIN_IMAGE, not the pinned $pg_image, so its installation is no Postgres these targets run"
+    [[ -x ${DISPATCH_E2E_PG_BIN:-}/initdb && -x ${DISPATCH_E2E_PG_BIN:-}/pg_ctl ]] ||
+      fail "DISPATCH_E2E_PG_BIN=${DISPATCH_E2E_PG_BIN:-} holds no initdb and pg_ctl, the programs of the installation of $pg_image"
+    echo "dispatch-e2e-prepare: DISPATCH_E2E_PG_BIN=$DISPATCH_E2E_PG_BIN, the installation of $pg_image"
+    if [[ -n "${GITHUB_ENV:-}" ]]; then
+      printf 'DISPATCH_E2E_PG_BIN=%s\n' "$DISPATCH_E2E_PG_BIN" >>"$GITHUB_ENV"
+    fi
+  else
+    # By its literal reference, which .github/scripts/check-ci-images.sh reads.
+    docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+    export DISPATCH_E2E_PG_IMAGE=$pg_image
+    echo "dispatch-e2e-prepare: DISPATCH_E2E_PG_IMAGE=$DISPATCH_E2E_PG_IMAGE"
+    if [[ -n "${GITHUB_ENV:-}" ]]; then
+      printf 'DISPATCH_E2E_PG_IMAGE=%s\n' "$DISPATCH_E2E_PG_IMAGE" >>"$GITHUB_ENV"
+    fi
   fi
 fi
 

@@ -375,8 +375,12 @@ it because they run on the runner. On a machine
 with a Postgres installation and no Docker, such as an issue pod or CI's shard
 and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
-Each stack's data lives in its own `worker-<i>` directory under the run's own
-temporary directory and goes with the run. Either way the server runs with
+A runner with no Docker can give the pinned image's own installation that way:
+`.github/scripts/dispatch-e2e-prepare.sh` takes it for a host target in place of
+pulling the image (its `DISPATCH_E2E_PG_BIN_IMAGE` must name the pinned image).
+Each stack's server makes its socket in its own `pg-<i>` directory under the
+run's own temporary directory, with either variable, and the binaries keep the
+stack's data there too; it goes with the run. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a

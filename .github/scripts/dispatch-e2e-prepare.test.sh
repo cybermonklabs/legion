@@ -81,6 +81,47 @@ check "installs both Chromium copies, each once" \
   "$(is "$(grep -c '^bunx playwright install chromium (in dispatch)$' <<<"$calls"):$(grep -c '^bunx playwright install chromium (in site)$' <<<"$calls")" "1:1")"
 check "builds the contracts bundle once" "$(is "$(grep -c '^bun run build:dispatch' <<<"$calls")" 1)"
 
+# A runner with no Docker gives a host target the pinned image's own PostgreSQL installation: the
+# directory of its programs, and the image it came from, which must be the reference this script
+# pins.
+pg_image=${pg_pull#docker pull }
+mkdir -p "$work/pg/bin" "$work/empty"
+printf '#!/bin/sh\n' > "$work/pg/bin/initdb"
+printf '#!/bin/sh\n' > "$work/pg/bin/pg_ctl"
+chmod +x "$work/pg/bin/initdb" "$work/pg/bin/pg_ctl"
+
+echo "case: a host target given the pinned image's installation takes it and pulls no image"
+export DISPATCH_E2E_PG_BIN=$work/pg/bin DISPATCH_E2E_PG_BIN_IMAGE=$pg_image
+prepare '["//new:renamed_host_test"]' true true false
+check "exits 0" "$(is "$status" 0)"
+check "still installs packages/dispatch's Chromium" "$(contains "$calls" '^bunx playwright install chromium (in dispatch)$')"
+check "pulls no image" "$(is "$(grep -c '^docker ' <<<"$calls" || true)" 0)"
+check "exports the installation to later steps" "$(is "$(grep '^DISPATCH_E2E_PG_' "$GITHUB_ENV")" "DISPATCH_E2E_PG_BIN=$work/pg/bin")"
+check "says which image it holds" "$(contains "$output" "DISPATCH_E2E_PG_BIN=$work/pg/bin, the installation of $pg_image")"
+
+echo "case: an installation of another image is refused, and nothing is pulled or exported"
+other_image=${pg_image%@*}@sha256:$(printf '0%.0s' {1..64})
+export DISPATCH_E2E_PG_BIN_IMAGE=$other_image
+prepare '["//new:renamed_host_test"]' true true false
+check "exits 1" "$(is "$status" 1)"
+check "  naming both images" "$(contains "$output" "DISPATCH_E2E_PG_BIN_IMAGE is $DISPATCH_E2E_PG_BIN_IMAGE, not the pinned $pg_image")"
+check "  pulling nothing" "$(is "$(grep -c '^docker ' <<<"$calls" || true)" 0)"
+check "  exporting nothing" "$(is "$(cat "$GITHUB_ENV")" '')"
+
+echo "case: the pinned image named without its installation's programs is refused"
+export DISPATCH_E2E_PG_BIN=$work/empty DISPATCH_E2E_PG_BIN_IMAGE=$pg_image
+prepare '["//new:renamed_host_test"]' true true false
+check "exits 1" "$(is "$status" 1)"
+check "  naming the directory" "$(contains "$output" "DISPATCH_E2E_PG_BIN=$work/empty holds no initdb and pg_ctl")"
+check "  exporting nothing" "$(is "$(cat "$GITHUB_ENV")" '')"
+
+echo "case: a leg with no host target takes no installation, even where the runner names one"
+export DISPATCH_E2E_PG_BIN=$work/pg/bin DISPATCH_E2E_PG_BIN_IMAGE=$pg_image
+prepare '["//packages/dispatch:e2e_multiprocess"]' true false false
+check "exits 0" "$(is "$status" 0)"
+check "exports no Postgres" "$(is "$(grep -c '^DISPATCH_E2E_PG_' "$GITHUB_ENV" || true)" 0)"
+unset DISPATCH_E2E_PG_BIN DISPATCH_E2E_PG_BIN_IMAGE
+
 echo "case: a missing or malformed fact, or no entry, fails by name and prepares nothing"
 for broken in 'del(.legs["test-x86_64"]["3"].dispatch_host)' '.legs["test-x86_64"]["3"].playwright = "true"' \
   'del(.legs["test-x86_64"]["3"].docs_chromium)'; do

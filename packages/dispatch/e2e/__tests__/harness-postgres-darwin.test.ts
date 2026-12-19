@@ -15,7 +15,14 @@ import { afterEach, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { pgBinVariable, pgImageVariable, socketUrl, stackPostgres } from "../harness-postgres";
+import {
+  pgBinVariable,
+  pgImageVariable,
+  socketUrl,
+  stackPostgres,
+  stackSocketDirectory,
+  templateSocketDirectory,
+} from "../harness-postgres";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 afterEach(() => {
@@ -69,4 +76,13 @@ test("a socket directory holding a comma is refused, whatever its length", () =>
   expect(() => socketUrl("postgres", "dispatch_e2e", join(tmpdir(), "a,b"))).toThrow(
     "holds a comma, which pgx and libpq read as a list of hosts"
   );
+});
+
+test("both providers serve a stack on a socket of the same path, and the template on none longer", () => {
+  // The image provider's stack sockets were in pg-<i> and the binaries provider's in worker-<i>,
+  // four bytes longer, so a TMPDIR that fit the one could leave the other's socket past 107 bytes.
+  // Both now take stackSocketDirectory, and the binaries provider's template server, which only
+  // it starts, takes a name no longer than a stack's.
+  expect(stackSocketDirectory("/run", 3)).toBe("/run/pg-3");
+  expect(stackSocketDirectory("/run", 0).length).toBe(templateSocketDirectory("/run").length);
 });
