@@ -28,58 +28,6 @@ const (
 	decisionBlockGuardPkg = "api"
 )
 
-// decisionBlockExempt names every keyed write (keyedMethod) whose request carries a person's prose
-// that this rule leaves unrefused, with the reason it is left. A route here is held to two things
-// below: it is a route the server serves, so a renamed row cannot leave a reason behind pointing
-// at nothing, and it still runs no check, so an exemption that has stopped being true is deleted
-// rather than left to describe the opposite of what the handler does.
-//
-// Everything that takes a `body` string is held to the check itself
-// (TestEveryRouteThatTakesABodyRefusesADecisionBlock), so a writer added later is held to it
-// without being named anywhere. A route whose person-facing prose rides in a member of its own
-// is read by no walk, so this map is a hand-kept list there: it names the routes known to carry
-// such prose unrefused, and nothing derives that list or fails when a later route joins it.
-var decisionBlockExempt = map[string]string{
-	"POST /api/v1/issues/{key}/handoffs/{phase}": handoffRouteExemption,
-	// Its /api/v2 route, the same write with the phase in the body
-	// (route_api_v2_issues_{key}_handoffs+post.go), for the same reason.
-	"POST /api/v2/issues/{key}/handoffs": handoffRouteExemption,
-
-	// The five ask writes. The reason is one decision, recorded as "An ask's own question, its
-	// options and its answers are left alone" (dispatch://INFRA-1201/artifact/decisions-md): the
-	// same card is drawn for an ask block written in an ask's question, in an option's label,
-	// in an answer's text or in a resolution's reason, and none of those writes is refused,
-	// because an ask already reaches a person, so a block inside one is ugly rather than silent;
-	// because that wording is held by the ask's own check (validateAskWording, asks.go) and not
-	// by the body bound this rule sits beside; and because refusing a person's answer text would
-	// stop the one act this issue exists to protect.
-	"POST /api/v1/issues/{key}/asks":      "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is",
-	"POST /api/v1/artifacts/{id}/asks":    "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is",
-	"PATCH /api/v1/asks/{id}":             "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is",
-	"POST /api/v1/asks/{id}/answer":       "refusing a person's answer text would stop the one act this issue exists to protect; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",
-	"POST /api/v1/asks/{id}/resolve":      "a resolution's reason is a person's or a session's own wording on an ask that already reached a person, left alone by the same decision (dispatch://INFRA-1201/artifact/decisions-md)",
-	"POST /api/v1/artifacts/{id}/reviews": reviewRouteExemption,
-	// The review that names the version its caller read answers an open approval request as the
-	// route above does, so it is left alone for the same reason.
-	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": reviewRouteExemption,
-
-	// The /api/v2 routes of the same writes, each left alone for its /api/v1 route's reason: the
-	// ask creates, the ask's edit, its answer and its resolve (the states of one PUT), and
-	// the review, which names the version its caller read in its body.
-	"POST /api/v2/issues/{key}/asks":   "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",
-	"POST /api/v2/artifacts/{id}/asks": "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",
-	"PATCH /api/v2/asks/{id}":          "an edit's question and options are held by validateAskWording against the ask as it will be stored, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",
-	"PUT /api/v2/asks/{id}/state": "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and " +
-		"/resolve leave them (dispatch://INFRA-1201/artifact/decisions-md)",
-	"POST /api/v2/artifacts/{id}/reviews": reviewRouteExemption,
-}
-
-// reviewRouteExemption is why decisionBlockExempt leaves both review routes unrefused.
-const reviewRouteExemption = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches artifact_reviews unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip, which this issue does not close"
-
-// handoffRouteExemption is why decisionBlockExempt leaves both handoff writes unrefused.
-const handoffRouteExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
-
 // decisionBlockGuardSees are the three writes the issue exists for, at each version, named so the
 // guard cannot pass by seeing nothing: a comment, a message and a broadcast. They are a control
 // over the walk, never the rule — the rule is read from the table and the shapes, and holds every

@@ -37,6 +37,12 @@ var queryKeyExceptions = map[string]string{
 	"cursor":  "read only to refuse it, 400 INVALID_QUERY (parseIssuePage)",
 }
 
+// AddQueryKeyExceptions adds entries to queryKeyExceptions (addToMap). A key is no route, so an
+// entry names no module.
+func AddQueryKeyExceptions(entries map[string]string) struct{} {
+	return addToMap("queryKeyExceptions", queryKeyExceptions, entries, servedNowhere)
+}
+
 // queryKeysReadThroughAHelper are the reads this walk cannot resolve, because the helper takes
 // the key as a parameter and the literal is at the call rather than at the read. The list is
 // pinned rather than described: a new unresolvable read changes it and fails, so the hole stays

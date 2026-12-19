@@ -243,16 +243,11 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 }
 
 // credentialCreationRows is the fixed inventory. A nil state list marks a whole row.
-var credentialCreationRows = map[string][]string{
-	"POST /api/v1/me/agent-tokens":                    nil,
-	"PATCH /api/v1/me/agent-tokens/{id}":              nil,
-	"POST /api/v2/me/agent-tokens":                    nil,
-	"PATCH /api/v2/me/agent-tokens/{id}":              nil,
-	"POST /api/v1/credential-requests/machine-lookup": nil,
-	"POST /api/v1/credential-requests/{id}/approve":   nil,
-	"POST /api/v1/credential-requests/{id}/deny":      nil,
-	"POST /api/v2/machine-login-lookups":              nil,
-	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
+var credentialCreationRows = map[string][]string{}
+
+// AddCredentialCreationRows adds entries to credentialCreationRows, each from the module file of its route (addToMap).
+func AddCredentialCreationRows(entries map[string][]string) struct{} {
+	return addToMap("credentialCreationRows", credentialCreationRows, entries, servedAsKeyed)
 }
 
 // everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is
