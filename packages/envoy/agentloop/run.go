@@ -448,9 +448,10 @@ type rawCall struct {
 // the stream is the only place they are said. Each call's prose, reasoning and tool arguments
 // are counted as they go by, and a call whose reply passes Request.ReplyLimit ends the run.
 func (r *run) drain(stream *aisdk.StreamTextResult) {
-	partials := make(chan struct{})
+	var partials sync.WaitGroup
+	partials.Add(1)
 	go func() {
-		defer close(partials)
+		defer partials.Done()
 		for tagged := range stream.PartialOutputStream() {
 			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
@@ -478,7 +479,7 @@ func (r *run) drain(stream *aisdk.StreamTextResult) {
 			r.callback("OnText", func() error { return r.req.OnText(part.Text) })
 		}
 	}
-	<-partials
+	partials.Wait()
 }
 
 // reply counts bytes more of the reply of the model call in flight, and ends the run once they

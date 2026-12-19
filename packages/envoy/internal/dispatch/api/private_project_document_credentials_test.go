@@ -229,10 +229,10 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 func throughChain(t *testing.T, served *server, reads *projectReads, name string, request *http.Request) (answer *httptest.ResponseRecorder, ran int, read int64) {
 	t.Helper()
 	route := tableRoute(t, name)
-	route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+	route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 		ran++
 		w.WriteHeader(http.StatusNoContent)
-	}
+	})
 	mux := http.NewServeMux()
 	mux.Handle(name, served.routeHandler(route))
 	reads.take()

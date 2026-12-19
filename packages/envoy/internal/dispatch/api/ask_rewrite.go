@@ -31,8 +31,11 @@ import (
 //
 //   - One rewrite of an ask runs at a time (ask_rewrites): a request while a fresh run is
 //     rewriting starts none and is answered that run's state, so a second press gets the first's
-//     result. Each request is a writing_check_events row, rewrite_requested, with the person as
-//     its reader.
+//     result. Once an attempt has read the ask and its project, it records the request as a
+//     writing_check_events row, rewrite_requested, with the person as its reader, after its
+//     transaction ends, even on error, unless it ended in its own recorded 40001 or 40P01
+//     conflict. If all attempts conflict, the request answers 503 WRITE_CONFLICT, starts no
+//     Rewrite and records no audit row (rewriteAsk).
 //   - The run calls the component's Rewrite at once, on Dispatch's record alone, and its Preserve
 //     says whether the rewrite keeps what a rewrite keeps.
 //   - The rewrite is applied through the edit route's own writer (writeAskEdit), a decision
@@ -94,8 +97,10 @@ var (
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-// rewriteAsk is POST /asks/{id}/rewrites. Every request for an ask that exists is recorded,
-// whatever came of it, once its transaction has ended.
+// rewriteAsk is POST /asks/{id}/rewrites. Once an attempt has read the ask and its project,
+// it records the request after its transaction ends, even on error, unless it ended in its own
+// recorded 40001 or 40P01 conflict. If all attempts conflict, the request answers 503
+// WRITE_CONFLICT and records no audit row: it started no Rewrite.
 func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
@@ -111,7 +116,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), chosen)
-	if found {
+	if found && !store.AttemptFrom(r.Context()).RefusedWith(err) {
 		s.recordRewriteRequest(person, project)
 	}
 	if err != nil {
@@ -217,6 +222,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteAnswer{}, project, true, err
 	}
 	s.publish(ctx, event)
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
 	// The run sends the asking session its side question and appends the rewrite's events after
 	// this answer (runAskRewrite), so the answer cannot name who the write reaches.
 	partialWriteRecipients(ctx)
@@ -563,7 +569,7 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
+	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor, nil)
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}

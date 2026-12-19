@@ -59,6 +59,9 @@
     "x-oauth-scopes": [
       "person"
     ],
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-write-scope": "session"
   }
 }

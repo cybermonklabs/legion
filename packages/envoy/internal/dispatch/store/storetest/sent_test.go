@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -968,5 +969,59 @@ func TestSentStatementsCountAStatementAFatalErrorEnds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each connection the recorder wraps has an id of its own: two connections' statements carry
+// different ids, one connection's statements share its id, and SentConn names the id a
+// connection's statements carry. A connection the recorder does not wrap has none. A test keeps
+// one transaction's statements apart from what the store's other connections send meanwhile by
+// that id.
+func TestSentStatementsNameTheConnectionThatSentEach(t *testing.T) {
+	ctx := context.Background()
+	database := Open(t)
+	sent := &SentStatements{}
+	recorded := SentStore(t, database, sent)
+	first, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the first connection: %v", err)
+	}
+	defer first.Release()
+	second, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the second connection: %v", err)
+	}
+	defer second.Release()
+	firstID, firstRecorded := SentConn(first.Conn())
+	secondID, secondRecorded := SentConn(second.Conn())
+	if !firstRecorded || !secondRecorded || firstID == 0 || secondID == 0 || firstID == secondID {
+		t.Fatalf("SentConn named %d (%t) and %d (%t), want two different ids of recorded connections",
+			firstID, firstRecorded, secondID, secondRecorded)
+	}
+	before := len(sent.Statements())
+	order := []*pgxpool.Conn{first, second, first}
+	for _, conn := range order {
+		if _, err := conn.Exec(ctx, "select 1"); err != nil {
+			t.Fatalf("select 1: %v", err)
+		}
+	}
+	var got []uint64
+	for _, statement := range sent.Statements()[before:] {
+		if statement.SQL != "select 1" {
+			t.Fatalf("recorded %q, want only the three select 1", statement.SQL)
+		}
+		got = append(got, statement.Conn)
+	}
+	if want := []uint64{firstID, secondID, firstID}; !slices.Equal(got, want) || len(sent.Blind()) != 0 {
+		t.Fatalf("recorded the three statements with the connections %v, blind %v; want %v and nothing it could not read",
+			got, sent.Blind(), want)
+	}
+	plain, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection the recorder does not wrap: %v", err)
+	}
+	defer plain.Release()
+	if id, wrapped := SentConn(plain.Conn()); wrapped {
+		t.Fatalf("SentConn named %d for a connection the recorder does not wrap", id)
 	}
 }

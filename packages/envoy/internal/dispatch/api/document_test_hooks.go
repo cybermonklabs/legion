@@ -25,6 +25,7 @@ type documentTestHooks interface {
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
+	HoldFailedEviction(artifactID string, hold func()) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)

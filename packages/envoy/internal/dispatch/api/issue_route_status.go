@@ -241,7 +241,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		// transaction-tracking mark among them) belong to that request alone; the fetch bound
 		// still limits it, and a shutdown ends it. now, the database's clock on the read that
 		// found the row stale, is when its call counts as sent.
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+		s.goReadWorker(ctx, func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
 	}
 	cache.waiting.Add(1)
 	cache.mu.Unlock()

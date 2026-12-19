@@ -244,7 +244,8 @@
       "TARGET_AMBIGUOUS": 409,
       "TARGET_NOT_FOUND": 404,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "session"
   }

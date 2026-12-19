@@ -76,6 +76,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock 
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks is a measurement, run only with DISPATCH_MARK_COST_MEASURE=1
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
 github.com/sjawhar/envoy/internal/dispatch/api TestCaptureSearchTaskOriginBaseline writes the search task-origin baselines on the pinned main, run only with DISPATCH_SEARCH_ORIGINS_CAPTURE (testdata/search_task_origins/README.md)

@@ -35,7 +35,9 @@ var _ = declareRoute(routeDecl{
 		"would leave. relation is parent or child. The error text names the visible conflicting issues and " +
 		"their statuses. The planner makes at most " + countInWords(parentLockAttempts, "attempt") + " to lock the affected issues. " +
 		"If every attempt finds that the issues changed, it applies nothing.",
-	Handler:    (*server).changeIssueStatus,
+	Recovery: func(s *server) recoveryRoute {
+		return bindRecoveryRoute(recoveryHandle[statusChangeRecovery]{server: s, repeat: replayResumes}, s.changeIssueStatus, s.replayStatusChange, s.refuseStatusChangeKey)
+	},
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

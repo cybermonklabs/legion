@@ -13,7 +13,7 @@
 // (SkillScenariosAskState), and answers the position a single comment read gives its anchor's
 // block through that read's own step (SkillScenariosAnchorPosition).
 //
-// Seven steps a commit's api package declares in more than one way are each a glue of its own,
+// Eight steps a commit's api package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
 // (dispatch-blocks-glue.ts).
 // The role-name glue holds the refusal of a file or an image under a role document's name:
@@ -40,7 +40,10 @@
 // dispatch-blocks-api-with-document-text.go (documentTextRefusal) or
 // dispatch-blocks-api-without-document-text.go (none, for a commit whose handler refuses such text
 // by no function of its own); each defines skillScenariosDocumentText, which
-// SkillScenariosReadUpload calls.
+// SkillScenariosReadUpload calls. The upload-recovery glue calls the upload handler,
+// uploadArtifactFor, as the commit declares it: dispatch-blocks-api-with-upload-recovery.go (with
+// the zero recovery handle) or dispatch-blocks-api-without-upload-recovery.go (with none); each
+// defines skillScenariosUploadArtifact, which SkillScenariosReadUpload calls.
 
 package api
 
@@ -210,13 +213,14 @@ type skillScenariosRefused struct {
 }
 
 // SkillScenariosReadUpload is what POST /api/v1/issues/{key}/artifacts reads of body, sent under
-// contentType with the URL query query, as uploadArtifactFor reads it: through the reader its
-// mime.ParseMediaType of contentType chooses, and whether that is the multipart reader; or the
-// status and the body of the refusal that reader makes of body, or the route of an input type
-// neither reader reads. Of a read upload whose content type Go parses, it answers the refusal the
-// route makes of its text after artifactKind (storeUpload): a markdown document's, for its text,
-// or a file's or an image's, for its Content-Type. An upload the route so refuses, or refuses by
-// its size or its content type, holds no content.
+// contentType with the URL query query, as uploadArtifactFor (through the upload-recovery glue's
+// form, skillScenariosUploadArtifact) reads it: through the reader its mime.ParseMediaType of
+// contentType chooses, and whether that is the multipart reader; or the status and the body of
+// the refusal that reader makes of body, or the route of an input type neither reader reads. Of a
+// read upload whose content type Go parses, it answers the refusal the route makes of its text
+// after artifactKind (storeUpload): a markdown document's, for its text, or a file's or an
+// image's, for its Content-Type. An upload the route so refuses, or refuses by its size or its
+// content type, holds no content.
 func SkillScenariosReadUpload(contentType string, body []byte, query string) (*SkillScenariosUpload, bool, int, []byte) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 	request.Header.Set("Content-Type", contentType)
@@ -233,7 +237,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 		input, read = (&server{}).multipartArtifactUpload(answer, request)
 	default:
 		// The route's own refusal of such an input type, which it makes before it reads the body.
-		(&server{}).uploadArtifactFor(answer, request, artifactTarget{})
+		skillScenariosUploadArtifact(answer, request)
 	}
 	if !read {
 		return nil, multipart, answer.Code, answer.Body.Bytes()
@@ -260,7 +264,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 				retry.Header.Set("Content-Type", contentType)
 				retry = retry.WithContext(context.WithValue(retry.Context(), resolvedCallerKey{}, resolvedCaller{human: true}))
 				answer := httptest.NewRecorder()
-				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
+				skillScenariosUploadArtifact(answer, retry)
 				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}
 			}
 		} else if refusal := unstorableText("file Content-Type", input.contentType); refusal != nil {

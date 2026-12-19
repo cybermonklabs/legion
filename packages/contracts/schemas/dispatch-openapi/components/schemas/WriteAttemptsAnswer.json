@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/WriteAttemptTrace"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "attempts"
+  ],
+  "type": "object"
+}

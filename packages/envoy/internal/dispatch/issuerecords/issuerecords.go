@@ -104,7 +104,7 @@ type Handoff struct {
 // them writes the same bytes.
 func Write(ctx context.Context, database *store.Store, opts Options, out io.Writer) (Counts, error) {
 	var counts Counts
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		return counts, fmt.Errorf("begin: %w", err)
 	}

@@ -19,7 +19,7 @@ import (
 func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	issue := createTestIssue(t, handler, "KEYD", "Keyed issue messages")
 	const body = "Status before the deploy?"
 	input := map[string]any{"body": body, "target": "session:s1", "delivery": "steer"}
@@ -74,14 +74,13 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	if response := keyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", live, "alice", "live-1"); response.Code != http.StatusCreated {
 		t.Fatalf("a live keyed message: status=%d body=%s", response.Code, response.Body.String())
 	}
-	var recovered string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(recovery ->> 'message_id', '') from request_keys where idempotency_key = 'live-1'`,
-	).Scan(&recovered); err != nil {
-		t.Fatalf("read the live send's key: %v", err)
+	held, found, err := served.readHeldRequestKey(t.Context(), "alice", "live-1")
+	if err != nil || !found || held.recovery == nil {
+		t.Fatalf("read the live send's key: found=%t, recovery=%s, error=%v; want a point", found, held.recovery, err)
 	}
-	if recovered == "" {
-		t.Fatal("the live keyed message's key holds no recovery point")
+	point, err := (recoveryHandle[messageRecovery]{}).decode(held.recovery)
+	if err != nil || point.MessageID == "" {
+		t.Fatalf("the live keyed message's point = %+v (%v), want its message ID", point, err)
 	}
 }
 

@@ -308,7 +308,7 @@ func testCrossRankContention(t *testing.T) {
 				_, err := next.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "BB")
 				queued <- err
 			}()
-			nextPID := next.Conn().PgConn().PID()
+			nextPID := store.InnerConnForTest(next).PgConn().PID()
 			testwait.Eventually(t, "the next blocker to queue behind the held key", func() bool {
 				queued, err := storetest.QueuedBehind(context.Background(), holder, nextPID)
 				if err != nil {

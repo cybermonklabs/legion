@@ -148,10 +148,8 @@ func installStoreBlockSchema(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// censusSnapshot opens schemanodes.Read's transaction as a savepoint of the census's own
-// (pgx.Tx.Begin), so the read takes the census's snapshot, and its end, a rollback, rolls back to
-// the savepoint and leaves the census's transaction open. The options Read asks for, a
-// repeatable-read and read-only transaction, are the census's own already.
+// censusSnapshot opens a savepoint so schemanodes.Read sees the census's Snapshot.
+// Ending the savepoint leaves the census's transaction open.
 type censusSnapshot struct{ tx pgx.Tx }
 
 func (s censusSnapshot) BeginTx(ctx context.Context, _ pgx.TxOptions) (pgx.Tx, error) {
