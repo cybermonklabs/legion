@@ -31,28 +31,33 @@ func near(a, b time.Time) bool {
 }
 
 // Read takes the resets a line of the installation, written at at, read: the reset of each of
-// windows, the counter's live windows (Counter.Windows), and own, the reset the reading's own
-// answer named, idle or not, where it is not zero and lies more than ResetDrift from every
-// window's reset, so a counter no window holds (an idle installation, or a client with no Counter)
-// keeps the reset its reading read. These replace the resets held before. Counter windows keep
-// their tried mark by first-reset identity, so drift cannot give a nearby window's mark to a new
-// window or lose their own, even where the reset held before has passed while the window's latest
-// reset moved past it. A reset with no identity keeps the nearest prior mark within ResetDrift of
-// a reset held before that has not passed: a window met after a reset has passed is a window of its
-// own. Each whose last minute holds at is marked tried.
-func (r *Resets) Read(windows []Bucket, own, at time.Time) {
+// windows, the counter's live windows (Counter.Snapshot), and own, the reset the reading's own
+// answer named, idle or not, where it lies more than ResetDrift from every window's reset, so a
+// counter no window holds (an idle installation, or a client with no Counter) keeps the reset its
+// reading read. These replace the resets held before. Counter windows keep their tried mark by
+// first-reset identity, so drift cannot give a nearby window's mark to a new window or lose their
+// own, even where the reset held before has passed while the window's latest reset moved past it.
+// A reset with no identity keeps the nearest prior mark within ResetDrift of a reset held before
+// that has not passed: a window met after a reset has passed is a window of its own. Each whose
+// last minute holds at is marked tried. A zero own is a line that did not read the counter: the
+// resets held stay, each marked tried where at is in its last minute (Tried).
+func (r *Resets) Read(windows []Window, own, at time.Time) {
+	if own.IsZero() {
+		r.Tried(at)
+		return
+	}
 	held := make([]heldReset, 0, len(windows)+1)
 	for _, window := range windows {
 		if !window.Reset.IsZero() {
 			held = append(held, heldReset{at: window.Reset, first: window.first})
 		}
 	}
-	if !own.IsZero() && !slices.ContainsFunc(held, func(reset heldReset) bool { return near(reset.at, own) }) {
+	if !slices.ContainsFunc(held, func(reset heldReset) bool { return near(reset.at, own) }) {
 		held = append(held, heldReset{at: own})
 	}
 	for i := range held {
 		reset := &held[i]
-		nearest := ResetDrift + 1
+		bestDistance := ResetDrift + 1
 		for _, before := range r.held {
 			if !reset.first.IsZero() && !before.first.IsZero() {
 				if reset.first.Equal(before.first) {
@@ -64,8 +69,8 @@ func (r *Resets) Read(windows []Bucket, own, at time.Time) {
 			if !before.at.After(at) {
 				continue
 			}
-			if distance := before.at.Sub(reset.at).Abs(); distance <= ResetDrift && distance < nearest {
-				nearest, reset.tried = distance, before.tried
+			if distance := before.at.Sub(reset.at).Abs(); distance <= ResetDrift && distance < bestDistance {
+				bestDistance, reset.tried = distance, before.tried
 			}
 		}
 		reset.tried = reset.tried || InLastMinute(at, reset.at)

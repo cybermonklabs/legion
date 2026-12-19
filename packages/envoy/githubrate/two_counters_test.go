@@ -17,11 +17,10 @@ import (
 )
 
 // GitHub answers one installation's calls from two core counters at once, each with its own used
-// count and its own reset, and which one answers depends on the endpoint, not on the token. On
-// 2026-12-18 at 02:28Z one token of installation 171974052 got reset 02:29:54Z on GET
-// .../actions/workflows and reset 03:16:07Z on GET .../commits, each counter rising by one per call
-// sent to it. Every answered call is one of the process's own calls on the installation, and the
-// reading's answer from either counter is that counter's reading.
+// count and its own reset, and which one answers depends on the endpoint, not on the token: here
+// GET .../actions/workflows meets one counter and GET .../commits the other, each counter rising by
+// one per call sent to it. Every answered call is one of the process's own calls on the
+// installation, and the reading's answer from either counter is that counter's reading.
 func TestEveryLiveCounterOfAnInstallationCountsItsCalls(t *testing.T) {
 	now := time.Date(2026, 12, 18, 2, 28, 0, 0, time.UTC)
 	x := time.Date(2026, 12, 18, 2, 29, 54, 0, time.UTC)
@@ -41,7 +40,7 @@ func TestEveryLiveCounterOfAnInstallationCountsItsCalls(t *testing.T) {
 	}))
 	t.Cleanup(github.Close)
 	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
-	counter.Register("ghs_one", "171974052")
+	counter.Register("ghs_one", "77")
 	client := &http.Client{Transport: counter.Transport(nil)}
 	for _, call := range []struct{ caller, path string }{
 		{"ci_reconcile", "/repos/sjawhar/dockerfiles/actions/workflows"},
@@ -60,21 +59,21 @@ func TestEveryLiveCounterOfAnInstallationCountsItsCalls(t *testing.T) {
 		}
 		_ = response.Body.Close()
 	}
-	core, _ := counter.Own("171974052")
+	core, _ := counter.Own("77")
 	if want := map[string]int{"ci_reconcile": 2, "api": 2}; !maps.Equal(core, want) {
 		t.Errorf("own core calls = %v, want %v: every answered call, whichever counter answered it", core, want)
 	}
-	held, err := counter.Observe("171974052", githubrate.Core, githubrate.Bucket{Used: 17, Limit: 12350, Reset: y})
+	held, err := counter.Observe("77", githubrate.Core, githubrate.Bucket{Used: 17, Limit: 12350, Reset: y})
 	if err != nil || !held.Reset.Equal(y) || held.Used != 17 {
 		t.Errorf("the reading of the second counter = %+v, %v; want used 17, reset %s, no conflict", held, err, y.Format(time.TimeOnly))
 	}
-	windows := counter.Windows("171974052", githubrate.Core)
+	windows := snapshotWindows(counter, "77", githubrate.Core)
 	if len(windows) != 2 || !windows[0].Reset.Equal(x) || windows[0].Used != 200 || windows[0].Own["ci_reconcile"] != 2 ||
 		!windows[1].Reset.Equal(y) || windows[1].Used != 17 || windows[1].Own["api"] != 2 {
 		t.Errorf("windows = %+v, want X (used 200, ci_reconcile 2) and Y (used 17, api 2)", windows)
 	}
 	var line bytes.Buffer
-	githubrate.Write(slog.New(slog.NewJSONHandler(&line, nil)), githubrate.Reading{Program: "dispatch", InstallationID: "171974052", Core: held, CoreWindows: windows})
+	githubrate.Write(slog.New(slog.NewJSONHandler(&line, nil)), githubrate.Reading{Program: "dispatch", InstallationID: "77", Core: held, CoreWindows: windows})
 	if !strings.Contains(line.String(), `"core_windows":[{`) || strings.Count(line.String(), `"reset":`) != 2 {
 		t.Errorf("the reading line does not carry both counters: %s", line.String())
 	}
@@ -143,22 +142,22 @@ func callAs(t *testing.T, client *http.Client, server *httptest.Server, path, ca
 	_ = response.Body.Close()
 }
 
-// wantOwn requires counter's own core calls of installation 171974052 to be want.
+// wantOwn requires counter's own core calls of installation 77 to be want.
 func wantOwn(t *testing.T, counter *githubrate.Counter, what string, want map[string]int) {
 	t.Helper()
-	core, _ := counter.Own("171974052")
+	core, _ := counter.Own("77")
 	if !maps.Equal(core, want) {
 		t.Fatalf("%s: own core calls = %v, want %v", what, core, want)
 	}
 }
 
-// wantResets requires the live core windows of installation 171974052 to be those of resets, in
+// wantResets requires the live core windows of installation 77 to be those of resets, in
 // that order.
-func wantResets(t *testing.T, counter *githubrate.Counter, what string, resets ...time.Time) []githubrate.Bucket {
+func wantResets(t *testing.T, counter *githubrate.Counter, what string, resets ...time.Time) []githubrate.Window {
 	t.Helper()
-	windows := counter.Windows("171974052", githubrate.Core)
+	windows := snapshotWindows(counter, "77", githubrate.Core)
 	if windows == nil {
-		t.Fatalf("%s: Windows answered nil, want an empty list where none is live", what)
+		t.Fatalf("%s: Snapshot answered nil core windows, want an empty list where none is live", what)
 	}
 	got := make([]string, 0, len(windows))
 	for _, window := range windows {
@@ -172,6 +171,16 @@ func wantResets(t *testing.T, counter *githubrate.Counter, what string, resets .
 		t.Fatalf("%s: live windows reset at %v, want %v (%+v)", what, got, want, windows)
 	}
 	return windows
+}
+
+// snapshotWindows is installation's live windows of counter, core or graphql, as the Counter's
+// Snapshot answers them.
+func snapshotWindows(c *githubrate.Counter, installation, counter string) []githubrate.Window {
+	core, graphql, _, _ := c.Snapshot(installation)
+	if counter == githubrate.GraphQL {
+		return graphql
+	}
+	return core
 }
 
 // Two windows of one counter each count their own calls, and each window's calls leave at its own
@@ -190,7 +199,7 @@ func TestEachWindowCountsItsCallsUntilItsOwnReset(t *testing.T) {
 		return "X"
 	}, map[string]*routedWindow{"X": {used: 198, reset: x}, "Y": {used: 14, reset: y}})
 	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
-	counter.Register("ghs_one", "171974052")
+	counter.Register("ghs_one", "77")
 	client := &http.Client{Transport: counter.Transport(nil)}
 	const workflows, commits = "/repos/sjawhar/dockerfiles/actions/workflows", "/repos/sjawhar/dockerfiles/commits"
 	for range 2 {
@@ -214,7 +223,7 @@ func TestEachWindowCountsItsCallsUntilItsOwnReset(t *testing.T) {
 	wantResets(t, counter, "at 03:16:08Z", nextX)
 }
 
-// An answer that names no window opens none (I2). An idle answer (X-RateLimit-Used 0) counts in
+// An answer that names no window opens none. An idle answer (X-RateLimit-Used 0) counts in
 // the window its reset matches, else in the only live window, else in none, and moves no window's
 // reset or used count. A non-idle answer with no reset counts in the only live window, else in
 // none.
@@ -227,7 +236,7 @@ func TestAnAnswerThatNamesNoWindowOpensNone(t *testing.T) {
 		return name
 	}, map[string]*routedWindow{"X": {used: 10, reset: x}, "Y": {used: 300, reset: y}, "other": {}})
 	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
-	counter.Register("ghs_one", "171974052")
+	counter.Register("ghs_one", "77")
 	client := &http.Client{Transport: counter.Transport(nil)}
 
 	// With no window live, a non-idle answer that names no reset counts in none and opens none, and
@@ -236,7 +245,7 @@ func TestAnAnswerThatNamesNoWindowOpensNone(t *testing.T) {
 	callAs(t, client, server, "/window/other", "no_reset")
 	wantOwn(t, counter, "a no-reset answer with no window live", map[string]int{})
 	wantResets(t, counter, "a no-reset answer with no window live")
-	if _, err := counter.Observe("171974052", githubrate.Core, githubrate.Bucket{Used: 41, Limit: 15000}); err == nil {
+	if _, err := counter.Observe("77", githubrate.Core, githubrate.Bucket{Used: 41, Limit: 15000}); err == nil {
 		t.Fatalf("a reading that names no reset with no window live is no error")
 	}
 	github.set("other", func(w *routedWindow) { w.noReset, w.used = false, 0 })
@@ -310,7 +319,7 @@ func (g *graphQLAnswers) RoundTrip(*http.Request) (*http.Response, error) {
 // points, while the reading snapshots: in every snapshot the points are 5 for each counted query
 // after the window's first, whose whole used count is the bound instead. A reading that took the
 // points and the windows in two reads would, now and then, hold a query in one and not the other.
-// The sequential part pins what Snapshot answers against Windows.
+// The sequential part pins what Snapshot answers.
 func TestASnapshotsPointsAreThoseOfTheCallsItsWindowsHold(t *testing.T) {
 	github := &graphQLAnswers{used: 100, reset: time.Now().Add(time.Hour)}
 	counter := githubrate.NewCounter()
@@ -334,12 +343,11 @@ func TestASnapshotsPointsAreThoseOfTheCallsItsWindowsHold(t *testing.T) {
 		query()
 	}
 	core, graphql, points, bound := counter.Snapshot("77")
-	windows := counter.Windows("77", githubrate.GraphQL)
-	if len(core) != 0 || len(graphql) != 1 || len(windows) != 1 || !maps.Equal(graphql[0].Own, windows[0].Own) ||
+	if len(core) != 0 || len(graphql) != 1 ||
 		!maps.Equal(points, map[string]int{"merge_window": 10}) || !maps.Equal(bound, map[string]int{"merge_window": 105}) ||
 		!maps.Equal(githubrate.OwnOf(graphql), map[string]int{"merge_window": 3}) {
-		t.Fatalf("Snapshot = core %+v, graphql %+v, points %v, bound %v; want no core window, one GraphQL window of 3 queries (as Windows %+v) measuring 10 points and bounding 105",
-			core, graphql, points, bound, windows)
+		t.Fatalf("Snapshot = core %+v, graphql %+v, points %v, bound %v; want no core window, one GraphQL window of 3 queries measuring 10 points and bounding 105",
+			core, graphql, points, bound)
 	}
 	if empty, emptyGraphQL, emptyPoints, emptyBound := counter.Snapshot("88"); empty == nil || emptyGraphQL == nil || emptyPoints == nil || emptyBound == nil {
 		t.Fatalf("a Snapshot of an installation with no window answered nil, want empty")
@@ -358,7 +366,7 @@ func TestASnapshotsPointsAreThoseOfTheCallsItsWindowsHold(t *testing.T) {
 		}
 	})
 	// Sample only while queries land: wait for the first, and count those counted during sampling.
-	for githubrate.OwnOf(counter.Windows("77", githubrate.GraphQL))["merge_window"] == 3 {
+	for githubrate.OwnOf(snapshotWindows(counter, "77", githubrate.GraphQL))["merge_window"] == 3 {
 		runtime.Gosched()
 	}
 	_, sampleStart, _, _ := counter.Snapshot("77")
@@ -409,7 +417,7 @@ func TestAnAnswerGoesToTheNearestOfEveryLiveWindow(t *testing.T) {
 	observe(100, b)
 	observe(10, a)
 	observe(500, c)
-	if windows := counter.Windows("77", githubrate.Core); len(windows) != 3 {
+	if windows := snapshotWindows(counter, "77", githubrate.Core); len(windows) != 3 {
 		t.Fatalf("three answers on three resets opened %d windows %+v, want 3", len(windows), windows)
 	}
 	// 4 minutes after A's first reset, 2 before B's: B's.
@@ -420,7 +428,7 @@ func TestAnAnswerGoesToTheNearestOfEveryLiveWindow(t *testing.T) {
 	if held := observe(11, a.Add(3*time.Minute)); held.Used != 11 {
 		t.Fatalf("an answer at the midpoint of A and B went to the window used %d, want A's (11)", held.Used)
 	}
-	windows := counter.Windows("77", githubrate.Core)
+	windows := snapshotWindows(counter, "77", githubrate.Core)
 	if len(windows) != 3 || windows[0].Used != 11 || windows[1].Used != 101 || windows[2].Used != 500 {
 		t.Fatalf("windows = %+v, want A used 11, B used 101 and C used 500", windows)
 	}

@@ -40,7 +40,7 @@ func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 			if err != nil || !held.Reset.Equal(next) || held.Used != 3 {
 				t.Fatalf("the next hour's answer in the real hour's last minute: %+v, %v; want its own window, used 3, and no error", held, err)
 			}
-			windows := counter.Windows("101", Core)
+			windows := snapshotWindows(counter, "101", Core)
 			if len(windows) != 2 || !windows[0].Reset.Equal(real) || windows[0].Used != 9000 || !windows[1].Reset.Equal(next) {
 				t.Fatalf("windows = %+v, want the real hour's (used 9000) and the next hour's", windows)
 			}
@@ -69,7 +69,7 @@ func TestAWindowsResetDriftIsBoundedByItsFirstReset(t *testing.T) {
 					t.Fatalf("drift of +%dm: %+v, %v; want the answer's own reset and no error", minutes, held, err)
 				}
 			}
-			windows := counter.Windows("101", resource)
+			windows := snapshotWindows(counter, "101", resource)
 			if len(windows) != 2 || !windows[0].Reset.Equal(first.Add(5*time.Minute)) || windows[0].Used != 6 ||
 				!windows[1].Reset.Equal(first.Add(10*time.Minute)) || windows[1].Used != 11 {
 				t.Fatalf("windows = %+v, want the first to +5m (used 6) and one opened at +6m to +10m (used 11)", windows)

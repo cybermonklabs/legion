@@ -259,7 +259,7 @@ func TestCountsStartAgainAtANewReset(t *testing.T) {
 			headers := call(t, client, path, "Bearer ghs_first", "outbox")
 			core, _ := counter.Own("101")
 			wantCounts(t, row.name, core, map[string]int{"outbox": 2})
-			windows := counter.Windows("101", Core)
+			windows := snapshotWindows(counter, "101", Core)
 			if len(windows) != row.windows {
 				t.Fatalf("%s: %d live windows %+v, want %d", row.name, len(windows), windows, row.windows)
 			}
@@ -281,8 +281,8 @@ func TestCountsStartAgainAtANewReset(t *testing.T) {
 			call(t, client, path, "Bearer ghs_first", "outbox")
 			core, _ = counter.Own("101")
 			wantCounts(t, "the third call", core, map[string]int{"outbox": 3})
-			windows = counter.Windows("101", Core)
-			if row.windows == 2 && windows[slices.IndexFunc(windows, func(w Bucket) bool { return w.Reset.Equal(first) })].Own["outbox"] != 2 {
+			windows = snapshotWindows(counter, "101", Core)
+			if row.windows == 2 && windows[slices.IndexFunc(windows, func(w Window) bool { return w.Reset.Equal(first) })].Own["outbox"] != 2 {
 				t.Fatalf("%s: the third call is not in the first window: %+v", row.name, windows)
 			}
 		})
@@ -680,7 +680,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		Permissions: map[string]string{"contents": "read", "checks": "write", "metadata": "read"},
 		BeforeReset: true,
 		Core:        core, GraphQL: graphQL,
-		CoreWindows: counter.Windows("101", Core),
+		CoreWindows: snapshotWindows(counter, "101", Core),
 	})
 	Write(log, Reading{
 		Program: "dispatch", Process: "dispatch-0",
@@ -941,4 +941,14 @@ func TestWriteHoldsTheErrorToItsLimit(t *testing.T) {
 	if lines := logtest.JSONLines(t, out.String()); len(lines) != 1 || lines[0]["error"] != "short" {
 		t.Errorf("the short error is written as %v, want it whole", lines)
 	}
+}
+
+// snapshotWindows is installation's live windows of counter, core or graphql, as the Counter's
+// Snapshot answers them.
+func snapshotWindows(c *Counter, installation, counter string) []Window {
+	core, graphql, _, _ := c.Snapshot(installation)
+	if counter == GraphQL {
+		return graphql
+	}
+	return core
 }

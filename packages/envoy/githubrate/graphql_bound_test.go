@@ -191,7 +191,7 @@ func TestEachLiveGraphQLWindowKeepsItsOwnPointsAndBound(t *testing.T) {
 	rig.answer(t, y, 8001, "api")
 	rig.answer(t, y, 8008, "api")
 	want("both windows", map[string]int{"api": 5 + 7}, map[string]int{"api": 4 + 8001})
-	if windows := rig.counter.Windows("101", GraphQL); len(windows) != 2 {
+	if windows := snapshotWindows(rig.counter, "101", GraphQL); len(windows) != 2 {
 		t.Fatalf("GraphQL windows = %+v, want X and Y", windows)
 	}
 

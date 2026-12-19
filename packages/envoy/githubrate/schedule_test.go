@@ -20,20 +20,29 @@ func wantUntried(t *testing.T, resets *githubrate.Resets, now time.Time, what st
 }
 
 // A reading keeps the reset of every live window of a counter, each with its own last-minute try,
-// so each window gets its last-minute line (I6). A try in one window's last minute marks that
-// window alone; a later reading whose reset of that window drifted a second keeps its mark, so a
-// drifted header asks for no second pass; a reset that has passed is forgotten. The reading's own
-// answer's reset is held beside the windows, idle or not, as the reading took it at main, so a
-// counter no window holds (a client with no Counter, an idle installation) keeps main's schedule;
-// where it lies within ResetDrift of a window's reset, the two are one reset.
+// so each window gets its last-minute line. A try in one window's last minute marks that window
+// alone; a later reading whose reset of that window drifted 30 s keeps its mark, so a drifted
+// header asks for no second pass; a reset that has passed is answered by none. The reading's own
+// answer's reset is held beside the windows, idle or not, so a counter no window holds (a client
+// with no Counter, an idle installation) keeps its reading's reset; where it lies within
+// ResetDrift of a window's reset, the two are one reset.
 func TestResetsKeepEveryWindowsLastMinute(t *testing.T) {
 	start := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC)
-	x, y := start.Add(15*time.Minute), start.Add(20*time.Minute)
-	windows := []githubrate.Bucket{{Used: 5076, Limit: 15000, Reset: x}, {Used: 803, Limit: 15000, Reset: y}}
+	x, y := start.Add(15*time.Minute), start.Add(21*time.Minute)
+	now := start
+	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
+	observe := func(used int, reset time.Time) {
+		t.Helper()
+		if _, err := counter.Observe("77", githubrate.Core, githubrate.Bucket{Used: used, Limit: 15000, Reset: reset}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(5076, x)
+	observe(803, y)
 
 	var resets githubrate.Resets
 	wantUntried(t, &resets, start, "the zero value")
-	resets.Read(windows, x, start)
+	resets.Read(snapshotWindows(counter, "77", githubrate.Core), x, start)
 	wantUntried(t, &resets, start, "a reading of two windows", x, y)
 	if resets.InLastMinute(start) || resets.UntriedInLastMinute(start) {
 		t.Fatalf("a reading 15 minutes before either reset is in a last minute")
@@ -43,7 +52,8 @@ func TestResetsKeepEveryWindowsLastMinute(t *testing.T) {
 	if !resets.UntriedInLastMinute(inX) {
 		t.Fatalf("at %s, X's last minute, no untried reset is in its last minute", inX.Format(time.TimeOnly))
 	}
-	resets.Read(windows, x, inX)
+	now = inX
+	resets.Read(snapshotWindows(counter, "77", githubrate.Core), x, inX)
 	if !resets.InLastMinute(inX) {
 		t.Fatalf("a reading at %s is not in X's last minute", inX.Format(time.TimeOnly))
 	}
@@ -53,10 +63,12 @@ func TestResetsKeepEveryWindowsLastMinute(t *testing.T) {
 	// X's header drifts later; a reading after X's last-minute pass, outside the drifted reset's
 	// last minute, keeps X tried, so the drift asks for no second last-minute pass.
 	drift := x.Add(30 * time.Second)
-	resets.Read([]githubrate.Bucket{{Used: 5100, Limit: 15000, Reset: drift}, windows[1]}, drift, x.Add(-40*time.Second))
-	wantUntried(t, &resets, x.Add(-40*time.Second), "X's reset drifted 30 s after its last-minute read", y)
+	now = x.Add(-40 * time.Second)
+	observe(5100, drift)
+	resets.Read(snapshotWindows(counter, "77", githubrate.Core), drift, now)
+	wantUntried(t, &resets, now, "X's reset drifted 30 s after its last-minute read", y)
 
-	// After X's reset, X is forgotten.
+	// After X's reset, Untried answers Y alone.
 	wantUntried(t, &resets, drift.Add(time.Second), "after X's reset", y)
 	inY := y.Add(-githubrate.BeforeReset)
 	resets.Tried(inY)
@@ -73,17 +85,17 @@ func TestResetsKeepEveryWindowsLastMinute(t *testing.T) {
 
 	// The reading's own reset within ResetDrift of a window's is that window's: one reset.
 	var near githubrate.Resets
-	near.Read([]githubrate.Bucket{{Used: 803, Limit: 15000, Reset: y}}, y.Add(-time.Minute), start)
+	near.Read([]githubrate.Window{{Used: 803, Limit: 15000, Reset: y}}, y.Add(-time.Minute), start)
 	wantUntried(t, &near, start, "the reading's own reset within ResetDrift of Y's", y)
 
 	// The reading's own reset further than ResetDrift from every window's is held beside them.
 	var apart githubrate.Resets
-	apart.Read([]githubrate.Bucket{{Used: 803, Limit: 15000, Reset: y}}, x.Add(-time.Minute), start)
+	apart.Read([]githubrate.Window{{Used: 803, Limit: 15000, Reset: y}}, x.Add(-time.Minute), start)
 	wantUntried(t, &apart, start, "the reading's own reset apart from Y's", x.Add(-time.Minute), y)
 
 	// An untried reset is answered by none once it passes.
 	var expiring githubrate.Resets
-	expiring.Read([]githubrate.Bucket{{Used: 803, Limit: 15000, Reset: y}}, y, start)
+	expiring.Read([]githubrate.Window{{Used: 803, Limit: 15000, Reset: y}}, y, start)
 	wantUntried(t, &expiring, y.Add(-time.Second), "Y before its reset", y)
 	wantUntried(t, &expiring, y, "Y at its reset")
 	if expiring.UntriedInLastMinute(y.Add(time.Second)) {
@@ -100,11 +112,11 @@ func TestAWindowAfterAnotherResetTakesNoMarkFromIt(t *testing.T) {
 	x, z := start.Add(20*time.Minute), start.Add(24*time.Minute)
 	var resets githubrate.Resets
 	inX := x.Add(-githubrate.BeforeReset)
-	resets.Read([]githubrate.Bucket{{Used: 9000, Limit: 15000, Reset: x}}, x, inX)
+	resets.Read([]githubrate.Window{{Used: 9000, Limit: 15000, Reset: x}}, x, inX)
 	wantUntried(t, &resets, inX, "X read in its last minute")
 
 	after := start.Add(21*time.Minute + 15*time.Second)
-	resets.Read([]githubrate.Bucket{{Used: 3, Limit: 15000, Reset: z}}, z, after)
+	resets.Read([]githubrate.Window{{Used: 3, Limit: 15000, Reset: z}}, z, after)
 	wantUntried(t, &resets, after, "Z, met after X reset", z)
 	if !resets.UntriedInLastMinute(z.Add(-githubrate.BeforeReset)) {
 		t.Fatalf("Z's last minute holds no untried reset, so Z gets no last-minute line")
@@ -130,13 +142,13 @@ func TestADriftedWindowGivesNoMarkToTheNextWindow(t *testing.T) {
 	x := start.Add(19 * time.Minute)
 	var resets githubrate.Resets
 	now = x.Add(-githubrate.BeforeReset)
-	resets.Read(counter.Windows("77", githubrate.Core), x, now)
+	resets.Read(snapshotWindows(counter, "77", githubrate.Core), x, now)
 	wantUntried(t, &resets, now, "X read in its last minute")
 
 	y := start.Add(21 * time.Minute)
 	now = x.Add(-30 * time.Second)
 	observe(3, y)
-	resets.Read(counter.Windows("77", githubrate.Core), y, now)
+	resets.Read(snapshotWindows(counter, "77", githubrate.Core), y, now)
 	wantUntried(t, &resets, now, "Y, a window of its own 2 minutes after drifted X", y)
 }
 
@@ -154,7 +166,7 @@ func TestAWindowKeepsItsMarkWhenItsHeldResetPasses(t *testing.T) {
 	}
 	var resets githubrate.Resets
 	now = x.Add(-githubrate.BeforeReset)
-	resets.Read(counter.Windows("77", githubrate.Core), x, now)
+	resets.Read(snapshotWindows(counter, "77", githubrate.Core), x, now)
 	wantUntried(t, &resets, now, "X read in its last minute")
 
 	now = x.Add(-30 * time.Second)
@@ -163,6 +175,6 @@ func TestAWindowKeepsItsMarkWhenItsHeldResetPasses(t *testing.T) {
 	}
 	now = x.Add(30 * time.Second)
 	wantUntried(t, &resets, now, "X's held reset passed, before the next reading")
-	resets.Read(counter.Windows("77", githubrate.Core), time.Time{}, now)
+	resets.Read(snapshotWindows(counter, "77", githubrate.Core), x.Add(2*time.Minute), now)
 	wantUntried(t, &resets, now, "X, whose reset moved to x+2m, read again at x+30s")
 }

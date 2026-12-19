@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -117,11 +116,10 @@ func (c *Client) buildREST() error {
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
+		route := githubrate.Route(req.Method, req.URL.EscapedPath())
 		if call.bounded == nil {
 			if !call.pastHold {
-				// A window's hold is read against the call's route, the key under which the Counter
-				// noted the window its last answer named (githubrate.Counter.LastWindow).
-				if held := c.heldLimit(call.caller, call.scope, githubrate.Route(req.Method, req.URL.EscapedPath())); held != nil {
+				if held := c.heldLimit(call.caller, call.scope, route); held != nil {
 					if req.Body != nil {
 						_ = req.Body.Close()
 					}
@@ -142,7 +140,7 @@ func (c *Client) buildREST() error {
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
-			c.recordRESTLimit(call.caller, call.scope, githubrate.Route(req.Method, req.URL.EscapedPath()), call.answer.header, call.answer.limited)
+			c.recordRESTLimit(call.caller, call.scope, route, call.answer.header, call.answer.limited)
 		}
 		return response, err
 	})
@@ -285,14 +283,11 @@ func (e *restReadError) Unwrap() error { return e.error }
 
 // heldLimit is the limit of the shared ledger that holds a call on route under scope, nil where
 // none does: a limit recorded under scope itself (an App's limit, a secondary limit, a refusal that
-// named no window), or the limit of one of scope's windows (WindowScope) whose resource is the one
-// the route's last answer named and whose reset lies within githubrate.ResetDrift of that answer's
-// reset (githubrate.Counter.LastWindow). GitHub names the window an endpoint charges only in its
-// answer, so a route whose last answer named another window, or that no answer of this process has
-// named yet, is sent; if GitHub refuses it, its refusal is recorded and names the window, and the
-// route is held from then on. The limits are read latest-ending first, and the first that holds is
-// answered. A client with no Counter has no route memory and holds a call under every window of
-// scope, as an installation's limit holds it; every Dispatch client has one. An empty route (a
+// named no window), or the limit of one of scope's windows that holds the route (windowHolds).
+// GitHub names the window an endpoint charges only in its answer, so a route whose last answer
+// named another window, or that no answer of this process has named yet, is sent; if GitHub
+// refuses it, its refusal is recorded and names the window, and the route is held from then on.
+// The limits are read latest-ending first, and the first that holds is answered. An empty route (a
 // GraphQL query, send) is held by a limit recorded under scope itself alone: a REST window's refusal
 // spent none of GitHub's GraphQL budget. A read of the ledger that fails warns and holds nothing.
 func (c *Client) heldLimit(ctx context.Context, scope, route string) *RateLimitError {
@@ -304,27 +299,40 @@ func (c *Client) heldLimit(ctx context.Context, scope, route string) *RateLimitE
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
 		return nil
 	}
+	if len(limits) == 0 {
+		return nil
+	}
+	holds := c.windowHolds(scope, route)
+	for _, limit := range limits {
+		if limit.Wait > 0 && (limit.Scope == scope || holds(limit.Scope)) {
+			return &RateLimitError{Wait: limit.Wait, Scope: limit.Scope, Held: true, Recorded: limit.Recorded()}
+		}
+	}
+	return nil
+}
+
+// windowHolds answers whether the row of a window of scope (WindowScope), recorded under
+// limitScope, holds a call on route: where the window's resource is the one the route's last
+// answer named and its reset lies within githubrate.ResetDrift of that answer's reset
+// (githubrate.Counter.LastWindow). A client with no Counter knows no route's window, so every
+// window row of scope holds the call; an empty route, a GraphQL query's, is held by none.
+func (c *Client) windowHolds(scope, route string) func(limitScope string) bool {
 	var named string
 	var namedReset time.Time
 	var known bool
-	if installation, ok := strings.CutPrefix(scope, "installation:"); ok && route != "" && c.rate != nil {
+	if installation, ok := installationOfScope(scope); ok && route != "" && c.rate != nil {
 		named, namedReset, known = c.rate.LastWindow(installation, route)
 	}
-	for _, limit := range limits {
-		if limit.Wait <= 0 {
-			continue
+	return func(limitScope string) bool {
+		resource, reset, window := windowOf(limitScope, scope)
+		if !window || route == "" {
+			return false
 		}
-		if limit.Scope != scope {
-			// A window's row holds the call only where the route's last answer named that window; a
-			// client with no Counter knows no route's window and is held by every window of scope.
-			resource, reset, window := windowOf(limit.Scope, scope)
-			if !window || route == "" || c.rate != nil && (!known || resource != named || reset.Sub(namedReset).Abs() > githubrate.ResetDrift) {
-				continue
-			}
+		if c.rate == nil {
+			return true
 		}
-		return &RateLimitError{Wait: limit.Wait, Scope: limit.Scope, Held: true, Recorded: limit.Recorded()}
+		return known && resource == named && reset.Sub(namedReset).Abs() <= githubrate.ResetDrift
 	}
-	return nil
 }
 
 // recordRESTLimit records the limit GitHub answered a call on route under scope with, in the
@@ -337,47 +345,40 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope, route string, heade
 	if c.limits == nil || scope == "" {
 		return
 	}
-	at := scope
+	limitScope := scope
 	resource, reset, window := "", time.Time{}, false
-	if strings.HasPrefix(scope, "installation:") {
+	if _, installation := installationOfScope(scope); installation {
 		resource, reset, window = primaryWindow(limited.Status, header, []byte(limited.Body))
 	}
 	if window {
-		at = WindowScope(scope, resource, reset)
-		limited.Scope = at
+		limitScope = WindowScope(scope, resource, reset)
+		limited.Scope = limitScope
 	}
 	// A limit GitHub answered is recorded even after its caller's context ends.
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
-	if err := c.limits.Record(record, at, limited.Wait); err != nil {
-		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", at, "wait", limited.Wait, "error", err)
+	if err := c.limits.Record(record, limitScope, limited.Wait); err != nil {
+		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", limitScope, "wait", limited.Wait, "error", err)
 		return
 	}
 	if window {
 		slog.Warn("dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for its reset",
-			"scope", at, "resource", resource, "reset", reset.UTC().Format(time.RFC3339), "wait", limited.Wait,
+			"scope", limitScope, "resource", resource, "reset", reset.UTC().Format(time.RFC3339), "wait", limited.Wait,
 			"route", route, "caller", githubrate.CallerOf(ctx))
 	}
 }
 
-// primaryWindow is the window a refusal of status with header and body names, where it is GitHub's
-// primary limit of that window: a 403 or 429 with no requests remaining (X-RateLimit-Remaining 0),
-// a resource (X-RateLimit-Resource) and a reset in epoch seconds (X-RateLimit-Reset), whose body
-// does not name the secondary limit (githubrate.NamesSecondaryLimit), the rule
-// githubrate.Counter's noteSecondary calls a refusal primary by. A secondary limit that happens to
-// meet a spent counter names a resource and a reset too, and holds the whole installation, as
-// GitHub shares it between the installation's calls. A resource holding "/" names no window: its
-// WindowScope would be no scope windowOf reads back, so its row would hold no call at all.
+// primaryWindow is the window a refusal of status with header and body names where it is GitHub's
+// primary limit of that window (githubrate.PrimaryWindow) and its resource holds no "/": such a
+// resource would make a WindowScope that windowOf does not read back, so its row would hold no
+// call at all. A secondary limit that happens to meet a spent counter names no window, and holds
+// the whole installation, as GitHub shares it between the installation's calls.
 func primaryWindow(status int, header http.Header, body []byte) (resource string, reset time.Time, ok bool) {
-	if status != http.StatusForbidden && status != http.StatusTooManyRequests || header.Get("X-RateLimit-Remaining") != "0" {
+	resource, reset, ok = githubrate.PrimaryWindow(status, header, body)
+	if !ok || strings.Contains(resource, "/") {
 		return "", time.Time{}, false
 	}
-	resource = header.Get("X-RateLimit-Resource")
-	seconds, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
-	if resource == "" || strings.Contains(resource, "/") || err != nil || seconds <= 0 || githubrate.NamesSecondaryLimit(body) {
-		return "", time.Time{}, false
-	}
-	return resource, time.Unix(seconds, 0).UTC(), true
+	return resource, reset, true
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {

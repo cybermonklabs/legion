@@ -130,9 +130,9 @@ func (r *windowRig) inForce(t *testing.T) map[string]time.Time {
 	return limits
 }
 
-// throughIssuesSix runs acceptance 4's steps: A meets X's refusal on issues/1, and its later
-// issues read is held while its pulls read is sent; B, whose own memory knows no issues route
-// yet, sends its issues read once, is refused, and holds the next.
+// throughIssuesSix runs the steps of a window's refusal: A meets X's refusal on issues/1, and its
+// later issues read is held while its pulls read is sent; B, whose own memory knows no issues
+// route yet, sends its issues read once, is refused, and holds the next.
 func (r *windowRig) throughIssuesSix(t *testing.T) {
 	t.Helper()
 	xScope := WindowScope(InstallationScope(7), githubrate.Core, r.x)
@@ -150,7 +150,7 @@ func (r *windowRig) throughIssuesSix(t *testing.T) {
 }
 
 // A refusal on one window holds only the routes whose last answer named that window, in every
-// process, and nothing else (I3, I4): GitHub's primary refusal on X, which names X's resource and
+// process, and nothing else: GitHub's primary refusal on X, which names X's resource and
 // reset, is recorded under X's window scope alone, until X's reset; a route whose last answer named
 // X is held in either process; a route on Y goes on in both. B, whose own memory had not met the
 // issues route, sends it once, meets the refusal itself, and holds it from then on.
@@ -197,8 +197,8 @@ func TestARefusalOnTheSecondWindowHoldsBoth(t *testing.T) {
 	}
 }
 
-// A refusal that names no window still holds the whole installation in every process, as it did
-// before windows (I3): GitHub's refusal with no X-RateLimit-Resource and no reset, and a secondary
+// A refusal that names no window still holds the whole installation in every process:
+// GitHub's refusal with no X-RateLimit-Resource and no reset, and a secondary
 // limit that happens to meet a spent counter, whose body names the secondary limit though it
 // names a resource and a reset. In each row the other process's read on another route is held
 // under installation:7, and no row holds a window scope.
@@ -257,7 +257,7 @@ func TestARefusalThatNamesNoWindowStillHoldsTheInstallation(t *testing.T) {
 }
 
 // A REST window's refusal holds no GraphQL query: GitHub charges a query to its own counter, which
-// a REST window's refusal did not spend (I5). The installation's own scope holds a query only
+// a REST window's refusal did not spend. The installation's own scope holds a query only
 // through a row whose scope is exactly installation:7: a secondary limit, or a refusal that named
 // no window.
 func TestACoreWindowRefusalHoldsNoGraphQLQuery(t *testing.T) {
@@ -288,7 +288,7 @@ func TestACoreWindowRefusalHoldsNoGraphQLQuery(t *testing.T) {
 // A refusal names a window only where it is GitHub's primary limit of one: a 403 or 429, no requests
 // remaining, a resource that a window scope can carry, and a reset in epoch seconds, with no
 // secondary-limit wording. X-RateLimit-Used is not needed. Every other refusal holds the
-// installation, as it did before windows.
+// installation.
 func TestPrimaryWindowNamesOnlyAReadableWindow(t *testing.T) {
 	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second).UTC()
 	headers := func(resource, remaining, epoch string) http.Header {
@@ -327,18 +327,17 @@ func TestPrimaryWindowNamesOnlyAReadableWindow(t *testing.T) {
 	}
 }
 
-// rowsLimits is a ledger that holds the rows a test sets, in force for an hour, and records nothing.
+// rowsLimits is a ledger that answers every row a test sets to every scope, each in force for an
+// hour, so heldLimit alone decides which row holds a call; it records nothing.
 type rowsLimits struct {
 	Limits
 	rows []string
 }
 
-func (l *rowsLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
-	var held []ratelimit.Limit
+func (l *rowsLimits) Held(context.Context, string) ([]ratelimit.Limit, error) {
+	held := make([]ratelimit.Limit, 0, len(l.rows))
 	for _, row := range l.rows {
-		if row == scope || strings.HasPrefix(row, scope+"/") {
-			held = append(held, ratelimit.Limit{Scope: row, Until: time.Now().Add(time.Hour), Wait: time.Hour})
-		}
+		held = append(held, ratelimit.Limit{Scope: row, Until: time.Now().Add(time.Hour), Wait: time.Hour})
 	}
 	return held, nil
 }

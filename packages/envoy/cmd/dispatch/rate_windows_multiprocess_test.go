@@ -132,10 +132,9 @@ func (g *twoWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// rateLimitCore is the core counter GET /rate_limit names: Y, as GitHub's /rate_limit read Y in the
-// report's reads, though the calls the workflows read charges land on X. It names Y's figures as
-// the row starts; the reading reads core from the workflows read's headers and only GraphQL from
-// this body.
+// rateLimitCore is the core counter GET /rate_limit names: Y, though the calls the workflows read
+// charges land on X. It names Y's figures as the row starts; the reading reads core from the
+// workflows read's headers and only GraphQL from this body.
 func (g *twoWindowGitHub) rateLimitCore() map[string]any {
 	return map[string]any{"limit": twoWindowLimit, "used": 100, "remaining": twoWindowLimit - 100, "reset": g.yReset.Unix()}
 }

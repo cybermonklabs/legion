@@ -366,11 +366,20 @@ const AppScope = "app"
 // meets holds that App's calls alone.
 func AppIDScope(id int64) string { return "app:" + strconv.FormatInt(id, 10) }
 
+// installationScopePrefix starts the scope of every installation (InstallationScope).
+const installationScopePrefix = "installation:"
+
 // InstallationScope is the scope of every call made with installation id's token, which GitHub
 // budgets as that installation's. It is exported so a caller outside this package -- a poller
 // that budgets its own passes against an installation's limit -- can name the scope its
 // requests are counted under.
-func InstallationScope(id int64) string { return "installation:" + strconv.FormatInt(id, 10) }
+func InstallationScope(id int64) string { return installationScopePrefix + strconv.FormatInt(id, 10) }
+
+// installationOfScope is InstallationScope's inverse: the installation id scope names, as a
+// githubrate.Counter keys its installations, and false where scope is no installation's.
+func installationOfScope(scope string) (string, bool) {
+	return strings.CutPrefix(scope, installationScopePrefix)
+}
 
 // WindowScope is the scope of one REST window of scope, an installation's (InstallationScope): the
 // window GitHub named by resource (X-RateLimit-Resource) and reset (X-RateLimit-Reset), as
@@ -1509,17 +1518,6 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 	return c.rate.Observe(strconv.FormatInt(installationID, 10), resource, bucket)
 }
 
-// RateWindows is each live window of installation id's counter, core or graphql, ordered by reset,
-// with the process's own calls in each (githubrate.Counter.Windows): the windows the reading's
-// schedule keeps a last minute for. It is empty, never nil, for a nil client or one built without a
-// Counter.
-func (c *Client) RateWindows(installationID int64, counter string) []githubrate.Bucket {
-	if c == nil || c.rate == nil {
-		return []githubrate.Bucket{}
-	}
-	return c.rate.Windows(strconv.FormatInt(installationID, 10), counter)
-}
-
 // RateSnapshot is installation id's live windows of each counter, core and graphql, and the GraphQL
 // points the process's own calls measured and the bound of those it could not measure in those
 // GraphQL windows by caller kind, read at one moment under the Counter's one lock
@@ -1528,9 +1526,9 @@ func (c *Client) RateWindows(installationID int64, counter string) []githubrate.
 // graphql_points_own and graphql_points_bound write them, whose own counts the line sums from the
 // same windows (githubrate.OwnOf). Each is empty, never nil, for a nil client or one built without
 // a Counter (WithRateCounter).
-func (c *Client) RateSnapshot(installationID int64) (core, graphql []githubrate.Bucket, points, bound map[string]int) {
+func (c *Client) RateSnapshot(installationID int64) (core, graphql []githubrate.Window, points, bound map[string]int) {
 	if c == nil || c.rate == nil {
-		return []githubrate.Bucket{}, []githubrate.Bucket{}, map[string]int{}, map[string]int{}
+		return []githubrate.Window{}, []githubrate.Window{}, map[string]int{}, map[string]int{}
 	}
 	return c.rate.Snapshot(strconv.FormatInt(installationID, 10))
 }

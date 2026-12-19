@@ -466,7 +466,7 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 
 // A token can expire and be removed by another mint while its last request is still in flight.
 // The refusal belongs to the installation that sent the request even after that cache cleanup:
-// it is recorded under the window of that installation it names (WindowScope, decision I4).
+// it is recorded under the window of that installation it names (WindowScope).
 // GitHub holds the request while the row mints anew, however long that takes.
 // githubtest.RequestDeadlineAtTheGiveUp ends the held call at the test's deadline.
 // RequestTimeout would end the held request as GitHub's failure.
