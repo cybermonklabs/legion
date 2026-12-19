@@ -5,12 +5,78 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// Under Deps.TestHooksEnabled a route's handler runs on a context that records its listener sends,
+// and the line its context's end writes names each send still in flight under its key: ended for
+// one made on the handler's own context, which the hook cancels before it reads, and live for one
+// made on context.WithoutCancel of it.
+func TestATestHookedServersContextEndLineNamesEachSendInFlight(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	reached := make(chan struct{}, 2)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached <- struct{}{}
+		select {
+		case <-release:
+			_, _ = w.Write([]byte(`{"event_id":"e1","recipient":"s1"}`))
+		case <-r.Context().Done():
+		}
+	}))
+	defer listener.Close()
+	client := dispatchenvoy.New(listener.URL, dispatchenvoy.WithSendRecorder(),
+		dispatchenvoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))),
+		dispatchenvoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))
+	var logs logtest.Buffer
+	s := &server{deps: Deps{TestHooksEnabled: true, Logger: slog.New(slog.NewTextHandler(&logs, nil))}}
+	cut, cutClient := context.WithCancel(context.Background())
+	defer cutClient()
+	request := httptest.NewRequestWithContext(cut, http.MethodPost, "/api/v1/agents/a-session/messages", nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.routeOwnHandler(apiRoute{routeRow: routeRow{Handler: func(_ http.ResponseWriter, r *http.Request) {
+			var sends sync.WaitGroup
+			for key, ctx := range map[string]context.Context{
+				"on-request:steer": r.Context(),
+				"detached:steer":   context.WithoutCancel(r.Context()),
+			} {
+				sends.Go(func() {
+					_, _ = client.Send(ctx, dispatchenvoy.SendInput{TargetSession: "s1", Message: "held", IdempotencyKey: key})
+				})
+			}
+			sends.Wait()
+		}}}).ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	defer func() {
+		close(release)
+		<-done
+	}()
+	for range 2 {
+		testwait.Receive(t, "a send to reach the listener", reached)
+	}
+
+	cutClient()
+	line := testwait.Until(t, "the line that the request's context ended", func() (string, bool) {
+		got := logs.Lines(contextEndLine)
+		return got, got != ""
+	})
+	for _, want := range []string{"sends.on-request:steer=ended", "sends.detached:steer=live"} {
+		if !slices.Contains(strings.Fields(line), want) {
+			t.Errorf("the line %q does not name %s", line, want)
+		}
+	}
+}
 
 // A server under Deps.TestHooksEnabled writes contextEndLine, naming the request's method, path and
 // remote address, for a request whose context ends while its route's handler runs, and no line

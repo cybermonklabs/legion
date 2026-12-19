@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "account_token.go",
         "client.go",
+        "send_recorder.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -30,6 +31,7 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "send_recorder_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":envoy"],
