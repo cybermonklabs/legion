@@ -597,7 +597,9 @@ func TestASearchWorkerBatchFrozenIdleInItsTransactionLosesItsSessionAtItsTimeout
 			}
 		}},
 		{"before its write of search_items", func() func(pgx.TraceQueryStartData) bool {
-			return func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "insert into search_items ") }
+			return func(data pgx.TraceQueryStartData) bool {
+				return strings.Contains(data.SQL, "insert into search_items ")
+			}
 		}},
 	} {
 		t.Run(point.name, func(t *testing.T) {
