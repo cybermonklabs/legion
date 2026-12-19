@@ -128,13 +128,12 @@ func (w LandWrites) contentsWrite(ctx context.Context, repo string) (context.Con
 // merged nothing (mergebot.MergeRefusal), and a rate limit, a 5xx, a timeout or an answer that names
 // no merge leaves the merge's outcome unknown.
 func mergeRefusal(err error) error {
-	var limited *githubapp.RateLimitError
 	var status *githubapp.StatusError
-	if err == nil || errors.As(err, &limited) || !errors.As(err, &status) {
+	if _, limited := githubapp.AsRateLimit(err); err == nil || limited || !errors.As(err, &status) {
 		return err
 	}
 	if status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError && status.Status != http.StatusTooManyRequests {
-		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, []byte(status.Body))}
+		return &mergebot.MergeRefusal{Reason: status.Error()}
 	}
 	return err
 }
