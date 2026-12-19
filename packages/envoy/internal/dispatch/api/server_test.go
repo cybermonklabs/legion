@@ -87,7 +87,8 @@ const apiTestParallelism = 8
 // testnats.Main, which removes the NATS server the CI verification tests share. The contract rows'
 // broker databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so
 // no broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// walks of the list of terms share, where they built one, under go test (removeCountedWalkBuild);
+// under Bazel they run the one their target declares, which it leaves in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
