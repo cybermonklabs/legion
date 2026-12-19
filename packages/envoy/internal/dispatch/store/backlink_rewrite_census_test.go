@@ -13,10 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// backlinkMarksVersion is the migration that makes the backlink count's marks, the triggers that
-// mark each write of what the count reads (20261207084500_backlink_counts). The census below holds
-// every migration numbered after it.
-const backlinkMarksVersion = 20261207084500
+// backlinkMarksVersion is the first of the backlink count's migrations
+// (20261219120000_issue_backlink_counts), which creates the functions the fourteen after it run in
+// the triggers that mark each write of what the count reads, one counted relation each. The count's
+// migrations are the ones whose file name holds backlinkCountMigrationName.
+const backlinkMarksVersion = 20261219120000
+
+// backlinkCountMigrationName is the part of a file name every migration of the backlink count
+// holds, as the glob *_issue_backlink_*.up.sql reads it.
+const backlinkCountMigrationName = "_issue_backlink_"
+
+// migrationsBeforeTheBacklinkCount is the committed list of the migrations numbered below
+// backlinkMarksVersion, which the census leaves out; its header says how it is made again.
+const migrationsBeforeTheBacklinkCount = "testdata/migrations_before_the_backlink_count.txt"
 
 // backlinkMarkTrigger is a mark's insert trigger as a migration creates it, which names the
 // relation it marks: the counted relations are the ones a migration gives such a trigger.
@@ -61,19 +70,51 @@ func backlinkChangesAType(statement string) bool {
 	return false
 }
 
-// backlinkCountedRelations is every relation migrations give a mark trigger of, from the
-// migration that makes the marks on, by name.
+// backlinkCountedRelations is every relation migrations give a mark trigger of, by name.
 func backlinkCountedRelations(migrations []pgmigrate.Migration) map[string]bool {
 	counted := map[string]bool{}
 	for _, migration := range migrations {
-		if migration.Version < backlinkMarksVersion {
-			continue
-		}
 		for _, match := range backlinkMarkTrigger.FindAllStringSubmatch(pgmigrate.WithoutComments(migration.SQL), -1) {
 			counted[strings.ToLower(match[1])] = true
 		}
 	}
 	return counted
+}
+
+// readMigrationsBeforeTheBacklinkCount reads migrationsBeforeTheBacklinkCount, lines of `#`
+// comments and file names, and fails t where a name is not a migration of migrations numbered
+// below backlinkMarksVersion: a list made before the count's migrations were numbered again, or
+// of another set.
+func readMigrationsBeforeTheBacklinkCount(t *testing.T, migrations []pgmigrate.Migration) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile(migrationsBeforeTheBacklinkCount)
+	if err != nil {
+		t.Fatalf("read %s: %v", migrationsBeforeTheBacklinkCount, err)
+	}
+	versions := make(map[string]int, len(migrations))
+	for _, migration := range migrations {
+		versions[migration.Name] = migration.Version
+	}
+	before := map[string]bool{}
+	for number, line := range strings.Split(string(raw), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" || strings.HasPrefix(name, "#") {
+			continue
+		}
+		version, ok := versions[name]
+		switch {
+		case !ok:
+			t.Errorf("%s:%d names %s, which is no migration of migrations/", migrationsBeforeTheBacklinkCount, number+1, name)
+		case version >= backlinkMarksVersion:
+			t.Errorf("%s:%d names %s, numbered at or above the backlink count's first migration, %d: make the list again (its header says how)",
+				migrationsBeforeTheBacklinkCount, number+1, name, backlinkMarksVersion)
+		}
+		before[name] = true
+	}
+	if len(before) == 0 {
+		t.Errorf("%s names no migration", migrationsBeforeTheBacklinkCount)
+	}
+	return before
 }
 
 // backlinkStatementChanges is each counted relation statement changes: each it writes, alters,
@@ -168,37 +209,53 @@ func backlinkRewriteProblem(text string, counted map[string]bool) string {
 
 // A migration that drops a counted relation, renames one or a relation to a counted name,
 // changes a column type of one, disables its triggers, or sets session_replication_role and
-// changes one fires none of that relation's mark triggers. Every such migration numbered after
-// the one that makes the marks
-// must call issue_backlink_mark_every_issue before its first statement that changes a counted
-// relation, while the old relations name every key they can, and as its last statement, for every
-// key the new ones name. The counted relations are the ones the migrations give a mark trigger of,
-// read from them. Its controls are in testdata/backlink_rewrites: a replacement of issue_links with
-// both calls, which it admits, and the same with no first call, with no last call, and with its
-// first call after a change of issue_links, each of which it refuses.
+// changes one fires none of that relation's mark triggers. Every such migration a database can
+// apply once the count's triggers exist, every migration that migrationsBeforeTheBacklinkCount
+// does not list, must call issue_backlink_mark_every_issue before its first statement that changes
+// a counted relation, while the old relations name every key they can, and as its last statement,
+// for every key the new ones name. So a migration of a pull request that merges after the count
+// with a number below the count's is checked too. The counted relations are the ones those
+// migrations give a mark trigger of, read from them, and the count's own migrations, the ones
+// whose name holds backlinkCountMigrationName from backlinkMarksVersion on, give the 14 their
+// triggers between them. Its controls are in testdata/backlink_rewrites: a replacement of
+// issue_links with both calls, which it admits, and the same with no first call, with no last
+// call, and with its first call after a change of issue_links, each of which it refuses.
 func TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	counted := backlinkCountedRelations(migrations)
-	var marking []pgmigrate.Migration
+	before := readMigrationsBeforeTheBacklinkCount(t, migrations)
+	var checked, count []pgmigrate.Migration
+	var countNames []string
 	for _, migration := range migrations {
-		if migration.Version == backlinkMarksVersion {
-			marking = append(marking, migration)
+		if !before[migration.Name] {
+			checked = append(checked, migration)
+		}
+		if strings.Contains(migration.Name, backlinkCountMigrationName) {
+			count = append(count, migration)
+			countNames = append(countNames, migration.Name)
 		}
 	}
-	if len(marking) != 1 || len(backlinkCountedRelations(marking)) != 14 || !counted["issues"] || !counted["issue_links"] {
-		t.Fatalf("the counted relations read from the migrations are %v, and migration %d's alone %d of them, want its 14, issues and issue_links among them",
-			slices.Sorted(maps.Keys(counted)), backlinkMarksVersion, len(backlinkCountedRelations(marking)))
+	if len(count) == 0 || count[0].Version != backlinkMarksVersion {
+		t.Fatalf("the backlink count's migrations, the ones whose name holds %q, are %v: want the first numbered %d (backlinkMarksVersion)",
+			backlinkCountMigrationName, countNames, backlinkMarksVersion)
 	}
-	for _, migration := range migrations {
-		if migration.Version <= backlinkMarksVersion {
-			continue
-		}
-		if problem := backlinkRewriteProblem(migration.SQL, counted); problem != "" {
-			t.Errorf("migration %d_%s rewrites a relation the backlink count reads: %s", migration.Version, migration.Name, problem)
+	counted, marked := backlinkCountedRelations(checked), backlinkCountedRelations(count)
+	if len(marked) != 14 || !marked["issues"] || !marked["issue_links"] {
+		t.Fatalf("the backlink count's migrations %v give mark triggers to %v, want 14 relations, issues and issue_links among them",
+			countNames, slices.Sorted(maps.Keys(marked)))
+	}
+	for _, migration := range checked {
+		problem := backlinkRewriteProblem(migration.SQL, counted)
+		switch {
+		case problem == "":
+		case migration.Version < backlinkMarksVersion:
+			t.Errorf("migration %s rewrites a relation the backlink count reads: %s; it is numbered below the count's first migration and %s does not list it, "+
+				"so where it applies before the count's triggers on every database, make that list again (its header says how)", migration.Name, problem, migrationsBeforeTheBacklinkCount)
+		default:
+			t.Errorf("migration %s rewrites a relation the backlink count reads: %s", migration.Name, problem)
 		}
 	}
 
