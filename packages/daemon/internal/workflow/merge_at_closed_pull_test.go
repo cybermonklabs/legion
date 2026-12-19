@@ -177,6 +177,9 @@ func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullReq
 	report.Claim, report.Entry, report.Commit = run.Claim, run.Entry.Entry, own.HeadSHA
 	report.HandoffRecord, report.HandoffVersion = "", 0
 	report.Summary = fmt.Sprintf("Merging %s#%d at %s.", own.Repo, own.Number, own.HeadSHA)
+	if closedPullMergerCompleted(t, f.pool, f.issue.Key) {
+		t.Fatalf("premise: M's merger's row is completed before its handoff_complete")
+	}
 	mustTake(t, "M's merger's handoff_complete", apply("merger-report", report))
 	if !closedPullMergerCompleted(t, f.pool, f.issue.Key) {
 		t.Fatalf("M's merger's row is not completed after its handoff_complete")
@@ -231,11 +234,14 @@ func closedPullMergeTask(t *testing.T) *attestationFixture {
 	return f
 }
 
-// closedPullMergerCompleted says whether the merger's phases row of task m on key is completed.
+// closedPullMergerCompleted says whether the merger's phases row of task m on key is completed:
+// its completed_at is above the zero time. The column is never null; its default, Go's zero time,
+// is a row with no completion (migration 0026_phase_completed_at), so `completed_at is not null`
+// would hold for every row.
 func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) bool {
 	t.Helper()
 	var completed bool
-	if err := pool.QueryRow(context.Background(), `select coalesce(bool_or(completed_at is not null), false) from phases
+	if err := pool.QueryRow(context.Background(), `select coalesce(bool_or(completed_at > timestamptz '0001-01-01 00:00:00+00'), false) from phases
 		where issue = $1 and role = $2 and step_task = 'm'`, key, string(claim.RoleMerger)).Scan(&completed); err != nil {
 		t.Fatalf("read the merger's row of %s: %v", key, err)
 	}
