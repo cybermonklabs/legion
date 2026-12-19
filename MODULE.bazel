@@ -176,8 +176,9 @@ single_version_override(
 # bookworm-security or bookworm-updates, comes before that release's own source, or a set whose
 # suites name the release alone loses those versions. It also fetches one source for each suite,
 # the first that names it (apt/extensions.bzl's _fetch_and_parse_sources), so a suite has one line
-# here. A line marked `# relock:<entry>` holds the snapshot date of a shipped image's lock, which
-# the weekly relock moves (bazel/image/relock).
+# here. A line marked `# relock:<marker>[,<marker>...]` holds the snapshot date of the lock of each
+# shipped image whose relock entry its list names, which the weekly relock moves together
+# (bazel/image/relock), so two images of one release share its lines.
 # That move changes every set resolved from the line. So a fixture whose test compares bytes it
 # holds fixed takes its package from a row of its own, as cacerts_bookworm and cacerts_trixie below
 # do: rules_distroless names a version by its suite alone, whatever its source's date, so a second
