@@ -591,16 +591,16 @@ export function IssueBoard({
   // tab's toggle does while the focus stays here - and as the reads of the project's issues end,
   // not on every render: the announcement's own render comes first, before the query observer
   // has notified, and would focus the doomed node. It moves the focus while it still stands on
-  // `held`, or on the body where `held` went
-  // away with the card, and then holds the node it moved it to. A focus the reader puts
-  // anywhere else ends the claim, since neither test holds again. That focus asks for no
-  // scroll (`preventScroll`) where the window, or the card's own sideways box
-  // (`data-layout-scroll="board"`), moved by more than 1 px between the press and the move's
-  // placing of the card - the reader scrolled while the dry run was out - so they stay where
-  // they scrolled; else it scrolls as the browser's own focus does, which brings a card moved
-  // into a column outside the box's view into it, as `h` and `l` do. The focus a refusal gives
-  // back asks for no scroll where the reader scrolled at any time the move was out: before its
-  // placing, or since the board last gave the card the focus, whose own scroll is not theirs.
+  // `held`, or on the body where `held` went away with the card, and then holds the node it
+  // moved it to. A focus the reader puts anywhere else ends the claim, since neither test holds
+  // again. That focus asks for no scroll (`preventScroll`) where the window, or the card's own
+  // sideways box (`data-layout-scroll="board"`), moved by more than 1 px between the press and
+  // the move's placing of the card - the reader scrolled while the dry run was out - so they
+  // stay where they scrolled; else it scrolls as the browser's own focus does, which brings a
+  // card moved into a column outside the box's view into it, as `h` and `l` do. The focus a
+  // refusal gives back asks for no scroll where the reader scrolled at any time the move was
+  // out: before its placing, or since the board last gave the card the focus, whose own scroll
+  // is not theirs.
   const [announcement, setAnnouncement] = useState("");
   const moveFocus = useRef<{
     key: string;
@@ -617,10 +617,10 @@ export function IssueBoard({
      *  nothing, is the claim's last. */
     ended: boolean;
   } | null>(null);
-  /** The latest keyboard move's press and the card it moved. An earlier move of another card,
-   *  answered after it, takes no focus, since the focus belongs to the card the reader pressed
-   *  last; an earlier move of that same card still does. */
-  const latestPress = useRef<{ key: string; press: object } | null>(null);
+  /** The key of the card the latest keyboard move's press moved. An earlier move of another
+   *  card, answered after it, takes no focus, since the focus belongs to the card the reader
+   *  pressed last; an earlier move of that same card still does. */
+  const lastPressedKey = useRef<string | null>(null);
   /** The element the rule's question took the focus from as it opened, while the question is
    *  open, else `null` (`QuestionOpening`). */
   const questionTookFocusFrom = useRef<Element | null>(null);
@@ -740,7 +740,7 @@ export function IssueBoard({
      *  the focus over at once, or on this one, whose move takes the claim over as it places the
      *  card. */
     const press = {};
-    latestPress.current = { key, press };
+    lastPressedKey.current = key;
     if (moveFocus.current?.key !== key) moveFocus.current = null;
     // Where the box that scrolls the board up and down (`whatScrolls`, the page itself on the
     // board's page), the window across and the card's own sideways box (the board's, or its
@@ -796,7 +796,7 @@ export function IssueBoard({
       // open, so `questionTookFocusFrom` still holds what the question took the focus from.
       const active = document.activeElement;
       const stood = ours(active) ? active : questionTookFocusFrom.current;
-      if (latestPress.current?.key === key && ours(stood)) {
+      if (lastPressedKey.current === key && ours(stood)) {
         claimFocus(stood, movedSince(pressedAt));
       }
     };
@@ -806,7 +806,7 @@ export function IssueBoard({
      *  leaves on the body as it goes. That focus asks for no scroll where the reader scrolled
      *  while the move was out. */
     const restored = () => {
-      if (latestPress.current?.key !== key) return;
+      if (lastPressedKey.current !== key) return;
       const active = document.activeElement;
       const own = claim();
       if (!ours(active)) {
