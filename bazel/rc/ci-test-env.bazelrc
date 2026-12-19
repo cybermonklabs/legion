@@ -16,8 +16,8 @@
 # (.github/scripts/platform-identity.sh): an image that changes none of them reruns no cached test,
 # and one that does reruns every test. An external test that names no services, and a service
 # owner that sets outside_sandbox, each executing on every run, inherit the job's PATH
-# (bazel/go/services.bzl#EXTERNAL_INHERIT). --config=ci expands this line after every plain `test`
-# line, so it replaces test.bazelrc's `test --test_env=PATH`.
+# (bazel/go/services.bzl#EXTERNAL_INHERIT, and service_owner for the owner). --config=ci expands
+# this line after every plain `test` line, so it replaces test.bazelrc's `test --test_env=PATH`.
 test:ci --test_env=PATH=/opt/legion-undeclared-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 test:ci --test_env=LEGION_PLATFORM
 
