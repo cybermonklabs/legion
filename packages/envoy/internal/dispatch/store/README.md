@@ -492,20 +492,21 @@ Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolatio
 At `REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the statement-level triggers refuse every statement that deletes or clears an embedded row of the five kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 A statement that removes no vector, such as a delete of rows without one or a text edit, passes at any isolation level.
 
-To run the first fill:
+To run the first fill, run `envoy-dispatch meaning-fill` with the server's `DATABASE_URL`; it migrates nothing, and its usage text is in the command (`cmd/dispatch/meaning_fill.go`):
 
-1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+1. Read the fill's progress row: `envoy-dispatch meaning-fill status` prints `done`, `paused`, `requires_backup`, `backup_ref` and the cursor's `kind` and `id`, and says what the next step is.
 
 2. Take a backup after the deployment, and note its identifier and time.
    Before resuming the production fill, confirm the server log shows the shared index-maintenance pass line with a gauge reading.
 
-3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
+3. Record the backup and start the fill in one statement: `envoy-dispatch meaning-fill resume --backup-ref '<backup identifier and time>'`.
+   It refuses, exits 1 and writes nothing unless the fill is paused and records no backup, so a recorded reference is never overwritten.
    The table refuses an unpause when it requires a backup and no backup is recorded.
 
 4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
-   To pause the paced fill and each partition's first index build, run `update meaning_vectors_fill set paused = true;`.
+   To pause the paced fill and each partition's first index build, run `envoy-dispatch meaning-fill pause`.
    A batch stops at its next boundary; a sent concurrent index build runs to completion.
-   Set `paused = false` to resume.
+   Run `envoy-dispatch meaning-fill resume`, with no `--backup-ref`, to resume; it keeps the recorded backup.
    The partition and owner-repair passes still run while paused.
 
 Once the fill is done, a background task builds one unqualified HNSW index per named partition, smallest partition first.

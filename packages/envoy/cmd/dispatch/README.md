@@ -2976,7 +2976,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `meaning-fill` writes only the meaning vector fill's progress row, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
   The production deployment runs one of them as a Job from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and it writes no owner's row.
   No deployment step runs `census`; its no-flag form exits 2 (Migration guardrails, below), and `census --store` is the graph store census.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
@@ -6623,6 +6623,13 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 `envoy-dispatch lens-kind-add --id <slug> --words <text> --source <text> --reference <text>` adds one lens kind with its source; the usage text is in the command (`lens_kind_add.go`).
 It writes, in one transaction through `graphstore.AddLensKind`, the `lens_kind` node `dispatch://lens_kind/<slug>` with its words, a `constraint` node holding the source and its reference, and the one `constrained_by` tuple between them, the shape the seed of migrations `20261123174710` and `20261123174720` writes.
 An id the catalogue holds is refused, exit 1, and nothing is written; every server answers the new kind on its next `GET /api/v1/schema/blocks` and takes it on a lens's `has_kind`, with no restart and no block schema version moved.
+
+### Pausing and resuming the meaning vector fill
+
+`envoy-dispatch meaning-fill [status | resume [--backup-ref <backup identifier and time>] | pause]` reads or changes the meaning vector fill's progress row, `meaning_vectors_fill`, against `DATABASE_URL`, and migrates nothing; the usage text is in the command (`meaning_fill.go`), and `internal/dispatch/store/README.md` has the procedure of the first fill.
+`status` prints the row and one sentence naming the fill's state and the next step.
+`resume --backup-ref` records the backup and unpauses the fill in one statement, and refuses unless the fill is paused and records no backup; `resume` alone unpauses a fill that records a backup or requires none; `pause` pauses it.
+A refusal exits 1 and writes nothing; it names the state it found, with the row, and the next step, and a blank `--backup-ref` is refused before the row is read.
 
 ### Converting a pre-mortem
 

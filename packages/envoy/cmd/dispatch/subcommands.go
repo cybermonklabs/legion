@@ -99,6 +99,9 @@ var subcommands = []subcommand{
 	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{"meaning-fill", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return meaningFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
