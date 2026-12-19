@@ -123,6 +123,7 @@ import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-writ
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
+import { useColumnEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
@@ -759,6 +760,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
+  // `<main>` is the page's column. Its edges go on the document element (`useColumnEdges`), so the
+  // floats of the page and the shell's own beside it keep clear of the Navigation, the margin and
+  // the rails beside the page.
+  useColumnEdges(mainRef, true, "document");
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
@@ -1175,15 +1180,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
+            {/* A modal dialog, in the layer every modal dialog of the app takes (`z-40`): the
+                drawer comes before `<main>` in the document, so in a lower layer, or the same one
+                as the page's floats - the selection bar, a table's pinned header (`z-30`) - those
+                floats would be drawn over the drawer and the backdrop. */}
             <div
               aria-hidden="true"
-              className={`fixed inset-0 z-20 ${backdrop50}`}
+              className={`fixed inset-0 z-40 ${backdrop50}`}
               onClick={() => setNavigationOpen(false)}
             />
             <aside
               aria-label="Navigation"
               aria-modal="true"
-              className={`fixed inset-y-0 left-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-40 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
               ref={drawer.containerRef}
               role="dialog"
             >
