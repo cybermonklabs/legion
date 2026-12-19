@@ -1637,9 +1637,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// snapshot can still see the row is judged from the oldest transaction on the whole server,
 	// not on this database alone. On a Postgres other packages' tests share, a transaction open
 	// in another database keeps the explains below from marking those entries, and the first
-	// measured run pays for the marking instead: 38 blocks and then 37, or 39 and 37 at the larger
-	// size. A vacuum removes the dead rows and their index entries outright, judging by this
-	// database's own transactions, so the runs below measure the claim and none of that cleanup.
+	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
+	// entries outright, judging by this database's own transactions, so the runs below measure
+	// the claim and none of that cleanup.
 	if _, err := database.Pool.Exec(ctx, `vacuum (index_cleanup on) events`); err != nil {
 		t.Fatalf("vacuum events: %v", err)
 	}
