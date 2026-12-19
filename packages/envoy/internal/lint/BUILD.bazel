@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/internal/lint/eventinsert",
         "//packages/envoy/internal/lint/expectsreply",
         "//packages/envoy/internal/lint/fixtureimports",
+        "//packages/envoy/internal/lint/floorwriters",
         "//packages/envoy/internal/lint/formgate",
         "//packages/envoy/internal/lint/gatenames",
         "//packages/envoy/internal/lint/goingauthorrule",
