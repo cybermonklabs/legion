@@ -279,6 +279,8 @@ go_test(
         "held_merge_close_test.go",
         "held_release_points_test.go",
         "held_release_test.go",
+        "held_start_order_decided_test.go",
+        "held_start_order_test.go",
         "held_task_test.go",
         "held_work_test.go",
         "helpers_test.go",

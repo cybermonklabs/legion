@@ -44,14 +44,20 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 }
 
 // keepStart writes, for the carrier of the workflow core's await_agent (whose start obligation
-// begun.AgentWaitEffect names), the core's wait on the record: the step waits for its agent from now
-// where its row records no such wait (the move into the place ended the wait the core's save wrote),
-// and its row keeps begun with the wait's mark (record.Store.KeepWaitedStart), so the start after
-// the wait is this start (StartWaitedStep). The engine writes no wait of its own.
+// begun.AgentWaitEffect names), the core's wait on the record: the step waits for its agent from the
+// moment that await_agent holds it from (begun.AgentWaitSince) where its row records no such wait
+// (the move into the place ended the wait the core's save wrote), so the core's next load orders
+// its waiters as it decided them, and its row keeps begun with the wait's mark
+// (record.Store.KeepWaitedStart), so the start after the wait is this start (StartWaitedStep). The
+// engine writes no wait of its own.
 func (e *Engine) keepStart(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) error {
 	w := s.walk
 	if w.Wait != record.StepWaitAgent || w.WaitSince == nil {
-		since := e.now()
+		if begun.AgentWaitSince.IsZero() {
+			return fmt.Errorf("keep the wait of task %s of %s for its agent: the workflow core's await_agent %d names no moment it holds the start from",
+				w.Task, s.issue.Key, begun.AgentWaitEffect)
+		}
+		since := begun.AgentWaitSince
 		if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, w.Task, record.StepWaitAgent, &since); err != nil {
 			return err
 		}
