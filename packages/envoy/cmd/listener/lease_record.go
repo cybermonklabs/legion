@@ -172,18 +172,16 @@ func (r leaseRecord) encode() ([]byte, error) {
 const relayFormerSettle = relaySettleGrace + 250*time.Millisecond
 
 // ledgerFormerSettle is how long the delivery ledger defers the unresolved attempts of a holder
-// that released the lease, from this pod's acquisition (FormerHolder,
-// dedupe.KVConfig.GoneBoot).
+// that released the lease, from this pod's acquisition (FormerHolder, dedupe.KVConfig.GoneBoot).
 //
 // The one attempt a released pod can still be holding is a role-lane forward: it published the
 // forward and waits roleForwardTimeout for the stream's acknowledgement that it stored it before
 // it records, clears or reports it (finishRoleForward). The role lane follows no lease, so that
 // wait runs on past the release, and taking the attempt over before its answer would forward a
 // message the holder may already have. Every other writer settles inside the call that took the
-// attempt - the fan-out's refusal, the agent path's record and
-// its unplaceable give-up, and the publish route's confirmation - and the kept lane's drain
-// forwards under the same roleForwardTimeout, so none of them outlives a release by longer than
-// this.
+// attempt - the fan-out's refusal, the agent path's record and its unplaceable give-up, and the
+// publish route's confirmation - and the kept lane's drain forwards under the same
+// roleForwardTimeout, so none of them outlives a release by longer than this.
 //
 // Taking either settle over early is a repeat only a hard take-over may make
 // (cmd/listener/README.md). A holder killed or cut off from the bucket releases nothing and is

@@ -361,19 +361,18 @@ func (l *lease) Start(ctx context.Context, receiveUp func() bool) {
 // a record of the key or seen the bucket's stream gone, when it waits for the absence to last a ttl
 // (poll, absentLost). One another process holds is taken as any standby takes it, once its
 // revision has stood unchanged for a full ttl, so the join takes a dead holder's record whatever
-// its age and keeps what it delivers on
-// (durableReceiver.joinTerm). A revision that moved shows a live holder, which renewed the
-// record, or another standby, which took it, and Contend returns with that holder named
-// (leaseStatus.ActiveInstance). It compares the revisions its rounds read (otherRev) and no
-// clock. The cost is the wait for that move: a join that meets a live holder returns once that
-// holder's next renewal lands, within renewEvery and one standby poll, not at its first read. A
-// round whose read failed, or whose take another write beat, runs again after the wait it
-// returned, and a round while this pod's receive connection is down takes nothing (poll):
-// receiveUp is the receiver's signal, the one Start takes, which Contend gives the rounds before
-// the first. The rounds' state is the loop's own (step), so Contend runs before Start and never
-// beside it. The first record its rounds find another process holding is kept (contendFirst), so
-// the join can tell a holder that already received when it first read the bucket from one that
-// took the record after (StoodByForAnEarlierReceiver).
+// its age and keeps what it delivers on (durableReceiver.joinTerm). A revision that moved shows a
+// live holder, which renewed the record, or another standby, which took it, and Contend returns
+// with that holder named (leaseStatus.ActiveInstance). It compares the revisions its rounds read
+// (otherRev) and no clock. The cost is the wait for that move: a join that meets a live holder
+// returns once that holder's next renewal lands, within renewEvery and one standby poll, not at
+// its first read. A round whose read failed, or whose take another write beat, runs again after
+// the wait it returned, and a round while this pod's receive connection is down takes nothing
+// (poll): receiveUp is the receiver's signal, the one Start takes, which Contend gives the rounds
+// before the first. The rounds' state is the loop's own (step), so Contend runs before Start and
+// never beside it. The first record its rounds find another process holding is kept
+// (contendFirst), so the join can tell a holder that already received when it first read the
+// bucket from one that took the record after (StoodByForAnEarlierReceiver).
 func (l *lease) Contend(ctx context.Context, receiveUp func() bool) leaseStatus {
 	l.mu.Lock()
 	l.receiveUp = receiveUp
@@ -1082,22 +1081,22 @@ func (l *lease) poll(down bool) time.Duration {
 // settle hold ends, a term taken from a clean hand-back included (SetReceiving, Settled). A
 // released record carrying unsettled and neither ack_wait_owed nor stale_binding makes the term a
 // candidate for a clean hand-back, and the revision it replaces is what the stopping pod's mark
-// for that hand-back is keyed by (HandBackMarked). former_boots adds previous's boot
-// to previous's own (formerBoots): the acquiring write stamps it with previous's timestamp, the
+// for that hand-back is keyed by (HandBackMarked). former_boots adds previous's boot to
+// previous's own (formerBoots): the acquiring write stamps it with previous's timestamp, the
 // latest server time known before it, and once the write's own timestamp is read back it is
-// stamped with that. The record is renewed at
-// once to store service_since, acquired_at and that stamp. The write is read back by key, a direct
-// get on the key's own subject, which the listener's grant allows; a get by revision is a direct
-// get on the stream's bare subject, which it does not. A direct get may be answered by any copy of
-// the bucket, and a copy stands up to a write behind its leader, so a read back of the write from
-// one that has not caught up is read again (readBack). A read back that finds a revision above the
-// write's means another write landed after it: the lease is not held and the record is polled
-// again at once. A write whose timestamp cannot be read back, a copy still behind at readBack's
-// last read included, is not counted as held: the record then expires as any unreleased one does,
-// and a standby, this one included, takes it after the ttl. A copy still behind is read again a
-// standby poll later, not at once: a read at once would come from that same copy, find the record
-// from before the take, write over it and lose the compare-and-set to the take itself, round after
-// round with no wait for as long as the copy lags.
+// stamped with that. The record is renewed at once to store service_since, acquired_at and that
+// stamp. The write is read back by key, a direct get on the key's own subject, which the
+// listener's grant allows; a get by revision is a direct get on the stream's bare subject, which
+// it does not. A direct get may be answered by any copy of the bucket, and a copy stands up to a
+// write behind its leader, so a read back of the write from one that has not caught up is read
+// again (readBack). A read back that finds a revision above the write's means another write landed
+// after it: the lease is not held and the record is polled again at once. A write whose timestamp
+// cannot be read back, a copy still behind at readBack's last read included, is not counted as
+// held: the record then expires as any unreleased one does, and a standby, this one included,
+// takes it after the ttl. A copy still behind is read again a standby poll later, not at once: a
+// read at once would come from that same copy, find the record from before the take, write over
+// it and lose the compare-and-set to the take itself, round after round with no wait for as long
+// as the copy lags.
 func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how leaseAcquisition) time.Duration {
 	start := l.now()
 	l.mu.Lock()

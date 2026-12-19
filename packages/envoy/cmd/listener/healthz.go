@@ -78,18 +78,17 @@ type healthAnswer struct {
 // delivery when the lease comes free. A listener without the lease's grant says so in "lease"
 // (listenerwire.LeaseUnavailable) until it joins the lease (joinDeliveryLease). It answers 503
 // "unhealthy" when NATS is unavailable, the role lane's own client is not connected or holds no
-// valid core subscription, since no role message
-// is forwarded then, a cache's watcher has stopped, a bus check did not answer within
-// healthzBudget, or on the active pod when its subscription is inactive, the durable consumer is
-// gone, or the durable consumer is "not bound to this listener's subscription" because it was
-// recreated server-side and now delivers elsewhere; and 200
-// "degraded" for a copied bucket a running listener finds missing (missingBucketHealth, which
-// carries only its status, error and missing_buckets, after every 503 check), a transient KV
-// failure the self-health monitor and the NATS reconnect retry, an
-// active pod's durable lag that could not be read, a KV watch rebuild stalled past
-// bus.RepairGrace (below), or, in the fresh naming mode, a selection state that refuses every
-// registration (sessionSelectionHealth). The healthy answer, and every degraded one that keeps its
-// fields, names the configured naming mode in "consumer_names", and an active pod whose read of the
+// valid core subscription, since no role message is forwarded then, a cache's watcher has
+// stopped, a bus check did not answer within healthzBudget, or on the active pod when its
+// subscription is inactive, the durable consumer is gone, or the durable consumer is "not bound
+// to this listener's subscription" because it was recreated server-side and now delivers
+// elsewhere; and 200 "degraded" for a copied bucket a running listener finds missing
+// (missingBucketHealth, which carries only its status, error and missing_buckets, after every 503
+// check), a transient KV failure the self-health monitor and the NATS reconnect retry, an active
+// pod's durable lag that could not be read, a KV watch rebuild stalled past bus.RepairGrace
+// (below), or, in the fresh naming mode, a selection state that refuses every registration
+// (sessionSelectionHealth). The healthy answer, and every degraded one that keeps its fields,
+// names the configured naming mode in "consumer_names", and an active pod whose read of the
 // durable failed names it "UNKNOWN", with why in "consumer_names_unknown". A pod that holds the
 // lease, or runs without one, and fails to read, create, correct or subscribe to the durable answers
 // 200 "degraded" with the failure in "error" and how long it has failed in "receive_failing_ms",

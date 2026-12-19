@@ -208,11 +208,11 @@ func cutByTerm(err error, termCtx, parent context.Context) bool {
 
 // termContext is ctx bounded by the receive term this task serves (setOwned), for a restart of a
 // session's consumer and the floor write that follows it (restart, recordLastFloor), for the
-// delete of one by the sweep's pass, the session reaper or
-// the retry by name (sessionDelivery.tryDelete), for the sweep's delete of a session's retired
-// consumers (sessionConsumerSweep.cleanRetired), for each write of the kept-lane sweep's takeover
-// passes (takeoverTerm, keptSweepConfig), and for the relay's judgement of a role message it
-// pulled, whose claim read and copy run under it and whose ack or give-back acts on the consumer
+// delete of one by the sweep's pass, the session reaper or the retry by name
+// (sessionDelivery.tryDelete), for the sweep's delete of a session's retired consumers
+// (sessionConsumerSweep.cleanRetired), for each write of the kept-lane sweep's takeover passes
+// (takeoverTerm, keptSweepConfig), and for the relay's judgement of a role message it pulled,
+// whose claim read and copy run under it and whose ack or give-back acts on the consumer
 // (takeOverFrame).
 //
 // This is the rule of every act this task starts on a session's consumer under a term - a relay's
