@@ -410,8 +410,9 @@ test("a conditional role claim whose trade outlasts a round's share sends nothin
 });
 
 test("a conditional role claim whose trade failed sends its first round without the credential, at once", async () => {
-  // Control: a failed trade holds no round back; the row never ends the credential's share.
-  holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  // Control: a failed trade holds no round back; the row never ends the credential's share, and
+  // reads how many rounds armed one.
+  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
   const broker = brokerAt(async () => new Response("the broker is away", { status: 503 }));
   const { claimed, fetch } = claimListener();
   const client = createEnvoyClient({
@@ -428,6 +429,7 @@ test("a conditional role claim whose trade failed sends its first round without 
     })
   );
   expect(claimed).toEqual([null]);
+  expect(share.held, "a round was held back and the claim made another").toHaveLength(1);
   expect(result.claimed).toBe(true);
 });
 
