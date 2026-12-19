@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -95,7 +96,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, publisher) })
+	testcleanup.Add(t, func() { bustest.Close(t, publisher) })
 	listener := stoppedAndLive(t)
 	handler, _, _, fake := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.url, agentPublisher: publisher})
 
