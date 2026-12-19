@@ -26,6 +26,10 @@ type GateReader struct {
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
+	// faults, which only a test sets, holds the error a step of resultsOfChecks' ordinary read
+	// fails with, by the step's name, as if the step itself had failed
+	// (TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone).
+	faults map[string]error
 }
 
 type gateContentsToken struct {
@@ -54,8 +58,8 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // The ordinary read, which names no commit, lists as the routes do, and where it holds the pull
 // request as a subject of a check, its answer there decides the check (gateResultsOf).
 // CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
-// a listing read lists once. A read that fails after the read at head answers them with its error,
-// since a listing read had listed them by then.
+// a listing read lists once. A read that fails after the read at head answers them alone with its
+// error, since a listing read had listed them by then.
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
 // or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
@@ -77,29 +81,38 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{}, err
 	}
 	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks)
+	if err != nil {
+		return mergebot.IssueResults{CIHeads: ciHeads}, err
+	}
 	results.CIHeads = ciHeads
-	return results, err
+	return results, nil
 }
 
 // resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
-// CIHeads: ResultsAt sets them on it, also when it fails, so no error return here has to carry
-// them. A failed read holds nothing else.
+// CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
+// answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
 		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
+		if err == nil {
+			err = g.faults["ordinary read"]
+		}
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
-		if reader == nil {
+		if reader == nil || g.faults["comparison"] != nil {
 			return mergebot.IssueResults{}, fmt.Errorf("read the checks of %s: the ordinary read answered no comparison", issueKey)
 		}
 		resolved, answered := reader.repositoryOf(ctx, issueKey)
-		if !answered {
+		if !answered || g.faults["resolve"] != nil {
 			return mergebot.IssueResults{}, fmt.Errorf("read the repository of %s: the resolve did not answer", issueKey)
 		}
 		heads, err := reader.attributedHeads(ctx, issueKey)
+		if err == nil {
+			err = g.faults["attributed heads"]
+		}
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}

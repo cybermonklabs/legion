@@ -191,37 +191,46 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	}
 }
 
-// TestTheGatesBranchReadStillListsEveryOpenHead holds the gate's ordinary read, the read naming no
-// commit that places the checks of an issue whose checks name branches, to its listing: p1 and
-// c1, a check CI proves, both name the part's branch, so #70, open on it, is a part and c1's one
-// subject; #71 is open on the whole issue's branch and #72 on another. Each head's go-checks run
-// passed, and p1 passed at #70's head. Asked at #70's head with the snapshot's checks there, the
-// gate answers no failing check, as for any part, and only the ordinary read lists GitHub, at c1's
-// subject: #70 once, #71 and #72 not at all. A read at the head that lists every open head lists
-// #70 twice, and #71 and #72 once each.
-func TestTheGatesBranchReadStillListsEveryOpenHead(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+// gatePartHeads are the heads of the part rig's open pull requests (newPartCIGateRig), by number.
+var gatePartHeads = map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEachHeadH3}
+
+// newPartCIGateRig is newGateRig with p1 and c1, a check CI proves, both naming the part's branch:
+// #70, open on it, is a part and c1's one subject; #71 is open on the whole issue's branch and #72
+// on another. Each head's go-checks run passed, and p1 passed at #70's head. Its checks name
+// branches, so its test swaps pmdoc's schema manifest first (useTheNextReleasesManifest).
+func newPartCIGateRig(t *testing.T) gateRig {
+	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
 		"The part's server builds at its head.\n:::\n")
-	heads := map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEachHeadH3}
-	r.head(t, 70, partBranch, headCommit, nil)
-	r.head(t, 71, wholeBranch, newHeadCommit, nil)
-	r.head(t, 72, otherBranch, ciEachHeadH3, nil)
-	for number, head := range heads {
+	r.head(t, 70, partBranch, gatePartHeads[70], nil)
+	r.head(t, 71, wholeBranch, gatePartHeads[71], nil)
+	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
+	for number, head := range gatePartHeads {
 		r.github.set(r.repo, head, completedRun(int64(number), "go-checks", "success"))
 	}
 	r.pass(t, "p1", headCommit)
+	return r
+}
 
+// TestTheGatesBranchReadStillListsEveryOpenHead holds the gate's ordinary read, the read naming no
+// commit that places the checks of an issue whose checks name branches, to its listing, on the part
+// rig (newPartCIGateRig). Asked at #70's head with the snapshot's checks there, the gate answers no
+// failing check, as for any part, and only the ordinary read lists GitHub, at c1's subject: #70
+// once, #71 and #72 not at all. A read at the head that lists every open head lists #70 twice, and
+// #71 and #72 once each.
+func TestTheGatesBranchReadStillListsEveryOpenHead(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	r := newPartCIGateRig(t)
 	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70,
 		mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}})
 	if err != nil || !got.Read || len(got.Failing) != 0 {
 		t.Errorf("at the part's head the gate answers %+v (%v); want p1 and c1 passing", got, err)
 	}
 	listed := map[int]int{}
-	for number, head := range heads {
+	for number, head := range gatePartHeads {
 		listed[number] = r.github.requests(r.repo, head)
 	}
 	if want := map[int]int{70: 1, 71: 0, 72: 0}; !maps.Equal(listed, want) {

@@ -66,42 +66,33 @@ func TestTheBotWritesOneLineOfTheIssuesResultsEachStepRead(t *testing.T) {
 		}
 		return prs
 	}
-	t.Run("a step that read three", func(t *testing.T) {
-		t.Parallel()
-		want := []map[string]any{{"repo": botRepo, "reads": int64(3), "failed": int64(0), "ci_reads": int64(2), "ci_heads": int64(24), "issues": "ACME-1:2,ACME-2:1"}}
-		if got := step(t, threeReads(), 1, mergebot.IssueResults{Read: true}, nil); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the step logged %v, want %v", got, want)
-		}
-	})
-	t.Run("a step that drained two judgements", func(t *testing.T) {
-		t.Parallel()
-		want := []map[string]any{{"repo": botRepo, "reads": int64(6), "failed": int64(0), "ci_reads": int64(4), "ci_heads": int64(48), "issues": "ACME-1:4,ACME-2:2"}}
-		if got := step(t, threeReads(), 2, mergebot.IssueResults{Read: true}, nil); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the step that drained two judgements logged %v, want one line of both: %v", got, want)
-		}
-	})
-	t.Run("a step one of whose reads failed after its read at the head", func(t *testing.T) {
-		t.Parallel()
-		failed := errors.New("read acceptance carry of ACME-2: worker or base head is not known")
-		want := []map[string]any{{"repo": botRepo, "reads": int64(3), "failed": int64(1), "ci_reads": int64(3), "ci_heads": int64(29), "issues": "ACME-1:2,ACME-2:1"}}
-		if got := step(t, threeReads(), 1, mergebot.IssueResults{CIHeads: 5}, failed); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the step whose read of ACME-2 failed logged %v, want it counted failed with its five heads: %v", got, want)
-		}
-	})
-	t.Run("a step one of whose reads failed with no heads", func(t *testing.T) {
-		t.Parallel()
-		failed := errors.New("read the checks of ACME-2: the read at the head failed")
-		want := []map[string]any{{"repo": botRepo, "reads": int64(3), "failed": int64(1), "ci_reads": int64(2), "ci_heads": int64(24), "issues": "ACME-1:2,ACME-2:1"}}
-		if got := step(t, threeReads(), 1, mergebot.IssueResults{}, failed); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the step whose read of ACME-2 failed with no heads logged %v, want it counted failed and no read of a check CI proves: %v", got, want)
-		}
-	})
-	t.Run("a step that read nothing", func(t *testing.T) {
-		t.Parallel()
-		pr := readyPull(1, 1)
-		pr.Rank.HasIssue, pr.Rank.IssueKey = false, ""
-		if got := step(t, []mergewindow.PullRequest{pr}, 1, mergebot.IssueResults{Read: true}, nil); len(got) != 0 {
-			t.Fatalf("a step that read no issue's results logged %v; want no line", got)
-		}
-	})
+	nothing := readyPull(1, 1)
+	nothing.Rank.HasIssue, nothing.Rank.IssueKey = false, ""
+	for _, row := range []struct {
+		name       string
+		prs        []mergewindow.PullRequest
+		judgements int
+		acme2      mergebot.IssueResults
+		acme2Err   error
+		want       []map[string]any
+	}{
+		{name: "a step that read three", prs: threeReads(), judgements: 1, acme2: mergebot.IssueResults{Read: true},
+			want: []map[string]any{{"repo": botRepo, "reads": int64(3), "failed": int64(0), "ci_reads": int64(2), "ci_heads": int64(24), "issues": "ACME-1:2,ACME-2:1"}}},
+		{name: "a step that drained two judgements", prs: threeReads(), judgements: 2, acme2: mergebot.IssueResults{Read: true},
+			want: []map[string]any{{"repo": botRepo, "reads": int64(6), "failed": int64(0), "ci_reads": int64(4), "ci_heads": int64(48), "issues": "ACME-1:4,ACME-2:2"}}},
+		{name: "a step one of whose reads failed after its read at the head", prs: threeReads(), judgements: 1, acme2: mergebot.IssueResults{CIHeads: 5},
+			acme2Err: errors.New("read acceptance carry of ACME-2: worker or base head is not known"),
+			want:     []map[string]any{{"repo": botRepo, "reads": int64(3), "failed": int64(1), "ci_reads": int64(3), "ci_heads": int64(29), "issues": "ACME-1:2,ACME-2:1"}}},
+		{name: "a step one of whose reads failed with no heads", prs: threeReads(), judgements: 1,
+			acme2Err: errors.New("read the checks of ACME-2: the read at the head failed"),
+			want:     []map[string]any{{"repo": botRepo, "reads": int64(3), "failed": int64(1), "ci_reads": int64(2), "ci_heads": int64(24), "issues": "ACME-1:2,ACME-2:1"}}},
+		{name: "a step that read nothing", prs: []mergewindow.PullRequest{nothing}, judgements: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := step(t, row.prs, row.judgements, row.acme2, row.acme2Err); !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("the step logged %v, want %v", got, row.want)
+			}
+		})
+	}
 }
