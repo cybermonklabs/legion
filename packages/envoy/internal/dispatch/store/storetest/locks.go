@@ -209,30 +209,10 @@ func QueuedBehindBackend(ctx context.Context, database *store.Store, holderPID, 
 // waited for at the last try and the backends that blocked each (LockWaitsOf).
 func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answered <-chan T) (T, bool) {
 	t.Helper()
-	var answer T
-	var early bool
 	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pid), func() (string, bool) {
-		select {
-		case answer = <-answered:
-			early = true
-			return "answered", true
-		default:
-		}
-		queued, err := QueuedBehind(context.Background(), holder, pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if queued {
-			return "queued", true
-		}
-		waits, err := LockWaitsOf(ctx, holder, pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("not queued behind the holder and not answered; backend %d waits for: %s", pid, waits), false
-	})
-	return answer, early
+	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pid), "the holder", pid, answered,
+		func() (bool, error) { return QueuedBehind(ctx, holder, pid) },
+		func() (string, error) { return LockWaitsOf(ctx, holder, pid) })
 }
 
 // WaitForEachQueuedBehind waits until the backend pid and every backend of more queue behind a lock
@@ -273,28 +253,44 @@ func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...ui
 // for at the last try and the backends that blocked each, as WaitForQueuedBehind does.
 func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, holderPID, pid uint32, answered <-chan T) (T, bool) {
 	t.Helper()
+	ctx := context.Background()
+	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind backend %d, or its call to answer", pid, holderPID), fmt.Sprintf("backend %d", holderPID), pid, answered,
+		func() (bool, error) { return QueuedBehindBackend(ctx, database, holderPID, pid) },
+		func() (string, error) {
+			var waits string
+			if err := database.Pool.QueryRow(ctx, lockWaitsOf, pid).Scan(&waits); err != nil {
+				return "", fmt.Errorf("inspect database locks: %w", err)
+			}
+			return waits, nil
+		})
+}
+
+// waitForQueued is the wait WaitForQueuedBehind and WaitForQueuedBehindBackend share: queued reads
+// whether the call's backend pid has queued behind holder, and waits names the locks pid waits for
+// while it has not.
+func waitForQueued[T any](t testing.TB, what, holder string, pid uint32, answered <-chan T, queued func() (bool, error), waits func() (string, error)) (T, bool) {
+	t.Helper()
 	var answer T
 	var early bool
-	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("backend %d to queue behind backend %d, or its call to answer", pid, holderPID), func() (string, bool) {
+	testwait.Until(t, what, func() (string, bool) {
 		select {
 		case answer = <-answered:
 			early = true
 			return "answered", true
 		default:
 		}
-		queued, err := QueuedBehindBackend(ctx, database, holderPID, pid)
+		behind, err := queued()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if queued {
+		if behind {
 			return "queued", true
 		}
-		var waits string
-		if err := database.Pool.QueryRow(ctx, lockWaitsOf, pid).Scan(&waits); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
+		locks, err := waits()
+		if err != nil {
+			t.Fatal(err)
 		}
-		return fmt.Sprintf("not queued behind backend %d and not answered; backend %d waits for: %s", holderPID, pid, waits), false
+		return fmt.Sprintf("not queued behind %s and not answered; backend %d waits for: %s", holder, pid, locks), false
 	})
 	return answer, early
 }

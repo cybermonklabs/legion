@@ -215,11 +215,10 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
 // back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
 // own, after Release has returned, so a fill whose statement was cancelled, which closes that
-// statement's connection, failed though it had given every connection back
-// (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
-// connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
-// and never released: it stays in the count, which split reads as closed once fill has closed it,
-// and the record takes its backend, since no pool closes it.
+// statement's connection, failed though it had given every connection back. A connection
+// store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired and never
+// released: it stays in the count, which split reads as closed once fill has closed it, and the
+// record takes its backend, since no pool closes it.
 //
 // Where a connection the count holds is still open as fill returns, fillThroughStore does not wait:
 // it answers an error that names key, how many are held and what holds one, joined with fill's own
