@@ -84,6 +84,7 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveOnly":         "that an approve-only token may call it",
 		"ApproveState":        "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+		"Sight":               "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
@@ -118,6 +119,7 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 	},
 }
 
