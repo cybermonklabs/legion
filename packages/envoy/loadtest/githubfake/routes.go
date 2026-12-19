@@ -528,18 +528,24 @@ func (c *call) checkRuns() answer {
 }
 
 // pullRequest is the pull request the call names, in state, at the head the copy's seed writes
-// for it (HeadSHA).
+// for it (HeadSHA); one the copy's heads hold merged is closed and merged at its merge time
+// (mergedAt), whatever state.
 func (c *call) pullRequest(state string) answer {
 	number, err := strconv.Atoi(c.params["number"])
 	if err != nil {
 		return notFound()
 	}
 	full := c.repository()
+	created, updated, merged, mergedAt, mergeCommit := recorded, recorded, false, any(nil), any(nil)
+	if at, ok := c.fake.mergedAt(full, number); ok {
+		state, created, updated, merged, mergedAt = "closed", at.Add(-time.Hour), at, true, at
+		mergeCommit = shaOf(full + "#" + c.params["number"] + "@merge")
+	}
 	return jsonAnswer(http.StatusOK, map[string]any{
 		"number": number, "state": state, "title": "Pull request " + c.params["number"], "body": "",
 		"html_url": "https://github.com/" + full + "/pull/" + c.params["number"], "user": map[string]string{"login": appSlug},
-		"labels": []any{}, "merged": false, "merged_at": nil, "merge_commit_sha": nil, "locked": false,
-		"created_at": recorded, "updated_at": recorded, "additions": 0, "deletions": 0, "changed_files": 0,
+		"labels": []any{}, "merged": merged, "merged_at": mergedAt, "merge_commit_sha": mergeCommit, "locked": false,
+		"created_at": created, "updated_at": updated, "additions": 0, "deletions": 0, "changed_files": 0,
 		"head": map[string]any{"ref": "head-" + c.params["number"], "sha": HeadSHA(full, number), "repo": map[string]string{"full_name": full}},
 		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": full, "archived": false}},
 	})

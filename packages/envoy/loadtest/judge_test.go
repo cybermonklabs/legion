@@ -829,16 +829,17 @@ func withInstallation(counts *githubfake.Counts, label string, core, graphql int
 }
 
 // Each installation's two budgets are their calls in the window scaled to an hour, from the
-// fake's counts at From and To. Each line of each counter is shown passing and failing: half the
-// limit passes at the limit and fails one call over it; 80% in the busiest hour passes at or under
-// it and fails over it, gated for a window of one hour alone; 40% passes under it and fails over it,
-// reported ungated both ways; the App's own calls are reported with no limit; and a path the fake
-// has no route for fails the run.
+// fake's counts at From and To. Each line of each counter is shown passing at it and failing one
+// call over it: half the limit, gated; 80% in the busiest hour, gated for a window of one hour
+// alone; 40%, reported ungated both ways. The App's own calls are reported with no limit, and a
+// path the fake has no route for fails the run.
 func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t *testing.T) {
 	hour := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
 	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Measured: hour, GitHubFake: &githubFakeWindow{
-		From: withInstallation(withInstallation(budgetCounts(1000, 100, 0, 0, 10, 0), "inst-3", 0, 0), "inst-4", 0, 0),
-		To:   withInstallation(withInstallation(budgetCounts(1000+7500, 100+6251, 12001, 6250, 70, 0), "inst-3", 5999, 10001), "inst-4", 12000, 4999),
+		From: withInstallation(withInstallation(withInstallation(withInstallation(budgetCounts(1000, 100, 0, 0, 10, 0),
+			"inst-3", 0, 0), "inst-4", 0, 0), "inst-5", 0, 0), "inst-6", 0, 0),
+		To: withInstallation(withInstallation(withInstallation(withInstallation(budgetCounts(1000+7500, 100+6251, 12001, 6250, 70, 0),
+			"inst-3", 5999, 10001), "inst-4", 12000, 4999), "inst-5", 6000, 10000), "inst-6", 6001, 5001),
 	}}
 	ms := runJudgeMeasures(in)
 	// The limits: core 7,500 (half), 12,000 (busiest hour) and 6,000 (40%); graphql 6,250, 10,000
@@ -873,6 +874,18 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 		{"github.inst-4.graphql.calls_per_hour", 4999, measurePass, true},
 		{"github.inst-4.graphql.busiest_hour", 4999, measurePass, true},
 		{"github.inst-4.graphql.f349", 4999, measurePass, false},
+		{"github.inst-5.core.calls_per_hour", 6000, measurePass, true},
+		{"github.inst-5.core.busiest_hour", 6000, measurePass, true},
+		{"github.inst-5.core.f349", 6000, measurePass, false},
+		{"github.inst-5.graphql.calls_per_hour", 10000, measureFail, true},
+		{"github.inst-5.graphql.busiest_hour", 10000, measurePass, true},
+		{"github.inst-5.graphql.f349", 10000, measureFail, false},
+		{"github.inst-6.core.calls_per_hour", 6001, measurePass, true},
+		{"github.inst-6.core.busiest_hour", 6001, measurePass, true},
+		{"github.inst-6.core.f349", 6001, measureFail, false},
+		{"github.inst-6.graphql.calls_per_hour", 5001, measurePass, true},
+		{"github.inst-6.graphql.busiest_hour", 5001, measurePass, true},
+		{"github.inst-6.graphql.f349", 5001, measureFail, false},
 		{"github.fake.unhandled", 0, measurePass, true},
 	} {
 		m := measureByID(t, ms, c.id)
