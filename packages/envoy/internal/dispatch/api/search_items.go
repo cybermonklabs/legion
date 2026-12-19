@@ -16,8 +16,9 @@ const searchItemsWorkerInterval = time.Second
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
-// (store.DrainSearchItemsQueue), and drains again at once after a full store.SearchItemsQueueBatch,
-// until ctx ends.
+// (store.TryDrainSearchItemsQueue), drains again at once while a batch comes back full, and once
+// more after its first batch that took rows and was not full, until ctx ends. The boot starts it
+// in every process (cmd/dispatch/startup_store_loops.go).
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
