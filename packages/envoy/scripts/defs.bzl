@@ -9,9 +9,10 @@ runfiles. Four scenarios ran on one go_test under four flag sets in CI's dispatc
 which one target cannot carry; each is a target of this macro, and several share one inner test.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which names each held build by
-its runfiles path, then runs the inner test binary through //bazel/go:wrapper.sh, the runner of
-every tagged or checked Go wrapper: over the tag's tests (wrapper.sh --tagged), or over one named
-test, which require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check).
+its runfiles path, checks the COMMIT of each build commits names, then runs the inner test binary
+through //bazel/go:wrapper.sh, the runner of every tagged or checked Go wrapper: over the tag's
+tests (wrapper.sh --tagged), or over one named test, which require-one-go-test-pass.sh then
+requires to have passed alone (wrapper.sh --check).
 The inner is the go_test of the package compiled with the tag, which go_tagged_inner
 (//bazel/go:defs.bzl) writes, tagged ci-inner and manual, so only a public test runs it. With
 services, the runner runs under a rules_itest service_test that starts the servers first
@@ -88,6 +89,7 @@ def dispatch_build_test(
         name,
         inner,
         builds = {},
+        commits = {},
         base = None,
         tag = None,
         test = None,
@@ -107,6 +109,10 @@ def dispatch_build_test(
         scenario's build tag; several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to the label of a
         build output the target holds (dispatch_release_build, dispatch_tree_build).
+      commits: each variable of builds mapped to the variable of the leg's environment that holds
+        the commit its build must be of; the runner fails the test before any row runs unless the
+        build's COMMIT is that commit, so a selection that drifted to another release cannot pass
+        unnoticed. The target inherits each such variable.
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
@@ -138,11 +144,17 @@ def dispatch_build_test(
         if not _is_label(build):
             fail("%s: %s names the build %s, which is no label of a build output the target holds" % (name, variable, build))
         held.append(build)
+    for variable in commits:
+        if variable not in builds:
+            fail("%s: commits names %s, which is no variable of builds" % (name, variable))
+    env_inherit = env_inherit + [commits[v] for v in sorted(commits.keys()) if commits[v] not in env_inherit]
 
     runner_args = []
     files = []
     for variable in sorted(builds.keys()):
         runner_args += ["--declare", "%s=$(rlocationpath %s)" % (variable, builds[variable])]
+    for variable in sorted(commits.keys()):
+        runner_args += ["--commit", "%s=%s" % (variable, commits[variable])]
     for variable in sorted(declare.keys()):
         file = declare[variable]
         label, path = (file, "") if type(file) == "string" else file

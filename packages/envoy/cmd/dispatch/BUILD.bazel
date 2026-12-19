@@ -583,7 +583,8 @@ go_test_part(
 )
 
 # The runner names each build and tool the target holds by its absolute runfile path, and refuses a
-# runfile the target does not hold, a base release with no server and a build it would prepare.
+# runfile the target does not hold, a base release with no server, a build it would prepare, and a
+# build whose COMMIT is not the commit its --commit variable holds.
 harness_test(
     name = "dispatch_build_runner_test",
     src = "dispatch-build-runner.test.sh",
@@ -779,14 +780,16 @@ dispatch_build_test(
 # of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
 # It holds that release as a Bazel output, as the cacheable scenarios hold theirs:
 # //packages/envoy/scripts:dispatch_newest_release, built for the commit @dispatch_build_pins gives
-# as NEWEST_RELEASE_COMMIT. Its env_inherit names DISPATCH_NEWEST_RELEASE_COMMIT, which makes every
-# CI leg whose part holds it resolve that commit from git history and pass it in --repo_env
-# (.github/scripts/ci-leg.sh prepare); a run with the variable unset holds the pinned previous
-# release. Its current side is the checkout's, as every release comparison's was: the host go
-# builds the server, and build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its
-# receipts keep their native form (builder, commit and tree status of the checkout). That keeps it
-# external, and a merge group leaves it out (merge-group-excluded): the scheduled run and the
-# release route run it, uncached.
+# as NEWEST_RELEASE_COMMIT. Every CI leg whose part holds it resolves that commit from git history,
+# exports it as DISPATCH_NEWEST_RELEASE_COMMIT and passes it in --repo_env
+# (.github/scripts/ci-leg.sh prepare). commits makes the runner fail before any row runs unless the
+# previous build is a build of that commit, so a leg that resolved one release and built another,
+# or resolved none, cannot pass; a local run sets the variable and passes
+# --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT. Its current side is the checkout's, as every release
+# comparison's was: the host go builds the server, and build-dispatch-cli.sh bundles the CLI from
+# envoy-client's sources, so its receipts keep their native form (builder, commit and tree status
+# of the checkout). That keeps it external, and a merge group leaves it out (merge-group-excluded):
+# the scheduled run and the release route run it, uncached.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -796,12 +799,10 @@ dispatch_build_test(
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
     },
+    commits = {"DISPATCH_PREVIOUS_BUILD": "DISPATCH_NEWEST_RELEASE_COMMIT"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
-    env_inherit = [
-        "DISPATCH_NEWEST_RELEASE_COMMIT",
-        "GITHUB_SHA",
-    ],
+    env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [

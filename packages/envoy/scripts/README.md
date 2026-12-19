@@ -2072,7 +2072,10 @@ resolves it with `dispatch-build-prepare.sh resolve previous` and passes it in
 `--repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<sha>` (`.github/scripts/ci-leg.sh` prepare); with the
 variable unset it is the pinned previous release. Where the two commits are one,
 `:dispatch_newest_release` is an alias of `:dispatch_previous_release`, since an action's key holds
-its output path, which names its target, so the two scenarios read one cache entry.
+its output path, which names its target, so the two scenarios read one cache entry. The
+newest-release scenario names the variable in `commits`, so its test fails before any row runs
+unless the release it holds is a build of the commit the variable holds: a leg that resolved one
+release and built another, or resolved none, cannot pass.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2082,13 +2085,14 @@ tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy k
 pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
-`dispatch-build-test.sh`, which names each held build by its runfiles path, then runs the
-scenario's inner test binary (the package's `go_test`
-compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over
-one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
-holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
-test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
-the target starts its own servers first (`bazel/go/services.bzl`).
+`dispatch-build-test.sh`, which names each held build by its runfiles path, checks the `COMMIT` of
+each build `commits` names (`--commit`), then runs the scenario's inner test binary (the package's
+`go_test` compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's
+tests, or over one named test, which `require-one-go-test-pass.sh` (the target
+`:require_one_go_test_pass`, which holds the Go SDK's `test2json`, `//bazel/go:test2json`) then
+requires to have passed alone, from the test2json events it writes to
+`$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`, the target starts its own
+servers first (`bazel/go/services.bzl`).
 
 `//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
 pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),

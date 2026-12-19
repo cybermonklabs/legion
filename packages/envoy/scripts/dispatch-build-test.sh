@@ -4,14 +4,18 @@
 # scenario's inner test binary (the go_test compiled with the scenario's build tag,
 # go_tagged_inner) through bazel/go/wrapper.sh, the runner of every tagged or checked Go wrapper.
 #
-#   dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>]
-#                          [--tool <runfile>]... --wrapper <wrapper.sh>
+#   dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--commit <VARIABLE>=<COMMIT_VARIABLE>]...
+#                          [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh>
 #                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
 #                          <inner> [<argument>...]
 #
 # --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
 #   a file or a directory the target holds, or a path in such a directory), as its absolute path,
 #   and fails unless it exists: a build the target holds, or a file of this tree's current side.
+# --commit fails the test unless the build <VARIABLE> names (a --declare) holds a COMMIT file that
+#   reads the full sha the environment variable <COMMIT_VARIABLE> holds: the commit the build was
+#   asked to be of, which a CI leg resolves and Bazel builds from (bazel/dispatch_pins.bzl), so a
+#   build of any other commit, or an unset <COMMIT_VARIABLE>, stops the rows before they run.
 # --base-build links the server of <runfile>, a base release the target holds, as
 #   $TEST_TMPDIR/tmp/base-dispatch and runs the tests with TMPDIR=$TEST_TMPDIR/tmp, where
 #   baseRelease (previous_build_answer_test.go) reads it.
@@ -31,11 +35,12 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--commit <VARIABLE>=<COMMIT_VARIABLE>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
   exit 2
 }
 
 declared=()
+commits=()
 tools=()
 base_build=
 wrapper=
@@ -46,6 +51,11 @@ while (($# > 0)); do
   --declare)
     (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=[^/].*$ ]] || usage
     declared+=("$2")
+    shift 2
+    ;;
+  --commit)
+    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=[A-Z_][A-Z0-9_]*$ ]] || usage
+    commits+=("$2")
     shift 2
     ;;
   --base-build)
@@ -95,6 +105,27 @@ for pair in ${declared[@]+"${declared[@]}"}; do
     exit 2
   }
   export "${pair%%=*}=$path"
+done
+
+for pair in ${commits[@]+"${commits[@]}"}; do
+  build=${pair%%=*} asked=${pair#*=}
+  [[ " ${declared[*]+${declared[*]}} " == *" $build="* ]] || {
+    echo "dispatch-build-test.sh: --commit names $build, which no --declare exports" >&2
+    exit 2
+  }
+  want=${!asked:-}
+  [[ $want =~ ^[0-9a-f]{40}$ ]] || {
+    echo "dispatch-build-test.sh: $asked is \"$want\", not the full sha of the commit $build must be a build of: a CI leg sets it in prepare (.github/scripts/ci-leg.sh); a local run sets it and passes --repo_env=$asked" >&2
+    exit 1
+  }
+  have=$(cat "${!build}/COMMIT" 2>/dev/null) || {
+    echo "dispatch-build-test.sh: $build (${!build}) holds no COMMIT" >&2
+    exit 1
+  }
+  [[ $have == "$want" ]] || {
+    echo "dispatch-build-test.sh: $build is a build of $have, not of $want, the commit $asked asks for" >&2
+    exit 1
+  }
 done
 
 if ((${#tools[@]} > 0)); then
