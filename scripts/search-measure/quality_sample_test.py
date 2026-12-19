@@ -1,0 +1,286 @@
+"""Tests of quality_sample: the agent and people's queries of a new set version."""
+
+import hashlib
+import json
+import unittest
+
+from quality_gate import fold_query
+from quality_sample import (
+    AgentCall, Chosen, Later, TranscriptStore, agent_rows, choose_calls, click_items, opened_next, people_rows,
+    query_id, read_clicks, ref_item, search_invocations,
+)
+from quality_set import ClassRule, classify, held_out
+from quality_set_test import CLASS_RULE
+
+UUID = "171a104a-2b3c-4d5e-8f90-0123456789ab"
+
+
+class SearchInvocationsTest(unittest.TestCase):
+    def test_each_search_in_a_shell_command(self):
+        cases = {
+            "dispatch search --query 'tile watcher' --project LINUX --limit 6 2>&1 | head -30":
+                [{"query": "tile watcher", "project": "LINUX"}],
+            'cd /legion && timeout 60 dispatch search --query "rule 12.7" ; dispatch read --ref dispatch://A-1':
+                [{"query": "rule 12.7", "project": None}],
+            "dispatch search --query=eq-form --kind comment --kind ask":
+                [{"query": "eq-form", "project": None}],
+            "dispatch search --project INFRA --query 'one' && dispatch search --query two":
+                [{"query": "one", "project": "INFRA"}, {"query": "two", "project": None}],
+            "dispatch search --query 'line one\nline two'":
+                [{"query": "line one\nline two", "project": None}],
+        }
+        for command, want in cases.items():
+            with self.subTest(command=command):
+                self.assertEqual(search_invocations(command), want)
+
+    def test_searches_that_name_no_asked_text_are_skipped(self):
+        for command in (
+            'dispatch search --query "$Q"',
+            "dispatch search --query `cat q`",
+            "dispatch search --query-file q.txt",
+            "dispatch search --help",
+            "dispatch search --query 'x y' --dry-run",
+            "dispatch search --query 'x y' --offset 20",
+            "dispatch search --query 'x y' --as-of 2026-12-01T00:00:00Z",
+            "dispatch search --query 'unbalanced",
+            "dispatch search",
+            "echo dispatch search --query 'not run'",
+            "grep -n 'dispatch search --query x' notes.md",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(search_invocations(command), [])
+
+
+class ReadClicksTest(unittest.TestCase):
+    def test_each_read_becomes_a_click(self):
+        command = (f"dispatch read --issue BET-613 2>&1 | head; dispatch read --ref dispatch://LINUX-2281/comment/{UUID}; "
+                   "dispatch doc-read --issue BET-790 --artifact bet790-reads.py && "
+                   "dispatch doc-read --ref dispatch://INFRA-165/artifact/open-items-md; "
+                   "dispatch doc-read --issue INFRA-9; dispatch api --path /api/v1/issues/INFRA-12/events")
+        self.assertEqual(read_clicks(command), [
+            {"type": "issue", "key": "BET-613"},
+            {"type": "ref", "key": "LINUX-2281", "ref": f"dispatch://LINUX-2281/comment/{UUID}"},
+            {"type": "doc", "key": "BET-790", "artifact": "bet790-reads.py"},
+            {"type": "ref", "key": "INFRA-165", "ref": "dispatch://INFRA-165/artifact/open-items-md"},
+            {"type": "doc", "key": "INFRA-9", "artifact": None},
+            {"type": "api", "key": "INFRA-12"},
+        ])
+
+    def test_a_read_with_no_target_is_no_click(self):
+        for command in ("dispatch read --help", 'dispatch read --issue "$K"', "dispatch answers", "dispatch read --ref x"):
+            with self.subTest(command=command):
+                self.assertEqual(read_clicks(command), [])
+
+
+class ItemKeysTest(unittest.TestCase):
+    """Version 1's rules (INFRA-4896 evallib.py click_items and ref_item), so the keys match version 2's."""
+
+    def test_clicks_become_version_ones_item_keys(self):
+        results = [
+            {"kind": "document", "id": "d-spec", "owner_key": "BET-790", "artifact_slug": "spec", "artifact_name": "spec.md"},
+            {"kind": "document", "id": "d-reads", "owner_key": "BET-790", "artifact_slug": "bet790-reads-py",
+             "artifact_name": "bet790-reads.py"},
+        ]
+        clicks = [
+            {"type": "issue", "key": "BET-613"},
+            {"type": "api", "key": "BET-613"},
+            {"type": "ref", "key": "LINUX-2281", "ref": f"dispatch://LINUX-2281/comment/{UUID}"},
+            {"type": "ref", "key": "LINUX-2281", "ref": f"dispatch://LINUX-2281/ask/{UUID}"},
+            {"type": "ref", "key": "BET-790", "ref": "dispatch://BET-790/spec"},
+            {"type": "doc", "key": "BET-790", "artifact": "bet790-reads.py"},
+            {"type": "doc", "key": "BET-790", "artifact": None},
+            {"type": "doc", "key": "INFRA-9", "artifact": "plan.md"},
+            {"type": "ref", "key": "INFRA-3", "ref": "dispatch://INFRA-3"},
+        ]
+        items, needs = click_items(clicks, results)
+        self.assertEqual(items, ["issue:BET-613", f"comment:{UUID}", f"ask:{UUID}", "doc:d-spec", "doc:d-reads",
+                                 "docslug:INFRA-9/plan.md", "issue:INFRA-3"])
+        self.assertEqual(needs, [{"item": "docslug:INFRA-9/plan.md", "kind": "docslug", "owner_key": "INFRA-9",
+                                  "slug": "plan.md"}])
+        # With no search results, a document keeps its slug.
+        self.assertEqual(click_items([{"type": "doc", "key": "BET-790", "artifact": "spec.md"}], [])[0],
+                         ["docslug:BET-790/spec.md"])
+
+    def test_a_persons_link_becomes_version_ones_item_key(self):
+        self.assertEqual(ref_item(f"dispatch://LINUX-1564/comment/{UUID}#b-b2"), f"comment:{UUID}")
+        self.assertEqual(ref_item("dispatch://INFRA-204"), "issue:INFRA-204")
+        self.assertEqual(ref_item("dispatch://INFRA-5540/artifact/plan-md"), "docslug:INFRA-5540/plan-md")
+        self.assertEqual(ref_item("dispatch://INFRA-5540/spec"), "docslug:INFRA-5540/spec")
+        self.assertIsNone(ref_item("dispatch://INFRA"))
+        self.assertIsNone(ref_item("https://example.com"))
+
+
+def call(session, call_id, at, command, intent="Searching", host="legion-infra"):
+    return AgentCall(session_id=session, call_id=call_id, host=host, started_at=at, command=command, intent=intent)
+
+
+class OpenedNextTest(unittest.TestCase):
+    def test_reads_after_the_search_until_the_next_search_or_half_an_hour(self):
+        search = call("s1", "c1", "2026-12-01T10:00:00.000Z",
+                      "dispatch search --query 'tile watcher'; dispatch read --issue INFRA-1")
+        later = [
+            Later("c2", "2026-12-01T10:00:30.000Z", "dispatch read --issue INFRA-2"),
+            Later("c3", "2026-12-01T10:01:00.000Z", f"dispatch read --ref dispatch://INFRA-2/comment/{UUID}"),
+            Later("c4", "2026-12-01T10:02:00.000Z", "dispatch read --issue INFRA-2"),
+            Later("c5", "2026-12-01T10:03:00.000Z", "dispatch search --query 'something else'"),
+            Later("c6", "2026-12-01T10:04:00.000Z", "dispatch read --issue INFRA-6"),
+        ]
+        # The read in the search's own command was written before the results came back, so it is
+        # not an opened item; reads after the next search belong to that search.
+        self.assertEqual(opened_next(search, later), [{"type": "issue", "key": "INFRA-2"},
+                                                     {"type": "ref", "key": "INFRA-2",
+                                                      "ref": f"dispatch://INFRA-2/comment/{UUID}"}])
+        late = [Later("c2", "2026-12-01T10:31:00.000Z", "dispatch read --issue INFRA-2")]
+        self.assertEqual(opened_next(search, late), [])
+
+
+class ChooseCallsTest(unittest.TestCase):
+    def setUp(self):
+        self.rule = ClassRule.parse(CLASS_RULE)
+
+    def calls(self):
+        out = []
+        for host in ("legion-infra", "legion-linux", "legion-bet"):
+            for n in range(40):
+                out.append(call(f"{host}-s{n}", f"{host}-c{n}", "2026-12-01T10:00:00.000Z",
+                                f"dispatch search --query 'parcel {host} {n}'", host=host))
+            for n in range(6):
+                out.append(call(f"{host}-q{n}", f"{host}-qc{n}", "2026-12-01T10:00:00.000Z",
+                                f"dispatch search --query 'where is the {host} parcel {n}?'", host=host))
+        return out
+
+    def test_choice_is_by_class_and_host_and_by_the_hash_of_each_call(self):
+        chosen = choose_calls(self.calls(), self.rule, size=30, class_floor=12, after="2026-11-29T19:44:51Z",
+                              leave_out=[])
+        by_class = {}
+        for picked in chosen:
+            by_class.setdefault(classify(picked.query, self.rule), []).append(picked)
+        # The question class is small, so its floor takes every one of its 18 queries up to 12.
+        self.assertEqual(len(by_class["question"]), 12)
+        self.assertEqual(len(chosen), 30)
+        self.assertEqual({picked.call.host for picked in by_class["question"]},
+                         {"legion-infra", "legion-linux", "legion-bet"})
+        # The same calls in another order give the same choice.
+        again = choose_calls(list(reversed(self.calls())), self.rule, size=30, class_floor=12,
+                             after="2026-11-29T19:44:51Z", leave_out=[])
+        self.assertEqual([picked.call.call_id for picked in chosen], [picked.call.call_id for picked in again])
+
+    def test_repeats_and_calls_before_the_freeze_are_not_chosen(self):
+        calls = [
+            call("s1", "c1", "2026-12-01T10:00:00.000Z", "dispatch search --query 'Tile  Watcher!'"),
+            call("s2", "c2", "2026-12-02T10:00:00.000Z", "dispatch search --query 'tile watcher'"),
+            call("s3", "c3", "2026-11-29T19:44:51.000Z", "dispatch search --query 'before the freeze'"),
+            call("s4", "c4", "2026-12-01T10:00:00.000Z", "dispatch search --query 'refcount put_pwq'"),
+            call("s5", "c5", "2026-12-01T10:00:00.000Z", "dispatch search --query 'kept query'"),
+        ]
+        chosen = choose_calls(calls, self.rule, size=10, class_floor=0, after="2026-11-29T19:44:51Z",
+                              leave_out=["Refcount PUT_PWQ"])
+        texts = sorted(fold_query(picked.query) for picked in chosen)
+        self.assertEqual(texts, ["kept query", "tile watcher"])
+        # Of two calls with the same folded text, the one whose call id hashes lowest stands.
+        kept = next(picked for picked in chosen if fold_query(picked.query) == "tile watcher")
+        self.assertEqual(kept.call.call_id, min(("c1", "c2"), key=lambda c: hashlib.sha256(c.encode()).hexdigest()))
+
+
+class RowsTest(unittest.TestCase):
+    def setUp(self):
+        self.rule = ClassRule.parse(CLASS_RULE)
+
+    def test_an_agent_row_carries_its_source_time_and_opened_items(self):
+        search = call("s1", "c1", "2026-12-01T10:00:00.250Z", "dispatch search --query 'tile watcher' --project LINUX",
+                      intent="Finding the tile watcher")
+        chosen = choose_calls([search], self.rule, size=1, class_floor=0, after="2026-11-29T19:44:51Z", leave_out=[])
+        later = {"s1": [Later("c2", "2026-12-01T10:00:20.000Z", "dispatch doc-read --issue LINUX-7 --artifact spec.md")]}
+        before = {"c1": "I need the watcher's design."}
+        [row] = agent_rows(chosen, later, before, self.rule)
+        qid = query_id("a", "s1/c1")
+        self.assertEqual(qid, "a-" + hashlib.sha256(b"s1/c1").hexdigest()[:16])
+        self.assertEqual(row, {
+            "id": qid, "part": "a", "text": "tile watcher", "cut": False, "class": classify("tile watcher", self.rule),
+            "filters": {"project": "LINUX"}, "caller": "agent", "host": "legion-infra", "held_out": held_out(qid),
+            "opened": ["docslug:LINUX-7/spec.md"], "unreadable": [],
+            "context": {"text": "Intent: Finding the tile watcher\nBefore the search: I need the watcher's design.",
+                        "found": True, "session_id": "s1", "call_id": "c1", "called_at": "2026-12-01T10:00:00.250Z",
+                        "matches": 1},
+            "asked_at": "2026-12-01T10:00:00.250Z", "source": "transcript call s1/c1",
+        })
+
+    def test_people_rows_come_from_their_source_and_name_the_item_meant(self):
+        sources = [
+            {"source": "dispatch://INFRA-4896/comment/5908a735-0b35-4e51-bae1-9fc4c701c740",
+             "asked_at": "2026-11-24T01:20:00Z", "text": "legion daemon answers for the architect",
+             "named": ["dispatch://INFRA-204"], "kind": "failed search"},
+            {"source": "dispatch://INFRA-4896/ask/31cd6e84-e151-4684-9d88-e3fb5fc8dbc8",
+             "asked_at": "2026-11-24T03:36:00Z", "text": "earliest risc-v compatible linux",
+             "named": [f"dispatch://LINUX-1564/comment/{UUID}#b-b2"], "kind": "failed search"},
+        ]
+        rows = people_rows(sources, self.rule)
+        self.assertEqual([row["id"] for row in rows],
+                         [query_id("p", "5908a735-0b35-4e51-bae1-9fc4c701c740"),
+                          query_id("p", "31cd6e84-e151-4684-9d88-e3fb5fc8dbc8")])
+        self.assertEqual(rows[0]["named"], ["issue:INFRA-204"])
+        self.assertEqual(rows[1]["named"], [f"comment:{UUID}"])
+        self.assertEqual({row["part"] for row in rows}, {"b"})
+        self.assertEqual(rows[1]["source"], sources[1]["source"])
+        self.assertEqual(rows[1]["context"], {"text": "earliest risc-v compatible linux", "found": True,
+                                              "source": sources[1]["source"]})
+        for bad in ({**sources[0], "named": []}, {**sources[0], "named": ["https://x"]}, {**sources[0], "source": "x"}):
+            with self.subTest(bad=json.dumps(bad)), self.assertRaises(ValueError):
+                people_rows([bad], self.rule)
+
+
+class TranscriptStoreTest(unittest.TestCase):
+    """The store reads tq's JSON rows, writes times in UTC with a T and a Z, and keeps each call's
+    latest thinking before it."""
+
+    def store(self, answers):
+        self.sqls = []
+
+        class Done:
+            def __init__(self, stdout, returncode=0):
+                self.stdout, self.stderr, self.returncode = stdout, "boom", returncode
+
+        def run(argv, **_):
+            self.assertEqual(argv[:2], ["tq", "sql"])
+            self.sqls.append(argv[2])
+            for prefix, rows in answers.items():
+                if argv[2].startswith(prefix):
+                    return Done("".join(json.dumps(row) + "\n" for row in rows))
+            return Done("", 2)
+
+        return TranscriptStore(run=run)
+
+    def test_searches_later_calls_and_thinking_before(self):
+        store = self.store({
+            "SELECT session_id, call_id, host": [{"session_id": "s1", "call_id": "c1", "host": "h",
+                                                  "at": "2026-12-01 10:00:00.250", "command": "dispatch search --query x",
+                                                  "intent": "Finding x"}],
+            "SELECT session_id, call_id, toString": [{"session_id": "s1", "call_id": "c2",
+                                                      "at": "2026-12-01 10:00:20.000",
+                                                      "command": "dispatch read --issue A-1"}],
+            "SELECT session_id, toString(ts)": [
+                {"session_id": "s1", "at": "2026-12-01 09:59:00.000", "text": "older"},
+                {"session_id": "s1", "at": "2026-12-01 10:00:00.100", "text": "  latest before  "},
+                {"session_id": "s1", "at": "2026-12-01 10:00:01.000", "text": "after the call"},
+            ],
+        })
+        [found] = store.searches("2026-11-29T19:44:51Z")
+        self.assertEqual(found, AgentCall("s1", "c1", "h", "2026-12-01T10:00:00.250Z", "dispatch search --query x",
+                                          "Finding x"))
+        self.assertIn("parseDateTime64BestEffort('2026-11-29T19:44:51Z', 3, 'UTC')", self.sqls[0])
+        # Each time column is read under another name, so the filter compares the column itself.
+        self.assertIn("toString(started_at) AS at", self.sqls[0])
+        chosen = [Chosen(found, "x", None)]
+        self.assertEqual(store.later(chosen),
+                         {"s1": [Later("c2", "2026-12-01T10:00:20.000Z", "dispatch read --issue A-1")]})
+        self.assertIn("session_id = 's1' AND started_at BETWEEN", self.sqls[1])
+        self.assertEqual(store.before(chosen), {"c1": "latest before"})
+        with self.assertRaises(ValueError):
+            store.searches("2026-11-29'; DROP")
+        with self.assertRaisesRegex(RuntimeError, "tq sql exited 2"):
+            self.store({}).searches("2026-11-29T19:44:51Z")
+
+
+
+if __name__ == "__main__":
+    unittest.main()
