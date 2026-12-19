@@ -316,6 +316,15 @@ teardown() {
     for tree in "${trees[@]}"; do
       [ ! -d "$tree" ] || repo_git worktree remove --force "$tree" >/dev/null 2>&1
     done
+    # A browser step stopped by its timeout or by an interrupt ends before pw_run copies the
+    # harness's logs, and the harness keeps them under its step's directory ("the stacks' logs
+    # are in <root>"): copy what is left there before the directory goes.
+    for left in ${dgv_pw_root:+"$dgv_pw_root"/*/}; do
+      [ -d "$left" ] || continue
+      step=$(basename "$left")
+      dest=$dgv_evidence/playwright/${step%.*}-harness
+      mkdir -p "$dest" && (cd "$left" && find . -name '*.log' -type f -exec cp --parents -t "$dest" {} +)
+    done
     rm -rf "$dgv_work" "$dgv_pg_socket_dir" "$dgv_pw_root"
     repo_git worktree prune >/dev/null 2>&1
   ) &
@@ -877,7 +886,7 @@ pw_run() {
   TMPDIR=$harness_tmp PLAYWRIGHT_JSON_OUTPUT_NAME=$report playwright_test "$2" "$3" \
     --reporter=list,json --output "$dgv_evidence/playwright/$1" || status=$?
   mkdir -p "$dgv_evidence/playwright/$1-harness"
-  (cd "$harness_tmp" && find . -name '*.log' -type f -exec cp --parents {} "$dgv_evidence/playwright/$1-harness/" \;) ||
+  (cd "$harness_tmp" && find . -name '*.log' -type f -exec cp --parents -t "$dgv_evidence/playwright/$1-harness" {} +) ||
     judge "could not copy the browser harness's logs from $harness_tmp"
   rm -rf "$harness_tmp"
   [ "$status" -ne 127 ] || return "$status"
