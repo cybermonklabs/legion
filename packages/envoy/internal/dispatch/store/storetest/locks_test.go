@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +47,7 @@ func holdQueuedLock(t *testing.T, database *store.Store) pgx.Tx {
 	if err != nil {
 		t.Fatalf("begin the holder: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock($1)", queuedLock); err != nil {
 		t.Fatalf("take the lock: %v", err)
 	}
@@ -279,7 +280,7 @@ func TestHoldsTransactionIDReadsTheNamedBackendAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var done chan struct{}
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			if done != nil {
 				testwait.Receive(t, "a statement queued behind the holder to answer once it rolled back", done)
 			}
