@@ -1750,15 +1750,15 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**Adoption and branch starts wait for other claims that hold adoption in their working copy, for background work there, and for the agent's own turn.**
+**Adoption and branch starts wait for other claims that hold adoption in their working copy, for the waiting claim's own background work, and for the agent's own turn.**
 A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
 A task that must start the working copy at its issue's branch (`Delivery.StartAt`) waits the same way as a task that adopts it, even if it adopts no identity.
 The daemon holds either task while another claim of the same issue holds adoption in that working copy: while that claim is in a turn there, unless it is an architect, or while a prompt is on its way to it there.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
-An architect's send in flight and any background work that the architect reports still hold adoption.
+An architect's send in flight still holds adoption.
 A review claim, the reviewer's or that of a role of type review that the deployment or the issue's plan defines (the plan's type decides for a name both define), works in the same working copy as its task's other roles, so its turn and its send in flight hold adoption too, though its own phase task adopts nothing.
 A claim's agent works in the copy of the last phase task whose prompt it took, and its turns and jobs stay there after that task ends.
-Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
+Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
@@ -1768,10 +1768,12 @@ The daemon queues no further turn-hold notice for that delivery while the task r
 
 The notice does not release the hold.
 After the holding turn or send ends, the daemon runs the adoption or branch start and sends the task at its next decision, unless another hold remains.
+The end of another claim's turn wakes the waiting claim, so the task goes between that claim's turns.
 
-The daemon also holds adoption or a branch start while a live claim of the issue that may work in that copy reports background work running, and while the waiting claim itself reports it, in any copy.
+The daemon also holds adoption or a branch start while the waiting claim itself reports background work running, in any copy.
+Another claim's background work does not hold it: that work can run for hours while its claim takes turn after turn, and the task would have no moment to go in.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
-After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
+After a turn of the waiting claim ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
@@ -1779,7 +1781,7 @@ For example, Claude Code may send no report after `StopFailure` or a `Stop` repo
 When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
 It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
-End the job in the reporting session, or ask the controller to stop or retry that claim.
+End the job in the waiting claim's session, or ask the controller to stop or retry that claim.
 
 Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
