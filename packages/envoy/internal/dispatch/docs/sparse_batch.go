@@ -51,6 +51,8 @@ type sparseBatch struct {
 	// markdown is that rendering.
 	layout   *pmdoc.Layout
 	markdown string
+	// wholeFill says the batch has read every block (fillAll), after which fill measures none.
+	wholeFill bool
 	// ids is the block id of each live top-level block the read-back has had to name, by index,
 	// read off the element's own attribute and kept so no index is read twice
 	// (blockIDOfStandIn); named holds a bit for each index ids holds. Both are made at the first
@@ -182,7 +184,7 @@ func (b *sparseBatch) fill(index int) error {
 	}
 	id := stand.ID()
 	currentBlockWork().readBlock(id)
-	if b.layout.HoldsDocumentTotals() {
+	if b.layout.HoldsDocumentTotals() && !b.wholeFill {
 		// The block is measured as the batch reads it, so the verdicts over the document take its
 		// record from the edit and every other block's share from the totals. A block whose bytes
 		// are not the rendering's stays unmeasured, and each verdict that needs its record then
@@ -196,6 +198,9 @@ func (b *sparseBatch) fill(index int) error {
 // that matched nothing names the document's nearest blocks, and a block id no block carries names
 // the block holding the operation's text. A successful batch needs neither whole-document read.
 func (b *sparseBatch) fillAll() error {
+	// A whole fill is the path of a verdict that reads every block, which needs no record of
+	// one, so no block it reads is measured (fill).
+	b.wholeFill = true
 	for index := range b.stand {
 		if err := b.fill(index); err != nil {
 			return err
