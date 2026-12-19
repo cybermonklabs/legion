@@ -165,9 +165,8 @@ func SessionEnded(state supervise.ClaimState, session string) bool {
 // its role: a listener's wake starts only a tree root's architect, and neither the boot nor a
 // project's resume starts one. So whatever is addressed to it — a notice, a member's news, a
 // worker's report or question, a CI result — would wait with no bound, or be lost with the
-// session's topic: it goes on up to the architect above it, as it did when an end retired the
-// claim. A root's architect stays the end of every walk of its tree, so a root's notices still wait
-// for its next start.
+// session's topic: it goes on up to the architect above it. A root's architect stays the end of
+// every walk of its tree, so a root's notices still wait for its next start.
 func WalkHolds(holds bool, state supervise.ClaimState, session string, coming bool) bool {
 	return holds && (!SessionEnded(state, session) || coming)
 }

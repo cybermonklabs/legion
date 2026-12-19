@@ -24,7 +24,7 @@ import (
 //
 // It is refused, as the sign-off is and with the same code, while any issue beneath the root is
 // still in the workflow (OpenBeneath), a child that waits in verifying included: the close lingers
-// the whole tree, which would suspend those issues mid-turn and lose their work, and a child in
+// the whole tree, which would end those issues' sessions mid-turn and lose their work, and a child in
 // verifying has its checks and any next change still to happen in that tree (D10). This is wider
 // than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath), because the
 // sign-off accepts work and this ends the tree. A root at admitted with children running is

@@ -293,7 +293,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // runWake, relaunchAfterFailure) — and a refused launch raises no wake. So a refused launch of
 // the stale-plugin lane keeps its credit only through the retry this arms, which records the
 // lane's kind and owes the launch that credit was admitted on; a refusal that arms no retry, or
-// that suspends the claim, owes the lane nothing, and the credit goes back as the decision ends.
+// that ends the claim's session, owes the lane nothing, and the credit goes back as the decision ends.
 //
 // No refresh wake can be waiting on the machine when this runs, and the refusal parks none, so
 // the retry is the one thing the credit of a refused launch of this lane can be held for: a

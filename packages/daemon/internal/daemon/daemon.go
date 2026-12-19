@@ -153,7 +153,7 @@ func stalePluginReadBound() time.Duration { return programbound.Of(&bootTimeout)
 func stalePluginBootBound() time.Duration { return programbound.Of(&bootTimeout) }
 
 // bootCallBound is the bound of each dependency call of the boot's claim steps
-// (supervision.start: each Postgres transaction, claim write, suspension and runtime call it
+// (supervision.start: each Postgres transaction, claim write, end of a session and runtime call it
 // makes), each on a context of its own that a stop of the daemon ends (plan.claimCall). It is
 // bootTimeout less the store's commit grace (pg.CommitSettleBound), so a call whose statements
 // end inside its bound and whose commit lands in that grace still ends inside bootTimeout. It

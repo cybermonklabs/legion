@@ -65,7 +65,7 @@ func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, aut
 func runNothing(context.Context, pgx.Tx) error { return nil }
 
 // ReopenTreeForRetro reopens the lifecycle of project's tree for the retro Legion runs after a
-// close, where the tree's linger has ended and its cleanup has retired every claim: the retro's
+// close, where the tree's linger has ended and its cleanup has ended each claim's session: the retro's
 // agent, and the root architect a finding of it wakes, launch only in a lifecycle the workflow
 // runs (Store.AdmitClaim, Store.CheckLaunch), and nothing else opens a tree past its linger again
 // but a re-admission, which no closed issue gets. The reopen is the next epoch under the
@@ -179,7 +179,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // deadline with such a retro open and closes every other claim of the tree, whose tree_close
 // ends its claim's session through the outbox's ordinary fences, but the retro keeps its agent and
 // its pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that
-// agent to run nothing (pendingTreeClaims), so the agent an idle release took, and the root architect a
+// agent to run nothing (pendingTreeClaims), so the retro's agent, and the root architect a
 // finding of it wakes, could not come back while the retro runs. The workflow writes the close of
 // what that end left once the tree's last open retro has ended, and its tree_close reserves the
 // cleanup then.

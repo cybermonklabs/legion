@@ -231,7 +231,7 @@ func (c ClaimStates) String() string {
 func (c ClaimStates) MarshalText() ([]byte, error) { return []byte(c.String()), nil }
 
 // ClaimStatesIn is the state of every claim of issue, in role order, whatever state it is in:
-// what the teardown of a release that suspends no role reads before it deletes the pod
+// what the teardown of a release that ends no role's session reads before it deletes the pod
 // (outbox.releaseIssue), since a release whose whole case is that no claim of the issue can take a
 // turn must say so claim by claim.
 //

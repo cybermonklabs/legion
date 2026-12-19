@@ -594,7 +594,7 @@ func checkSessionNames(session, sessionFile string, paneData []string) error {
 // UnholdableNames is every name of a claim's record of session and sessionFile that no hold can
 // cover (invalidSessionNames), which checkSessionNames refuses at registration, so only a daemon
 // from before the hold recorded one. Each is treated as held for no claim: holdRecorded refuses the
-// claim that records it, and the daemon's boot names it and suspends that claim
+// claim that records it, and the daemon's boot names it and ends that claim's session
 // (store.SessionConflicts).
 func UnholdableNames(session, sessionFile string) []Hold {
 	invalid := invalidSessionNames(session, sessionFile)
@@ -606,7 +606,7 @@ func UnholdableNames(session, sessionFile string) []Hold {
 }
 
 // holdRecorded holds every name a claim's record gives its session (RecordedHolds) to the claim,
-// whatever the claim holding one became since: queued, working, idle, suspended or failed
+// whatever the claim holding one became since: queued, working, idle or failed
 // (plan E's t-e-54). The daemon enrolls the session a claim's agent reports
 // with the secrets broker, whose enrollment takes over the grants and pending requests of every
 // other enrollment of the same pod account and session, and a relaunch resumes the session the
@@ -867,7 +867,7 @@ func (m *Machine) Admits(session, sessionFile string) bool {
 // HoldsItsSession is nil when every name of the session the claim records is held to it, or it
 // records none, and otherwise the hold's refusal (a claim.Refusal) or the store's error. The
 // daemon's outbox asks it before it publishes to the claim's Envoy role topic: a claim the boot
-// could not suspend keeps its process, and that process keeps the role its session claimed, so a
+// could not end keeps its process, and that process keeps the role its session claimed, so a
 // message to the role would reach a process working under another claim's session, or one no
 // claim holds (review round 13 of #4220).
 //

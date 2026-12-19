@@ -1477,8 +1477,8 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // again, so one that lands while the tree lingers, where no transition runs, still stands the
 // member in verifying: it writes what the move would that a lingering tree allows — the task done
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row
-// and the first read — and tells nobody child-closed, since the member has not closed. It retires
-// nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
+// and the first read — and tells nobody child-closed, since the member has not closed. It closes
+// no claim and ends no session: the linger's own rows already did. Its next change, if one comes,
 // waits until the tree runs again (D10), and its close on its checks comes from the judge, as in a
 // running tree (judgeClose). The set holds the move in a lingering tree as in a running one.
 // The boot's sweep takes a migrated issue's merge the same way

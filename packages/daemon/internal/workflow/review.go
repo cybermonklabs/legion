@@ -729,7 +729,7 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 // task's agent of the same role hears nothing. A repeated settlement that changes no conclusions
 // tells nobody: what is new is the settlement's line, which names no App and no run id, so a
 // settlement that changes an App alone tells nobody again. Linger holds a member of a closed tree
-// where it stood (record.TreeLingers): every role of the tree is suspended there, so
+// where it stood (record.TreeLingers): every role of the tree has its session ended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip

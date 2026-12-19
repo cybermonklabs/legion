@@ -623,7 +623,7 @@ func (l *Listener) isNarrowed() bool {
 // in its backlog and replays it to the next daemon; a connection left open would take frames a
 // stopping daemon no longer acts on. keep names the claims whose decisions the stop lets finish,
 // which send their process's shutdown frame over that connection. A launcher's hello is still
-// answered and its connections stay open: a suspension the stop lets finish waits on its
+// answered and its connections stay open: an end of a session the stop lets finish waits on its
 // launcher's report.
 func (l *Listener) Narrow(keep func(claim.Token) bool) {
 	l.mu.Lock()
