@@ -354,6 +354,13 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // rows too. A row already holding the pair keeps the later of its moment and notBefore, as a
 // settle outlasts a claim's span in the process's own map.
 //
+// renamed is whether the writer's own read of the repository found GitHub naming it otherwise
+// than repoFull. Such a writer records no held answer (a renamed repository keeps the short
+// spans), so a held answer the row stands for (one standing more than CommitPullSettledFor past
+// now) was recorded before the rename, and its end is no longer what holds the pair: the writer's
+// record replaces it, and every process shares the short record, as for any renamed repository.
+// The later moment is kept only between records made under one name.
+//
 // A separate statement then drops every row whose moment had passed at now, which refuses
 // nothing, so the table holds no more than the pairs read within the last CommitPullHeldMost. The
 // answer commits before that sweep takes any other row's lock, and the sweep passes over a row
@@ -361,12 +368,15 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // holds them, and a sweep that waited for one head write while holding another pair's row could
 // cross a second head write deleting that pair's rows under two spellings of its repository. A row
 // passed over is swept by a later record.
-func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time) error {
+func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
 	if _, err := pool.Exec(ctx, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
-			set not_before = greatest(commit_pull_reads.not_before, excluded.not_before), answered = true
-	`, repoFull, sha, notBefore); err != nil {
+			set not_before = case
+				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
+				else greatest(commit_pull_reads.not_before, excluded.not_before)
+			end, answered = true
+	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -410,30 +420,35 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 
 // AnsweredCommitPulls is each pair, at one of shas, whose commit_pull_reads row holds a stored
 // answer of GitHub's that still stands at now (RecordCommitPullAnswered), by its repository
-// lowercased and its commit, with the earliest moment such a row holds it until: GitHub compares
-// a repository's name without case, and a process records the pair under the spelling its own
-// read resolved, so two rows can hold one pair. The moment tells a held answer
-// (CommitPullHeldUntil) from a claim's span and a settle, which end within CommitPullSettledFor.
-// A results read reads it before it reads any bases, so every store such a row stands for is
-// already in those bases.
-func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]time.Time, error) {
+// lowercased and its commit, and whether that answer is a held one: GitHub compares a
+// repository's name without case, and a process records the pair under the spelling its own read
+// resolved, so two rows can hold one pair, and the earliest of their moments decides. An answer
+// standing more than CommitPullSettledFor past now is held (CommitPullHeldUntil), since a claim's
+// span and a settle end within it; a held answer in its last CommitPullSettledFor reads as a
+// settle. A results read reads it before it reads any bases, so every store such a row stands for
+// is already in those bases.
+func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
 		select repo, sha, not_before from commit_pull_reads where answered and not_before > $1 and sha = any($2)
 	`, now, shas)
-	answered := map[[2]string]time.Time{}
+	earliest := map[[2]string]time.Time{}
 	var repo, sha string
 	var until time.Time
 	if err == nil {
 		_, err = pgx.ForEachRow(rows, []any{&repo, &sha, &until}, func() error {
 			pair := [2]string{strings.ToLower(repo), sha}
-			if earliest, found := answered[pair]; !found || until.Before(earliest) {
-				answered[pair] = until
+			if first, found := earliest[pair]; !found || until.Before(first) {
+				earliest[pair] = until
 			}
 			return nil
 		})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
+	}
+	answered := make(map[[2]string]bool, len(earliest))
+	for pair, until := range earliest {
+		answered[pair] = until.After(now.Add(CommitPullSettledFor))
 	}
 	return answered, nil
 }

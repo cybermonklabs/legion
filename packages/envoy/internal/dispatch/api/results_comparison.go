@@ -236,9 +236,8 @@ type comparisonReader struct {
 	// answeredElsewhere is each repository-and-commit pair, by its repository lowercased, whose
 	// stored answer from GitHub a writer's read of any process recorded as still standing
 	// (delivery.AnsweredCommitPulls), read once before this read read any bases
-	// (prefetchCommitPulls), and whether that record is a held answer: one that stands more than
-	// delivery.CommitPullSettledFor past the read, which only delivery.CommitPullHeldUntil
-	// records. Such a pair is held off GitHub as a completion at or before completionMark is, and
+	// (prefetchCommitPulls), and whether that record is a held answer (delivery.AnsweredCommitPulls
+	// tells). Such a pair is held off GitHub as a completion at or before completionMark is, and
 	// its store is in this read's bases already (answeredElsewhereHolds, discover).
 	answeredElsewhere map[[2]string]bool
 	// eventsArrive is whether the delivery intake applied a GitHub pull_request delivery within the
@@ -960,16 +959,12 @@ func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 		return
 	}
 	slices.Sort(shas)
-	now := c.server.resultsNow()
-	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), now)
+	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
 	if err != nil {
 		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
 		return
 	}
-	c.answeredElsewhere = make(map[[2]string]bool, len(answered))
-	for pair, until := range answered {
-		c.answeredElsewhere[pair] = until.After(now.Add(delivery.CommitPullSettledFor))
-	}
+	c.answeredElsewhere = answered
 }
 
 // answeredElsewhereHolds is whether a writer's read of any process recorded the pair as answered,
@@ -979,8 +974,10 @@ func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 // at no head write, since a pull request's events then write its heads under the current name
 // (delivery.UpsertPullRequestHead), which the stored heads under the name read do not show, so the
 // read asks GitHub under that name as before the hold. A renamed repository records no held answer
-// of its own (holdsUntilHeadMoves), so only a hold recorded before the rename is passed over. Each
-// caller reads the repository first (readThroughRepository).
+// of its own (holdsUntilHeadMoves), and the first writer that asks after the rename replaces the
+// hold with its short record (recordAnswered), which then holds every process. In the hold's last
+// delivery.CommitPullSettledFor it reads as a settle and holds the read, as main's settle would.
+// Each caller reads the repository first (readThroughRepository).
 func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
 	held, answered := c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
 	if !answered {
@@ -1574,17 +1571,19 @@ const recordAnsweredBound = 5 * time.Second
 
 // recordAnswered records for every process that GitHub's answer about sha's pull requests in repo
 // is stored and holds every read of the pair off GitHub before notBefore
-// (delivery.RecordCommitPullAnswered). The walk records on a fresh bound the request cannot
-// cancel; keepFetched gives recordOn its existing detached bound so the recovery's total bound
-// stands. A record that fails is logged: this process's own claim still holds the pair, and another
-// process asks GitHub about it.
+// (delivery.RecordCommitPullAnswered). A writer whose read of the repository found it renamed
+// replaces a held answer recorded before the rename. The walk records on a fresh bound the request
+// cannot cancel; keepFetched gives recordOn its existing detached bound so the recovery's total
+// bound stands. A record that fails is logged: this process's own claim still holds the pair, and
+// another process asks GitHub about it.
 func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
 	if recordOn == nil {
 		var cancel context.CancelFunc
 		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
 		defer cancel()
 	}
-	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, repo, sha, notBefore, c.server.resultsNow()); err != nil {
+	renamed := c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
+	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, repo, sha, notBefore, c.server.resultsNow(), renamed); err != nil {
 		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
 			"repo", repo, "commit", sha, "error", err)
 	}

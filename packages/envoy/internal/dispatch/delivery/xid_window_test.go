@@ -114,7 +114,7 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	}
 	moved := attributedHeadRow(178, &reached, sourceBranch)
 	claimed := time.Now()
-	if err := RecordCommitPullAnswered(ctx, traced, moved.Repo, moved.HeadSHA, CommitPullHeldUntil(moved.HeadSHA, claimed), claimed); err != nil {
+	if err := RecordCommitPullAnswered(ctx, traced, moved.Repo, moved.HeadSHA, CommitPullHeldUntil(moved.HeadSHA, claimed), claimed, false); err != nil {
 		t.Fatalf("hold the head's commit: %v", err)
 	}
 

@@ -204,7 +204,7 @@ func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 		writeHead(t, rig.database, "acme/widgets", 99, headCommit, "open", rig.issue.Key)
 		now := rig.stamps.Now()
 		if err := delivery.RecordCommitPullAnswered(t.Context(), rig.database.Pool, "acme/widgets", headCommit,
-			delivery.CommitPullHeldUntil(headCommit, now), now); err != nil {
+			delivery.CommitPullHeldUntil(headCommit, now), now, false); err != nil {
 			t.Fatal(err)
 		}
 		standsAt(t, rig.requireAsks(t, rig.handler, "the read of a commit held after its head was written", 0),
@@ -325,6 +325,34 @@ func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
 	rig.stamps.Advance(max(delivery.CommitPullReadStaleAfter, delivery.BranchCommitStaleAfter))
 	standsAt(t, rig.requireAsks(t, rig.handler, "the read once the rename is read", 1), "k1", rig.recorded.Result.ID,
 		"the result at the head of a pull request opened after the rename", model.CommitAtBasis, false)
+}
+
+// A writer that finds the repository renamed asks GitHub past a hold recorded before the rename
+// and records its short answer in the hold's place, so every process shares that record, as for any
+// renamed repository: one GitHub read across two processes, writers and read-only readers alike,
+// until the short record ends.
+func TestARenamedWritersShortRecordReplacesAHoldForEveryProcess(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "RNRP", true)
+	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
+	rig.requireAsks(t, rig.handler, "the first read, before the rename", 1)
+	requireHeldUntil(t, rig.database, headCommit, "after the first read", held)
+
+	rig.standIn.fake.renamed("acme/widgets", "acme/gizmos")
+	rig.stamps.Advance(max(delivery.CommitPullReadStaleAfter, delivery.BranchCommitStaleAfter))
+	short := rig.stamps.Now().Add(delivery.CommitPullReadStaleAfter)
+	rig.requireAsks(t, rig.handler, "process A's writer read once the rename is read", 1)
+	requireHeldUntil(t, rig.database, headCommit, "after process A's read found the rename", short)
+
+	otherHandler, otherStamps := rig.other(t)
+	rig.requireAsks(t, otherHandler, "process B's writer read", 0)
+	rig.requireReadOnlyAsks(t, otherHandler, "process B's read-only read", 0)
+	rig.requireReadOnlyAsks(t, rig.handler, "process A's read-only read", 0)
+	otherStamps.Set(short.Add(-time.Second))
+	rig.requireAsks(t, otherHandler, "process B's writer read a second before the short record ends", 0)
+	rig.requireReadOnlyAsks(t, otherHandler, "process B's read-only read a second before the short record ends", 0)
+	otherStamps.Set(short)
+	rig.requireAsks(t, otherHandler, "process B's writer read once the short record ends", 1)
 }
 
 // An answer naming a pull request of another repository keeps the hour: that pull request's later

@@ -56,20 +56,61 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	const sha = "1111111111111111111111111111111111111111"
 	end := CommitPullHeldUntil(sha, claimed)
-	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", sha, end, claimed); err != nil {
+	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", sha, end, claimed, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, read := range []struct {
-		at   time.Time
-		held bool
-	}{{end.Add(-time.Second), true}, {end, false}} {
+		at             time.Time
+		answered, held bool
+	}{
+		{claimed, true, true},
+		{end.Add(-CommitPullSettledFor - time.Second), true, true},
+		{end.Add(-CommitPullSettledFor), true, false},
+		{end.Add(-time.Second), true, false},
+		{end, false, false},
+	} {
 		answered, err := AnsweredCommitPulls(ctx, pool, []string{sha}, read.at)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if until, held := answered[[2]string{"acme/widgets", sha}]; held != read.held || held && !until.Equal(end) {
-			t.Fatalf("the shared row holds the pair %s before its end at %s: %v until %s, want %v until %s",
-				end.Sub(read.at), read.at, held, until, read.held, end)
+		if held, found := answered[[2]string{"acme/widgets", sha}]; found != read.answered || held != read.held {
+			t.Fatalf("the shared row %s before its end: answered %v, held %v; want answered %v, held %v",
+				end.Sub(read.at), found, held, read.answered, read.held)
+		}
+	}
+}
+
+// A writer whose own read finds the repository renamed records its short answer in the place of a
+// held answer, which was recorded before the rename, so every process shares the short record. The
+// later moment is kept between records made under one name: a writer that keeps the name leaves a
+// held answer as it is, and a renamed writer's claim span leaves a renamed writer's settle.
+func TestARenamedWritersRecordReplacesAHeldAnswer(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Date(2026, 12, 19, 7, 15, 8, 0, time.UTC)
+	span, settled := now.Add(CommitPullReadStaleAfter), now.Add(CommitPullSettledFor)
+	for _, row := range []struct {
+		what, sha             string
+		first                 time.Time
+		firstRenamed, renamed bool
+		want                  time.Time
+	}{
+		{"a renamed writer's claim span over a held answer", "held-renamed", CommitPullHeldUntil("held-renamed", now), false, true, span},
+		{"a writer's claim span over a held answer", "held-kept", CommitPullHeldUntil("held-kept", now), false, false, CommitPullHeldUntil("held-kept", now)},
+		{"a renamed writer's claim span over a renamed writer's settle", "settled-renamed", settled, true, true, settled},
+	} {
+		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", row.sha, row.first, now, row.firstRenamed); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", row.sha, span, now, row.renamed); err != nil {
+			t.Fatal(err)
+		}
+		var until time.Time
+		if err := pool.QueryRow(ctx, `select not_before from commit_pull_reads where repo = 'acme/widgets' and sha = $1`, row.sha).Scan(&until); err != nil {
+			t.Fatal(err)
+		}
+		if !until.Equal(row.want) {
+			t.Errorf("%s: the row holds the pair until %s, want until %s", row.what, until, row.want)
 		}
 	}
 }
@@ -84,7 +125,7 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	const x, y = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	now := time.Now()
 	for _, pair := range [][2]string{{"Acme/Widgets", x}, {"acme/widgets", y}, {"acme/gadgets", x}} {
-		if err := RecordCommitPullAnswered(ctx, pool, pair[0], pair[1], now.Add(CommitPullHeldMost), now); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, pair[0], pair[1], now.Add(CommitPullHeldMost), now, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -177,7 +218,7 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now)
+		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false)
 	}()
 	type outcome struct {
 		answered bool
