@@ -3,7 +3,6 @@ package bus
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -25,24 +24,10 @@ func (c *Client) bindRequest(ctx context.Context) (context.Context, func(error) 
 	}
 }
 
-// connectionCloses is nats.go's answer for a request whose connection closed, is closing or was
-// forced to reconnect under it, one row each, and one of them wrapped as a caller wraps it: the
-// classes bindRequest names a lost request on a running client (closedUnder). nats.ErrDisconnected
-// is nats.go v1.55.0's answer for a request a forced reconnect cut off (newRequest, nats.go
-// :4962-4966).
-var connectionCloses = []error{
-	nats.ErrConnectionClosed,
-	nats.ErrConnectionDraining,
-	nats.ErrDrainTimeout,
-	nats.ErrNoServers,
-	nats.ErrDisconnected,
-	fmt.Errorf("nats: the reply's channel was closed: %w", nats.ErrConnectionClosed),
-}
-
-// The same KV read without the gate, made fifty times by its -count, answers
-// ErrRequestLostWithConnection whichever of nats.go's answer and the end of the connection's life
-// comes first, so the close of a running client's connection never reaches a caller as
-// nats.ErrConnectionClosed.
+// A KV read whose reply the relay withholds, with no hold on the end of the connection's life, made
+// fifty times by its -count, answers ErrRequestLostWithConnection whichever of nats.go's answer and
+// the end of that life comes first, so the close of a running client's connection never reaches a
+// caller as nats.ErrConnectionClosed.
 func TestAReadARunningClientsConnectionCloseCutOffIsLost(t *testing.T) {
 	t.Parallel()
 	client, relay := heldClient(t)

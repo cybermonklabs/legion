@@ -662,56 +662,35 @@ func TestBadArguments(t *testing.T) {
 	}
 }
 
-// buildDispatchBinaries builds a tree as its build lines say: with -tags testhooks where a Go file
-// of its cmd/dispatch names the tag before its package clause, and with none otherwise. It keeps
-// the tree's test hooks' document beside the build where the tree holds its entries, and fails on
-// entries that do not assemble.
-func TestBuildDispatchBinariesBuildsATreeAsItsTagSays(t *testing.T) {
+// buildDispatchBinaries builds every tree with -tags testhooks, as dispatchd-test, whatever its
+// files' build lines say: a tree from before the tag holds no testhooks file, so the tag changes
+// nothing of its build. It keeps the tree's test hooks' document beside the build where the tree
+// holds its entries, and fails on entries that do not assemble.
+func TestBuildDispatchBinariesBuildsEveryTreeWithTheTestHooksTag(t *testing.T) {
 	const tagged = "//go:build testhooks\n\npackage main\n"
-	for _, test := range []struct {
-		name   string
-		files  map[string]string
-		tagged bool
-	}{
-		{name: "untagged", files: map[string]string{"main.go": "package main\n"}},
-		{name: "tagged", files: map[string]string{"main.go": "package main\n", "hooks.go": tagged}, tagged: true},
-		{name: "compound", files: map[string]string{"hooks.go": "//go:build linux && (testhooks || race)\n\npackage main\n"}, tagged: true},
-		{name: "negated", files: map[string]string{"hooks.go": "//go:build !testhooks\n\npackage main\n"}, tagged: true},
-		{name: "test file", files: map[string]string{"main.go": "package main\n", "hooks_test.go": tagged}, tagged: true},
-		{name: "longer word", files: map[string]string{"hooks.go": "//go:build testhooks2 || mytesthooks || testhooks_x\n\npackage main\n"}},
-		{name: "after the package clause", files: map[string]string{"hooks.go": "package main\n//go:build testhooks\n"}},
-		{name: "nested", files: map[string]string{"main.go": "package main\n", "nested/hooks.go": tagged}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			for name, data := range test.files {
-				writeTreeFile(t, root, filepath.Join("packages/envoy/cmd/dispatch", name), data)
+	t.Run("a tree whose files name no tag", func(t *testing.T) {
+		root := t.TempDir()
+		writeTreeFile(t, root, "packages/envoy/cmd/dispatch/main.go", "package main\n")
+		out := filepath.Join(t.TempDir(), "head")
+		var got []string
+		build := func(dir, name string, args ...string) ([]byte, string, int) {
+			if dir != filepath.Join(root, "packages/envoy") || name != "go" {
+				t.Fatalf("unexpected command in %q: %s %v", dir, name, args)
 			}
-			out := filepath.Join(t.TempDir(), "head")
-			var got []string
-			build := func(dir, name string, args ...string) ([]byte, string, int) {
-				if dir != filepath.Join(root, "packages/envoy") || name != "go" {
-					t.Fatalf("unexpected command in %q: %s %v", dir, name, args)
-				}
-				got = args
-				return nil, "", 0
-			}
-			if err := buildDispatchBinaries(root, "", out, build); err != nil {
-				t.Fatal(err)
-			}
-			want := []string{"build"}
-			if test.tagged {
-				want = append(want, "-tags", "testhooks")
-			}
-			want = append(want, "-o", out, "./cmd/dispatch")
-			if !slices.Equal(got, want) {
-				t.Errorf("build = %q, want %q", got, want)
-			}
-			if _, err := os.Stat(hooksFile(out)); !os.IsNotExist(err) {
-				t.Errorf("a tree with no test hooks' entries kept a hooks document (%v)", err)
-			}
-		})
-	}
+			got = args
+			return nil, "", 0
+		}
+		if err := buildDispatchBinaries(root, "", out, build); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"build", "-tags", "testhooks", "-o", out, "./cmd/dispatch"}
+		if !slices.Equal(got, want) {
+			t.Errorf("build = %q, want %q", got, want)
+		}
+		if _, err := os.Stat(hooksFile(out)); !os.IsNotExist(err) {
+			t.Errorf("a tree with no test hooks' entries kept a hooks document (%v)", err)
+		}
+	})
 	t.Run("the tree's hooks document", func(t *testing.T) {
 		root := t.TempDir()
 		writeTreeFile(t, root, "packages/envoy/cmd/dispatch/hooks.go", tagged)

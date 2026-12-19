@@ -82,7 +82,7 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	for _, name := range document.unmarked {
 		t.Errorf("%s describes %s and its operation carries no x-test-hook", OpenAPITestHooksDocumentPath, name)
 	}
-	routes := openAPIHookDocumentRoutes((&server{}).routes(), (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes())
+	routes := openAPIHookDocumentRoutes((&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes())
 	hooks := map[string]bool{}
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		mounted := openAPIHookRoutes(version, routes)

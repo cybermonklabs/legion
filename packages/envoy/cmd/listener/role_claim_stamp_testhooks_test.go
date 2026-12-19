@@ -1,5 +1,13 @@
 //go:build testhooks
 
+// A role lookup judges a claim's holder by the holder's registration time (session.StateOf), and
+// POST /v1/roles/set judges a claim held under the claimant's own session id by the claim's renewal
+// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin). One request writes both: the claim
+// route refreshes the claimant's registration and then writes the claim, and a registration writes
+// the session's entry and then renews the claims its process holds. These cases put a stall
+// between the two writes, as a loaded listener does, and hold the claim route to the lookup: once
+// the lookup reads the holder lapsed, another process of the holder's session is granted the role.
+
 package main
 
 import (

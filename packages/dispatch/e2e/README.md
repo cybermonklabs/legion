@@ -535,7 +535,7 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-`build-dispatch-build.sh` builds a commit whose tree holds the `testhooks` tag with that tag.
+`build-dispatch-build.sh` builds every commit with `-tags testhooks`; a tree from before the tag holds no `testhooks` file, so the tag changes nothing of its build.
 A build from before the tag mounts its hooks and takes the `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`, which `run-server.sh` sets for every server it starts.
 `dispatchd-test` takes it and ignores it.
 When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.

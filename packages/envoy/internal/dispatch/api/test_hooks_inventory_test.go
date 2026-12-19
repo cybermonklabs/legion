@@ -132,7 +132,7 @@ func TestTheHookPathsAreEveryMountedHook(t *testing.T) {
 		}
 	}
 	hooks := map[string]bool{}
-	for _, route := range openAPIHookDocumentRoutes(hooksOff, hooksOn) {
+	for _, route := range openAPIHookDocumentRoutes(hooksOn) {
 		hooks[route.Method+" "+route.Pattern] = true
 	}
 	requireRouteNames(t, "the test hooks the table mounts with Deps.TestHooks.Enabled",

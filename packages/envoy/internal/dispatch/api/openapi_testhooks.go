@@ -25,7 +25,7 @@ const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 // client holds an older reading of it, and a hook answers at /api/v1 what it answers at
 // /api/v2/_test.
 func renderOpenAPIHooks() ([]OpenAPIFile, error) {
-	routes := openAPIHookDocumentRoutes((&server{}).routes(), (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes())
+	routes := openAPIHookDocumentRoutes((&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes())
 	emitter, spec, err := emitOpenAPIDocument(apiV2, routes, openAPIHooksInfo(), apicode.HookCodes(), markTestHook)
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
@@ -78,11 +78,11 @@ func routeKeys(routes []apiRoute) map[string]bool {
 var hooksOffRouteKeys = sync.OnceValue(func() map[string]bool { return routeKeys((&server{}).routes()) })
 
 // openAPIHookDocumentRoutes are the routes the test hooks' document describes: every route a
-// server with Deps.TestHooks.Enabled mounts and a server with the hooks off does not, which is
-// each test hook at its /api/v1 path and at its /api/v2/_test path (testHookRoutes), in the
-// table's order. It filters the hooks-on table in place.
-func openAPIHookDocumentRoutes(hooksOff, hooksOn []apiRoute) []apiRoute {
-	public := routeKeys(hooksOff)
+// server with Deps.TestHooks.Enabled mounts (hooksOn) and a server with the hooks off does not
+// (hooksOffRouteKeys), which is each test hook at its /api/v1 path and at its /api/v2/_test path
+// (testHookRoutes), in the table's order. It filters the hooks-on table in place.
+func openAPIHookDocumentRoutes(hooksOn []apiRoute) []apiRoute {
+	public := hooksOffRouteKeys()
 	return slices.DeleteFunc(hooksOn, func(route apiRoute) bool {
 		return public[route.Method+" "+route.Pattern]
 	})
