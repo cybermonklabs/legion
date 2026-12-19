@@ -3355,14 +3355,22 @@ async function sampleUntil(
   return samples;
 }
 
-/** When the first frame `probe` received that left its document holding `update` arrived. */
-function firstFrameHolding(probe: RoomProbe, update: Uint8Array): number | undefined {
+/** When Chromium received the first frame on `probe`'s socket that left its document holding
+ *  `update` (`RoomProbe.received`), or undefined where no frame did. */
+function firstReceiptHolding(probe: RoomProbe, update: Uint8Array): number | undefined {
   const doc = new Y.Doc();
   try {
-    for (const { at, frame } of probe.frames) {
+    for (const { at, bytes } of probe.received) {
+      const frame = decodeFrame(bytes);
       if (frame.kind !== "sync" || frame.step === "step1") continue;
       Y.applyUpdate(doc, new Uint8Array(Buffer.from(frame.payload.base64, "base64")));
-      if (Y.snapshotContainsUpdate(Y.snapshot(doc), update)) return at;
+      if (!Y.snapshotContainsUpdate(Y.snapshot(doc), update)) continue;
+      if (at === undefined) {
+        throw new Error(
+          `Chromium did not time the frame that brought E to the socket on ${probe.process}`
+        );
+      }
+      return at;
     }
     return undefined;
   } finally {
@@ -3405,6 +3413,10 @@ test("safe delete: store across processes: held append: no socket on B receives 
     const names = Object.keys(onB);
     const take = () => crossProcessSample(id, edit, onB, { writer });
     const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
+    // The lock goes no earlier than its psql reads the COMMIT this asks for, so a frame Chromium
+    // took before `letGo` came while every store of the document waited. `commit` returns only
+    // once that psql has exited, and before then A's append and B's catch-up can deliver E.
+    const letGo = Date.now();
     await gate.commit();
     const releasedAt = Date.now();
     const released = await sampleUntil(
@@ -3413,11 +3425,19 @@ test("safe delete: store across processes: held append: no socket on B receives 
       (sample) => sample.stored && names.every((name) => sample.holds[name]),
       25
     );
+    await expect
+      .poll(
+        () => Object.values(onB).every((probe) => probe.received.length >= probe.frames.length),
+        {
+          message: "Chromium's timed record of every frame each socket on B received",
+        }
+      )
+      .toBe(true);
     const firstOnB = Object.fromEntries(
-      Object.entries(onB).map(([name, probe]) => [name, firstFrameHolding(probe, edit)])
+      Object.entries(onB).map(([name, probe]) => [name, firstReceiptHolding(probe, edit)])
     );
     console.log(
-      `safe delete: held append: ${JSON.stringify({ firstOnB, held, released, releasedAt, roomOfBHeldE, sentAt, writer: receiptsOf(writer) })}`
+      `safe delete: held append: ${JSON.stringify({ firstOnB, held, letGo, released, releasedAt, roomOfBHeldE, sentAt, writer: receiptsOf(writer) })}`
     );
     expect(held.length, "samples while the store was held").toBeGreaterThan(5);
     expect(
@@ -3430,8 +3450,8 @@ test("safe delete: store across processes: held append: no socket on B receives 
     ).toEqual([]);
     expect(roomOfBHeldE, "B's room, read by a socket opened while E was not stored").toBe(false);
     expect(
-      Object.entries(firstOnB).filter(([, at]) => at !== undefined && at < releasedAt),
-      "sockets on B that got a frame holding E before the store was let go"
+      Object.entries(firstOnB).filter(([, at]) => at !== undefined && at < letGo),
+      "sockets on B that got a frame holding E before the row let the store go"
     ).toEqual([]);
     expect(
       held.filter((sample) => (sample.receipts.writer ?? []).length > 0),
@@ -3442,6 +3462,10 @@ test("safe delete: store across processes: held append: no socket on B receives 
     for (const name of names) {
       expect(last?.holds[name], `the socket on B ${name} holds E once it is stored`).toBe(true);
     }
+    expect(
+      names.filter((name) => firstOnB[name] === undefined),
+      "sockets on B whose frames, as Chromium timed them, never brought E"
+    ).toEqual([]);
     await expect
       .poll(() => receiptsOf(writer), { message: "the writer on A's answer to E, once stored" })
       .toEqual([true]);
