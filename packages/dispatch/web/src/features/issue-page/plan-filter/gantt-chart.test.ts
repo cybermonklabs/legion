@@ -219,7 +219,7 @@ function labelsOf(layout: GanttLayout): ReadonlyMap<string, string> {
   );
 }
 
-/** A reason by the label of the row waited on, or no estimate. */
+/** A reason by the label of the row waited on, else by its kind. */
 function reasonWords(reason: GanttReason, labels: ReadonlyMap<string, string>): string {
   if (reason.kind === "waits") return `waits on ${labels.get(reason.key) ?? reason.key}`;
   return reason.kind;
@@ -706,7 +706,7 @@ test("an arrow is drawn only where both of its ends are drawn", () => {
 });
 
 // An issue whose close is known and whose start is not draws no shape, so no arrow leaves it,
-// though X plans from its close.
+// though X plans from its close. It says it ended there with no start recorded.
 test("an issue row with a close and no start draws no shape and no arrow", () => {
   const layout = chartOf(
     issueRows(
@@ -718,7 +718,7 @@ test("an issue row with a close and no start draws no shape and no arrow", () =>
     )
   );
   expect(drawing(layout)).toEqual({
-    "The closed issue": { end: t("18:00"), reason: "no-estimate" },
+    "The closed issue": { end: t("18:00"), reason: "no-start" },
     X: { end: t("19:00"), overrun: [t("18:30"), t("19:00")], planned: [t("18:00"), t("18:30")] },
   });
   expect(layout.arrows).toEqual([]);
@@ -1843,8 +1843,10 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
   });
 });
 
-// The issue's close ends every own task.
-test("an own task of a closed issue with no Legion task is ended at the close", () => {
+// The issue's close ends every own task that started. One that never ran - no record of its own,
+// and no default that carries it - carries the close instead: it draws no planned bar and says
+// it never ran.
+test("an own task of a closed issue with no Legion task carries the close and says it never ran", () => {
   const rows = planTaskRows({
     issue: theIssue(clock("18:00")),
     blocks: blocks({ t1: 30, t2: 30 }),
@@ -1855,13 +1857,13 @@ test("an own task of a closed issue with no Legion task is ended at the close", 
     }),
     tasks: [task("t1", { text: "T1" }), task("t2", { chips: needs("t1"), text: "T2" })],
   });
-  expect(rows.map((row) => [row.label, row.end, row.ended])).toEqual([
-    ["T1", Date.parse(clock("18:00")), undefined],
-    ["T2", undefined, true],
+  expect(rows.map((row) => [row.label, row.end, row.ended, row.closed])).toEqual([
+    ["T1", Date.parse(clock("18:00")), undefined, undefined],
+    ["T2", undefined, undefined, Date.parse(clock("18:00"))],
   ]);
   expect(drawing(chartOf(rows))).toEqual({
     T1: { actual: [t("17:00"), t("18:00")], end: t("18:00"), planned: [t("17:00"), t("17:30")] },
-    T2: { end: t("18:30"), planned: [t("18:00"), t("18:30")] },
+    T2: { reason: "not-run" },
   });
 });
 
@@ -1957,7 +1959,7 @@ function sThenU(records: StepRecord[], closedAt: string | null = null): GanttLay
 // 19:03, after the browser's now of 19:00, draws its actual bar from 19:03 to 19:03, which the
 // chart draws at its narrowest width, and plans from there. On an issue closed at 17:00, before its
 // task's first record started at 18:00, the task ends at 18:00, where its actual bar starts; the
-// task that needs it, which never started, ends at the close and draws no planned bar.
+// task that needs it, which never ran, draws no planned bar and says so at the close.
 test("an actual bar never ends before it starts: a start after the browser's now, or a close before the first record, ends at that start", () => {
   expect(drawing(sThenU([record("s", "step", clock("19:03"), null, "")]))).toEqual({
     "Task s.": {
@@ -1973,15 +1975,15 @@ test("an actual bar never ends before it starts: a start after the browser's now
       end: t("18:00"),
       planned: [t("18:00"), t("19:00")],
     },
-    "Task u.": { end: t("17:00") },
+    "Task u.": { reason: "not-run" },
   });
 });
 
 // Step records land in either order (TD6539 F3). A task whose passed merge has landed and whose
-// start has not is done: it draws no planned bar from now and says no reason, and the task that
-// needs it draws what it draws once the start has landed, its overrun included. Legion's run
-// with only its end ends the tasks it carries, which then plan from nothing: no planned bar from
-// now, and no "Waits on".
+// start has not is done: it draws no planned bar from now and says it ended with no start, and
+// the task that needs it draws what it draws once the start has landed, its overrun included.
+// Legion's run with only its end ends the tasks it carries, which then plan from nothing: no
+// planned bar from now, and no "Waits on". Legion's run itself says it ended with no start.
 test("a task with an end is done whichever record lands first: no planned bar from now, and the task after it as once both have landed", () => {
   const merge = record("s", "merge", null, clock("18:00"), "passed");
   const endFirst = drawing(sThenU([merge]));
@@ -1991,7 +1993,7 @@ test("a task with an end is done whichever record lands first: no planned bar fr
       record("s", "merge", clock("17:50"), clock("18:00"), "passed"),
     ])
   );
-  expect(endFirst["Task s."]).toEqual({ end: t("18:00") });
+  expect(endFirst["Task s."]).toEqual({ end: t("18:00"), reason: "no-start" });
   expect(both["Task u."]).toEqual({
     end: t("19:00"),
     overrun: [t("18:30"), t("19:00")],
@@ -2011,8 +2013,52 @@ test("a task with an end is done whichever record lands first: no planned bar fr
     })
   );
   expect(drawing(carried)).toEqual({
-    [PLAN_WORDS.legion_run]: { end: t("18:30"), reason: "no-estimate" },
+    [PLAN_WORDS.legion_run]: { end: t("18:30"), reason: "no-start" },
     "Task a.": {},
     "Task b.": {},
   });
+});
+
+// TD6539 N2, as the plan owner ruled: on an issue closed at 18:00 whose plan never ran, each task
+// says it never ran, at the issue's close - with Legion's `default` and no record of it, and with
+// no Legion task at all. None plans, so none draws a planned bar, and none ends.
+test("on a closed issue whose plan never ran, each task says it never ran, at the issue's close", () => {
+  const closed: GanttReason = { closed: Date.parse(clock("18:00")), kind: "not-run" };
+  for (const [read, legionRun] of [
+    [steps({ needs: null, steps: [], task: "default" }), true],
+    [steps(), false],
+  ] as const) {
+    const layout = chartOf(
+      planTaskRows({
+        blocks: blocks({ a: 60, b: 30 }),
+        issue: theIssue(clock("18:00")),
+        steps: read,
+        tasks: [task("a"), task("b", { chips: needs("a") })],
+      })
+    );
+    expect(
+      layout.rows.map((line) =>
+        line.kind === "row" ? [line.row.label, line.planned, line.end, line.reason] : line.kind
+      )
+    ).toEqual([
+      ["Task a.", undefined, undefined, closed],
+      ["Task b.", undefined, undefined, closed],
+      ...(legionRun ? [[PLAN_WORDS.legion_run, undefined, undefined, closed]] : []),
+    ]);
+  }
+});
+
+// The other half of the ruling: a task whose own merge record landed and whose start never did
+// says so at that end, wherever it stands - on an open issue, or on one closed later.
+test("a finished task with its own end and no start says so at that end, on an open or a closed issue", () => {
+  const merge = record("s", "merge", null, clock("18:00"), "passed");
+  for (const closedAt of [null, clock("18:20")]) {
+    const line = sThenU([merge], closedAt).rows.find(
+      (one) => one.kind === "row" && one.row.label === "Task s."
+    );
+    expect(line?.kind === "row" ? [line.planned, line.reason] : line).toEqual([
+      undefined,
+      { end: Date.parse(clock("18:00")), kind: "no-start" },
+    ]);
+  }
 });

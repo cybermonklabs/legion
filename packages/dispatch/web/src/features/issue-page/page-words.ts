@@ -505,12 +505,18 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   /** A row that holds no estimate: a task with no size, in its track and its facts, and under
    *  Steps. */
   no_estimate: "No estimate",
+  /** Before the instant the issue closed, in the track of a task that never ran: no record of its
+   *  own, nor of the default that carries it, started or ended it. */
+  not_run: "Not run; the issue closed",
   /** The line that marks now on the chart's axis. */
   now: "Now",
   /** A row still open after its planned end: what its overrun, from that end to now, shows. */
   past_planned_end: "Past its planned end",
   /** The heading over the statements each step serves. */
   serves: "Serves",
+  /** After the instant a row ended, in the track of a row whose end is known and whose start is
+   *  not: a record of its end landed, and none of its start. */
+  start_not_recorded: "; start not recorded",
   /** Before the instant a row's actual times start. */
   started: "Started",
   /** Before the label of a row this row is blocked by, which had not ended when this row

@@ -31,8 +31,11 @@ export interface GanttRow {
   readonly dependsOn: readonly string[];
   /** The start to plan from when blocked by nothing; now when absent. */
   readonly plansFrom?: number;
-  /** No longer open, even without an actual end. */
+  /** No longer open, even without an actual end: the default that carries it has ended. */
   readonly ended?: boolean;
+  /** Where the issue closed, on the row of a task that never ran: no record of its own, nor of
+   *  the default that carries it, started or ended it. No longer open, with no end and no plan. */
+  readonly closed?: number;
 }
 
 export interface GanttCycle {
@@ -228,10 +231,13 @@ export interface GanttSpan {
   readonly to: number;
 }
 
-/** Why a row draws no planned bar: an unknown dependency end, else no estimate. A done row with
- *  an estimate and no known planned start has neither, and no reason. */
+/** Why a row draws no planned bar: an unknown dependency end; its own end with no start, at that
+ *  end; a task that never ran on a closed issue, at the close; else no estimate. A row with an
+ *  estimate carried by a default that ended with no start has no planned start, and no reason. */
 export type GanttReason =
   | { readonly kind: "waits"; readonly key: string }
+  | { readonly kind: "no-start"; readonly end: number }
+  | { readonly kind: "not-run"; readonly closed: number }
   | { readonly kind: "no-estimate" };
 
 export interface GanttBars {
@@ -316,14 +322,15 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
       const other = rowOf.get(key);
       return other === undefined || walking.has(other.key) ? [] : [timesOf(other).end];
     });
-    const open = row.end === undefined && row.ended !== true;
+    const open = row.end === undefined && row.ended !== true && row.closed === undefined;
     // The planned start: the actual start, else the latest end of the row's blockers, else where
     // it plans from, and now for an open row blocked by nothing. A row that is done never plans
     // from now, and one whose end came before its start (records land in either order) has no
-    // planned start at all: it is done whichever record arrived first.
+    // planned start at all: it is done whichever record arrived first. Nor has a task that never
+    // ran on a closed issue.
     const start =
       row.start ??
-      (row.end !== undefined
+      (row.end !== undefined || row.closed !== undefined
         ? undefined
         : blockers.length === 0
           ? (row.plansFrom ?? (open ? now : undefined))
@@ -355,8 +362,8 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
       start === undefined || plannedEnd === undefined || end === undefined
         ? undefined
         : { from: start, to: plannedEnd };
-    // A done row waits on nothing: one with no planned start says why only where it holds no
-    // estimate.
+    // A done row waits on nothing: one with no planned start says why where its own end has no
+    // start, where it never ran on a closed issue, or where it holds no estimate.
     let reason: GanttReason | undefined;
     if (planned === undefined) {
       const waitsOn =
@@ -373,7 +380,10 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
               )[0]
           : undefined;
       if (waitsOn !== undefined) reason = { key: waitsOn, kind: "waits" };
-      else if (open || row.estimate === undefined) reason = { kind: "no-estimate" };
+      else if (row.closed !== undefined) reason = { closed: row.closed, kind: "not-run" };
+      else if (row.end !== undefined && row.start === undefined) {
+        reason = { end: row.end, kind: "no-start" };
+      } else if (open || row.estimate === undefined) reason = { kind: "no-estimate" };
     }
     return {
       kind: "row",

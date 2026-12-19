@@ -2266,6 +2266,25 @@ test("only the arrow whose actual times break its order carries `data-plan-link-
   }
 });
 
+/** The instants a row's times are written in, as the chart writes them in the reader's zone. */
+function rowTimes(): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(undefined, {
+    day: "numeric",
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    month: "short",
+    timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+}
+
+/** A row's name: its label, then its words, matched as they are written. */
+function named(label: string, words: string): RegExp {
+  return new RegExp(
+    `^${label}${words === "" ? "" : `\\s*${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`}$`
+  );
+}
+
 // R6539 M2: the actual bar, the overrun and the arrows are hidden from a screen reader, so each row
 // says in words what they show, and its name reads them. Y, which ran from 17:00 to 18:30, says when
 // it started and ended. X, which started at 18:00 while Y was open and is past its planned end of
@@ -2290,20 +2309,7 @@ test("a row's name says when it ran, that it is past its planned end and which r
     { now: NOW }
   );
   try {
-    const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const format = new Intl.DateTimeFormat(undefined, {
-      day: "numeric",
-      hour: "2-digit",
-      hourCycle: "h23",
-      minute: "2-digit",
-      month: "short",
-      timeZone,
-    });
-    // The label, then the row's words, matched as they are written.
-    const named = (label: string, words: string) =>
-      new RegExp(
-        `^${label}${words === "" ? "" : `\\s*${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`}$`
-      );
+    const format = rowTimes();
     expect(chartRow(view, "Y")).toHaveAccessibleName(
       named(
         "Y",
@@ -2320,6 +2326,49 @@ test("a row's name says when it ran, that it is past its planned end and which r
     const dash = (key: string) =>
       view.container.querySelector(`[data-plan-link="Y ${key}"]`)?.getAttribute("stroke-dasharray");
     expect(["X", "Z"].map(dash)).toEqual(["5 3", null]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// TD6539 N2, as the plan owner ruled. S, a finished task whose end landed at 18:30 and whose
+// start never did, draws no bar and says in its track "Ended" and its end, then that its start is
+// not recorded; its name says its end once. N, a task that never ran on an issue closed at 18:50,
+// draws no bar and says it did not run and when the issue closed.
+test("a finished task with no start says when it ended and that its start is not recorded, and a task that never ran says when the issue closed", () => {
+  const view = renderChart(
+    [
+      { dependsOn: [], end: NOW - 30 * MINUTE, estimate: 60, key: "S", label: "S" },
+      { closed: NOW - 10 * MINUTE, dependsOn: [], estimate: 30, key: "N", label: "N" },
+    ],
+    { now: NOW }
+  );
+  try {
+    const format = rowTimes();
+    const endedAt = `${PLAN_WORDS.ended} ${format.format(NOW - 30 * MINUTE)}`;
+    const ended = `${endedAt}${PLAN_WORDS.start_not_recorded}`;
+    const notRun = `${PLAN_WORDS.not_run} ${format.format(NOW - 10 * MINUTE)}`;
+    expect(
+      ["S", "N"].map((key) => {
+        const row = chartRow(view, key);
+        return [
+          row.getAttribute("data-plan-reason"),
+          row.querySelector("[data-plan-bar]") !== null,
+          row.querySelector("[data-plan-track-reason]")?.textContent,
+        ];
+      })
+    ).toEqual([
+      ["no-start", false, ended],
+      ["not-run", false, notRun],
+    ]);
+    expect(ended).toBe(`Ended ${format.format(NOW - 30 * MINUTE)}; start not recorded`);
+    expect(notRun).toBe(`Not run; the issue closed ${format.format(NOW - 10 * MINUTE)}`);
+    // The name says S's end once, and the words after it. The test's DOM parts two sibling spans
+    // with a space when it computes a name, so it reads one between the time and those words.
+    expect(chartRow(view, "S")).toHaveAccessibleName(
+      new RegExp(`^S\\s*${endedAt}\\s?${PLAN_WORDS.start_not_recorded}$`)
+    );
+    expect(chartRow(view, "N")).toHaveAccessibleName(named("N", notRun));
   } finally {
     view.unmount();
   }

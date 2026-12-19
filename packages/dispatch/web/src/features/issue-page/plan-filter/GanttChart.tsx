@@ -53,15 +53,17 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * the actual bar, solid in the step's colour; the overrun in the page's orange, from the planned
  * end to now; the axis's lines, the now line and the due mark. Every shape is at least a few
  * pixels wide (`spanStyle`). A row that draws no planned bar says why in its track, in muted
- * words: "Waits on" and the label of the row it waits on, or "No estimate"; a done row whose
- * planned start is not known says nothing there. Each arrow joins the end of the row depended on
- * to the start of the dependent,
- * measured from where the browser laid out the shapes it joins, in the page's orange and dashed
- * where the actual times break its order. Each shape stands beside words, since the shapes are
- * hidden from a screen reader and forced colours change their colours: under its facts a row says
- * when it started and ended in the reader's time zone, that it is past its planned end where it
- * draws an overrun, and the label of each row whose arrow into it warns, which it started before
- * the end of. The head row names the axis's ticks in the reader's time zone - a
+ * words: "Waits on" and the label of the row it waits on; "Ended" and its end, then "start not
+ * recorded", where its end is known and its start is not; "Not run; the issue closed" and the
+ * close, where it never ran on a closed issue; or "No estimate". A row carried by a default that
+ * ended with no start says nothing there. Each arrow joins the end of the row depended on to the
+ * start of the dependent, measured from where the browser laid out the shapes it joins, in the
+ * page's orange and dashed where the actual times break its order. Each shape stands beside
+ * words, since the shapes are hidden from a screen reader and forced colours change their
+ * colours: under its facts a row says when its actual bar started and ended in the reader's time
+ * zone, that it is past its planned end where it draws an overrun, and the label of each row
+ * whose arrow into it warns, which it started before the end of. The head row names the axis's
+ * ticks in the reader's time zone - a
  * tick at the start of a day by its date, each other by its hour - and "Now" and "Due" with the
  * date at their lines, each ending at its line.
  *
@@ -540,19 +542,39 @@ function CycleRow({
 }
 
 /** What a row that draws no planned bar says in its track (R2): "Waits on" and the label of the
- *  row it waits on, or "No estimate". */
+ *  row it waits on; its end and that its start is not recorded; that it never ran and when the
+ *  issue closed; or "No estimate". */
 function Reason({
   bars,
   renderLabel,
   waitsOn,
+  when,
 }: {
   bars: GanttBars;
   renderLabel: GanttChartProps["renderLabel"];
   waitsOn: GanttRow | undefined;
+  when: (at: number) => string;
 }): ReactNode {
   const { reason } = bars;
   if (reason === undefined) return null;
   if (reason.kind === "no-estimate") return <span {...pageChrome}>{PLAN_WORDS.no_estimate}</span>;
+  if (reason.kind === "no-start") {
+    return (
+      <>
+        <span {...pageChrome}>{PLAN_WORDS.ended}</span>{" "}
+        <span {...authorText}>{when(reason.end)}</span>
+        <span {...pageChrome}>{PLAN_WORDS.start_not_recorded}</span>
+      </>
+    );
+  }
+  if (reason.kind === "not-run") {
+    return (
+      <>
+        <span {...pageChrome}>{PLAN_WORDS.not_run}</span>{" "}
+        <span {...authorText}>{when(reason.closed)}</span>
+      </>
+    );
+  }
   return (
     <>
       <span {...pageChrome}>{PLAN_WORDS.waits_on}</span>{" "}
@@ -561,10 +583,11 @@ function Reason({
   );
 }
 
-/** What a row says of its shapes, which are hidden from a screen reader: when its actual times
+/** What a row says of its shapes, which are hidden from a screen reader: when its actual bar
  *  started and ended, that it is past its planned end where it draws an overrun, and the label of
- *  each row it started before the end of; nothing where it has none of these. At 760 px and below
- *  its parts join the card's line after the facts. A space stands between two parts, so the row's
+ *  each row it started before the end of; nothing where it has none of these. A row whose end is
+ *  known and whose start is not says its end in its track (`Reason`). At 760 px and below its
+ *  parts join the card's line after the facts. A space stands between two parts, so the row's
  *  name reads them apart; the line's flex box draws no space of its own there. */
 function RowTimes({
   bars,
@@ -578,7 +601,7 @@ function RowTimes({
   when: (at: number) => string;
 }): ReactNode {
   const { actual, end, overrun, row } = bars;
-  const ended = row.end === undefined ? undefined : end;
+  const ended = actual === undefined || row.end === undefined ? undefined : end;
   const parts = [
     ...(actual === undefined
       ? []
@@ -757,7 +780,7 @@ function BarRow({
             <span
               className={`relative z-10 ${focused ? "bg-page-step-tint" : pagePaperBg} max-[761px]:bg-page-mark`}
             >
-              <Reason bars={bars} renderLabel={renderLabel} waitsOn={waitsOn} />
+              <Reason bars={bars} renderLabel={renderLabel} waitsOn={waitsOn} when={when} />
             </span>
           </span>
         )}

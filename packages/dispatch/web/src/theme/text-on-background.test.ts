@@ -313,6 +313,25 @@ test("refuses a bg-/text- colour utility that names no token of THEME_COLORS or 
   ).toEqual({});
 });
 
+// The forced-colours skip drops one token at a time, never its class string: beside
+// `forced-colors:bg-[CanvasText]`, a raw colour is still refused, and a low-contrast pair of
+// resting tokens is still read for the contrast checks, as if the forced-colours token were not
+// there.
+test("reads every other token of a class string that holds a forced-colors: system colour", () => {
+  expect(() =>
+    classifyComposite("bg-[#f6f6f6] text-[#ffffff] forced-colors:bg-[CanvasText]")
+  ).toThrow(
+    `"bg-[#f6f6f6]" of the theme's class string "bg-[#f6f6f6] text-[#ffffff] forced-colors:bg-[CanvasText]" names no token`
+  );
+  const paper = classes.PAGE_COLORS["page-paper"];
+  const paperOnPaper = { dark: paper.dark.name, light: paper.light.name };
+  expect(classifyComposite("bg-page-paper text-page-paper forced-colors:bg-[CanvasText]")).toEqual({
+    bg: paperOnPaper,
+    text: paperOnPaper,
+  });
+  expect(classifyComposite("forced-colors:bg-[CanvasText]")).toEqual({});
+});
+
 // ------------------------------------------------------------------------------------------
 // Step 2: the set of (foreground, background) swatch-name pairs `classes.ts` has actually
 // registered, read live from `CONTRAST_CHECKS` — not hand-copied.

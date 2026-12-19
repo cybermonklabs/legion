@@ -135,17 +135,19 @@ function mergedAt(task: StepTask): string | null {
 }
 
 /**
- * The earliest record starts the task. Its merge (`mergedAt`), a replacement (`replacedAt`) or the
- * issue's close ends it.
+ * The earliest record starts the task. Its merge (`mergedAt`) or a replacement (`replacedAt`)
+ * ends it, and else the issue's close, once it started. A task that neither started nor ended
+ * never ran: on a closed issue it carries the close instead.
  */
 function actualTimes(
   task: StepTask,
   read: readonly StepTask[],
   closedAt: string | null
-): Pick<GanttRow, "end" | "start"> {
+): Pick<GanttRow, "closed" | "end" | "start"> {
   const start = startOf(task);
-  const end = mergedAt(task) ?? replacedAt(task, read) ?? closedAt;
+  const end = mergedAt(task) ?? replacedAt(task, read) ?? (start === undefined ? null : closedAt);
   return {
+    ...(end === null && closedAt !== null ? { closed: Date.parse(closedAt) } : {}),
     ...(end === null ? {} : { end: Date.parse(end) }),
     ...(start === undefined ? {} : { start: Date.parse(start) }),
   };
@@ -154,10 +156,11 @@ function actualTimes(
 /**
  * One row per plan task, then one per unmatched Legion task. Only a block of this issue's plan
  * document matches an estimate or a Legion task. While the issue runs the default plan, tasks
- * without their own Legion task plan from default's start and are marked ended once it ends or
- * the issue closes. A replaced default carries none: the issue then runs an owner's plan, so such
- * a task has not started, plans as any row with no start does and stays open until the issue
- * closes. None of them gets an actual bar.
+ * without their own Legion task plan from default's start and are marked ended once it ends. A
+ * replaced default carries none: the issue then runs an owner's plan, so such a task has not
+ * started and plans as any row with no start does. On a closed issue, a task that nothing ran -
+ * no record of its own, nor a default that carries it and started or ended - carries the close.
+ * None of them gets an actual bar.
  */
 export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): readonly GanttRow[] {
   const read = steps?.tasks ?? [];
@@ -167,6 +170,7 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
   const timesOf = (one: StepTask) => actualTimes(one, read, issue.closed_at);
   const carrier = read.find((one) => one.task === DEFAULT_TASK && replacedAt(one, read) === null);
   const carried = carrier === undefined ? {} : timesOf(carrier);
+  const closed = issue.closed_at === null ? undefined : Date.parse(issue.closed_at);
   const notTasks = new Set(tasks.flatMap((task) => (task.type === "plan_task" ? [] : [task.id])));
   const matched = new Set<StepTask>();
   const rows = tasks.map((task): GanttRow => {
@@ -184,7 +188,10 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
       legion === undefined
         ? {
             ...(carried.start === undefined ? {} : { plansFrom: carried.start }),
-            ...(carried.end !== undefined || issue.closed_at !== null ? { ended: true } : {}),
+            ...(carried.end === undefined ? {} : { ended: true }),
+            ...(carried.start === undefined && carried.end === undefined && closed !== undefined
+              ? { closed }
+              : {}),
           }
         : timesOf(legion);
     return {
