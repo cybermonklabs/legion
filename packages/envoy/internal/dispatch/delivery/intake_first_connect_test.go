@@ -79,8 +79,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	seedDeliverySettings(t, ctx, pool)
 	fetches, github := countingGitHub(t)
 	tuning := tuningFor(t)
-	// The hold's row lasts a day on the database's clock (dayLongHoldRows), so its first renewal finds
-	// it live however much wall time a loaded machine puts between the take and the move to it.
+	// The row's moves bring the hold's first renewal (dayLongHoldRows).
 	intake := newIntake(tuning, client, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The run loop's tries, its checks of the durable and the hold's renewals and loss run on the
 	// hold's clock, a fake the row moves; it stands where the run began until then, so every one of

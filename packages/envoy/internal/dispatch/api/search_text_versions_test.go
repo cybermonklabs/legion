@@ -881,9 +881,13 @@ func newKeywordFillClock(t *testing.T, fake *clocktest.Fake, database *store.Sto
 // between the take, or a renewal, and the next renewal.
 func (c *keywordFillClock) keepRowLive(t *testing.T) {
 	t.Helper()
-	if _, err := c.database.Pool.Exec(t.Context(),
-		`update duty_holds set expires_at = now() + interval '1 day' where name = 'search-text-versions-fill'`); err != nil {
+	tag, err := c.database.Pool.Exec(t.Context(),
+		`update duty_holds set expires_at = now() + interval '1 day' where name = 'search-text-versions-fill'`)
+	if err != nil {
 		t.Fatalf("keep the keyword fill's hold's row live: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("keep the keyword fill's hold's row live: the update changed %d rows, want the fill's hold's one (textversions' hold name, search-text-versions-fill)", tag.RowsAffected())
 	}
 }
 

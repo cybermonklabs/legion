@@ -83,8 +83,8 @@ const (
 	// renewHold extends the row only while it is this holder's and still live at the moment the
 	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
 	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
-	// database runs after the row lapsed, by Lapse or at its TTL, finds no row and leaves the name
-	// free.
+	// database runs after the row lapsed, by Lapse or at its TTL, affects no row and leaves the
+	// name free.
 	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3)
 		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
 	// setHoldToken writes the token and its write id ($5) only while the row is this holder's and

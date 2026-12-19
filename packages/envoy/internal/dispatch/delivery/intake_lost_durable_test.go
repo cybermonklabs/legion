@@ -30,8 +30,7 @@ import (
 // through the tuning's checked hook; then a durableBindInterval at a time to the try that creates the
 // durable again. The moves stay short of the hold's loss deadline (intakeHoldTTL - intakeHoldMargin
 // past the take), so the hold covers every step whether or not a renewal the moves fire has landed
-// yet, and the hold's row lasts a day on the database's clock (dayLongHoldRows), so each renewal
-// finds the row live however much wall time a loaded machine puts between the moves.
+// yet; the moves pass the hold's renewals (dayLongHoldRows).
 func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
