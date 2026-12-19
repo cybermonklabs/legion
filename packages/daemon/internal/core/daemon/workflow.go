@@ -106,6 +106,13 @@ func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Eff
 	case workflow.EffectClose:
 		st.give(CloseEvent(at, f.Close))
 	case workflow.EffectMoot:
+		// A moot of the round obligation is no table event: the engine's composed route ends the
+		// round obligation it opened on that episode, as it opened it from the round effect (the
+		// copy's coreEffect; INFRA-6532 R7 revised 2026-12-19).
+		if f.Moot.Kind == string(workflow.EffectRound) {
+			st.effects = append(st.effects, WorkflowEffect{Part: PartWorkflow, Issue: issue, Workflow: f})
+			return
+		}
 		st.give(MootEvent(at, f.Moot))
 	default:
 		st.effects = append(st.effects, WorkflowEffect{Part: PartWorkflow, Issue: issue, Workflow: f})

@@ -551,6 +551,7 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 // INFRA-3570 spec v109, R27, "A report at a conflicting head" and "The wait on GitHub"; N1 and N11).
 // It opens no obligation of its own: the round's own obligation (openRound) bounds the wait.
 func (st *stepping) waitOnGitHub(ti int) {
+	st.endRound(ti)
 	if roundWaits(st.s, st.s.Tasks[ti]) {
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: st.s.PullRequest.Repo, Number: st.s.PullRequest.Number}})
 	}

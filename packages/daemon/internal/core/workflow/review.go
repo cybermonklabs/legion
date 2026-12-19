@@ -505,12 +505,54 @@ func stuckWord(r round) string {
 // the clear are LEGION's port).
 func (st *stepping) openRound(ti int, worked StepRecord) {
 	t := st.s.Tasks[ti]
-	if t.State != TaskRunning || t.Wait != "" || slices.ContainsFunc(st.s.Owed, func(o Owed) bool { return o.Task == t.ID }) {
+	if !roundRuns(st.s, t) {
 		return
 	}
-	st.emit(Effect{Kind: EffectRound,
+	t.Round = int64(st.emit(Effect{Kind: EffectRound,
 		Owe:     Owe{Claim: worked.Claim, Role: Reviewer, Task: t.ID, Place: t.At, Phase: Reviewing, Entry: worked.Entry},
-		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}})
+		Message: Message{To: worked.Claim, Role: Reviewer, Body: roundWords(t.ID, t.At)}}))
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+}
+
+// roundRuns says whether t's round obligation may stand open (INFRA-6532 spec R7, revised
+// 2026-12-19; the copy's guard of openRound, which endRound negates): t runs, waits for nothing and
+// is owed to no one, its round stands, and it does not wait on GitHub's merge state.
+func roundRuns(s State, t Task) bool {
+	return t.State == TaskRunning && t.Wait == "" && !slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID }) &&
+		roundStands(t) && !roundWaits(s, t)
+}
+
+// roundSubject is the subject the composed route keys the round obligation of task of issue on
+// (doc.go, the round entry; the copy's roundSubject).
+func roundSubject(issue, task string) string {
+	return issue + "/" + task + "/" + string(Reviewer) + "/round"
+}
+
+// endRound moots the open round obligation of the task at ti wherever it may no longer stand open
+// (roundRuns): the task no longer runs free at its review, its round no longer stands, or the round
+// waits on GitHub's merge state, which holds no obligation (INFRA-3570 ask d5dc55fd). The moot is
+// NoLongerWanted, since the shared leaf has no Close outcome for kind round (the copy's endRound).
+func (st *stepping) endRound(ti int) {
+	if t := st.s.Tasks[ti]; t.Round != 0 && !roundRuns(st.s, t) {
+		st.mootRound(ti)
+	}
+}
+
+// mootRound moots the open round obligation of the task at ti, and the task keeps no episode.
+func (st *stepping) mootRound(ti int) {
+	t := st.s.Tasks[ti]
+	st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: roundSubject(st.s.Issue, t.ID), Episode: t.Round,
+		By: core.NoLongerWanted}})
+	t.Round = 0
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+}
+
+// clearRound leaves the task at ti with no round episode, at the reviewer's completion: the composed
+// route closes that episode on the report it takes (the copy's clearRound).
+func (st *stepping) clearRound(ti int) {
+	t := st.s.Tasks[ti]
+	t.Round = 0
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
 // roundWaits says whether the round of t waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570

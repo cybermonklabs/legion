@@ -296,6 +296,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			}
 		}
 	case Reviewing:
+		// The composed route closes the open round episode on this report (clearRound); the
+		// settle may open a new one, and a round that comes to wait on GitHub holds none.
+		st.clearRound(ti)
 		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)
 		st.waitOnGitHub(ti)
 	}

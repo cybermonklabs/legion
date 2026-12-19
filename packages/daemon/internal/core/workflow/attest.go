@@ -1096,10 +1096,16 @@ func (st *stepping) rejoinAttester(ti int) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
+	// The open round episode ends with the round the rejoin leaves (the copy's rejoinAttester;
+	// INFRA-6532 R7 revised 2026-12-19), before the join.
+	if t.Round != 0 {
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: string(EffectRound), Subject: roundSubject(st.s.Issue, t.ID), Episode: t.Round,
+			By: core.NoLongerWanted}})
+	}
 	// The join is a return out of wherever the task stood, so a task that stood at its merge leaves its
 	// owed reruns behind, as every other return out of the merge does (S3; Q2; LEGION 2026-12-18
 	// 16:54Z: "its steps all run again in order from the first attesting place").
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.Reruns = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, nil
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.Reruns, t.Round = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
 		From: from, Reason: rejoinReason}})

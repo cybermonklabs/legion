@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // LEGION's decision of 2026-12-17 23:07Z (INFRA-3570), site (ii): a reviewer's completion whose round
@@ -170,8 +172,13 @@ func TestRoundHeadGap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			_, effects := Step(gap(c.d), NewReport(200, report))
-			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectJoin}) {
-				t.Fatalf("the step emitted %v, want [round read_attestations join]", kinds)
+			// The completion opens d's round, and the settle's rejoin of d moots it before the join
+			// (INFRA-6532 R7, revised 2026-12-19; the copy's rejoinAttester).
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectMoot, EffectJoin}) {
+				t.Fatalf("the step emitted %v, want [round read_attestations moot join]", kinds)
+			}
+			if m := effects[2].Moot; m != (core.Moot{Kind: string(EffectRound), Subject: "L-7/d/reviewer/round", Episode: int64(effects[0].ID), By: core.NoLongerWanted}) {
+				t.Errorf("the rejoin moots %+v; want d's round episode %d", m, effects[0].ID)
 			}
 			if o := effects[0].Owe; o != (Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
 				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)
