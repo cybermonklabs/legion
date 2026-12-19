@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -179,33 +178,6 @@ test("the client refuses a step whose test name contains a line break", () => {
   expect(result.stderr.toString()).toContain("invalid step");
 });
 
-test("the client refuses a test list file it cannot read, an empty one and an invalid name in one", () => {
-  const dir = scratch();
-  const empty = join(dir, "empty.txt");
-  writeFileSync(empty, "");
-  const invalid = join(dir, "invalid.txt");
-  writeFileSync(invalid, "TestFirst\nnot-a-test\n");
-  const blank = join(dir, "blank.txt");
-  writeFileSync(blank, "TestFirst\n\nTestSecond\n");
-  for (const [list, message] of [
-    [join(dir, "missing.txt"), "cannot read the test list"],
-    [empty, "empty package or test"],
-    [invalid, "invalid test: not-a-test\n"],
-    [blank, "invalid test: \n"],
-  ] as const) {
-    const result = run(
-      "--ref",
-      "HEAD",
-      "--step",
-      `packages/daemon:./internal/admit:@${list}`,
-      "--out",
-      "/nonexistent"
-    );
-    expect(result.exitCode).toBe(2);
-    expect(result.stderr.toString()).toContain(message);
-  }
-});
-
 test("the client refuses a missing settings file", () => {
   const result = run(
     "--ref",
@@ -284,32 +256,21 @@ test("the client refuses a runner-owned environment name", () => {
   expect(result.stderr.toString()).toContain("runner-owned");
 });
 
-test("verdicts require top-level events, retain each package's worst result and say why a test skipped", () => {
+test("verdicts require top-level events and retain each package's worst result", () => {
   const dir = scratch();
   const log = join(dir, "step.log");
-  const said = (pkg: string, Test: string, Output: string) =>
-    JSON.stringify({ Action: "output", Package: `example.test/fixture/${pkg}`, Test, Output });
   const events = [
-    said("a", "TestSkip", "=== RUN   TestSkip\n"),
-    said("a", "TestSkip", "    skip_test.go:9: no database here\n"),
-    said("a", "TestSkip", "--- SKIP: TestSkip (0.00s)\n"),
-    said("b", "TestSharedSkip", "    shared_test.go:4: said where it passed\n"),
-    said("a", "TestSharedSkip", "    shared_test.go:7: first line\n"),
-    said("a", "TestSharedSkip", "    shared_test.go:8: skipped in a\n"),
-    ...[
-      ["pass", "a", "TestPass"],
-      ["fail", "a", "TestFail"],
-      ["skip", "a", "TestSkip"],
-      ["skip", "a", "TestSharedSkip"],
-      ["pass", "b", "TestSharedSkip"],
-      ["pass", "a", "TestSharedFail"],
-      ["fail", "b", "TestSharedFail"],
-      ["pass", "a", "TestParent/child"],
-      ["skip", "a", "TestSilentSkip"],
-    ].map(([Action, pkg, Test]) =>
-      JSON.stringify({ Action, Package: `example.test/fixture/${pkg}`, Test })
-    ),
-  ];
+    ["pass", "a", "TestPass"],
+    ["fail", "a", "TestFail"],
+    ["skip", "a", "TestSkip"],
+    ["skip", "a", "TestSharedSkip"],
+    ["pass", "b", "TestSharedSkip"],
+    ["pass", "a", "TestSharedFail"],
+    ["fail", "b", "TestSharedFail"],
+    ["pass", "a", "TestParent/child"],
+  ].map(([Action, pkg, Test]) =>
+    JSON.stringify({ Action, Package: `example.test/fixture/${pkg}`, Test })
+  );
   writeFileSync(log, `${events.join("\n")}\n`);
   const names = [
     "TestPass",
@@ -319,7 +280,6 @@ test("verdicts require top-level events, retain each package's worst result and 
     "TestSharedSkip",
     "TestSharedFail",
     "TestParent",
-    "TestSilentSkip",
   ];
   const result = Bun.spawnSync(
     [
@@ -336,10 +296,43 @@ test("verdicts require top-level events, retain each package's worst result and 
   );
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(
-    "TestPass\tPASS\t./a\t\nTestFail\tFAIL\t./a\t\nTestSkip\tSKIP\t./a\tskip_test.go:9: no database here\nTestMissing\tMISSING\tnone\t\n" +
-      "TestSharedSkip\tSKIP\t./a,./b\tshared_test.go:7: first line / shared_test.go:8: skipped in a\nTestSharedFail\tFAIL\t./a,./b\t\n" +
-      "TestParent\tMISSING\tnone\t\nTestSilentSkip\tSKIP\t./a\tno message\n"
+    "TestPass\tPASS\t./a\nTestFail\tFAIL\t./a\nTestSkip\tSKIP\t./a\nTestMissing\tMISSING\tnone\nTestSharedSkip\tSKIP\t./a,./b\nTestSharedFail\tFAIL\t./a,./b\nTestParent\tMISSING\tnone\n"
   );
+});
+
+test("a step's verdicts come out whole when its names pass the 128 KiB argument limit", () => {
+  const dir = scratch();
+  const log = join(dir, "step.log");
+  const names = Array.from(
+    { length: 3200 },
+    (_, index) => `TestANameListLongerThanOneArgument${String(index).padStart(5, "0")}`
+  );
+  const namesJSON = JSON.stringify(names);
+  expect(namesJSON.length).toBeGreaterThan(128 * 1024);
+  writeFileSync(
+    log,
+    `${names.map((Test) => JSON.stringify({ Action: "pass", Package: "example.test/fixture/a", Test })).join("\n")}\n`
+  );
+  const namesFile = join(dir, "names.json");
+  writeFileSync(namesFile, namesJSON);
+  // The names are read inside bash, as the runner holds them, since as an argument of bash they
+  // would meet the same limit before the runner did.
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      'source "$1"; daemon_go_results "$2" "$(cat "$3")" "$4"',
+      "_",
+      runner,
+      log,
+      namesFile,
+      "example.test/fixture",
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(names.map((name) => `${name}\tPASS\t./a\n`).join(""));
 });
 
 test("Go JSON events distinguish NUL output, printed pass lines and package results", () => {
@@ -387,7 +380,7 @@ func TestShared(t *testing.T) { t.Skip("skip") }
   );
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(
-    "TestShared\tSKIP\t./a,./b\tb_test.go:3: skip\nTestNeverRan\tMISSING\tnone\t\nTestOnlyA\tPASS\t./a\t\n"
+    "TestShared\tSKIP\t./a,./b\nTestNeverRan\tMISSING\tnone\nTestOnlyA\tPASS\t./a\n"
   );
 });
 
@@ -528,7 +521,7 @@ test("a verdict that omits a requested test is not evidence", () => {
     `#!/bin/bash
 case "$*" in
   *"objects describe"*) echo 1;;
-  *verdict.tsv*) printf '1\\tTestFirst\\tPASS\\t./internal/admit\\t\\n' > "\${@: -1}";;
+  *verdict.tsv*) printf '1\\tTestFirst\\tPASS\\t./internal/admit\\n' > "\${@: -1}";;
 esac
 `,
     { mode: 0o755 }
@@ -796,7 +789,7 @@ esac
 for arg; do last=$arg; done
 case "$*" in
   *"objects describe"*) echo 1;;
-  *verdict.tsv*) printf '1\\tTestExample\\tPASS\\t./internal/intake\\t\\n' > "$last";;
+  *verdict.tsv*) printf '1\\tTestExample\\tPASS\\t./internal/intake\\n' > "$last";;
   *run.json*) echo '{"step_exit_codes":[0]}' > "$last";;
   *step-1.log*|*step-1.stderr.log*) : > "$last";;
   *artifacts.tar*) echo ARTIFACT_STARTED >&2; read -r _ < "$RELEASE"; : > "$last";;
@@ -857,7 +850,7 @@ test("the client downloads the step's artifacts to its output directory", () => 
   mkdirSync(bin);
   mkdirSync(join(fixture, "artifacts"), { recursive: true });
   writeFileSync(join(fixture, "artifacts/evidence.txt"), "step evidence\n");
-  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\t\n");
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
   writeFileSync(join(fixture, "step-1.log"), "completed\n");
   writeFileSync(join(fixture, "step-1.stderr.log"), "");
@@ -951,102 +944,32 @@ esac
   expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
   expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
-  // Each verdict over two named tests, as the runner writes it, with what the client must print and
-  // exit; the skipped verdict's control is the same rows under --no-skips, which must fail.
-  const verdicts: ReadonlyArray<{
-    readonly name: string;
-    readonly rows: string;
-    readonly flags?: readonly string[];
-    readonly exit: number;
-    readonly says: readonly string[];
-    readonly never: readonly string[];
-  }> = [
-    {
-      name: "fail",
-      rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tFAIL\t./internal/intake\t\n",
-      exit: 1,
-      says: ["RESULT TestOther fail", "VERDICT fail"],
-      never: ["VERDICT pass", "VERDICT skipped"],
-    },
-    {
-      name: "missing",
-      rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tMISSING\tnone\t\n",
-      exit: 1,
-      says: ["RESULT TestOther missing packages=none", "VERDICT fail"],
-      never: ["VERDICT pass", "VERDICT unknown"],
-    },
-    {
-      name: "skipped",
-      rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tSKIP\t./internal/intake\tintake_test.go:12: no database here\n",
-      exit: 0,
-      says: [
-        "RESULT TestOther skip packages=./internal/intake",
-        "SKIPPED TestOther packages=./internal/intake: intake_test.go:12: no database here",
-        "VERDICT skipped: 1 skipped, none failed",
-      ],
-      never: ["VERDICT pass", "VERDICT fail"],
-    },
-    {
-      name: "skipped-under-no-skips",
-      rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tSKIP\t./internal/intake\tintake_test.go:12: no database here\n",
-      flags: ["--no-skips"],
-      exit: 1,
-      says: [
-        "SKIPPED TestOther packages=./internal/intake: intake_test.go:12: no database here",
-        "VERDICT fail: 1 skipped under --no-skips",
-      ],
-      never: ["VERDICT pass", "VERDICT skipped"],
-    },
-    {
-      name: "skipped-and-failed",
-      rows: "1\tTestArtifact\tFAIL\t./internal/intake\t\n1\tTestOther\tSKIP\t./internal/intake\tintake_test.go:12: no database here\n",
-      exit: 1,
-      says: ["SKIPPED TestOther", "VERDICT fail"],
-      never: ["VERDICT pass", "VERDICT skipped"],
-    },
-    {
-      name: "unknown",
-      rows: "1\tTestArtifact\tMISSING\tnone\t\n1\tTestOther\tMISSING\tnone\t\n",
-      exit: 3,
-      says: ["RESULT TestArtifact missing", "VERDICT unknown: no requested test ran to a result"],
-      never: ["VERDICT pass", "VERDICT fail"],
-    },
-    {
-      name: "skip-without-a-message",
-      rows: "1\tTestArtifact\tPASS\t./internal/intake\t\n1\tTestOther\tSKIP\t./internal/intake\t\n",
-      exit: 3,
-      says: [],
-      never: ["VERDICT"],
-    },
-  ];
-  for (const verdict of verdicts) {
-    writeFileSync(join(fixture, "verdict.tsv"), verdict.rows);
-    const answered = client(
+  for (const verdict of ["FAIL", "SKIP", "MISSING"]) {
+    writeFileSync(
+      join(fixture, "verdict.tsv"),
+      `1\tTestArtifact\t${verdict}\t${verdict === "MISSING" ? "none" : "./internal/intake"}`
+    );
+    const failed = client(
       repo,
       [
-        ...(verdict.flags ?? []),
         "--ref",
         "HEAD",
         "--step",
-        "packages/daemon:./internal/intake:TestArtifact,TestOther",
+        "packages/daemon:./internal/intake:TestArtifact",
         "--session",
         "abc",
         "--session-title",
         "fixture",
         "--out",
-        join(dir, verdict.name),
+        join(dir, verdict),
       ],
       { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
     );
-    const stdout = answered.stdout.toString();
-    expect({ verdict: verdict.name, exit: answered.exitCode }).toEqual({
-      verdict: verdict.name,
-      exit: verdict.exit,
-    });
-    for (const line of verdict.says) expect(stdout).toContain(line);
-    for (const line of verdict.never) expect(stdout).not.toContain(line);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
+    expect(failed.stdout.toString()).toContain("VERDICT fail");
   }
-  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\t\n");
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
   const broken = client(
     repo,
@@ -1237,13 +1160,12 @@ test("dry-run carries steps, environment and race into its Job", () => {
     { name: "LEGION_COMPLEX", value: callerEnv.LEGION_COMPLEX },
   ]);
   const env = parsed.spec.template.spec.containers[0]?.env ?? [];
-  expect(env.find((entry) => entry.name === "CONFIG")).toBeUndefined();
-  const configText = readFileSync(join(out, "config.json"));
-  expect(env.find((entry) => entry.name === "CONFIG_GENERATION")?.value).toBe("none");
+  const configText = readFileSync(join(out, "config.json"), "utf8");
   expect(env.find((entry) => entry.name === "CONFIG_SHA256")?.value).toBe(
-    createHash("sha256").update(configText).digest("hex")
+    new Bun.CryptoHasher("sha256").update(configText).digest("hex")
   );
-  const config = JSON.parse(configText.toString());
+  expect(env.find((entry) => entry.name === "CONFIG")).toBeUndefined();
+  const config = JSON.parse(configText);
   expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
   expect(config.steps).toEqual([
@@ -1270,56 +1192,6 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(second.exitCode).toBe(0);
   const secondConfig = JSON.parse(readFileSync(join(secondOut, "config.json"), "utf8"));
   expect(secondConfig.run).not.toBe(config.run);
-});
-
-test("dry-run carries test lists past the kernel's limit on one argument", () => {
-  const dir = scratch();
-  const repo = checkout(dir);
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
-    mode: 0o755,
-  });
-  // The comma list fits in one argument but its JSON does not; the file's list fits in neither.
-  const commaNames = Array.from(
-    { length: 6500 },
-    (_, i) => `TestCommaName${String(i).padStart(5, "0")}`
-  );
-  const fileNames = Array.from(
-    { length: 5000 },
-    (_, i) => `TestAFileListedNameLongEnoughToPassTheLimit${String(i).padStart(5, "0")}`
-  );
-  const list = join(dir, "tests.txt");
-  writeFileSync(list, `${fileNames.join("\n")}\n`);
-  const out = join(dir, "out");
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      `packages/daemon:./internal/admit:${commaNames.join(",")}`,
-      "--step",
-      `packages/daemon:./internal/intake:@${list}`,
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--dry-run",
-      "--out",
-      out,
-    ],
-    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
-  );
-  expect(result.stderr.toString()).toBe("");
-  expect(result.exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
-    { dir: "packages/daemon", packages: ["./internal/admit"], tests: commaNames },
-    { dir: "packages/daemon", packages: ["./internal/intake"], tests: fileNames },
-  ]);
-  const manifest = readFileSync(join(out, "job.yaml"), "utf8");
-  expect(manifest).not.toContain("TestCommaName");
-  expect(manifest).not.toContain("TestAFileListedName");
 });
 
 /**
@@ -1423,6 +1295,47 @@ echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
   expect(existsSync(join(work, "bin", "nats-server"))).toBe(false);
   expect(existsSync(join(dir, "out", "artifacts", "go-ran.txt"))).toBe(false);
 });
+test("a step list past the 128 KiB argument limit reaches the Job's configuration whole", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  // Each step stays under the limit, as one argument must; together they pass it.
+  const steps = Array.from({ length: 5 }, (_, step) =>
+    Array.from(
+      { length: 800 },
+      (_, index) => `TestAStepListLongerThanOneArgumentMayBe_${step}_${index}`
+    )
+  );
+  const listed = steps.flat();
+  expect(listed.join(",").length).toBeGreaterThan(128 * 1024);
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      ...steps.flatMap((tests) => [
+        "--step",
+        `packages/daemon:./internal/admit:${tests.join(",")}`,
+      ]),
+      "--session",
+      "abc",
+      "--dry-run",
+      "--out",
+      out,
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
+  expect(config.steps.flatMap((step: { tests: string[] }) => step.tests)).toEqual(listed);
+  // The client checks each of the 4,000 names in bash, which takes seconds on a busy runner.
+}, 60_000);
 
 test("a later step cannot change an earlier verdict or step status", () => {
   const dir = scratch();
@@ -1463,7 +1376,7 @@ printf '%s\\n' "$*" >> "$LEGION_GO_JOB_ARTIFACTS/args.txt"
 case "$*" in
   *TestFirst*) echo '{"Action":"skip","Package":"example.test/daemon/internal/admit","Test":"TestFirst"}';;
   *TestSecond*)
-    if [ -f "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending" ]; then printf '1\\tTestFirst\\tPASS\\t./internal/admit\\t\\n' > "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending"; fi
+    if [ -f "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending" ]; then printf '1\\tTestFirst\\tPASS\\t./internal/admit\\n' > "$LEGION_GO_JOB_ARTIFACTS/../verdict.pending"; fi
     if [ -f "$LEGION_GO_JOB_ARTIFACTS/../step-statuses.jsonl" ]; then printf '0\\n' > "$LEGION_GO_JOB_ARTIFACTS/../step-statuses.jsonl"; fi
     echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestSecond"}'; exit 1;;
   *TestThird*) echo '{"Action":"fail","Package":"example.test/daemon/internal/intake","Test":"TestThird"}'; exit 1;;
@@ -1522,7 +1435,7 @@ esac`
   ).toBe(true);
   expect(readFileSync(join(remote, "artifacts/cgo.txt"), "utf8")).toBe("1\n1\n1\n");
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    "1\tTestFirst\tSKIP\t./internal/admit\tno message\n2\tTestSecond\tPASS\t./internal/intake\t\n3\tTestThird\tFAIL\t./internal/intake\t\n"
+    "1\tTestFirst\tSKIP\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n3\tTestThird\tFAIL\t./internal/intake\n"
   );
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
     rolsuper: true,
@@ -1719,9 +1632,7 @@ test("a failed log writer produces no verdict", () => {
     `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; else echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestLog"}'; fi\n`,
     { mode: 0o755 }
   );
-  writeFileSync(join(bin, "tee"), '#!/bin/sh\nfor last; do :; done\n: > "$last"\nexit 1\n', {
-    mode: 0o755,
-  });
+  writeFileSync(join(bin, "tee"), '#!/bin/sh\n: > "$1"\nexit 1\n', { mode: 0o755 });
   writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
   const config = join(dir, "run.json");
   writeFileSync(
@@ -1743,76 +1654,6 @@ test("a failed log writer produces no verdict", () => {
   expect(result.exitCode).toBe(3);
   expect(result.stderr.toString()).toContain("could not write its log");
   expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
-});
-
-test("a test list past one argument's limit runs as several go test commands", () => {
-  const dir = scratch();
-  const bin = join(dir, "bin");
-  const out = join(dir, "out");
-  const remote = join(dir, "remote");
-  mkdirSync(bin);
-  mkdirSync(remote);
-  fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  // The stand-in answers for each name its -run pattern lists and fails the one in FAILING.
-  writeFileSync(
-    join(bin, "go"),
-    `#!/bin/bash
-if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
-while [ "$1" != -run ]; do shift; done
-printf '%s\\n' "\${#2}" >> "$LEGION_GO_JOB_ARTIFACTS/run-lengths.txt"
-pattern=\${2#^(}; pattern=\${pattern%)\\$}
-IFS='|' read -r -a names <<< "$pattern"
-status=0
-for name in "\${names[@]}"; do
-  if [ "$name" = "$FAILING" ]; then action=fail; status=1; else action=pass; fi
-  printf '{"Action":"%s","Package":"example.test/daemon/internal/intake","Test":"%s"}\\n' "$action" "$name"
-done
-exit "$status"
-`,
-    { mode: 0o755 }
-  );
-  writeFileSync(
-    join(bin, "gcloud"),
-    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n',
-    { mode: 0o755 }
-  );
-  const names = Array.from(
-    { length: 5000 },
-    (_, i) => `TestAListedNameLongEnoughToPassTheKernelLimit${String(i).padStart(5, "0")}`
-  );
-  const failing = names[2500] ?? "";
-  const config = join(dir, "run.json");
-  writeFileSync(
-    config,
-    JSON.stringify({
-      env: {},
-      nats: false,
-      race: false,
-      timeout: "60m",
-      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: names }],
-    })
-  );
-  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
-    cwd: root,
-    env: { ...process.env, FAILING: failing, PATH: `${bin}:${process.env.PATH}` },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  expect(result.stderr.toString()).toBe("");
-  expect(result.exitCode).toBe(0);
-  const lengths = readFileSync(join(remote, "artifacts/run-lengths.txt"), "utf8")
-    .trim()
-    .split("\n")
-    .map(Number);
-  expect(lengths.length).toBe(3);
-  expect(Math.max(...lengths)).toBeLessThan(128 * 1024);
-  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    names
-      .map((name) => `1\t${name}\t${name === failing ? "FAIL" : "PASS"}\t./internal/intake\t\n`)
-      .join("")
-  );
-  expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).step_exit_codes).toEqual([1]);
 });
 
 test("the race option reaches go test with cgo enabled", () => {
@@ -1856,6 +1697,6 @@ test("the race option reaches go test with cgo enabled", () => {
     "1 -C packages/daemon test -json -count=1 -timeout 60m -race"
   );
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    "1\tTestRace\tPASS\t./internal/intake\t\n"
+    "1\tTestRace\tPASS\t./internal/intake\n"
   );
 });

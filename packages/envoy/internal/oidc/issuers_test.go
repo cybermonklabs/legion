@@ -208,3 +208,71 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 		})
 	}
 }
+
+// A verifier set verifies each issuer's token with that issuer's verifier and answers its name,
+// and reads nothing of the other issuer for it. A token whose iss names no issuer of the set is
+// ErrIssuer, and a bearer whose claim set cannot be read is ErrMalformed, each reading no issuer.
+// A token of an issuer whose discovery document cannot be read is ErrIssuerUnavailable while the
+// other issuer's tokens still verify, and Discovered holds only once every issuer is read.
+func TestAVerifierSetVerifiesEachIssuersTokenAndNamesItsIssuer(t *testing.T) {
+	first, second := oidctest.New(t), oidctest.New(t)
+	firstKey, secondKey := first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
+	named := func(firstIssuer, secondIssuer *oidctest.Issuer) *VerifierSet {
+		return NewVerifierSet([]NamedIssuer{{Name: "first", URL: firstIssuer.URL()}, {Name: "second", URL: secondIssuer.URL()}}, testAudience, WithWaitArm(testwait.BoundArm(t)))
+	}
+	set := named(first, second)
+	ctx := context.Background()
+	name, claims, err := set.Verify(ctx, first.Mint(t, firstKey, first.Claims(testSubject, testAudience)))
+	if err != nil || name != "first" || claims.Subject != testSubject {
+		t.Fatalf("Verify(the first issuer's token) = %q, %q, %v; want first, %s", name, claims.Subject, err, testSubject)
+	}
+	if got := reads(second); got != [2]int{} {
+		t.Fatalf("the first issuer's token read the second issuer's discovery document and key set %v times, want none", got)
+	}
+	if set.Discovered() {
+		t.Fatal("Discovered() = true while the second issuer is unread, want false")
+	}
+	if name, _, err := set.Verify(ctx, second.Mint(t, secondKey, second.Claims(testSubject, testAudience))); err != nil || name != "second" {
+		t.Fatalf("Verify(the second issuer's token) = %q, %v; want second", name, err)
+	}
+	if !set.Discovered() {
+		t.Fatal("Discovered() = false once both issuers are read, want true")
+	}
+
+	third := oidctest.New(t)
+	thirdKey := third.PublishKey(t, "signing-key")
+	if _, _, err := set.Verify(ctx, third.Mint(t, thirdKey, third.Claims(testSubject, testAudience))); !errors.Is(err, ErrIssuer) {
+		t.Fatalf("Verify(a token of an issuer the set does not name) = %v, want ErrIssuer", err)
+	}
+	if _, _, err := set.Verify(ctx, "header.payload.signature"); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Verify(a bearer whose claim set cannot be read) = %v, want ErrMalformed", err)
+	}
+	if got := reads(third); got != [2]int{} {
+		t.Fatalf("an issuer the set does not name was read %v times, want none", got)
+	}
+
+	down, up := oidctest.New(t), oidctest.New(t)
+	downKey, upKey := down.PublishKey(t, "signing-key"), up.PublishKey(t, "signing-key")
+	down.FailDiscovery(http.StatusServiceUnavailable)
+	outage := named(down, up)
+	if _, _, err := outage.Verify(ctx, down.Mint(t, downKey, down.Claims(testSubject, testAudience))); !errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("Verify(a token of an issuer that cannot be read) = %v, want ErrIssuerUnavailable", err)
+	}
+	if name, _, err := outage.Verify(ctx, up.Mint(t, upKey, up.Claims(testSubject, testAudience))); err != nil || name != "second" {
+		t.Fatalf("Verify(the other issuer's token while the first cannot be read) = %q, %v; want second", name, err)
+	}
+}
+
+// A verifier set keeps each issuer's name with its verifier when it is built: reordering the slice
+// it was built from afterwards changes no name a token is answered with, so a token of the second
+// issuer is never answered as the first's, whose reader entries it would then match.
+func TestAVerifierSetKeepsTheNamesItWasBuiltWith(t *testing.T) {
+	first, second := oidctest.New(t), oidctest.New(t)
+	secondKey := second.PublishKey(t, "signing-key")
+	issuers := []NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}
+	set := NewVerifierSet(issuers, testAudience, WithWaitArm(testwait.BoundArm(t)))
+	slices.Reverse(issuers)
+	if name, _, err := set.Verify(context.Background(), second.Mint(t, secondKey, second.Claims(testSubject, testAudience))); err != nil || name != "second" {
+		t.Fatalf("Verify(the second issuer's token) after its slice was reordered = %q, %v; want second", name, err)
+	}
+}

@@ -3,45 +3,30 @@
 set -euo pipefail
 
 
-# daemon_go_results prints, for each requested name, its result, the packages that emitted one and,
-# for a skip, what the test said in the packages where it skipped (its last five lines there, the
-# t.Skip message among them).
 daemon_go_results() {
   local log=$1 names=$2 module=$3
+  # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
+  # from a file.
   jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" '
+    $names[0] as $names |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
-    def said:
-      (.Output // "") | rtrimstr("\n") |
-      select(test("^(=== (RUN|PAUSE|CONT|NAME)|--- (PASS|FAIL|SKIP))") | not) | sub("^\\s+"; "");
-    $names[0] as $names |
-    ($names | map({key: ., value: true}) | from_entries) as $wanted |
-    (reduce inputs as $event ({ranks: {}, said: {}};
+    (reduce inputs as $event ({};
       if ($event | type) == "object" and
          ($event.Test | type) == "string" and ($event.Package | type) == "string" and
-         $wanted[$event.Test] == true
+         (["pass", "skip", "fail"] | index($event.Action)) != null and
+         ($names | index($event.Test)) != null
       then
-        if (["pass", "skip", "fail"] | index($event.Action)) != null then
-          (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
-          .ranks[$event.Test][$event.Package] = ([.ranks[$event.Test][$event.Package] // 0, $rank] | max)
-        elif $event.Action == "output" then
-          [$event | said | select(length > 0)] as $line |
-          if $line == [] then . else
-            .said[$event.Test][$event.Package] = (((.said[$event.Test][$event.Package] // []) + $line) | .[-5:])
-          end
-        else . end
-      else . end)) as $state |
+        (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
+        .[$event.Test][$event.Package] = ([.[$event.Test][$event.Package] // 0, $rank] | max)
+      else . end)) as $results |
     $names[] as $name |
-    ($state.ranks[$name] // {}) as $packages |
+    ($results[$name] // {}) as $packages |
     ([$packages[]] | max // 0) as $rank |
     ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
-    (if $rank != 2 then "" else
-      [$packages | to_entries[] | select(.value == 2) | ($state.said[$name][.key] // []) | join(" / ")] |
-      map(select(length > 0)) | join(" | ") | if length == 0 then "no message" else . end
-    end) as $message |
-    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where, $message] | @tsv
+    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where] | @tsv
   ' "$log"
 }
 
@@ -130,41 +115,23 @@ daemon_go_main() {
     local module names
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     names=$(jq -c '.tests' <<<"$step")
-    local pattern test_name
-    local -a race=() patterns=()
-    # go test hands -run to each test binary as one argument, which the kernel caps at 128 KiB
-    # (MAX_ARG_STRLEN), so a long test list runs as several go test commands.
-    pattern=''
-    for test_name in "${tests[@]}"; do
-      if [ -z "$pattern" ]; then
-        pattern=$test_name
-      elif [ $((${#pattern} + 1 + ${#test_name})) -gt 100000 ]; then
-        patterns+=("$pattern")
-        pattern=$test_name
-      else
-        pattern+="|$test_name"
-      fi
-    done
-    patterns+=("$pattern")
+    local pattern
+    local -a race=()
+    pattern=$(IFS='|'; echo "${tests[*]}")
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
-    : >"$out/step-$n.log"
-    : >"$out/step-$n.stderr.log"
-    status=0
-    for pattern in "${patterns[@]}"; do
-      # A test can print a framing byte itself; the shared process identity remains trusted.
-      set +e
-      env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>>"$out/step-$n.stderr.log" | tee -a "$out/step-$n.log"
-      local -a statuses=("${PIPESTATUS[@]}")
-      set -e
-      [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
-      [ "$status" -ne 0 ] || status=${statuses[0]}
-    done
+    # A test can print a framing byte itself; the shared process identity remains trusted.
+    set +e
+    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    local -a statuses=("${PIPESTATUS[@]}")
+    set -e
+    [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
+    status=${statuses[0]}
     step_codes+=("$status")
     gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
     gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
     daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
-    while IFS=$'\t' read -r name result where message; do
-      printf -v row '%s\t%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where" "$message"
+    while IFS=$'\t' read -r name result where; do
+      printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
