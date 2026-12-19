@@ -994,10 +994,11 @@ export async function readKeptRows(
   artifactId: string,
   login: string | undefined
 ): Promise<{ rows: KeptRow[]; unread: boolean }> {
-  const { stored, unread } = await readStored((database) =>
-    readDocumentRows(database, artifactId)
-  );
-  return { rows: withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow), unread };
+  const { stored, unread } = await readStored((database) => readDocumentRows(database, artifactId));
+  return {
+    rows: withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow),
+    unread,
+  };
 }
 
 /** Deletes the row of each edit `keys` names in IndexedDB, in one transaction (`deleteEdits`), and
@@ -1025,10 +1026,7 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
         )
       )
     );
-    if (
-      !deleted &&
-      [...named].some((edit) => copiesOfStored.has(edit) || !inMemory.has(edit))
-    ) {
+    if (!deleted && [...named].some((edit) => copiesOfStored.has(edit) || !inMemory.has(edit))) {
       throw new Error("IndexedDB refused to open.");
     }
     for (const edit of named) {
