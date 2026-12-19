@@ -777,6 +777,16 @@ export function routeRows(perRow: number): ReviewedRoute[][] {
   return rows;
 }
 
+/** The bound of every wait of `waitForRouteSettled` and `waitForRouteDrawn`: none of their own.
+ *  Playwright reads a `timeout` of 0 as no deadline of the assertion's own, so the row's own
+ *  timeout ends the wait and reports the failure, with the assertion's message, which names the
+ *  route. By default that timeout is 60000 ms; a layout row's is `layoutRowTimeoutMs`,
+ *  `Math.max(60_000, readings * 6_000)`, which gives some layout rows 90 to 120 s. The project's
+ *  15 s `expect.timeout` would be a clock of the wait's own: on a loaded machine a page that
+ *  settles in 16 s then fails its row before any comparison runs, which is a reading of the
+ *  machine's load and not of the page. */
+const settleBound = { timeout: 0 } as const;
+
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
  *  A page that drew is a page whose first frame reached the screen. A page that settled is one
@@ -819,20 +829,27 @@ export function routeRows(perRow: number): ReviewedRoute[][] {
  *  `e2e/layout-measure.stub.e2e.ts`, which times this wait) waits for neither: not for the ring,
  *  a shadow that moves no box, and not for a window, but until no element carries the mark the
  *  app puts on the number while a read of it is out, with nothing that moves the number in
- *  flight (`waitForInboxCountUnmarked`). */
+ *  flight (`waitForInboxCountUnmarked`).
+ *
+ *  It has no clock of its own. Each of its waits ends when the fact it reads holds, or at the
+ *  row's own timeout, which ends it naming this route (`settleBound` above). A page that a busy
+ *  machine draws slowly is still drawn and compared; only a page that never settles fails. */
 export async function waitForRouteSettled(
   page: Page,
-  route: Pick<ReviewedRoute, "ready">,
+  route: Pick<ReviewedRoute, "name" | "ready">,
   requests: PageRequests
 ): Promise<void> {
   await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
-      await waitForInboxCountUnmarked(page, requests.inFlight);
+      await waitForInboxCountUnmarked(page, route, requests.inFlight);
       return;
     case "server":
-      await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
-      await waitForInboxCountQuiet(page, requests.inFlight);
+      await expect(
+        page.locator('[data-testid="artifact-header"].ring-2'),
+        `${route.name} kept an artifact header's landing ring`
+      ).toHaveCount(0, settleBound);
+      await waitForInboxCountQuiet(page, route, requests.inFlight);
       return;
     default:
       throw new Error(
@@ -847,15 +864,18 @@ export async function waitForRouteSettled(
  *  on this alone: the sweep of `e2e/scroll-box-names.e2e.ts`, which reads each box that scrolls,
  *  its role and its name. The ring is a shadow and the number is a link's words; neither adds,
  *  removes or names a box that scrolls, so the number's quiet window would hold the sweep half a
- *  second a page for nothing it reads. */
+ *  second a page for nothing it reads. Like it, it has no clock of its own (`settleBound`). */
 export async function waitForRouteDrawn(
   page: Page,
-  route: Pick<ReviewedRoute, "ready">
+  route: Pick<ReviewedRoute, "name" | "ready">
 ): Promise<void> {
   for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
+    await expect(locator, `${route.name} did not draw its ready fact`).toBeVisible(settleBound);
   }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await expect(
+    page.locator("[data-markdown-pending]"),
+    `${route.name} kept a body that waits for its formatting`
+  ).toHaveCount(0, settleBound);
 }
 
 /** How long the Inbox number of a page a real server answers has to hold one value, with nothing
@@ -1002,8 +1022,16 @@ export function topBarInboxBadge(page: Page): Locator {
  *  that will change it is in flight; an idle network alone is not enough either, because the
  *  refetch a write causes is sent only once the socket's event arrives, and nothing marks the
  *  number before that refetch starts. So both are asked for, and the window restarts whenever
- *  either fails. The requests in flight come from `inFlight`. */
-async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): Promise<void> {
+ *  either fails. The requests in flight come from `inFlight`.
+ *
+ *  The window is a span the number has to hold, not a deadline: a slow machine makes it start
+ *  later and never fails the row. What ends the wait is the number holding, or the row's own
+ *  timeout (`settleBound`), whose failure names `route`. */
+async function waitForInboxCountQuiet(
+  page: Page,
+  route: Pick<ReviewedRoute, "name">,
+  inFlight: InFlightRequests
+): Promise<void> {
   const count = wideLayout(page) ? railInboxLink(page) : topBarInboxBadge(page);
   let held: string | undefined;
   let heldSince = Date.now();
@@ -1019,8 +1047,9 @@ async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): P
         return Date.now() - heldSince;
       },
       {
+        ...settleBound,
         intervals: [100],
-        message: `the Inbox number did not hold one value for ${INBOX_COUNT_QUIET_MS}ms with none of its requests in flight`,
+        message: `${route.name}: the Inbox number did not hold one value for ${INBOX_COUNT_QUIET_MS}ms with none of its requests in flight`,
       }
     )
     .toBeGreaterThanOrEqual(INBOX_COUNT_QUIET_MS);
@@ -1058,8 +1087,14 @@ async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): P
  *  tick before its mark is drawn, and the tracker may not have heard of that request yet, so a
  *  poll inside that tick reads nothing in flight and nothing marked. The next poll comes at least
  *  one interval later (20 ms or more), longer than that tick and than the tracker's latency, so
- *  it reads the request or the mark; the wait answers only on two final readings in a row. */
-async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests): Promise<void> {
+ *  it reads the request or the mark; the wait answers only on two final readings in a row. What
+ *  ends the wait is those readings, or the row's own timeout (`settleBound`), whose failure names
+ *  `route`. */
+async function waitForInboxCountUnmarked(
+  page: Page,
+  route: Pick<ReviewedRoute, "name">,
+  inFlight: InFlightRequests
+): Promise<void> {
   const marked = page.locator(INBOX_COUNT_PENDING);
   let finalBefore = false;
   await expect
@@ -1082,9 +1117,10 @@ async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests)
         return "final";
       },
       {
+        ...settleBound,
         // Short at first, so a number that is final early is read early, then every 100 ms.
         intervals: [20, 50, 100],
-        message: `the Inbox number stayed marked ${INBOX_COUNT_PENDING}, or a request that feeds it stayed in flight`,
+        message: `${route.name}: the Inbox number stayed marked ${INBOX_COUNT_PENDING}, or a request that feeds it stayed in flight`,
       }
     )
     .toBe("final");

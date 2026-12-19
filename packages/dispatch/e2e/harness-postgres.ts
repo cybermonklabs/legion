@@ -37,15 +37,24 @@
  *  With `DISPATCH_E2E_PG_STALL_DIR` set, each provider builds e2e/fsync-stall.c into that
  *  directory and starts every server with it preloaded, at the same path, so a row can make the
  *  disk stop answering (e2e/disk-stall.ts). */
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
-import { Interrupted } from "./local-instance-support";
+import { reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
+import { announceWait, Interrupted, interruptedBefore } from "./local-instance-support";
 import { sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
@@ -176,8 +185,6 @@ async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
   return [`max_connections=${await maxConnections}`, ...settings];
 }
-/** How long a stack's server may take to answer `select 1`. */
-const readyMs = 120_000;
 /** The port a stack's server is told, which names its socket file (`.s.PGSQL.5432`) in the
  *  stack's own socket directory and binds nothing: each server listens on no TCP address. */
 const socketPort = 5432;
@@ -223,8 +230,9 @@ export interface StackPostgres {
  *  whose socket file would pass `socketPathLimit` is refused too, naming the path and its length:
  *  the binaries provider's own `pg_ctl` says so at once, but the image provider's server binds
  *  the path inside its container, where nothing this process reads says why, so the run would
- *  otherwise spend `ready`'s {@link readyMs} on a server that can never answer and then show
- *  psql's "too long" from the host side. Exported for `__tests__/harness-postgres-darwin.test.ts`,
+ *  otherwise wait in `ready`, which keeps no bound of its own, on a server that can never answer
+ *  until the caller's deadline ended it, with psql's "too long" from the host side as the last
+ *  try's refusal. Exported for `__tests__/harness-postgres-darwin.test.ts`,
  *  which holds both refusals: a start would reach this only after `go` has printed the connection
  *  limit and docker has pulled, which is minutes of work this says nothing about. */
 export function socketUrl(user: string, database: string, socketDirectory: string): string {
@@ -260,7 +268,7 @@ async function stackOf(
   try {
     return await started();
   } catch (error) {
-    if (signal?.aborted === true) throw new Interrupted();
+    if (signal?.aborted === true) throw error instanceof Interrupted ? error : new Interrupted();
     throw error;
   }
 }
@@ -270,50 +278,243 @@ async function stackOf(
  *  is its container's process 1, read from the first line of its `postmaster.pid`: the image's
  *  entrypoint first runs a server of its own on the same socket to make the database, stops it,
  *  and only then hands the container to the server it was given. A server on a TCP port the
- *  entrypoint's own never listens on was the only one to answer there; on the socket both do. */
+ *  entrypoint's own never listens on was the only one to answer there; on the socket both do.
+ *
+ *  The wait has no bound of its own, as the harness's wait for its listeners has none (`serving`
+ *  in e2e/harness-start.ts says why): how long a server takes to come up is the machine's, and a
+ *  fixed bound fails a start that is only slow, under a caller whose own deadline is far away. It
+ *  ends on the answer; on the server's end, which `gone` reads after each try that failed, with
+ *  the last try's error; on a psql that cannot be started at all, such as one that is not on
+ *  PATH, which no later try can change; or on the caller's abort (`signal`), whose Interrupted
+ *  names the server it waited for (`interruptedBefore`). A try that never returns, a server that
+ *  takes the connection and never answers, is ended by that abort too, since the psql it runs
+ *  takes the signal. It writes when the wait begins and ends (`announceWait`; `what` names the
+ *  stack). */
 async function ready(
   url: string,
   what: string,
+  gone: () => boolean,
   signal?: AbortSignal,
   pidOne = false
 ): Promise<void> {
-  const deadline = Date.now() + readyMs;
-  for (;;) {
-    let failure: unknown;
-    try {
-      const statement = pidOne
-        ? "select split_part(pg_read_file('postmaster.pid'), chr(10), 1)"
-        : "select 1";
-      const answer = (await sqlAt(url, [statement], signal)).trim();
-      if (!pidOne || answer === "1") return;
-      failure = `the server that answers is process ${answer}, the entrypoint's own, not process 1`;
-    } catch (error) {
-      // The psql above was killed by the signal, or the one before it was: a stopping run waits
-      // out none of the deadline that is left.
-      if (signal?.aborted === true) throw new Interrupted();
-      failure = error instanceof Error ? error.message : String(error);
+  const statement = pidOne
+    ? "select split_part(pg_read_file('postmaster.pid'), chr(10), 1)"
+    : "select 1";
+  const asked = pidOne ? "the pid of the server that answers" : "select 1";
+  const [answers, answered] = pidOne
+    ? ["answers as its container's process 1", "answered as its container's process 1"]
+    : ["answers select 1", "answered select 1"];
+  const since = Date.now();
+  const waited = announceWait("e2e/harness-postgres.ts", `${what} ${answers}`);
+  try {
+    for (;;) {
+      try {
+        const answer = (await sqlAt(url, [statement], signal)).trim();
+        // A server that answers as another process than 1 is the entrypoint's own, which stops
+        // before the container's server starts, so the wait goes on.
+        if (!pidOne || answer === "1") return;
+      } catch (error) {
+        // The psql above was killed by the signal, or the one before it was.
+        if (signal?.aborted === true) throw interruptedBefore(`${what} ${answered}`, since);
+        // A psql that ran and failed has a numeric exit `code`; one that could not be started has
+        // the spawn's own (ENOENT, EACCES), which every later try would meet again.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (typeof code === "string" && code !== "ABORT_ERR") {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: psql, which asks ${what} for ${asked}, could ` +
+              `not be started: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+        if (gone()) {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: ${what} stopped before it ${answered}: ` +
+              `${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+      // An abort ends the pause at once, and the next try's psql, given an aborted signal, fails
+      // before it starts, which the branch above names.
+      await sleep(200, undefined, { signal }).catch(() => {});
     }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: ${what} did not answer within ` +
-          `${readyMs / 1000} s: ${String(failure)}`
+  } finally {
+    waited();
+  }
+}
+
+/** Whether the postmaster of the cluster in `data` has ended: the pid its `postmaster.pid` names,
+ *  read once here, after `pg_ctl -w start` returned, is no running process, or there was no
+ *  file to read. The postmaster is no child of this process (`pg_ctl` starts it as a daemon), so
+ *  its pid is the one handle there is. */
+function postmasterGone(data: string): () => boolean {
+  let pid = Number.NaN;
+  try {
+    pid = Number(readFileSync(join(data, "postmaster.pid"), "utf8").split("\n")[0]);
+  } catch {
+    // No file: the server that `pg_ctl` started has already gone.
+  }
+  return () => {
+    if (!Number.isInteger(pid) || pid <= 0) return true;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  };
+}
+
+/** The `-t` every `pg_ctl -w start` here is given, in seconds: a year. pg_ctl has no wait without
+ *  a limit, and its default limit, `PGCTLTIMEOUT` or 60 s, is a wall-clock bound on how long a
+ *  server takes to come up, which is the machine's (`ready` says why the harness keeps none). With
+ *  this limit its clock decides nothing: the wait ends when the server takes connections, or when
+ *  its postmaster has died, both of which pg_ctl reads itself, or on the caller's abort, which
+ *  ends the pg_ctl and the postmaster it started (`startCluster`). */
+const pgCtlStartWait = String(365 * 24 * 60 * 60);
+
+/** Kills, with SIGKILL, every process that serves the cluster in `data`: a `postgres -D <data>`,
+ *  read from `/proc/<pid>/cmdline`. It is the Linux backstop for the one case `startCluster`'s
+ *  SIGINT does not reach: a pg_ctl that the abort ended after it forked the postmaster and before
+ *  it installed the handler that passes SIGINT on (pg_ctl.c, `do_start`). That postmaster runs in a
+ *  session of its own, so it outlives its pg_ctl, and it may not have written `postmaster.pid`
+ *  yet, which leaves `pg_ctl stop` nothing to stop. A postmaster's children rewrite their command
+ *  lines, so this finds the postmaster alone, and its death ends them. A machine with no `/proc`
+ *  has no such backstop, and a postmaster that is still between its fork and its exec when the
+ *  table is read is not found either; both cases need the abort to land in pg_ctl's first
+ *  instants. */
+function killServersOf(data: string): void {
+  let pids: string[];
+  try {
+    pids = readdirSync("/proc").filter((entry) => /^\d+$/.test(entry));
+  } catch {
+    return;
+  }
+  for (const pid of pids) {
+    let argv: string[];
+    try {
+      argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    } catch {
+      continue;
+    }
+    const at = argv.indexOf("-D");
+    if (at < 0 || argv[at + 1] !== data || !(argv[0] ?? "").endsWith("postgres")) continue;
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {
+      // gone already
+    }
+  }
+}
+
+/** The reaper's key of the cluster in `data` (e2e/harness-reaper.ts). */
+function clusterKey(data: string): string {
+  return `Postgres ${data}`;
+}
+
+/** How many of a log's last lines a failure quotes. */
+const logTailLines = 20;
+
+/** One process `startLogged` started: its pid, which the reaper is handed, and its end. */
+interface LoggedStart {
+  readonly pid: number | undefined;
+  /** Settles once the process has exited 0; rejects naming the command, its exit and the last
+   *  lines of its log otherwise. */
+  readonly ended: Promise<void>;
+}
+
+/** Starts `file` with `args`, its stdout and stderr appended to `log`. `env`, `signal` and
+ *  `killSignal` mean what `execFile`'s options of those names mean: `signal`'s abort sends the
+ *  process `killSignal`, SIGTERM where none is given. `ended` settles at the process's exit, an
+ *  aborted one's too, so whatever the caller runs once it has settled finds the process gone:
+ *  the abort is passed on here rather than through `spawn`'s own `signal`, whose `error` event
+ *  comes at the abort itself, before the process has acted on the signal.
+ *
+ *  WHY A FILE AND NOT A PIPE. A process whose output is a pipe this process reads - `execFile`'s
+ *  stdout, a unix socket - cannot write once this process is gone: on Linux it dies of SIGPIPE
+ *  at its next write, and gVisor fails that write with no signal. `pg_ctl -w start` forks the
+ *  postmaster and then writes "waiting for server to start", so under `execFile` a runner killed
+ *  while it waited leaves a `pg_ctl` that dies right after that fork, before the postmaster has
+ *  written `postmaster.pid`; the reaper, which waits for the start to end, then runs its `pg_ctl
+ *  stop` against no `postmaster.pid`, which fails (`PID file … does not exist`), and the
+ *  postmaster runs on. A file has no reader to lose, so the start runs to its own end however
+ *  this process ends, and the reaper's wait for it is a wait for the server. */
+function startLogged(
+  file: string,
+  args: readonly string[],
+  log: string,
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly signal?: AbortSignal;
+    readonly killSignal?: NodeJS.Signals;
+  } = {}
+): LoggedStart {
+  const { env, signal, killSignal = "SIGTERM" } = options;
+  const output = openSync(log, "a");
+  let child: ChildProcess;
+  try {
+    child = spawn(file, args, { env, stdio: ["ignore", output, output] });
+  } finally {
+    closeSync(output);
+  }
+  const ended = Promise.withResolvers<void>();
+  const tail = (): string => {
+    try {
+      return readFileSync(log, "utf8").trimEnd().split("\n").slice(-logTailLines).join("\n");
+    } catch {
+      return "";
+    }
+  };
+  const interrupt = (): void => {
+    child.kill(killSignal);
+  };
+  signal?.addEventListener("abort", interrupt, { once: true });
+  child.once("error", (error) => {
+    signal?.removeEventListener("abort", interrupt);
+    ended.reject(error);
+  });
+  child.once("exit", (code, exitSignal) => {
+    signal?.removeEventListener("abort", interrupt);
+    if (code === 0) ended.resolve();
+    else {
+      ended.reject(
+        new Error(
+          `\`${[basename(file), ...args].join(" ")}\` exited ${code ?? exitSignal} (${log}): ${tail()}`
+        )
       );
     }
-    await sleep(200);
-  }
+  });
+  if (signal?.aborted === true) interrupt();
+  ended.promise.catch(() => {});
+  return { ended: ended.promise, pid: child.pid };
 }
 
 /** Starts the cluster in `data`, with its log and its unix socket in `dir` and no TCP address
  *  (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or throws with no
  *  postmaster of `data` left running. `server` is the environment pg_ctl, and so the postmaster,
- *  runs with. */
+ *  runs with. `signal`, the caller's abort, ends the start's wait with an Interrupted that names
+ *  the server it waited for: it sends the pg_ctl SIGINT, which a pg_ctl waiting on `-w start`
+ *  passes on to the postmaster it started before it ends (pg_ctl.c,
+ *  `trap_sigint_during_startup`), so the postmaster shuts down on every platform; `killServersOf`
+ *  covers the instant before pg_ctl installs that handler, on Linux. The wait writes when it
+ *  begins and ends (`announceWait`).
+ *
+ *  The postmaster is a daemon: `pg_ctl` starts it in a session of its own and exits, so nothing
+ *  this process starts or stops reaches it but a `pg_ctl stop`. That stop is the reaper's from
+ *  the moment `pg_ctl start` is under way until a caller's stop has run (`clusterKey`), and while
+ *  the start is under way the reaper waits for it to end before it stops anything: a stop that
+ *  ran first would find no `postmaster.pid` yet and leave the server the start then finishes.
+ *  The start's output goes to `pg_ctl.log` in `dir` (`startLogged` says why), and the reaper is
+ *  told the stop needs `postmaster.pid`: a start that ended without its server writing the file
+ *  (a `pg_ctl` killed with this process's group, after its fork) is followed by a wait for it.
+ *  The abort reaches pg_ctl through `startLogged` as it reached it through `execFile`, and the
+ *  stop below runs once pg_ctl has ended. */
 async function startCluster(
   bin: string,
   data: string,
   dir: string,
   what: string,
   env: NodeJS.ProcessEnv,
-  server: NodeJS.ProcessEnv
+  server: NodeJS.ProcessEnv,
+  signal?: AbortSignal
 ): Promise<void> {
   const options = [
     `-p ${socketPort}`,
@@ -321,25 +522,56 @@ async function startCluster(
     `-k ${dir}`,
     ...(await serverSettings(env)).map((s) => `-c ${s}`),
   ];
+  const pgCtl = join(bin, "pg_ctl");
+  const stopArgs = ["-D", data, "-m", "immediate", "-w", "stop"];
+  const stop = [pgCtl, ...stopArgs];
+  const since = Date.now();
+  const waited = announceWait(
+    "e2e/harness-postgres.ts",
+    `${what} takes connections (pg_ctl -w start)`
+  );
   try {
-    await execFileAsync(
-      join(bin, "pg_ctl"),
-      ["-D", data, "-l", join(dir, "postgres.log"), "-o", options.join(" "), "-w", "start"],
-      { env: server }
+    const starting = startLogged(
+      pgCtl,
+      [
+        "-D",
+        data,
+        "-l",
+        join(dir, "postgres.log"),
+        "-o",
+        options.join(" "),
+        "-t",
+        pgCtlStartWait,
+        "-w",
+        "start",
+      ],
+      join(dir, "pg_ctl.log"),
+      { env: server, killSignal: "SIGINT", signal }
     );
+    reapIfAbandoned(clusterKey(data), {
+      awaits: starting.pid,
+      commands: [stop],
+      needs: join(data, "postmaster.pid"),
+      start: startTimeOf(starting.pid),
+    });
+    await starting.ended;
+    reapIfAbandoned(clusterKey(data), { commands: [stop] });
   } catch (error) {
-    // `pg_ctl -w start` gives up its own wait after `PGCTLTIMEOUT` and exits non-zero, but the
-    // postmaster it started goes on running and holding `postmaster.pid`: a throw that left it
-    // would leave a server serving while the pool removes the data directory under it
-    // (`e2e/harness-pool.ts`). A stop that fails is a server that never started, which is why the
-    // failure the caller sees stays the start's.
-    await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]).catch(
-      () => {}
-    );
+    // A pg_ctl that ended without the server taking connections, or that the caller's abort
+    // ended, can leave the postmaster it started running and holding `postmaster.pid`: a throw
+    // that left it would leave a server serving while the pool removes the data directory under
+    // it (`e2e/harness-pool.ts`). A stop that fails is a server that never started, which is why
+    // the failure the caller sees stays the start's.
+    await execFileAsync(pgCtl, stopArgs).catch(() => {});
+    if (signal?.aborted === true) killServersOf(data);
+    stopReaping(clusterKey(data));
+    if (signal?.aborted === true) throw interruptedBefore(`${what} took connections`, since);
     throw new Error(
       `The Dispatch e2e harness cannot start: ${what} did not start ` +
         `(${join(dir, "postgres.log")}): ${error instanceof Error ? error.message : String(error)}`
     );
+  } finally {
+    waited();
   }
 }
 
@@ -401,22 +633,47 @@ function binariesProvider(
       "UTF8",
     ]);
     await stall?.built();
-    await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
+    await startCluster(
+      bin,
+      data,
+      templateDir,
+      "the stacks' Postgres template",
+      env,
+      server,
+      signal
+    );
+    // A stop that throws leaves the cluster the reaper's.
+    const stop = async (): Promise<void> => {
+      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      stopReaping(clusterKey(data));
+    };
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
-      await ready(admin, "the stacks' Postgres template", signal);
+      await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
       await sqlAt(admin, [`create database ${databaseName}`], signal);
       await sqlAt(
         socketUrl("postgres", databaseName, templateDir),
         ["create extension vector"],
         signal
       );
-    } finally {
-      // Whatever happened above: the postmaster is up from `startCluster` on, and a throw that
-      // left it running would leave it serving while the pool removes the data directory under
-      // it.
-      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+    } catch (error) {
+      // The postmaster is up from `startCluster` on, and a throw that left it running would leave
+      // it serving while the pool removes the data directory under it, so it is stopped. A stop
+      // that fails is a server that has already gone - the end `ready` reported - and the failure
+      // the caller sees stays the one above, which names what went wrong.
+      await stop().catch(() => {});
+      throw error;
     }
+    // The template is copied once it is stopped cleanly: a copy of a running server's data
+    // directory is no template, and its lock file names a server still running. So a stop that
+    // fails here refuses the start, by name.
+    await stop().catch((error: unknown) => {
+      throw new Error(
+        "The Dispatch e2e harness cannot start: the stacks' Postgres template's server would not " +
+          "stop, and no stack starts from a copy of a running server: " +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
+    });
     return data;
   };
   return {
@@ -430,16 +687,17 @@ function binariesProvider(
         // `cp -a` keeps the 0700 a data directory's server refuses to start without.
         await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
-        await startCluster(bin, data, stackDir, what, env, server);
+        await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {
           await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
+          stopReaping(clusterKey(data));
         };
         const url = socketUrl("postgres", databaseName, stackDir);
         try {
-          await ready(url, what, signal);
+          await ready(url, what, postmasterGone(data), signal);
         } catch (error) {
-          // The postmaster is up from `startCluster` on, and a wait the run's signal or the
-          // deadline ended returns no `StackDatabase`, so no caller holds a stop for it: the
+          // The postmaster is up from `startCluster` on, and a wait that the run's signal or the
+          // server's end ended returns no `StackDatabase`, so no caller holds a stop for it: the
           // pool would delete this data directory under a server still serving. A stop that fails
           // here is a server that is already gone, which is why the failure the caller sees is the
           // wait's.
@@ -523,11 +781,18 @@ function imageProvider(
         const url = socketUrl("postgres:dispatch", databaseName, socketDirectory);
         mkdirSync(socketDirectory, { recursive: true });
         chmodSync(socketDirectory, 0o777);
+        // The container is dockerd's, so nothing this process stops reaches it but this removal,
+        // which is the reaper's from the moment `docker run` is under way until a stop below has
+        // run it; while the run is under way the reaper waits for it to end, so its removal finds
+        // the container that run made.
+        const key = `Postgres container ${container}`;
+        const removal = ["rm", "--force", "--volumes", container];
         const remove = async (): Promise<void> => {
-          await execFileAsync("docker", ["rm", "--force", "--volumes", container]).catch(() => {});
+          await execFileAsync("docker", removal).catch(() => {});
+          stopReaping(key);
         };
         try {
-          await execFileAsync("docker", [
+          const running = execFileAsync("docker", [
             "run",
             "--detach",
             "--name",
@@ -557,6 +822,13 @@ function imageProvider(
             "listen_addresses=",
             ...started.flatMap((setting) => ["-c", setting]),
           ]);
+          reapIfAbandoned(key, {
+            awaits: running.child.pid,
+            commands: [["docker", ...removal]],
+            start: startTimeOf(running.child.pid),
+          });
+          await running;
+          reapIfAbandoned(key, { commands: [["docker", ...removal]] });
         } catch (error) {
           const said = await containerLog(container);
           await remove();
@@ -565,12 +837,28 @@ function imageProvider(
               `${error instanceof Error ? error.message : String(error)}; the container said: ${said}`
           );
         }
+        // The container's end is the server's: `docker wait` returns once it has exited, and is
+        // stopped once the wait below is over, however it ends.
+        const watching = new AbortController();
+        let exited = false;
+        execFileAsync("docker", ["wait", container], { signal: watching.signal }).then(
+          () => {
+            exited = true;
+          },
+          () => {}
+        );
         try {
-          await ready(url, what, signal, true);
+          await ready(url, what, () => exited, signal, true);
           // The image carries the extension; the database the image made still has to install it,
           // as migration 0072 needs it.
           await sqlAt(url, ["create extension if not exists vector"], signal);
         } catch (error) {
+          // A wait the pool's stop ended names the server it waited for, and the container still
+          // waiting to answer is removed unread.
+          if (error instanceof Interrupted) {
+            await remove();
+            throw error;
+          }
           // It is the server inside that never answered. Its own last lines are read before it is
           // removed.
           const said = await containerLog(container);
@@ -580,6 +868,8 @@ function imageProvider(
               `${socketDirectory} and then ${error instanceof Error ? error.message : String(error)}; ` +
               `the container said: ${said}`
           );
+        } finally {
+          watching.abort();
         }
         return {
           socketDirectory,
@@ -594,7 +884,8 @@ function imageProvider(
                   (await containerLog(container, "all"))
               );
             }
-            await execFileAsync("docker", ["rm", "--force", "--volumes", container]);
+            await execFileAsync("docker", removal);
+            stopReaping(key);
           },
         };
       }),

@@ -136,6 +136,8 @@
         // packages/envoy/scripts/dev-broker.sh.
         "job-token-live.ts",
         "read-token-live.ts",
+        // harness-reaper.ts runs it as a process.
+        "reaper.ts",
         // served-addresses.e2e.ts runs it as a process.
         "served-hosts-proxy.ts",
         // README.md gives its command.

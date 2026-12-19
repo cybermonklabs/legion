@@ -17,7 +17,7 @@
  *
  *  It serves no API route at all: a stub row's API answers come from its recording, and a request
  *  the recording has none of is aborted by the fixture rather than answered here. */
-import { existsSync, statSync } from "node:fs";
+import { existsSync, fstatSync, statSync } from "node:fs";
 import { basename, extname, join, normalize } from "node:path";
 
 import { webDistOf } from "../harness-processes";
@@ -130,3 +130,15 @@ const server = Bun.serve({
 });
 
 console.log(`dispatch stub static server: listening ${server.url} over ${dist}`);
+
+// It ends with the process that started it. Playwright starts a `webServer` with a pipe for its
+// stdin and stops it at the end of a run, but a runner killed with SIGKILL stops nothing, and a
+// server left serving its fixed port refuses the next run that holds a stubbed row. The other end
+// of that pipe is held by the runner alone, and the kernel closes it when the runner dies, however
+// it dies. A stdin that is no pipe - a terminal, /dev/null - has no such end, and leaves a server
+// started by hand running.
+const stdin = fstatSync(0);
+if (stdin.isFIFO() || stdin.isSocket()) {
+  process.stdin.on("data", () => {});
+  process.stdin.once("end", () => process.exit(0));
+}

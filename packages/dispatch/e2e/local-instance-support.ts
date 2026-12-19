@@ -1,21 +1,25 @@
 /** What `e2e/local-instance.ts`, `e2e/harness-start.ts` and `e2e/harness-bus.ts` run on: the
  *  processes they start and stop, the reading of a started process's output and the wait for it to
- *  come up (`watchOutput`, `startCheck`, `startRefusal`), the refusal of a database the command
+ *  come up, which keeps no bound of its own (`watchOutput`, `startFailure`, `startCheck`,
+ *  `startRefusal`, with the lines and the Interrupted of such a wait, `announceWait` and
+ *  `interruptedBefore`), the refusal of a database the command
  *  must not truncate, the quoting of the commands it prints and the hand-over it prints
  *  (`handOverMessage`); and the waits the command and the seed (`e2e/workspace.ts`) make for the
  *  fact they read next, each until a bound its caller sets: PostgreSQL's answer (`awaitPostgres`),
  *  the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed declares
  *  (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the live view's
  *  first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e modules
- *  only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
+ *  only e2e/pg-url.ts, which opens nothing, and e2e/harness-reaper.ts, which starts its reaper at
+ *  the first process a `Supervisor` starts and not before, are imported, so
  *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
 import { type ChildProcess, spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, writeSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import { shellQuote } from "../scripts/shell-quote";
 import type { Ask, InboxRow } from "../web/src/api/types";
+import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 import { splitDatabaseUrl } from "./pg-url";
 
 export class Interrupted extends Error {}
@@ -31,6 +35,38 @@ function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Pro
   step.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   if (signal.aborted) onAbort();
   return promise;
+}
+
+/** The Interrupted a wait of a harness start throws when the caller's signal aborts it
+ *  (`startCheck` and `keepPort` in e2e/harness-start.ts, `ready` and `startCluster` in
+ *  e2e/harness-postgres.ts, the bus's wait in e2e/harness-bus.ts). Those waits have no bound of
+ *  their own, so the caller's deadline is their hang guard, and this names what the wait was for
+ *  and how long it had waited: a start its caller ended says which process never came up. `fact`
+ *  is what would have ended the wait; `since` the `Date.now()` it began. */
+export function interruptedBefore(fact: string, since: number): Interrupted {
+  const seconds = ((Date.now() - since) / 1000).toFixed(1);
+  return new Interrupted(`interrupted ${seconds} s into the wait, before ${fact}`);
+}
+
+/** Writes, as a wait of a harness start begins, one line naming what it waits for, and returns the
+ *  function that writes the line saying the wait is over, which the wait calls however it ends (a
+ *  `finally`). `who` names the waiter: the module, and the stack it starts for where a caller
+ *  starts more than one (`HarnessOptions.label` in e2e/harness-start.ts; a stack's Postgres and a
+ *  stack's bus are named in `fact`). `fact` is what will end the wait.
+ *
+ *  Those waits have no bound of their own, so when the caller's deadline ends one with a SIGKILL
+ *  that leaves no message - a test's bounded child, a CI step's limit - these lines are the account
+ *  of the hang: the wait it was in is the one whose `waiting` line has no `no longer waiting` line
+ *  after it. The last line of the output need not be that one, since a pool starts its stacks at
+ *  once and their lines interleave. Both lines are written to fd 2 at once, as a SIGKILL would lose
+ *  a line still queued for a stream. */
+export function announceWait(who: string, fact: string): () => void {
+  const since = Date.now();
+  writeSync(2, `${who}: waiting, with no bound of its own, until ${fact}\n`);
+  return () => {
+    const seconds = ((Date.now() - since) / 1000).toFixed(1);
+    writeSync(2, `${who}: no longer waiting (after ${seconds} s) until ${fact}\n`);
+  };
 }
 
 interface Running {
@@ -83,7 +119,10 @@ async function stopGroups(running: readonly Running[], forceAfterMs: number): Pr
 }
 
 /** Every process the command starts, as the leader of a process group of its own, and the one
- *  signal that a stop is under way: a Ctrl-C (`interrupt`) or the end of the run (`stop`). */
+ *  signal that a stop is under way: a Ctrl-C (`interrupt`) or the end of the run (`stop`). Each
+ *  group is the reaper's from its spawn until its leader is seen to exit (e2e/harness-reaper.ts),
+ *  so a command killed before it could stop them leaves none running, and a number the kernel
+ *  hands out again after a leader's exit is never on the reaper's list. */
 export class Supervisor {
   readonly #children: Tracked[] = [];
   readonly #stopping = new AbortController();
@@ -151,7 +190,14 @@ export class Supervisor {
       stdio: ["ignore", output, output],
     });
     const ended = Promise.withResolvers<number | null>();
-    child.once("exit", (code) => ended.resolve(code));
+    const key = child.pid === undefined ? undefined : groupKey(child.pid);
+    child.once("exit", (code) => {
+      // The leader is gone and its number with it: a number the kernel may hand out again is no
+      // longer this command's, and the reaper must not hold it. What else ran in its group is
+      // `stop`'s, which signals the group whether or not its leader has exited.
+      if (key !== undefined) stopReaping(key);
+      ended.resolve(code);
+    });
     // A command that cannot be started at all - no such binary - never exits, since it never
     // ran; `error` is where Node says so, and the rejection is the caller's to see wherever it
     // awaits this process. The handler below keeps that rejection from being reported as
@@ -171,6 +217,14 @@ export class Supervisor {
       }
     );
     this.#children.push(tracked);
+    // The group goes to the reaper the moment it exists, with its leader's start time, which the
+    // reaper compares before it signals the number: the command could be killed now. Where there
+    // is no start time to read (no `/proc`), nothing is handed over. It is tracked first, so a
+    // hand-over that throws (a reaper known not to run) leaves it to the caller's `stop`.
+    const start = startTimeOf(child.pid);
+    if (key !== undefined && start !== undefined) {
+      reapIfAbandoned(key, { group: child.pid, start });
+    }
     return tracked;
   }
 
@@ -252,6 +306,20 @@ export interface WatchedOutput {
   readonly tail: readonly string[];
   /** Settles once the process has closed its output and all of it is written. */
   readonly drained: Promise<void>;
+  /** What starting it failed with, once that is known (`startFailure`). */
+  readonly failedToStart: () => Error | undefined;
+}
+
+/** What starting `running` failed with, once its `exited` has rejected: a command that could not
+ *  be started at all, such as one that is not on PATH. That rejection is the one sign of it under
+ *  both runtimes: Node marks such a child with an `exitCode` of -2, but Bun leaves `exitCode` and
+ *  `signalCode` null, and a wait that read only those would wait for a report that cannot come. */
+export function startFailure(running: PipedRunning): () => Error | undefined {
+  let failure: Error | undefined;
+  running.exited.catch((error: unknown) => {
+    failure = error instanceof Error ? error : new Error(String(error));
+  });
+  return () => failure;
 }
 
 /** Copies `running`'s output to the file `log` or, unset, this process's stderr, and to the file
@@ -301,7 +369,7 @@ export function watchOutput(
     };
     return Promise.all([ended(file), ended(kept)]).then(() => undefined);
   });
-  return { child, drained, log, tail };
+  return { child, drained, failedToStart: startFailure(running), log, tail };
 }
 
 /** The refusal for a process of the harness that did not come up: `head` names it and what it
@@ -314,30 +382,39 @@ export function startRefusal(watched: WatchedOutput, head: string): Error {
   );
 }
 
-/** The check a wait for a starting process makes between two looks at whether it is up, bounded
- *  by `boundMs` from this call. Once the process has exited it throws `refuse`'s refusal for
- *  "exited <code or signal> <before>", so a process whose build failed is reported at once rather
- *  than when the wait runs out; once the bound has passed it throws the refusal for "did not
- *  <toDo> within <seconds> s"; otherwise it sleeps 100 ms, or throws Interrupted as soon as
- *  `supervisor` stops. */
+/** The check a wait for a starting process named `name` makes between two looks at whether it is
+ *  up. The wait has no bound of its own (`serving` in e2e/harness-start.ts says why), so the check
+ *  ends it on the process's end or on the caller's stop alone. Once the process could not be
+ *  started at all it throws `refuse`'s refusal for "could not be started: <why>"; once it has
+ *  exited, the refusal for "exited <code or signal> before it <fact>", so a process whose build
+ *  failed is reported at once; otherwise it sleeps 100 ms, or, as soon as `supervisor` stops,
+ *  throws the Interrupted `interruptedBefore` makes, which names `name`, `fact` and how long the
+ *  wait had run since this call. `fact` is what ends the wait, said of the past: "reported its
+ *  port". */
 export function startCheck(
   watched: WatchedOutput,
   supervisor: Supervisor,
-  boundMs: number,
+  name: string,
   refuse: (reason: string) => Error
-): (before: string, toDo: string) => Promise<void> {
+): (fact: string) => Promise<void> {
   const { child } = watched;
-  const deadline = Date.now() + boundMs;
-  return async (before, toDo) => {
+  const since = Date.now();
+  return async (fact) => {
+    const failed = watched.failedToStart();
+    if (failed !== undefined) throw refuse(`could not be started: ${failed.message}`);
     if (child.exitCode !== null || child.signalCode !== null) {
       // The last lines are the reason; let the output reach the tail first.
       await Promise.race([watched.drained, sleep(1000)]);
-      throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
+      throw refuse(`exited ${child.exitCode ?? child.signalCode} before it ${fact}`);
     }
-    if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
-    // A starter's pause before it reads the output of the process it launched again, which the
-    // deadline above bounds and no row of the suite spends.
-    await supervisor.untilInterrupted(sleep(100));
+    try {
+      // A starter's pause before it reads the output of the process it launched again, which
+      // the caller's stop ends and no row of the suite spends.
+      await supervisor.untilInterrupted(sleep(100));
+    } catch (error) {
+      if (error instanceof Interrupted) throw interruptedBefore(`${name} ${fact}`, since);
+      throw error;
+    }
   };
 }
 
@@ -449,8 +526,10 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 
 /** `step`, or an Error once `ms` pass with it still unsettled, so one read that never answers
  *  cannot hold the wait forever. `step`'s own outcome is always handled, and the timer is cleared
- *  as soon as it settles. */
+ *  as soon as it settles. An `ms` that is not finite sets no timer: the wait it belongs to has no
+ *  deadline of its own (`FactWait.boundMs`). */
 function answeredWithin<T>(step: Promise<T>, ms: number): Promise<T> {
+  if (!Number.isFinite(ms)) return step;
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const timer = setTimeout(() => {
     reject(new Error(`the read had not answered within ${(ms / 1_000).toFixed(1)} s`));
@@ -475,7 +554,10 @@ interface FactWait<T> {
    *  needs beside the fact. None where the wait gives none. */
   readonly closing?: readonly string[];
   /** How long the wait may take, in milliseconds. Its caller sets it: no wait here holds a bound
-   *  of its own, so a caller's wait gives up at the bound that caller's own checks use. */
+   *  of its own, so a caller's wait gives up at the bound that caller's own checks use.
+   *  `Number.POSITIVE_INFINITY` is a caller with no such bound of its own short of the run's end:
+   *  the wait then ends when the fact holds or when `signal` aborts, and the `Interrupted` it
+   *  rejects with names the fact. */
   readonly boundMs: number;
   /** The pause between two reads. */
   readonly intervalMs: number;
@@ -526,11 +608,12 @@ class FactGaveUp extends Error {
  * and one that takes longer is a failed read; the sleep before the deadline is cut to the time
  * left, and no read starts once the deadline has passed, so the wait ends within one interval of
  * the deadline whatever the reads do. The abort of `signal` rejects with Interrupted at once,
- * whether the wait is on a read or between reads.
+ * whether the wait is on a read or between reads, and the Interrupted names the fact.
  */
 export async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
   const { boundMs, closing = [], fact, holds, intervalMs, read, show, signal } = wait;
-  if (signal?.aborted) throw new Interrupted("interrupted");
+  const interrupted = () => new Interrupted(`interrupted while waiting for: ${fact}`);
+  if (signal?.aborted) throw interrupted();
   const started = Date.now();
   const deadline = started + boundMs;
   let reads = 0;
@@ -550,14 +633,19 @@ export async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
       failure = undefined;
       if (holds(value)) return { reads, value };
     } catch (error) {
-      if (signal?.aborted) throw new Interrupted("interrupted");
+      if (signal?.aborted) throw interrupted();
       failure = error instanceof Error ? error.message : String(error);
     }
     const left = deadline - Date.now();
     if (left > 0) {
-      // The interval between two reads while the fact is on its way, cut to the deadline, so
-      // the wait ends at the deadline rather than one interval past it.
-      await untilAborted(sleep(Math.min(intervalMs, left), undefined, { signal }), signal);
+      try {
+        // The interval between two reads while the fact is on its way, cut to the deadline, so
+        // the wait ends at the deadline rather than one interval past it.
+        await untilAborted(sleep(Math.min(intervalMs, left), undefined, { signal }), signal);
+      } catch (error) {
+        if (signal?.aborted) throw interrupted();
+        throw error;
+      }
     }
     if (Date.now() >= deadline) {
       throw new FactGaveUp({
@@ -695,12 +783,13 @@ export type OpenAskRead = Pick<Ask, "id" | "block_id">;
  * it again for the same block, so the block id, not the ask id, names the decision's Inbox row.
  * Open asks that name more than one block fail at once, since the spec declares one. A read that
  * names none is read again until `boundMs` has passed, and the failure names the open asks the
- * last read listed.
+ * last read listed. The abort of `signal` ends the wait with Interrupted.
  */
 export async function awaitDecisionBlock(
   issueKey: string,
   read: () => Promise<readonly OpenAskRead[]>,
-  boundMs: number
+  boundMs: number,
+  signal?: AbortSignal
 ): Promise<string> {
   const {
     value: { blockIds },
@@ -720,6 +809,7 @@ export async function awaitDecisionBlock(
       found.asks.length === 0
         ? "no open ask"
         : found.asks.map((ask) => `ask ${ask.id} (block ${ask.block_id ?? "none"})`).join(", "),
+    signal,
   });
   const [blockId, ...more] = blockIds;
   if (more.length > 0) {

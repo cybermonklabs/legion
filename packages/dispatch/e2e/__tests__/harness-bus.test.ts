@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 
 import { stackBus } from "../harness-bus";
 
 const makeDirectory = temporaryDirectories("harness-bus-");
 
 // The harness reads the port from natsd's output, not from a socket. Keep the stand-in alive
-// after it writes the logs so a refusal must come from the startup bound, not a child exit.
+// after it writes the logs so the start can end only at the caller's stop, not at a child exit.
 function standInNatsd(provisioned: boolean) {
   const dir = makeDirectory();
   writeFileSync(
@@ -29,11 +30,35 @@ function standInNatsd(provisioned: boolean) {
 
 test("a natsd that is ready but has not provisioned is not handed to a stack", async () => {
   const options = standInNatsd(false);
-  const attempt = stackBus({ ...options, readyMs: 1_500 })
-    .start(0, options.dir)
+  const log = join(options.dir, "natsd.log");
+  const stop = new AbortController();
+  let logSaidReady = false;
+  let readsAfterReady = 0;
+  const attempt = stackBus({
+    ...options,
+    readAfterCheck: () => {
+      if (logSaidReady) readsAfterReady += 1;
+    },
+  })
+    .start(0, options.dir, stop.signal)
     .then((bus) => bus.stop());
+  let settled = false;
+  const done = () => {
+    settled = true;
+  };
+  attempt.then(done, done);
+  // The watcher queues each chunk's write to natsd.log and hands that chunk's whole lines to the
+  // start's `see` in one synchronous turn (`watchOutput`, e2e/local-instance-support.ts), and this
+  // probe runs on the same thread, so once it reads the whole line the start has seen it. A start
+  // that took "Server is ready" for its provisioned line answers the next read with the address
+  // and resolves there, or has resolved already at a read before this probe saw the line.
+  await until(`a read of the bus's address once ${log} said "Server is ready"`, () => {
+    logSaidReady ||= existsSync(log) && readFileSync(log, "utf8").includes("Server is ready\n");
+    return readsAfterReady > 0 || settled;
+  });
+  stop.abort();
   await expect(attempt).rejects.toThrow(
-    /did not say "natsd: provisioned ENVOY_NOTIFICATIONS" within 1\.5 s.*\n[\s\S]*Server is ready/
+    /before stack 0's bus \(.*\) said "natsd: provisioned ENVOY_NOTIFICATIONS"/
   );
 });
 

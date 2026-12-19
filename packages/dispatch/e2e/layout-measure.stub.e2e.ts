@@ -766,7 +766,10 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   }
   expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
 
-  const drawn = { ready: (current: Page) => [current.getByRole("main")] };
+  const drawn = {
+    name: "the replacing document",
+    ready: (current: Page) => [current.getByRole("main")],
+  };
   // The requests in flight as the wait reads them, each poll's reading counted.
   let polls = 0;
   let letGo: { readonly at: number; readonly reached: () => void } | undefined;
