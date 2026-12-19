@@ -110,19 +110,9 @@ func TestANewOldPluginSessionRegistersAfterAFailedFirstPass(t *testing.T) {
 
 			requireFrames(t, standIn.receive(t, 1), stored)
 			awaitAcked(t, rig.consumers, sessionID, seq)
-			// The heartbeat after it sends the same body.
+			// The heartbeat after it sends the same body, and the message does not come again.
 			requireConsumer(t, rig.subscribe(t, registration))
-			// The registration that opened the relay subject found the relay paused and sent
-			// stored again as its probe. The stand-in's received can start the restart at the ack
-			// floor before its done lands, or the restart can read the consumer before the server
-			// applies the probe's ack, and that restart sends stored once more: that one copy is
-			// allowed, and no other frame comes before the marker.
-			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-			next := standIn.receive(t, 1)[0]
-			if next.item.EventID == stored.EventID {
-				next = standIn.receive(t, 1)[0]
-			}
-			requireFrames(t, []relayedFrame{next}, marker)
+			rig.noneThroughMarker(t, standIn, sessionID)
 		})
 	}
 
