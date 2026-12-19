@@ -586,9 +586,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- W2. The answer of a join the core asked (`join`; `taskJoined`, `workflow/task_copy.go:70-137`): the joined head
   and inputs (`SetJoinedHeads`, `:116`), whether the join is blocked (`SetJoinResult`, `:120`,
   `record/plan_tasks.go:159-174`, read as `joinBlocked`, `load.go:241`), the wait ended (`SetStepWait(none)`, `:123`),
-  and the start given in the same fact (`startWaited`, `:136`). -/
+  and the start given in the same fact (`startWaited`, `:136`). A join wait stands only at a step place: the join's
+  start at place 1 (`startReady`'s arrive, `engine_transition.go:381-482`) or the rejoin at the task's first attesting
+  place (`rejoinAttester`), never at place 0. -/
   | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool) :
-      (taskAt s i).wait = WaitJoin →
+      (taskAt s i).wait = WaitJoin → (taskAt s i).«at» ≠ 0 →
       EngineWrite s
         (withTask s i { taskAt s i with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked })
         [((taskAt s i).id, (taskAt s i).«at»)] []
@@ -648,7 +650,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   place on from a step that attests nothing (`EngineMoveAhead`). It moves to a step where it runs, its start left owed,
   the handoff of that step's role cleared (G13); to done or verifying (the merge's take and the close,
   `pullrequest.go:1498-1557`,
-  `close_wait.go:506-525, 1473`; a leave, `linger.go:438-461`), giving the start the merge left owed at its place; or
+  `close_wait.go:506-525, 1473`; a leave, `linger.go:438-461`), giving the start the merge left owed at its place, only
+  of a task that has started (the merge's take and the close move the task standing at its merge or verifying; the
+  in-place end of every task is `endTasks`); or
   to passed, on an attesting plan for a task that does not merge (`engine_transition.go:390-392`), at its last step,
   which stays its place (`:125-126`, `Row.ToPlace`); where that step attests and the task implements, its own pass there
   stands, since an attesting step passes only through the approval that writes it (`attestation.go:165-211`,
@@ -668,6 +672,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         implements t = true → (evidenceOf s.evidence t.id t.id t.«at»).2 = true ∧
           (evidenceOf s.evidence t.id t.id t.«at»).1.sourceHead = t.passedHead ∧
           (evidenceOf s.evidence t.id t.id t.«at»).1.verdict = VerdictPass) →
+      (isDone t = true → ¬ Unstarted (taskAt s i)) →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∨
         t.state = TaskPassed ∧ t.wait = "" ∧ s.attests = true ∧ merges t = false ∧ 0 < t.line.length ∧
           t.«at» = Int64.ofNat t.line.length) →
@@ -886,6 +891,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `StartPromotedWorker`, `:4751`, given by `giveStarts`, `workflow/run_end.go:331-352`): PR-9 changes that order
   (`local/progress-for-go.md`, section PR-9). -/
   | readmitCarried (s s' : State) (rs : List OpenRun) : s.lingers = false → s'.generation ≠ s.generation →
+      (∀ k < s.tasks.length, (taskAt s k).wait = WaitAgent → (taskAt s k).«at» ≠ 0) →
       s'.tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length →
         taskAt s' k = { taskAt s k with
@@ -1033,6 +1039,9 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
     rfl (Or.inl rfl) (Or.inl rfl) hA
     (fun _ hR => (not_headRecordedAt_one { taskAt s i with «at» := 1, joinUnqueued := false } hU.1 rfl hR).elim)
     (fun h => absurd (hU.1.symm.trans h) (by decide))
+    (fun hD => absurd hD (by
+      show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
+      rw [hU.1]; decide))
     (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl)
   have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
   have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by
