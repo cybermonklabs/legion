@@ -455,7 +455,7 @@ func r4OutputsLogControls(t *testing.T, caseID string, bLogs, hLogs map[string]r
 		if edit != nil {
 			edit(&hObs)
 		}
-		cfg := r4ComparisonConfig{IDBinder: bound}
+		cfg := r4ComparisonConfig{IDBinder: bound, Control: true}
 		r4OutputsRequestLogConfig(&cfg, bLogs, mh, true)
 		if compareR4BToH(bObs, hObs, cfg).Equal {
 			t.Errorf("%s log comparator control failed: %s was not rejected", caseID, what)

@@ -884,7 +884,7 @@ func r4NativeLogControls(t *testing.T, caseID string, mode identifierComparisonM
 		t.Helper()
 		cfg := r4NativeLogConfig(t, mb, mh)
 		cfg.Permitted = bToH
-		cfg.Mode = mode
+		cfg.Mode, cfg.Control = mode, true
 		if compareR4Observations(mb.observation(), mh.observation(), cfg).Equal {
 			t.Errorf("%s log comparator control failed: %s was not rejected", caseID, what)
 		}

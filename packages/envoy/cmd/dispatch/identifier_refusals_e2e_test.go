@@ -8658,6 +8658,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						spec := formSpecs[id][form]
 						t.Run(form, func(t *testing.T) {
 							identifierMemCase(t)
+							identifierInventoryLabel(t, id+"/"+form)
 							h.markRefusalForm(id, form)
 							defer h.releaseWarningEffects(id, form)
 							if inputs.Mode == idRefModeProduction {

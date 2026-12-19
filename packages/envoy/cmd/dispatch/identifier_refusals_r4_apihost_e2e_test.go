@@ -1318,7 +1318,7 @@ func verifyR4APIHostComparatorCorruptions(t *testing.T, suiteName string, bPass,
 	unknownBody, _ := json.Marshal(obj)
 	unknownBody = append(unknownBody, '\n')
 	bObs, hObs := makePair(unknownBody, nil)
-	if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{}); res.Equal {
+	if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{Control: true}); res.Equal {
 		t.Errorf("%s comparator corruption control failed: unknown JSON member was not rejected", suiteName)
 	}
 
@@ -1327,7 +1327,7 @@ func verifyR4APIHostComparatorCorruptions(t *testing.T, suiteName string, bPass,
 	claimBody, _ := json.Marshal(obj)
 	claimBody = append(claimBody, '\n')
 	bObs, hObs = makePair(claimBody, nil)
-	if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{}); res.Equal {
+	if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{Control: true}); res.Equal {
 		t.Errorf("%s comparator corruption control failed: manufactured claim member was not rejected", suiteName)
 	}
 
@@ -1336,7 +1336,7 @@ func verifyR4APIHostComparatorCorruptions(t *testing.T, suiteName string, bPass,
 	errBody, _ := json.Marshal(obj)
 	errBody = append(errBody, '\n')
 	bObs, hObs = makePair(errBody, nil)
-	if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{}); res.Equal {
+	if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{Control: true}); res.Equal {
 		t.Errorf("%s comparator corruption control failed: unexplained error mutation was not rejected", suiteName)
 	}
 
@@ -1346,7 +1346,7 @@ func verifyR4APIHostComparatorCorruptions(t *testing.T, suiteName string, bPass,
 		mutCols["claimed_by"] = map[string]any{"kind": "session", "id": "mutated-holder"}
 		mutRows[0] = r4TableRow{Key: mutRows[0].Key, Columns: mutCols}
 		bObs, hObs = makePair(nil, mutRows)
-		if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{}); res.Equal {
+		if res := compareR4BToH(bObs, hObs, r4ComparisonConfig{Control: true}); res.Equal {
 			t.Errorf("%s comparator corruption control failed: stored issues.claimed_by mutation was not rejected", suiteName)
 		}
 	}
@@ -1456,6 +1456,7 @@ func r4APIHostRunSuite(t *testing.T, h *identifierRefusalsHarness, suiteName str
 	}
 	wToBCfg, bToHCfg := buildR4APIHostComparisonConfigs(seeded, *left, hPass)
 	caseID := "claim-title/unconfigured/api-host/" + suiteName
+	identifierInventoryLabel(t, caseID)
 	c := r4CompareWithHead(&wPass.obs, bObs, hPass.obs, wToBCfg, bToHCfg)
 	c.log(t, caseID)
 	for _, failure := range c.failures(caseID) {

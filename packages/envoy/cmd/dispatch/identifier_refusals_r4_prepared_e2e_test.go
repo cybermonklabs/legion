@@ -728,6 +728,7 @@ func r4PreparedJSONHoldsLoneCR(body []byte) bool {
 // the case (r4WToBForCase).
 func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
+	identifierInventoryLabel(t, caseID)
 	end := time.Now()
 	for _, obs := range []*r4Observation{w, wBase, b, h} {
 		if obs != nil && obs.Window.End.IsZero() {
