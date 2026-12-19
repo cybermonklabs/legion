@@ -94,6 +94,14 @@ import { type RefObject, useLayoutEffect } from "react";
  *   over the issues table's last row at 1280x720. It skips every element inside a float and takes
  *   the first one left: the content under the float. An element hit at several points of one
  *   float is walked once.
+ * - Why a covered point counts nothing. Where an element in no float stands above the float's own
+ *   at a point, another layer covers the float there - the Review sheet, a modal dialog over the
+ *   page, over `Jump to latest` - and the reader sees that layer, not the float, so the point
+ *   gives no scroller room: room for it would lengthen the sheet's scroll for a float it hides
+ *   (`floatPoint`). Where the hit test passes through the float at a point, as through a corner
+ *   its rounding leaves out, nothing there tells what covers it. Such a point counts while the
+ *   float stands on top at another point, and counts nothing where the float is covered at every
+ *   point where it is hit, which the hook takes as a float another layer hides whole.
  * - Why the walk. From that element the hook walks up its ancestors, itself included
  *   (`scrollerUnder`), and stops at the first for which one of three questions, asked in this
  *   order, has the answer yes. So the scroller under the float is the box where the walk stops,
@@ -856,32 +864,66 @@ function measureHeldFloats(): boolean {
   return changed;
 }
 
+/** How a float stands at one of its points (`floatPoint`): `on` where its own element is the
+ *  first there that is in no other float, `covered` where an element in no float stands above
+ *  it, and `through` where the hit test passes through it, as through a corner its rounding
+ *  leaves out; and `under`, the first element there that is in no float. */
+interface FloatPoint {
+  readonly stands: "covered" | "on" | "through";
+  readonly under: Element | undefined;
+}
+
+/** How `float` stands at a point, from `stack`, all `elementsFromPoint` gives there from the top
+ *  down (`FloatPoint`). */
+function floatPoint(stack: readonly Element[], float: Element): FloatPoint {
+  let stands: FloatPoint["stands"] = "through";
+  let under: Element | undefined;
+  for (const element of stack) {
+    if (float.contains(element)) {
+      if (stands === "through") stands = under === undefined ? "on" : "covered";
+    } else if (
+      under === undefined &&
+      !placedFloats.some((placed) => placed.element.contains(element))
+    ) {
+      under = element;
+    }
+    if (stands !== "through" && under !== undefined) break;
+  }
+  return { stands, under };
+}
+
 /**
- * Finds the scroller under each point of each float (`scrollerUnder`) and the floats found over
- * each scroller (`FOOT_LAYERS` says which points and why). It holds them, and every element it
- * found under a point, for the scrolls until the next pass (`lastFound`, `lastHits`).
+ * Finds the scroller under each point of each float (`floatPoint`, then `scrollerUnder`) and the
+ * floats found over each scroller (`FOOT_LAYERS` says which points and why). A point where
+ * another layer covers the float counts nothing, and neither does any point of a float covered at
+ * every point where it is hit. It holds what it found, and every element it found under a point,
+ * for the scrolls until the next pass (`lastFound`, `lastHits`).
  */
 function findScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   const found = new Map<HTMLElement, FoundUnder>();
   const hits = new Set<Element>();
   const blockScrolls = new Map<HTMLElement, boolean>();
   for (const float of placedFloats) {
-    const { band, left, right } = float;
-    const walked = new Set<Element>();
+    const { band, element, left, right } = float;
+    const points: FloatPoint[] = [];
     for (const offset of [band.hi - 2, (band.hi + band.lo) / 2, band.lo + 2]) {
       for (const x of [left + 8, (left + right) / 2, right - 8]) {
-        const hit = document
-          .elementsFromPoint(x, screen - offset)
-          .find((element) => !placedFloats.some((placed) => placed.element.contains(element)));
-        if (hit === undefined || walked.has(hit)) continue;
-        walked.add(hit);
-        hits.add(hit);
-        const under = scrollerUnder(hit, band.hi, screen, blockScrolls);
-        if (under === undefined) continue;
-        const over = found.get(under.scroller) ?? { ...under, floats: [] };
-        found.set(under.scroller, over);
-        if (!over.floats.includes(float)) over.floats.push(float);
+        points.push(floatPoint(document.elementsFromPoint(x, screen - offset), element));
       }
+    }
+    const hidden =
+      points.some(({ stands }) => stands === "covered") &&
+      !points.some(({ stands }) => stands === "on");
+    const walked = new Set<Element>();
+    for (const { stands, under: hit } of points) {
+      if (hidden || stands === "covered" || hit === undefined || walked.has(hit)) continue;
+      walked.add(hit);
+      hits.add(hit);
+      const under = scrollerUnder(hit, band.hi, screen, blockScrolls);
+      if (under === undefined) continue;
+      const over = found.get(under.scroller) ?? { ...under, floats: [] };
+      found.set(under.scroller, over);
+      if (!over.floats.includes(float)) over.floats.push(float);
     }
   }
   lastFound = found;

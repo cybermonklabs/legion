@@ -15,10 +15,11 @@ import {
 // happy-dom lays nothing out and has no hit test, so the harness is the geometry. The float, in
 // the foot's status layer as Pending changes is, stands 1rem above the foot of the screen, and so
 // does the tall float beside it; every point of either hits the float and then the element a row
-// names (`under`). Each row gives the boxes it needs (`boxes`), by `data-testid`, each a top and a
-// bottom edge on the screen, and sizes each scroll container's padding box and content (`sized`).
-// Every other element has no box. happy-dom computes no initial value for `top` and `bottom`, so
-// each sticky element states its own, as a browser's computed style reads them.
+// names (`under`), and, where a row names one, an element above the float first (`over`). Each
+// row gives the boxes it needs (`boxes`), by `data-testid`, each a top and a bottom edge on the
+// screen, and sizes each scroll container's padding box and content (`sized`). Every other
+// element has no box. happy-dom computes no initial value for `top` and `bottom`, so each sticky
+// element states its own, as a browser's computed style reads them.
 /** The height of each float, by its testid. */
 const FLOAT_HEIGHTS: Readonly<Record<string, number>> = { float: 48, "tall-float": 96 };
 const REM = 16;
@@ -28,6 +29,14 @@ let boxes: Record<string, { readonly top: number; readonly bottom: number }> = {
 
 /** The testid of the element under every point of the float. */
 let under = "";
+
+/** The testid of an element above the float at every point of it, where a row names one. */
+let over: string | null = null;
+
+/** Whether the hit test passes through the corners of the float, the first, third, seventh and
+ *  ninth of the nine points the hook asks about in a pass, as through the corners a button's
+ *  rounding leaves out. */
+let corners = false;
 
 /** How many points the hook has asked the hit test about. */
 let points = 0;
@@ -51,6 +60,8 @@ function rect(top: number, bottom: number, left: number, right: number): DOMRect
 beforeEach(() => {
   boxes = {};
   under = "";
+  over = null;
+  corners = false;
   points = 0;
   const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -68,7 +79,10 @@ beforeEach(() => {
     configurable: true,
     value: () => {
       points += 1;
-      return [screen.getByTestId("float"), screen.getByTestId(under)];
+      const above = over === null ? [] : [screen.getByTestId(over)];
+      const corner = corners && [0, 2, 6, 8].includes((points - 1) % 9);
+      const float = corner ? [] : [screen.getByTestId("float")];
+      return [...above, ...float, screen.getByTestId(under)];
     },
   });
 });
@@ -647,6 +661,48 @@ test("a float over a reply box whose lines overflow it marks no form control, gi
     expect(writes.map((record) => record.attributeName)).toEqual([]);
   } finally {
     watch.disconnect();
+    view.unmount();
+  }
+});
+
+// Another layer over the float: the Review sheet, a modal dialog over the page, over `Jump to
+// latest`, a button whose rounding leaves its four corner points out of the hit test. At each of
+// its other points an element of the sheet stands above the button, so the button lies under the
+// sheet whole and gives no scroller room, at its corners neither. With nothing above it, the
+// button over the same sheet gives the sheet its room, its corners included.
+test("a float another layer covers wherever it is hit gives that layer no end room, at its corners neither, and the float over it uncovered does", async () => {
+  boxes = { sheet: { bottom: window.innerHeight, top: 100 } };
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <p data-testid="line">The last line of the page.</p>
+      </main>
+      <aside
+        aria-modal="true"
+        data-testid="sheet"
+        ref={sized(600, 2000)}
+        role="dialog"
+        style={{ overflowY: "auto", position: "fixed" }}
+      >
+        <article data-testid="card">A comment of the margin.</article>
+      </aside>
+      <Float />
+    </>
+  );
+  const sheet = screen.getByTestId("sheet");
+  const main = screen.getByTestId("main");
+  try {
+    corners = true;
+    over = "card";
+    under = "line";
+    footPassNow();
+    expect(sheet).not.toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
+    over = null;
+    under = "card";
+    footPassNow();
+    expect(sheet).toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
     view.unmount();
   }
 });
