@@ -26,7 +26,6 @@ ALONE = [
     "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
     "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
     "TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps",
-    "TestHNSWFreezeSkipsIndexesAndNonHNSWHeapsWhenACheckpointRunsBeforeThePass",
     "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
     "TestHealthzAnswersWhilePostgresStopsAnswering",
     "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
