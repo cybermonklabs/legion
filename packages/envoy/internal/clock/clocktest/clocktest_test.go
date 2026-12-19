@@ -280,35 +280,39 @@ func TestAdvanceWhenNeverMovesAHeldClockBack(t *testing.T) {
 		{name: "a deadline passed", delay: 20 * time.Millisecond, overdue: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			c := clocktest.Held()
-			seen := make(chan time.Time, 1)
-			c.AfterFunc(row.delay, func() {
-				testwait.Pause(50 * time.Millisecond)
-				seen <- c.Now()
-			})
-			deadline := c.Armed()[0]
-			if row.overdue {
-				testwait.Until(t, "the held clock to pass the armed deadline by another timer delay", func() (time.Time, bool) {
-					now := c.Now()
-					return now, now.After(deadline.Add(row.delay))
+			// A bubble (testing/synctest) runs the held fake on the bubble's clock, so the timer's
+			// function takes its wall time without the test spending it.
+			testwait.Bubble(t, func(t testing.TB) {
+				c := clocktest.Held()
+				seen := make(chan time.Time, 1)
+				c.AfterFunc(row.delay, func() {
+					testwait.Pause(50 * time.Millisecond)
+					seen <- c.Now()
 				})
-			}
-			before := c.Now()
-			if _, moved := c.AdvanceWhen(func(time.Time, []time.Time) (time.Time, bool) { return deadline, true }); !moved {
-				t.Fatal("AdvanceWhen did not move on an answer of yes")
-			}
-			select {
-			case inside := <-seen:
-				after := c.Now()
-				if after.Before(inside) {
-					t.Errorf("after AdvanceWhen the held clock reads %s, %v behind the %s its timer's function saw", after, inside.Sub(after), inside)
+				deadline := c.Armed()[0]
+				if row.overdue {
+					testwait.Until(t, "the held clock to pass the armed deadline by another timer delay", func() (time.Time, bool) {
+						now := c.Now()
+						return now, now.After(deadline.Add(row.delay))
+					})
 				}
-				if after.Before(before) {
-					t.Errorf("AdvanceWhen moved the held clock back from %s to %s (%v)", before, after, before.Sub(after))
+				before := c.Now()
+				if _, moved := c.AdvanceWhen(func(time.Time, []time.Time) (time.Time, bool) { return deadline, true }); !moved {
+					t.Fatal("AdvanceWhen did not move on an answer of yes")
 				}
-			default:
-				t.Fatal("the timer's function did not report its reading before AdvanceWhen returned")
-			}
+				select {
+				case inside := <-seen:
+					after := c.Now()
+					if after.Before(inside) {
+						t.Errorf("after AdvanceWhen the held clock reads %s, %v behind the %s its timer's function saw", after, inside.Sub(after), inside)
+					}
+					if after.Before(before) {
+						t.Errorf("AdvanceWhen moved the held clock back from %s to %s (%v)", before, after, before.Sub(after))
+					}
+				default:
+					t.Fatal("the timer's function did not report its reading before AdvanceWhen returned")
+				}
+			})
 		})
 	}
 }
