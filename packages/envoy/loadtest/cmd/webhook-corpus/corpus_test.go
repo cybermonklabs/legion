@@ -190,8 +190,8 @@ func TestTheSameMixAndSeedGiveTheSameCorpus(t *testing.T) {
 	if !slices.Equal(a, b) {
 		t.Fatalf("the two runs wrote different files: %d and %d", len(a), len(b))
 	}
-	if len(a) != 10_301 {
-		t.Fatalf("a run wrote %d files, want 10,291 bodies, eight derived payloads, the index and the manifest", len(a))
+	if len(a) != 10_293 {
+		t.Fatalf("a run wrote %d files, want 10,291 bodies, the index and the manifest", len(a))
 	}
 	var differ []string
 	for _, rel := range a {
