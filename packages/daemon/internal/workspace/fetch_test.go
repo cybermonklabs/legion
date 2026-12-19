@@ -1927,12 +1927,13 @@ const testCacheToken = "cache-token-of-acme-widgets"
 // more, as a cache of an earlier release that serves every branch does, and then 200 ready with
 // defaultBranchOnly, recording the Authorization each carried. An answered request names the
 // cache's repository, acme/widgets unless repo or tarRepo says otherwise, in CacheRepositoryHeader.
-// It counts each.
+// A /tar answer names verified in VerifiedHistoryHeader where it is set. It counts each.
 type fakeCache struct {
 	body           []byte
 	notReady, wide int
 	repo, tarRepo  string
 	token          string
+	verified       string
 
 	mu                sync.Mutex
 	healthAsked       int
@@ -1967,6 +1968,9 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set(CacheRepositoryHeader, cmp.Or(c.tarRepo, repo))
+		if c.verified != "" {
+			w.Header().Set(VerifiedHistoryHeader, c.verified)
+		}
 		w.Header().Set("Content-Type", "application/x-tar")
 		_, _ = w.Write(c.body)
 	default:
