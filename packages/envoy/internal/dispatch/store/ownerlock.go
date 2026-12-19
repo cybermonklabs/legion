@@ -188,7 +188,11 @@ const (
 	ownerRowsProjects  = `select key from projects where key = any($1::text[]) order by key collate "C"`
 	// ownerRowsArtifactsTry is ownerRowsArtifacts with each conversation file's session key lock
 	// tried shared (dispatch_try_share_session_key) in the row's filter, so a file whose session a
-	// placement or tie holds is left out with its row, as a row another transaction holds is.
+	// placement or tie holds is left out with its row, as a row another transaction holds is. The
+	// filter runs before `skip locked`, so a file whose try succeeds and whose row another
+	// transaction holds is skipped with the session lock still held until this transaction ends: a
+	// placement of that session waits on the pass, which waits on nothing of the placement's, so no
+	// cycle forms.
 	ownerRowsArtifactsTry = `select id::text from artifacts where id = any($1::uuid[]) and public.dispatch_try_share_session_key(project_key, session_id) order by id`
 )
 
