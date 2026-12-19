@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10, 12 to 14 and 18 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
+# 10, 12, 14 and 18 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
 # the modules they read, rule 7's command line (postgres-service-settings.sh), and the fill
 # producer whose platforms verb rule 14 runs for ci-caches.yaml's dynamic matrix
 # (bazel/cache-fill.sh). Every target that runs the check names this one list, so a module the
@@ -48,7 +48,7 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the workflow file check's rules 12 to 14 and 18, ci_workflow_rules.py's,
+    # Job test-arm64: the workflow file check's rules 12, 14 and 18, ci_workflow_rules.py's,
     # over fixtures of its own, through the real check-workflow-files.sh.
     harness_test(
         name = "ci_workflow_rules_test",

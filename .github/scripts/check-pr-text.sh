@@ -12,9 +12,7 @@
 # on the pull request's page from the moment it is posted. A hit is reported as
 # `title:<line>`, `body:<line>`, `branch:<line>`, `commits:<line>`, `comment:<id>:<line>`,
 # `review:<id>:<line>` or `review-comment:<id>:<line>` (the id GitHub gives that issue comment,
-# review or review comment), never its text. That run reads the third rule's form for a pull
-# request's own text too (PRIVATE_NAME_BARE_HOSTS=yes): a host that ends in `.internal`, which a
-# run over the tree passes (check-private-names.sh's header says why).
+# review or review comment), never its text.
 #
 # It also requires the title to be a conventional commit subject (`type(scope): summary`, the
 # scope and a `!` optional) that holds no CI skip marker: squash merges use the title as main's
@@ -67,9 +65,6 @@
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
 # PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
 # a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
-# .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, under the check name private-names; without the list there, a
-# pull_request_target run, the script exits 2.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -472,7 +467,7 @@ done
 # temporary directory, and an item as <kind>:<id>.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
 status=0
-PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
+"$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
   > "$work/report" || status=$?
 cat "$work/report"

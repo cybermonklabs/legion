@@ -6,7 +6,6 @@ Run from `packages/envoy`:
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
 go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
-go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
 ```
 
@@ -26,8 +25,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   identity fails, and a missing or unreadable one gives UNKNOWN. A re-run, by anyone, is caught
   by the later-attempt rule below. The run and its job `ci-ok` must pass: `ci-ok` is ci.yaml's
   own verdict over every job the run's graph route started, and it decides a staging as main's
-  ruleset decides a merge group. A `pr-title` job, which does not run on that push, or a verdict
-  job under a `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>`
+  ruleset decides a merge group. A `pr-title` job, which does not run on that push, or `ci-ok`
+  under a `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>`
   artifact the run's test legs uploaded must be this run's at this head, as GitHub's artifact
   listing names them, and the run must have no later attempt, whose legs would replace the
   artifacts. Each holds the leg's ordinary Bazel run's BEP at `ordinary/bep.json`, from which the
@@ -81,17 +80,6 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Missing or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind
   event heads. A removal's `beforeCommit` is not a pull-request head. A missing
   or conflicting binding gives UNKNOWN. The journal route must exist.
-- `private-names` checks recorded groups against the pull request base at the
-  pass and the latest scan started by that pass. A sufficiently old successful
-  scan makes its main-based omission wrong; a stacked pull request left out for
-  this check is also wrong. It judges a private-names omission again at the next
-  recorded group when the head and base stayed unchanged. Consecutive records of
-  one unchanged wrongful omission count once. Passes that record no new group are
-  not themselves judged; the summary counts omissions without a bounding group.
-  Redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
-  A wrong row takes precedence over UNKNOWN in the exit
-  status. Use a Dispatch token that can see every project: a narrower token
-  redacts checks and cannot give a clean result.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
   Workflow runs use separate push and merge-group queries for each UTC day.

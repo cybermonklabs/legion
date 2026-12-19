@@ -8,11 +8,8 @@ description: >-
   directory of its own for that package under the runner's temporary directory, the Claude
   tarball's dist/ and legion/, or the Codex tarball's whole package/ tree, every file that package
   ships, and runs .github/scripts/check-private-names.sh over what it laid out, with that
-  directory as its scan root (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path
-  from its scan root, and the vendored NATS client's exception is a path,
-  packages/claude-envoy/dist/envoy-channel.js, so each package sits at that path below it: the
-  Codex package's dist/envoy-channel.js is the same bundle, and no other file of either gains the
-  exception.
+  directory as its scan root (PRIVATE_NAME_SCAN_ROOT), so the check reports each path from its
+  scan root as the repository path that file was packed from.
   Of the Claude tarball it leaves out of that tree, and so out of the scan, the skills/ directory
   of each role's superpowers and compound-engineering plugin (legion/roles/<role>/<package>/skills):
   scripts/build.ts copies those skills from the community packages' pinned releases in
@@ -110,11 +107,11 @@ runs:
         mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
     # Over packages/claude-envoy, from the tree's root, the scan root, so each path the check
-    # reports and matches is the repository path the vendored client's exception names: the tree
-    # holds only what the step above laid out for this package. With a path argument the check
-    # reads no git repository there, and find lists every file below it, a dot directory's
-    # (.codex-plugin) included. By the script's path behind $GITHUB_WORKSPACE, the one form of it
-    # check-release-credentials.sh classes as no dependency code wherever a step runs.
+    # reports is the file's repository path: the tree
+    # holds only what the step above laid out for this package, and find lists every file below
+    # it, a dot directory's (.codex-plugin) included. By the script's path behind
+    # $GITHUB_WORKSPACE, the one form of it check-release-credentials.sh classes as no dependency
+    # code wherever a step runs.
     - name: Check the packed files name nothing private
       shell: bash
       working-directory: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree

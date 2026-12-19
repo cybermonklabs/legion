@@ -454,7 +454,6 @@ exports_files(
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
         ".github/envoy-infra-targets.json",
-        ".github/workflows/private-names.yaml",
         ".omp-pin",
     ],
     visibility = [

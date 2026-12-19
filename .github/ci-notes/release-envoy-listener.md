@@ -162,8 +162,8 @@ main's scope, and only a run of push, workflow_dispatch, repository_dispatch, de
 registry_package, page_build or schedule may: one of any other event, pull_request_target and
 workflow_run among them, gets read-only access unless its workflow declares a write-capable
 `cache-mode` (the same page, "Cache access for low-trust workflow triggers"). This repository's
-pull_request_target and workflow_run workflows, private-names.yaml, quality-report-post.yaml and
-image-candidate.yaml, declare none, and image-candidate.yaml's job sets `cache-mode: none`. So each
+workflow_run workflows, quality-report-post.yaml and image-candidate.yaml, declare none, and
+image-candidate.yaml's job sets `cache-mode: none`. So each
 entry these jobs restore on main was saved by a run on main from one of those trusted events: the
 fills of ci-caches.yaml, release_build itself (which runs on main alone, by the ref job, and so
 reads and writes main's scope alone), or any other job such a run starts, with the dependency code

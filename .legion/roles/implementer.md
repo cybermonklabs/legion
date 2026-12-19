@@ -39,9 +39,9 @@
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
 - **CI lanes.**
-  A pull request leaves out every test tagged `slow` or `merge-group-placement`, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
+  A pull request leaves out every test tagged `slow` or `merge-group-placement`; the merge group runs them, and no label changes that.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`.
+  So a `before_merge` `ci_check` names no leg's check run, such as `test-arm64 (3)`.
   Check a test the pull request leaves out as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
 
 - **The architecture records.**
