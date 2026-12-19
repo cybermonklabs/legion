@@ -311,6 +311,154 @@ A row whose message breaks the contract names each field it breaks in `malformed
 | `project_key` | `String` | The project the message names, as `project`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
+### events.github_rate_hour_cells
+
+R37's calls, kept as each `github_rate` message in the form is written: for each process's scope and hour by `read_at`, its calls by caller, rate resource and status class (`row_kind` 1), and on a row of `row_kind` 0 the messages written.
+A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one (`AggregatingMergeTree`). A message that lists one caller, resource and status class more than once adds them up first.
+A message written twice, a copy, adds its calls to `calls` twice, and counts twice in `messages`; `calls_by_seq` keeps each seq's count once.
+`events.github_use_hourly` reads `calls` where `messages` equals the seqs `events.github_rate_stream_hours` holds for the process's scope and hour, and `calls_by_seq` where they differ.
+`legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `hour` | `DateTime('UTC')` | The hour of the messages' `read_at`. |
+| `row_kind` | `UInt8` | 0 on the row that counts the messages, 1 on a row of calls. |
+| `scope_kind` | `LowCardinality(String)` | The messages' scope: `installation`, `app` or `none`. |
+| `scope_id` | `LowCardinality(String)` | The installation id, the App id, or the program for `none`. |
+| `program` | `LowCardinality(String)` | The program that published them. |
+| `project` | `LowCardinality(String)` | The project the messages name; empty for Dispatch and the broker. |
+| `deployment` | `LowCardinality(String)` | The process's deployment. |
+| `process` | `LowCardinality(String)` | The process. |
+| `process_started` | `DateTime64(9, 'UTC')` | When the process started. |
+| `caller` | `LowCardinality(String)` | The caller kind; empty on the row that counts the messages. |
+| `resource` | `LowCardinality(String)` | The rate resource of the calls; empty on the row that counts the messages. |
+| `status_class` | `LowCardinality(String)` | The status class of the calls. |
+| `messages` | `SimpleAggregateFunction(sum, UInt64)` | On the row that counts them, the messages written in the hour, each copy counted; on a row of calls, the messages written with that call. |
+| `calls` | `SimpleAggregateFunction(sum, UInt64)` | The calls, each copy's added. |
+| `calls_by_seq` | `SimpleAggregateFunction(maxMap, Tuple(Array(UInt32), Array(UInt32)))` | Each seq of the hour that carried the call, with its count, once however often the message was written; empty on the row that counts the messages. |
+
+### events.github_rate_stream_hours
+
+For each process's scope and hour by `read_at`, which seqs its messages in the form hold, each once, and the `previous_read_at` of its first message: `events.github_use_hourly` finds in them each seq missing, and its hour, and the number of messages `events.github_rate_hour_cells` should have counted. The seqs are kept as their first and last and a mask of the seqs modulo 256, so a count of them is exact while an hour spans fewer than 256 seqs (60 at one message a minute); an hour that spans more reads `not collected`, and its calls are read from `calls_by_seq`.
+A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one. A copy changes no value.
+`legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `hour` | `DateTime('UTC')` | The hour of the messages' `read_at`. |
+| `scope_kind` | `LowCardinality(String)` | The messages' scope. |
+| `scope_id` | `LowCardinality(String)` | The installation id, the App id, or the program for `none`. |
+| `program` | `LowCardinality(String)` | The program. |
+| `project` | `LowCardinality(String)` | The project the messages name; empty for Dispatch and the broker. |
+| `deployment` | `LowCardinality(String)` | The process's deployment. |
+| `process` | `LowCardinality(String)` | The process. |
+| `process_started` | `DateTime64(9, 'UTC')` | When the process started. |
+| `seq_first` | `SimpleAggregateFunction(min, UInt64)` | The hour's first seq. |
+| `seq_last` | `SimpleAggregateFunction(max, UInt64)` | The hour's last seq. |
+| `seq_bits_0` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 0 to 63, a bit each. |
+| `seq_bits_1` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 64 to 127. |
+| `seq_bits_2` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 128 to 191. |
+| `seq_bits_3` | `SimpleAggregateFunction(groupBitOr, UInt64)` | The seqs modulo 256 from 192 to 255. |
+| `first_previous_read_at` | `SimpleAggregateFunction(min, DateTime64(9, 'UTC'))` | The `previous_read_at` of the hour's first seq, the least of the hour's, since it grows with the seq: the `read_at` of the message before it, sent or lost. 2105-12-31 where the hour holds seq 1 alone. |
+
+### events.github_rate_stream_days
+
+For each process's scope and day by `read_at`, its last seq and the hour of its last message: `events.github_use_hourly` reads, for each process's scope, the message before the hours it reads, so a seq lost across the start of those hours is found.
+A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one. A copy changes no value.
+`legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `scope_kind` | `LowCardinality(String)` | The messages' scope. |
+| `scope_id` | `LowCardinality(String)` | The installation id, the App id, or the program for `none`. |
+| `program` | `LowCardinality(String)` | The program. |
+| `project` | `LowCardinality(String)` | The project the messages name; empty for Dispatch and the broker. |
+| `deployment` | `LowCardinality(String)` | The process's deployment. |
+| `process` | `LowCardinality(String)` | The process. |
+| `process_started` | `DateTime64(9, 'UTC')` | When the process started. |
+| `day` | `Date` | The day of the messages' `read_at`. |
+| `seq_last` | `SimpleAggregateFunction(max, UInt64)` | The day's last seq. |
+| `hour_last` | `SimpleAggregateFunction(max, DateTime('UTC'))` | The hour of the day's last message. |
+
+### events.github_rate_hour_callers
+
+For each program's scope and hour by `read_at`, every caller its messages in the form list, and whether the last of them carried `leaving`.
+A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one. A copy changes no value.
+`legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `hour` | `DateTime('UTC')` | The hour of the messages' `read_at`. |
+| `scope_kind` | `LowCardinality(String)` | The messages' scope. |
+| `scope_id` | `LowCardinality(String)` | The installation id, the App id, or the program for `none`. |
+| `program` | `LowCardinality(String)` | The program. |
+| `project` | `LowCardinality(String)` | The project the messages name; empty for Dispatch and the broker. |
+| `listed_callers` | `SimpleAggregateFunction(groupUniqArrayArray, Array(String))` | Every caller the hour's messages list, with calls or with none. |
+| `last_read_at` | `SimpleAggregateFunction(max, DateTime64(9, 'UTC'))` | The `read_at` of the hour's last message. |
+| `last_leaving` | `AggregateFunction(argMax, UInt8, DateTime64(9, 'UTC'))` | The `leaving` of the hour's last message by `read_at`. |
+
+### events.github_rate_listed_callers
+
+For each program's scope, every caller its messages in the form have ever listed: `events.github_use_hourly` names each of them in an hour that is `not collected`.
+A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one. A copy changes no value.
+`legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `scope_kind` | `LowCardinality(String)` | The messages' scope. |
+| `scope_id` | `LowCardinality(String)` | The installation id, the App id, or the program for `none`. |
+| `program` | `LowCardinality(String)` | The program. |
+| `project` | `LowCardinality(String)` | The project the messages name; empty for Dispatch and the broker. |
+| `listed_callers` | `SimpleAggregateFunction(groupUniqArrayArray, Array(String))` | Every caller the program's messages have listed on the scope. |
+
+### events.github_rate_holds
+
+Each hold of each process, from the `holds_set` of its messages in the form: what each process reported of it.
+A materialized view of `events.github_rate` adds a row for each insert; rows of one key merge into one. A copy changes no value.
+`legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `program` | `LowCardinality(String)` | The program that set it. |
+| `hold_id` | `String` | `<scope>@<until, unix ms>`. |
+| `project` | `LowCardinality(String)` | The project the messages name; empty for Dispatch and the broker. |
+| `process` | `String` | The process that reported it. |
+| `process_started` | `DateTime64(9, 'UTC')` | When that process started. |
+| `hold_scope_kind` | `SimpleAggregateFunction(any, String)` | The hold's scope: `installation`, `app` or `user`. |
+| `hold_scope_id` | `SimpleAggregateFunction(any, String)` | The installation, App or user. |
+| `stops` | `SimpleAggregateFunction(any, String)` | What it stopped: `all`, `resource` or `caller`. |
+| `stops_name` | `SimpleAggregateFunction(any, String)` | The resource or the caller it stopped. |
+| `started_at` | `SimpleAggregateFunction(min, DateTime64(9, 'UTC'))` | When it started. |
+| `until` | `SimpleAggregateFunction(max, DateTime64(9, 'UTC'))` | When it ended. |
+| `cause` | `SimpleAggregateFunction(any, String)` | `primary_limit`, `secondary_limit`, `budget_floor` or `own_backoff`. |
+| `detail` | `SimpleAggregateFunction(any, String)` | The detail the program recorded. |
+| `first_reported_at` | `SimpleAggregateFunction(min, DateTime64(9, 'UTC'))` | The `read_at` of the process's first message that carried it. |
+
+### events.github_rate_readings
+
+Each quota reading of an installation or an App: each window of each message in the form of scope `installation` or `app`, keyed by its reading, so a copy replaces it (`ReplacingMergeTree`).
+A materialized view of `events.github_rate` adds them. `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `reading_at` | `DateTime64(9, 'UTC')` | The message's `read_at`. |
+| `scope_kind` | `LowCardinality(String)` | `installation` or `app`. |
+| `scope_id` | `String` | The installation id or the App id. |
+| `program` | `LowCardinality(String)` | The program that read it. |
+| `project` | `LowCardinality(String)` | The project the message names; empty for Dispatch and the broker. |
+| `deployment` | `String` | The process's deployment. |
+| `process` | `String` | The process. |
+| `process_started` | `DateTime64(9, 'UTC')` | When the process started. |
+| `window_index` | `UInt32` | The window's place in the message's `windows`, from 1. |
+| `app_id` | `UInt64` | The App. |
+| `installation_id` | `UInt64` | The installation; 0 for an App's own key. |
+| `account` | `String` | The installation's account; empty for an App. |
+| `resource` | `String` | The window's rate resource. |
+| `window_limit` | `UInt64` | The window's limit. |
+| `remaining` | `UInt64` | What was left of it. |
+| `used` | `UInt64` | What was used of it. |
+| `reset` | `DateTime64(9, 'UTC')` | When the window resets. |
+
 ### events.envoy_delivery_ends
 
 The listener's `refused_message_end`: the end of a stored message its session refused, or of one that became undeliverable, one row for each session, stream and stream sequence, however many listener pods emitted it.
@@ -586,11 +734,11 @@ The `github_rate` messages that break their contract (`events.github_rate`'s `ma
 
 ### events.github_use_hourly
 
-R37's calls, the one engine of the panel's call figures: for each hour by `read_at` and each scope (an installation, an App's own key, or a program's `none` scope), each program's and caller's calls by rate resource and status class, from `events.github_rate`'s messages in the form, one row each (`FINAL`), of no project or of a project marked public. No view and no reader calls GitHub.
+R37's calls, the one engine of the panel's call figures: for each hour by `read_at` and each scope (an installation, an App's own key, or a program's `none` scope), each program's and caller's calls by rate resource and status class, of no project or of a project marked public. It reads `events.github_rate_hour_cells`, `events.github_rate_stream_hours` and `events.github_rate_hour_callers`, never `events.github_rate`'s rows, so each message in the form counts once. No view and no reader calls GitHub.
 
 - A caller reads 0 only where the hour's messages list it with `calls: []` and no call: one row with an empty `resource` and `status_class`.
 - An hour of a program on a scope reads `not collected`, with a row of null `calls` for each caller the program lists on that scope, in two cases. Either a `seq` of one (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`) is missing in that hour, or the program sent no message of that scope in the hour and was expected. It is expected when it sent one in the 7 days before and the last one it sent before the hour did not carry `leaving`. A missing `seq`'s hour is read from the message after it: its `previous_read_at` is the `read_at` of the last missing message. One missing message's hour is known, and two or more span the hours from the message before them to that time.
-- The rows run from a program's first hour on the scope to the current hour, or to 7 days after its last message, whichever is first.
+- The rows run from a program's first hour on the scope to the current hour, or to 7 days after its last message, whichever is first, and cover the 35 days up to the newest hour of `events.github_rate_hour_callers` or the current hour, whichever is sooner. It reads 7 days more, for the hours before each hour it gives, and each process's last seq before those days, so a read is the same size however long the tables are.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -606,7 +754,7 @@ R37's calls, the one engine of the panel's call figures: for each hour by `read_
 
 ### events.github_quota
 
-R37's quota: each installation's and App's rate windows at each reading of each process, from `events.github_rate`'s messages in the form, of no project or of a project marked public.
+R37's quota: each installation's and App's rate windows at each reading of each process, of no project or of a project marked public, read from `events.github_rate_readings`, whose key begins with the reading's time: a read of a time range reads that range.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -627,7 +775,7 @@ R37's quota: each installation's and App's rate windows at each reading of each 
 
 ### events.github_holds
 
-R37's holds: one row for each program and `hold_id` of the messages' `holds_set`, from `events.github_rate`'s messages in the form, of no project or of a project marked public. Two processes that set the same hold report one `hold_id`, so they give one row. Two holds of one scope with a free time between them have two ids, so they are two rows. A hold of under a minute is in the next message, so it is a row.
+R37's holds: one row for each program and `hold_id` of the messages' `holds_set`, of no project or of a project marked public, read from `events.github_rate_holds`. Two processes that set the same hold report one `hold_id`, so they give one row. Two holds of one scope with a free time between them have two ids, so they are two rows. A hold of under a minute is in the next message, so it is a row.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
