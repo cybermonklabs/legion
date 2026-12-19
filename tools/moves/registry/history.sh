@@ -6,7 +6,9 @@
 # not given is unset. The state it writes, from those values alone:
 #   none     CI_COMPARISON_KIND=none, the no-base fact: no git is read;
 #   unset    another CI_COMPARISON_KIND, no REGISTRY_MODE on GitHub Actions (a job that runs no
-#            test), or a history it cannot read; the reason says which;
+#            test), a local run in a colocated jj workspace whose @- is not git's HEAD (a git
+#            command moved HEAD after jj last ran), or a history it cannot read; the reason says
+#            which;
 #   unread   a REGISTRY_MODE other than head and merged-range, or one with no base or head: no git
 #            is read, and the test refuses the range as it would without this repository;
 #   history  repo holds the commits of the range: in head mode every commit of merge-base..head
@@ -28,7 +30,8 @@
 # origin, without files, into a scratch repository of its own, which goes when the script ends.
 #
 # With no mode outside GitHub Actions it prints `watch <path>` for each file whose change moves
-# HEAD or origin/main, for history.bzl to watch.
+# HEAD or origin/main, for history.bzl to watch, and, where it writes unset because a colocated jj
+# workspace's @- is not git's HEAD, jj's working-copy file, which jj's next command writes.
 #
 # Exit codes: 0 done (facts.json gives the state), 2 a usage error.
 set -euo pipefail
@@ -81,12 +84,12 @@ json() {
 }
 
 mode=null base='' head=''
-# finish <state> <reason> [<merge bases>]: writes facts.json and exits 0. Any state but history
-# leaves no repository.
+# finish <state> <reason>: writes facts.json and exits 0. Any state but history leaves no
+# repository.
 finish() {
   [ "$1" = history ] || rm -rf -- "$out/repo"
-  printf '{\n  "state": %s,\n  "reason": %s,\n  "mode": %s,\n  "base": %s,\n  "head": %s,\n  "merge_base": %s\n}\n' \
-    "$(json "$1")" "$(json "$2")" "$mode" "$(json "$base")" "$(json "$head")" "$(json "${3:-}")" > "$out/facts.json"
+  printf '{\n  "state": %s,\n  "reason": %s,\n  "mode": %s,\n  "base": %s,\n  "head": %s\n}\n' \
+    "$(json "$1")" "$(json "$2")" "$mode" "$(json "$base")" "$(json "$head")" > "$out/facts.json"
   exit 0
 }
 
@@ -121,14 +124,14 @@ fi
 work=$(mktemp -d "$out/.work.XXXXXX")
 # The checkout's git store, as the check finds it (gitx.Open): a jj workspace's when jj answers
 # for the checkout and git's toplevel, if any, holds it, else git's.
-top='' gitdir='' jjroot='' store=''
+top='' gitdir='' jjroot='' store='' colocated=''
 if lines=$(git -C "$checkout" rev-parse --show-toplevel --absolute-git-dir 2> /dev/null); then
   top=${lines%%$'\n'*} gitdir=${lines#*$'\n'}
 fi
 jjroot=$(cd "$checkout" && jj --ignore-working-copy root 2> /dev/null) || jjroot=
 if [ -n "$jjroot" ] && { [ -z "$top" ] || [[ $(cd "$jjroot" && pwd -P)/ == "$(cd "$top" && pwd -P)"/* ]]; }; then
   if [ -n "$top" ] && [[ $(cd "$top" && pwd -P)/ == "$(cd "$jjroot" && pwd -P)"/* ]]; then
-    store=$gitdir
+    store=$gitdir colocated=1
   else
     store=$(jj --ignore-working-copy -R "$jjroot" git root 2> "$work/stderr") ||
       finish unset "the checkout is a jj workspace whose git store jj does not name: $(error)"
@@ -140,24 +143,42 @@ else
   store=$gitdir
 fi
 src=(git -C "$checkout" --git-dir="$store")
-[ "$("${src[@]}" rev-parse --show-object-format 2> /dev/null)" = sha1 ] ||
+format=$("${src[@]}" rev-parse --show-object-format 2> "$work/stderr") ||
+  finish unset "cannot read the format of the checkout's objects: $(error)"
+[ "$format" = sha1 ] ||
   finish unset "the checkout's objects are not SHA-1 objects, and the repository this writes is a SHA-1 one"
 
 if [ -n "$local_run" ]; then
   if [ -n "$gitdir" ]; then
-    common=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir)
-    echo "watch $(git -C "$checkout" rev-parse --path-format=absolute --git-path HEAD)"
+    paths=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir --git-path HEAD 2> "$work/stderr") ||
+      finish unset "cannot read where the checkout keeps HEAD and its refs: $(error)"
+    common=${paths%%$'\n'*}
+    echo "watch ${paths#*$'\n'}"
     echo "watch $common/packed-refs"
     echo "watch $common/refs/remotes/origin/main"
-    if branch=$(git -C "$checkout" symbolic-ref -q HEAD); then
-      echo "watch $common/$branch"
-    fi
+    status=0
+    branch=$(git -C "$checkout" symbolic-ref -q HEAD 2> "$work/stderr") || status=$?
+    case $status in
+      0) echo "watch $common/$branch" ;;
+      1) ;;
+      *) finish unset "cannot read the branch HEAD names: $(error)" ;;
+    esac
   fi
   if [ -n "$jjroot" ]; then
     head=$(jj --ignore-working-copy -R "$jjroot" log --no-graph -r @- -T 'commit_id ++ "\n"' 2> "$work/stderr") ||
       finish unset "cannot read @-, the head of the jj workspace: $(error)"
     [[ $head =~ ^[0-9a-f]{40}$ ]] ||
       finish unset "@-, the head of the jj workspace, is not one commit: $(printf '%s' "$head" | paste -sd ' ')"
+    if [ -n "$colocated" ]; then
+      githead=$("${src[@]}" rev-parse --verify --end-of-options 'HEAD^{commit}' 2> "$work/stderr") ||
+        finish unset "cannot read HEAD, git's head of the colocated jj workspace: $(error)"
+      if [ "$githead" != "$head" ]; then
+        # jj takes git's HEAD as @- at its next command, which writes this file even where it
+        # leaves HEAD as git left it.
+        echo "watch $(cd "$jjroot" && pwd -P)/.jj/working_copy/checkout"
+        finish unset "git's HEAD is $githead and jj's @- is $head: a git command moved HEAD after jj last ran, and jj takes it as @- at its next command; run a jj command, such as \`jj status\`, then run the test again"
+      fi
+    fi
   else
     head=$("${src[@]}" rev-parse --verify --end-of-options 'HEAD^{commit}' 2> "$work/stderr") ||
       finish unset "cannot read HEAD, the head of the checkout: $(error)"
@@ -175,8 +196,8 @@ if [ "${#missing[@]}" -gt 0 ]; then
   origin=$("${src[@]}" remote get-url origin 2> /dev/null) ||
     finish unset "the checkout lacks ${missing[*]} and names no origin to fetch it from"
   scratch=$(mktemp -d "$out/.fetch.XXXXXX")
-  git init -q --bare "$scratch"
-  git --git-dir="$scratch" remote add origin "$origin"
+  { git init -q --bare "$scratch" && git --git-dir="$scratch" remote add origin "$origin"; } 2> "$work/stderr" ||
+    finish unset "cannot make the scratch repository the fetch writes into: $(error)"
   # From the checkout's directory, so an origin that is a relative path names what it names there.
   src=(git -C "$checkout" --git-dir="$scratch")
   "${src[@]}" fetch -q --no-tags --no-write-fetch-head --filter=blob:none origin "${named[@]}" 2> "$work/stderr" ||
@@ -194,23 +215,32 @@ if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ -n "$bases" ]; }; then
 fi
 [ -n "$bases" ] ||
   finish unset "$head and $base share no history: they have no merge base"
-merge_bases=$(printf '%s\n' "$bases" | paste -sd ' ')
 
 if [ "${given[REGISTRY_MODE]:-}" = merged-range ]; then
-  read -ra ends <<< "$base"
-  "${src[@]}" rev-list --boundary "$head" --not "$base" > "$work/walk"
-  printf '%s\n' "$base" >> "$work/walk"
+  ends=("$base") tips=("$head")
 else
-  read -ra ends <<< "$merge_bases"
-  "${src[@]}" rev-list --boundary "$head" "$base" --not "${ends[@]}" > "$work/walk"
+  mapfile -t ends <<< "$bases"
+  tips=("$head" "$base")
+fi
+"${src[@]}" rev-list --boundary "${tips[@]}" --not "${ends[@]}" > "$work/walk" 2> "$work/stderr" ||
+  finish unset "cannot walk the commits of the range: $(error)"
+if [ "${given[REGISTRY_MODE]:-}" = merged-range ]; then
+  printf '%s\n' "$base" >> "$work/walk"
 fi
 grep -v '^-' "$work/walk" > "$work/set" || true
 sed -n 's/^-//p' "$work/walk" | sort -u > "$work/boundary"
 while read -r boundary; do
   for end in "${ends[@]}"; do
-    if "${src[@]}" merge-base --is-ancestor "$boundary" "$end"; then
-      "${src[@]}" rev-list "$end" --not "$boundary" >> "$work/set"
-    fi
+    status=0
+    "${src[@]}" merge-base --is-ancestor "$boundary" "$end" 2> "$work/stderr" || status=$?
+    case $status in
+      0)
+        "${src[@]}" rev-list "$end" --not "$boundary" >> "$work/set" 2> "$work/stderr" ||
+          finish unset "cannot walk the commits from $boundary to $end: $(error)"
+        ;;
+      1) ;;
+      *) finish unset "cannot read whether $boundary is an ancestor of $end: $(error)" ;;
+    esac
   done
 done < "$work/boundary"
 sort -u -o "$work/set" "$work/set"
@@ -219,48 +249,69 @@ sort -u -o "$work/set" "$work/set"
 # that the checkout's own shallow list cuts, whose parents rev-list does not print.
 : > "$work/shallow"
 if [ -s "$work/set" ]; then
-  "${src[@]}" rev-list --no-walk --parents --stdin < "$work/set" | tr ' ' '\n' | sort -u > "$work/parents"
-  comm -23 "$work/parents" "$work/set" >> "$work/shallow"
+  "${src[@]}" rev-list --no-walk --parents --stdin < "$work/set" > "$work/parents" 2> "$work/stderr" ||
+    finish unset "cannot read the parents of the range's commits: $(error)"
+  tr ' ' '\n' < "$work/parents" | sort -u | comm -23 - "$work/set" >> "$work/shallow"
 fi
 printf '%s\n' "$head" "$base" "${ends[@]}" | sort -u | comm -23 - "$work/set" >> "$work/shallow"
-cut_file=$("${src[@]}" rev-parse --path-format=absolute --git-path shallow)
+cut_file=$("${src[@]}" rev-parse --path-format=absolute --git-path shallow 2> "$work/stderr") ||
+  finish unset "cannot read where the checkout keeps its shallow list: $(error)"
 if [ -f "$cut_file" ]; then
   sort -u "$cut_file" | comm -12 - "$work/set" >> "$work/shallow"
 fi
 sort -u -o "$work/shallow" "$work/shallow"
 sort -u "$work/set" "$work/shallow" > "$work/commits"
 
-# Every commit, every tree of its whole tree, and the registry's files at each commit.
-"${src[@]}" rev-list --objects --no-walk --filter=blob:none --stdin < "$work/commits" > "$work/trees"
-cut -d ' ' -f 1 "$work/trees" > "$work/objects"
-registry=tools/moves/registry
-sed -n "s|^\([0-9a-f]*\) $registry\$|\1|p" "$work/trees" | sort -u > "$work/registries"
-while read -r tree; do
-  "${src[@]}" ls-tree -r --format='%(objecttype) %(objectname)' "$tree" | sed -n 's/^blob //p' >> "$work/blobs"
-done < "$work/registries"
-
-# whole <commit>: adds the files of commit's whole tree.
-whole() { "${src[@]}" ls-tree -r --format='%(objecttype) %(objectname)' "$1" | sed -n 's/^blob //p' >> "$work/blobs"; }
+# whole <tree-ish>: adds every file of tree-ish's tree.
+whole() {
+  "${src[@]}" ls-tree -r --format='%(objecttype) %(objectname)' "$1" > "$work/listing" 2> "$work/stderr" ||
+    finish unset "cannot list the files of $1: $(error)"
+  sed -n 's/^blob //p' "$work/listing" >> "$work/blobs"
+}
+# maps <commit> <file>: the directories of commit's registry, sorted, into file.
+maps() {
+  "${src[@]}" ls-tree -d --name-only "$1" -- "$registry/" > "$2" 2> "$work/stderr" ||
+    finish unset "cannot list the registry's directories at $1: $(error)"
+  sort -o "$2" "$2"
+}
 # adds_map <commit> <parent>: whether commit's registry holds a directory parent's does not.
 adds_map() {
-  [ -n "$(comm -23 <("${src[@]}" ls-tree -d --name-only "$1" -- "$registry/" | sort) \
-    <("${src[@]}" ls-tree -d --name-only "$2" -- "$registry/" | sort))" ]
+  maps "$1" "$work/maps"
+  maps "$2" "$work/parent-maps"
+  [ -n "$(comm -23 "$work/maps" "$work/parent-maps")" ]
 }
+
+# Every commit, every tree of its whole tree, and the registry's files at each commit.
+"${src[@]}" rev-list --objects --no-walk --filter=blob:none --stdin < "$work/commits" > "$work/trees" 2> "$work/stderr" ||
+  finish unset "cannot list the trees of the range's commits: $(error)"
+cut -d ' ' -f 1 "$work/trees" > "$work/objects"
+registry=tools/moves/registry
+sed "s|\$|:$registry|" "$work/commits" |
+  "${src[@]}" cat-file --batch-check='%(objecttype) %(objectname)' > "$work/registries" 2> "$work/stderr" ||
+  finish unset "cannot read the registry's tree at each commit of the range: $(error)"
+sed -n 's/^tree //p' "$work/registries" | sort -u > "$work/registry-trees"
+while read -r tree; do
+  whole "$tree"
+done < "$work/registry-trees"
 if [ "${given[REGISTRY_MODE]:-}" = merged-range ]; then
-  for commit in $("${src[@]}" rev-list --first-parent --full-history --reverse "$base..$head" -- "$registry"); do
-    parent=$("${src[@]}" rev-parse --verify "$commit^1")
+  "${src[@]}" rev-list --first-parent --full-history --reverse "$base..$head" -- "$registry" > "$work/changes" 2> "$work/stderr" ||
+    finish unset "cannot list the first-parent commits of $base..$head that change the registry: $(error)"
+  while read -r commit; do
+    parent=$("${src[@]}" rev-parse --verify "$commit^1" 2> "$work/stderr") ||
+      finish unset "cannot read the first parent of $commit: $(error)"
     if adds_map "$commit" "$parent"; then
       whole "$parent"
     fi
-  done
+  done < "$work/changes"
 elif [ "${#ends[@]}" -eq 1 ] && adds_map "$head" "${ends[0]}"; then
   whole "${ends[0]}"
 fi
 touch "$work/blobs"
 sort -u -o "$work/blobs" "$work/blobs"
 
-GIT_NO_LAZY_FETCH=1 "${src[@]}" cat-file --batch-check='%(objectname) %(objecttype)' < "$work/blobs" |
-  sed -n 's/ missing$//p' > "$work/lacks"
+GIT_NO_LAZY_FETCH=1 "${src[@]}" cat-file --batch-check='%(objectname) %(objecttype)' < "$work/blobs" > "$work/held" 2> "$work/stderr" ||
+  finish unset "cannot read which files of the range the checkout holds: $(error)"
+sed -n 's/ missing$//p' "$work/held" > "$work/lacks"
 if [ -s "$work/lacks" ]; then
   # A partial clone names its promisor remote in extensions.partialClone or, as git 2.47's
   # `clone --filter` writes it, in remote.<name>.promisor.
@@ -292,4 +343,4 @@ if [ -s "$work/shallow" ]; then
   cp "$work/shallow" "$out/repo/shallow"
 fi
 find "$out/repo" -type d -empty -delete
-finish history "" "$merge_bases"
+finish history ""

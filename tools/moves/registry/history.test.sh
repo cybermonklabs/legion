@@ -5,15 +5,17 @@
 # its recursion into a merge's second parent, diff-tree, the registry's listing and its maps) as
 # the source does: head mode at a head two commits past its merge base, at a head that merged main
 # forward and at a pull request's merge commit behind main that adds two maps; merged-range mode;
-# a local run with no mode in a git clone, a git worktree and a jj workspace. It holds the boundary
-# commits and lists exactly them in shallow, every commit's whole tree without file bytes, the
-# registry's files, and the whole files of the merge base only where the range adds a map; its
-# bytes are the same over two runs, with no index, FETCH_HEAD, reflog or path of the source. A
-# --filter=blob:none source has the files it lacks fetched in one batch, and a commit the
-# checkout lacks is fetched from its origin with nothing of the checkout written. The no-base
-# fact, a CI job with no mode, another CI_COMPARISON_KIND, an unknown mode and a range with no
-# base read no git; a ref name for a commit id, a commit no one holds and a local run with no
-# origin/main write unset with the reason.
+# a local run with no mode in a git clone, a git worktree, a jj workspace and a colocated one once
+# jj has taken git's HEAD. It holds the boundary commits and lists exactly them in shallow, every
+# commit's whole tree without file bytes, the registry's files, also where a walk of the tree
+# meets the registry's tree first at another path, and the whole files of the merge base only
+# where the range adds a map; its bytes are the same over two runs, with no index, FETCH_HEAD,
+# reflog or path of the source. A --filter=blob:none source has the files it lacks fetched in one
+# batch, and a commit the checkout lacks is fetched from its origin with nothing of the checkout
+# written. The no-base fact, a CI job with no mode, another CI_COMPARISON_KIND, an unknown mode and
+# a range with no base read no git; a ref name for a commit id, a commit no one holds, a local run
+# with no origin/main, a colocated jj workspace whose HEAD git moved after jj last ran, and each
+# git read that fails write unset with the reason.
 #
 # Run from anywhere: bash tools/moves/registry/history.test.sh
 set -euo pipefail
@@ -64,7 +66,9 @@ merge() {
 # f2). The move branch, made from m1, adds the map one (f1), then the map two (f1b), then makes the
 # move (f2); f3 merges main's m3 into it and f4 follows. pr is the merge commit of f2 onto m3, as
 # GitHub makes a pull request's, which m4 leaves behind; plain changes c.txt alone over m3; late
-# adds the map three over m5 and is on no branch a single-branch clone of main fetches.
+# adds the map three over m5 and is on no branch a single-branch clone of main fetches; copy
+# changes the registry over m5 and puts a copy of it under a/reg, where a walk of its tree meets
+# the registry's tree first.
 git init -q -b main "$origin"
 put README.md readme
 put a/x.txt x0
@@ -110,11 +114,17 @@ plain=$(commit plain)
 on "$m5"
 put "$reg/20260101000003-three/manifest.json" '{"id": "20260101000003-three"}'
 late=$(commit late)
+on "$m5"
+put "$reg/BUILD.bazel" "build copy"
+mkdir -p "$origin/a/reg"
+cp -R "$origin/$reg/." "$origin/a/reg"
+copy=$(commit copy)
 git -C "$origin" branch -f main "$m5"
 git -C "$origin" branch -f move "$f4"
 git -C "$origin" branch -f pull "$pr"
 git -C "$origin" branch -f plain "$plain"
 git -C "$origin" branch -f late "$late"
+git -C "$origin" branch -f copy "$copy"
 git -C "$origin" checkout -q main
 git -C "$origin" config uploadpack.allowFilter true
 git -C "$origin" config uploadpack.allowAnySHA1InWant true
@@ -252,8 +262,8 @@ out=$work/forward
 run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m4" "REGISTRY_HEAD_SHA=$f4"
 check "it exits 0" "$(is "$status" 0)"
 check "it prints nothing to watch" "$(is "$(cat "$work/stdout")" "")"
-check "facts.json holds the state, the mode, the base, the head and the merge base" \
-  "$(is "$(cat "$out/facts.json")" "$(printf '{\n  "state": "history",\n  "reason": "",\n  "mode": "head",\n  "base": "%s",\n  "head": "%s",\n  "merge_base": "%s"\n}' "$m4" "$f4" "$m3")")"
+check "facts.json holds the state, the reason, the mode, the base and the head" \
+  "$(is "$(cat "$out/facts.json")" "$(printf '{\n  "state": "history",\n  "reason": "",\n  "mode": "head",\n  "base": "%s",\n  "head": "%s"\n}' "$m4" "$f4")")"
 repository "$f4" "$m4"
 check "it holds every commit after m00: the fork point m1 to the merge base m3 too" \
   "$(is "$(commits)" "$(sorted "$m0" "$s1" "$m1" "$m2" "$m3" "$s2" "$m4" "$f1" "$f1b" "$f2" "$f3" "$f4")")"
@@ -276,7 +286,7 @@ echo "case: head mode at a pull request's merge commit behind main, which adds t
 out=$work/pull
 run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m4" "REGISTRY_HEAD_SHA=$pr"
 check "it exits 0" "$(is "$status" 0)"
-check "its merge base is m3" "$(is "$(fact merge_base)" "$m3")"
+check "its merge base is m3" "$(is "$(gen merge-base --all "$pr" "$m4")" "$m3")"
 repository "$pr" "$m4"
 check "shallow lists exactly the boundary commit m0" "$(is "$(cat "$out/repo/shallow")" "$m0")"
 holds_to "$pr" "$m4"
@@ -288,7 +298,7 @@ echo "case: head mode at a head three commits past its merge base"
 out=$work/past
 run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m3" "REGISTRY_HEAD_SHA=$f2"
 check "it exits 0" "$(is "$status" 0)"
-check "its merge base is m1" "$(is "$(fact merge_base)" "$m1")"
+check "its merge base is m1" "$(is "$(gen merge-base --all "$f2" "$m3")" "$m1")"
 repository "$f2" "$m3"
 holds_to "$f2" "$m3"
 check "it holds every file of the merge base m1" "$(files "$m1")"
@@ -309,9 +319,17 @@ echo "case: head mode over a criss-cross range, with two merge bases"
 out=$work/criss-cross
 run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m5" "REGISTRY_HEAD_SHA=$f4"
 check "it exits 0" "$(is "$status" 0)"
-check "facts.json names both merge bases" "$(is "$(fact merge_base)" "$(git -C "$source" merge-base --all "$f4" "$m5" | paste -sd ' ')")"
+check "its merge bases are f2 and m3" "$(is "$(gen merge-base --all "$f4" "$m5" | sort)" "$(sorted "$f2" "$m3")")"
 repository "$f4" "$m5"
 holds_to "$f4" "$m5"
+
+echo "case: head mode at a head whose registry's tree is also at a path a walk of its tree meets first"
+out=$work/registry-copy
+run "$out" "$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m5" "REGISTRY_HEAD_SHA=$copy"
+check "it exits 0" "$(is "$status" 0)"
+repository "$copy" "$m5"
+holds_to "$copy" "$m5"
+check "it holds the registry's files at the head" "$(held "$copy:$reg/BUILD.bazel")"
 
 echo "case: merged-range mode over a merge group that merges the move branch"
 out=$work/range
@@ -366,6 +384,27 @@ check "it exits 0" "$(is "$status" 0)"
 check "its head is jj's @-, and its base origin/main" "$(is "$(fact head) $(fact base)" "$plain $m5")"
 check "it has nothing to watch" "$(is "$(cat "$work/stdout")" "")"
 holds_to "$plain" "$m5"
+
+echo "case: a local run with no mode, in a colocated jj workspace where git moved HEAD after jj last ran"
+jj git clone --quiet --colocate "file://$origin" "$work/colo" 2> /dev/null
+jj -R "$work/colo" new --quiet "$plain" 2> /dev/null
+git -C "$work/colo" checkout -q --detach "$late"
+colo=$(cd "$work/colo" && pwd -P)
+out=$work/colo-out
+run "$out" "$work/colo"
+check "it exits 0" "$(is "$status" 0)"
+check "it writes unset" "$(is "$(fact state)" unset)"
+check "the reason names git's HEAD and jj's @-" "$(contains "$(fact reason)" "git's HEAD is $late and jj's @- is $plain")"
+check "  and says to run a jj command first" "$(contains "$(fact reason)" "run a jj command")"
+check "it writes no repository" "$(test -e "$out/repo" && echo false || echo true)"
+check "it watches git's HEAD" "$(contains "$(cat "$work/stdout")" "^watch $colo/.git/HEAD$")"
+check "  and jj's working copy, which the jj command writes where HEAD stays as git left it" \
+  "$(contains "$(cat "$work/stdout")" "^watch $colo/.jj/working_copy/checkout$")"
+jj -R "$work/colo" status > /dev/null 2>&1
+run "$out" "$work/colo"
+check "after a jj command it writes the history of git's HEAD" "$(is "$(fact state) $(fact head)" "history $late")"
+check "  and watches jj's working copy no longer" "$(grep -q working_copy "$work/stdout" && echo false || echo true)"
+holds_to "$late" "$m5"
 
 echo "case: a local run with no mode where origin/main cannot be read"
 git -C "$clone" update-ref -d refs/remotes/origin/main
@@ -431,6 +470,51 @@ out=$work/ref-name
 run "$out" "$clone" REGISTRY_MODE=head REGISTRY_BASE_SHA=main "REGISTRY_HEAD_SHA=$f4"
 check "it writes unset" "$(is "$(fact state)" unset)"
 check "the reason says main is no full commit id" "$(contains "$(fact reason)" "REGISTRY_BASE_SHA is main, which is not a full commit id")"
+
+# A stand-in for git, first on PATH, that fails each git command whose arguments hold
+# HISTORY_TEST_FAIL as git fails a read it cannot make, and runs git for every other.
+faulty=$work/faulty
+mkdir -p "$faulty"
+# shellcheck disable=SC2016 # the stand-in's sh expands these
+printf '#!/bin/sh\ncase " $* " in *"$HISTORY_TEST_FAIL"*) echo "fatal: injected failure" >&2; exit 128 ;; esac\nexec "%s" "$@"\n' \
+  "$(command -v git)" > "$faulty/git"
+chmod +x "$faulty/git"
+# fault <arguments> <reason> <checkout> <argument>...: the reader, with the stand-in failing each
+# git command whose arguments hold arguments, writes unset with a reason that says what it could
+# not read (reason, a regular expression) and quotes git's error.
+fault() {
+  local pattern=$1 reason=$2 out=$work/fault
+  shift 2
+  rm -rf -- "$out"
+  HISTORY_TEST_FAIL=$pattern PATH=$faulty:$PATH run "$out" "$@"
+  check "a failed git $pattern: it exits 0" "$(is "$status" 0)"
+  check "  it writes unset" "$(is "$(fact state)" unset)"
+  check "  the reason says what it could not read, with git's error" "$(contains "$(fact reason)" "$reason: fatal: injected failure$")"
+  check "  it writes no repository" "$(test -e "$out/repo" && echo false || echo true)"
+}
+
+echo "case: each git read that fails"
+id='[0-9a-f]\{40\}'
+forward=("$clone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m4" "REGISTRY_HEAD_SHA=$f4")
+fault "rev-parse --show-object-format" "cannot read the format of the checkout's objects" "${forward[@]}"
+fault "rev-list --boundary" "cannot walk the commits of the range" "${forward[@]}"
+fault "merge-base --is-ancestor" "cannot read whether $id is an ancestor of $id" "${forward[@]}"
+fault "rev-list $m3 --not" "cannot walk the commits from $id to $id" "${forward[@]}"
+fault "--parents --stdin" "cannot read the parents of the range's commits" "${forward[@]}"
+fault "--git-path shallow" "cannot read where the checkout keeps its shallow list" "${forward[@]}"
+fault "rev-list --objects" "cannot list the trees of the range's commits" "${forward[@]}"
+fault "--batch-check=%(objecttype)" "cannot read the registry's tree at each commit of the range" "${forward[@]}"
+fault "ls-tree -r" "cannot list the files of $id" "${forward[@]}"
+fault "ls-tree -d" "cannot list the registry's directories at $id" "${forward[@]}"
+fault "--batch-check=%(objectname)" "cannot read which files of the range the checkout holds" "${forward[@]}"
+range=("$clone" REGISTRY_MODE=merged-range "REGISTRY_BASE_SHA=$m4" "REGISTRY_HEAD_SHA=$m5")
+fault "--first-parent --full-history" "cannot list the first-parent commits of $id\.\.$id that change the registry" "${range[@]}"
+fault "rev-parse --verify" "cannot read the first parent of $id" "${range[@]}"
+fault "--git-common-dir" "cannot read where the checkout keeps HEAD and its refs" "$clone"
+fault "symbolic-ref" "cannot read the branch HEAD names" "$clone"
+fault " init " "cannot make the scratch repository the fetch writes into" \
+  "$lone" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$m5" "REGISTRY_HEAD_SHA=$late"
+fault "HEAD^{commit}" "cannot read HEAD, git's head of the colocated jj workspace" "$work/colo"
 
 # Stand-ins for git and jj, first on PATH, log each run and fail: a state that reads no git leaves
 # their log empty.

@@ -48,6 +48,21 @@ func parseOne(t *testing.T, b *Bridge, path, source string) Parsed {
 	return parsed[0]
 }
 
+// ownCache points the user cache directory, where the bridge installs its TypeScript, at a
+// directory of the test's own and returns it. os.UserCacheDir reads XDG_CACHE_HOME on Linux and
+// HOME on macOS, so the test sets both and writes neither system's real cache.
+func ownCache(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("HOME", home)
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cache
+}
+
 // diff lists got and want side by side, one line per index, marking with "!" each index where
 // same says they differ.
 func diff[T any](got, want []T, same func(a, b T) bool) string {
@@ -337,8 +352,7 @@ func TestParseEndsWithItsContext(t *testing.T) {
 // bridge removes the broken directory, installs it anew and parses.
 func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	testrepo.RequireBun(t)
-	cache := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cache)
+	cache := ownCache(t)
 	b, release, err := Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -499,8 +513,7 @@ func TestProvideGivesTheBridgeAnInstallsTypeScript(t *testing.T) {
 		}
 		return modules
 	}
-	cache := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cache)
+	cache := ownCache(t)
 	installs := func() []string {
 		found, err := filepath.Glob(filepath.Join(cache, "legion-carry", "typescript-*"))
 		if err != nil {

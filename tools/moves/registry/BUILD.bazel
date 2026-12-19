@@ -37,7 +37,8 @@ go_test(
 # Job test-arm64: history.sh, the reader of history.bzl's repository, over scratch repositories:
 # each mode's commits, boundary commits, shallow list and files, every git command the check runs
 # answering as in the source, the same bytes over two runs, a partial clone's one-batch fetch, a
-# commit the checkout lacks fetched from its origin with nothing of the checkout written, and the
+# commit the checkout lacks fetched from its origin with nothing of the checkout written, a
+# colocated jj workspace whose HEAD git moved, each git read that fails written as unset, and the
 # states that read no git.
 tool_harness_test(
     name = "history_test",

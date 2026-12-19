@@ -8,11 +8,12 @@ environment, so Bazel fetches the repository again whenever one of them changes,
 environment holds none of them: a developer names a range the same way,
 `REGISTRY_MODE=head REGISTRY_BASE_SHA=<commit> REGISTRY_HEAD_SHA=<commit> bazel test <target>`
 (or --repo_env). A run with no mode outside GitHub Actions reads HEAD and origin/main, and the
-repository is fetched again when the files git keeps them in change.
+repository is fetched again when the files git keeps them in change, and, where a colocated jj
+workspace's @- is not git's HEAD, when jj next writes its working copy.
 
 history.sh, beside this file, decides the state from those values and writes the repository:
   facts.json  the state (history, none, unset or unread), the reason for unset, the mode, the
-              base, the head and the merge base;
+              base and the head;
   repo/       under history, a git directory of the commits the check reads (history.sh says
               which), which the test copies and opens in place of the checkout;
 and one target, :history, whose file is facts.json and whose runfiles hold repo/. The fetch never
