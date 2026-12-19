@@ -116,6 +116,7 @@ var Unmodelled = map[string]map[string]string{
 		"Resumes":                 "that its keyed write commits its steps one by one",
 		"RefuseKey":               "how its keyed write refuses a key",
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
+		"LoneCRs":                 "the lone-CR refusal its keyed layer answers before the key is claimed, which neither keys the route nor changes the handler keyedwrite follows (keyedwrite's unreadFields)",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 	},
